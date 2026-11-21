@@ -131,7 +131,7 @@ func TestSaveLoad(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), ".gomutator")
 	path := filepath.Join(dir, FileName)
 	s := New("env1")
-	s.Packages["p"] = &Package{Fingerprint: "f", Mutants: map[string]Entry{"k": {ScopeHash: "s", Status: "Survived"}}}
+	s.Packages["p"] = &Package{Mutants: map[string]Entry{"k": {ScopeHash: "s", Status: "Survived"}}}
 	if err := s.Save(path); err != nil {
 		t.Fatal(err)
 	}

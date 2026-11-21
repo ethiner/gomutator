@@ -23,18 +23,22 @@ import (
 
 // FormatVersion はスナップショットの形式の版です。形式や再利用の条件を変えたら上げます。
 // gomutator のバージョンは開発中ずっと同じなので、これで古いスナップショットを捨てます。
-const FormatVersion = 1
+const FormatVersion = 2
 
 // FileName はスナップショットのファイル名です。
 const FileName = "snapshot.json"
 
 // Entry は 1 つのミュータントの前回の結果です。
 type Entry struct {
-	ScopeHash string
-	Status    string   // "Killed"、"Survived"、"Timeout"、"NoCoverage"、"CompileError"
-	Tests     []string `json:",omitempty"` // 判定に使ったテスト
-	AllTests  bool     `json:",omitempty"`
-	KilledBy  string   `json:",omitempty"` // 失敗したテスト。わからなければ空
+	// Fingerprint は、この結果を判定した(または確かめ直した)ときの、パッケージのハッシュです。
+	// パッケージのハッシュが今回と同じなら、何も実行せずにこの結果を使えます(1 段目)。
+	// --since で判定しなかったミュータントの記録は、前の値のまま残ります。
+	Fingerprint string `json:",omitempty"`
+	ScopeHash   string
+	Status      string   // "Killed"、"Survived"、"Timeout"、"NoCoverage"、"CompileError"
+	Tests       []string `json:",omitempty"` // 判定に使ったテスト
+	AllTests    bool     `json:",omitempty"`
+	KilledBy    string   `json:",omitempty"` // 失敗したテスト。わからなければ空
 	// TestHashes は Tests の各テストの、判定したときのハッシュです。
 	TestHashes map[string]string `json:",omitempty"`
 	Reason     string            `json:",omitempty"` // CompileError の理由
@@ -42,11 +46,8 @@ type Entry struct {
 
 // Package は 1 つのパッケージの前回の結果です。
 type Package struct {
-	// Fingerprint は、パッケージのソース、テスト、import 先、環境をまとめたハッシュです。
-	// 同じなら、何も実行せずに全部の結果を使い回します。
-	Fingerprint string
-	Mutants     map[string]Entry // MutantKey → 結果
-	Warnings    []string         `json:",omitempty"` // 使い回すときに出し直す警告
+	Mutants  map[string]Entry // MutantKey → 結果
+	Warnings []string         `json:",omitempty"` // 使い回すときに出し直す警告
 }
 
 // Snapshot は保存する結果の全体です。

@@ -113,10 +113,10 @@ func fingerprints(ctx context.Context, dir string, patterns []string, pkgs []*in
 	return fps, tests, nil
 }
 
-// reuseAll は、パッケージが前回と同じときに、全部のミュータントの結果を前回から作ります。
-// 前回の結果がないミュータントが 1 つでもあれば、ok は false です。
+// reuseAll は、mutants の結果を前回の記録から作ります(1 段目)。どれか 1 つでも、記録がないか、
+// 記録のパッケージのハッシュが今回の fp と違えば、ok は false です。
 // 型検査で包めないとわかった比較(excluded)は、毎回 CompileError として求め直します。
-func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int]string) ([]MutantResult, bool) {
+func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int]string, fp string) ([]MutantResult, bool) {
 	results := make([]MutantResult, len(mutants))
 	for i, m := range mutants {
 		if reason, ok := excluded[m.Site]; ok {
@@ -124,7 +124,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 			continue
 		}
 		e, ok := prev.Mutants[m.Key]
-		if !ok || e.ScopeHash != m.ScopeHash {
+		if !ok || e.Fingerprint != fp || e.ScopeHash != m.ScopeHash {
 			return nil, false
 		}
 		st, ok := statusFromString(e.Status)
@@ -251,8 +251,8 @@ func subset(m map[string]string, keys []string) map[string]string {
 // 今回対象にしなかったパッケージの記録は残します。
 //
 // partial にあるパッケージ(--since で一部のミュータントしか判定していない)は、前回の記録に
-// キーごとに併合し、パッケージのハッシュは空にします。次の実行で 1 段目を使わず、
-// 判定していないミュータントも 2 段目の条件で確かめ直すためです。
+// キーごとに併合します。判定しなかったミュータントの記録は、前のパッケージのハッシュのまま残るので、
+// それらを含む次の実行は 1 段目に入らず、2 段目の条件で確かめ直します。
 func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, partial map[string]bool) {
 	byPkg := map[string]map[string]cache.Entry{}
 	for _, r := range results {
@@ -260,13 +260,15 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 			byPkg[r.PkgPath] = map[string]cache.Entry{}
 		}
 		byPkg[r.PkgPath][r.Key] = cache.Entry{
-			ScopeHash:  r.ScopeHash,
-			Status:     r.Status.String(),
-			Tests:      r.Tests,
-			AllTests:   r.AllTests,
-			KilledBy:   r.KilledBy,
-			TestHashes: r.testHashes,
-			Reason:     r.Reason,
+			// 今回判定した結果も、今回確かめ直して使い回した結果も、今回のハッシュで判定済みとする。
+			Fingerprint: fps[r.PkgPath],
+			ScopeHash:   r.ScopeHash,
+			Status:      r.Status.String(),
+			Tests:       r.Tests,
+			AllTests:    r.AllTests,
+			KilledBy:    r.KilledBy,
+			TestHashes:  r.testHashes,
+			Reason:      r.Reason,
 		}
 	}
 	for pkg, entries := range byPkg {
@@ -283,6 +285,6 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 			snap.Packages[pkg] = &cache.Package{Mutants: merged, Warnings: warnings[pkg]}
 			continue
 		}
-		snap.Packages[pkg] = &cache.Package{Fingerprint: fps[pkg], Mutants: entries, Warnings: warnings[pkg]}
+		snap.Packages[pkg] = &cache.Package{Mutants: entries, Warnings: warnings[pkg]}
 	}
 }

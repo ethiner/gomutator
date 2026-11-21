@@ -124,11 +124,10 @@ func TestRunSinceCache(t *testing.T) {
 	if len(rep.Results) != 5 || rep.TestRuns != 5 {
 		t.Fatalf("--since: 結果 %d 個、実行 %d 回, want 5 と 5", len(rep.Results), rep.TestRuns)
 	}
-	// --since をもう一度: 一部しか判定していないパッケージは 1 段目に入らないので、カバレッジは
-	// 測り直すが、5 個とも使い回して実行はしない。
+	// 同じ --since をもう一度: 何も変えていなければ、ビルドもテストもしない。
 	rep = run("HEAD")
-	if len(rep.Results) != 5 || rep.Reused != 5 || rep.TestRuns != 0 || rep.CoverBuilds != 1 || rep.Builds != 0 {
-		t.Errorf("--since の 2 回目: 結果 %d 個、使い回し %d、実行 %d 回、ビルド %d 回(カバレッジ用 %d 回); want 5、5、0、0、1",
+	if len(rep.Results) != 5 || rep.Reused != 5 || rep.TestRuns != 0 || rep.CoverBuilds != 0 || rep.Builds != 0 {
+		t.Errorf("--since の 2 回目: 結果 %d 個、使い回し %d、実行 %d 回、ビルド %d 回(カバレッジ用 %d 回); want 5、5、0、0、0",
 			len(rep.Results), rep.Reused, rep.TestRuns, rep.Builds, rep.CoverBuilds)
 	}
 	// 全体の実行: --since で判定した 5 個は使い回し、残りの 15 個を判定する。
@@ -144,5 +143,42 @@ func TestRunSinceCache(t *testing.T) {
 	if rep.Builds != 0 || rep.CoverBuilds != 0 || rep.TestRuns != 0 || rep.Reused != 20 {
 		t.Errorf("全体の 2 回目: ビルド %d 回(カバレッジ用 %d 回)、実行 %d 回、使い回し %d; want 0、0、0、20",
 			rep.Builds, rep.CoverBuilds, rep.TestRuns, rep.Reused)
+	}
+}
+
+// TestRunSinceAfterFull は、全体の実行 → --since → --since → 全体の実行を、何も変えずに続けたとき、
+// 最初の 1 回のあとはビルドもテストもしないことを確かめます(README の記述どおり)。
+func TestRunSinceAfterFull(t *testing.T) {
+	dir := sinceRepo(t)
+	cacheDir := t.TempDir()
+	run := func(since string) *Report {
+		t.Helper()
+		rep, err := Run(context.Background(), Config{Dir: dir, Since: since, CacheDir: cacheDir, ToolVersion: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	path := filepath.Join(dir, "sample.go")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(b), "\treturn age >= 18\n", "\treturn age >= 18 // 編集\n", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rep := run(""); rep.TestRuns != 20 {
+		t.Fatalf("1 回目の全体: 実行 %d 回, want 20", rep.TestRuns)
+	}
+	for i, since := range []string{"HEAD", "HEAD", ""} {
+		rep := run(since)
+		want := 20
+		if since != "" {
+			want = 5
+		}
+		if len(rep.Results) != want || rep.Reused != want || rep.Builds != 0 || rep.CoverBuilds != 0 || rep.TestRuns != 0 {
+			t.Errorf("%d 回目(--since=%q): 結果 %d 個、使い回し %d、ビルド %d 回(カバレッジ用 %d 回)、実行 %d 回; want %d、%d、0、0、0",
+				i+2, since, len(rep.Results), rep.Reused, rep.Builds, rep.CoverBuilds, rep.TestRuns, want, want)
+		}
 	}
 }
