@@ -127,6 +127,12 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		return nil, err
 	}
 	b := &builder{dir: dir, tmp: tmp, in: in, excluded: map[int]string{}, noAttribute: cfg.noAttribute}
+	// 型検査で包めないとわかった比較は、最初から外して CompileError にする。
+	for _, s := range in.Sites {
+		if s.Unwrappable != "" {
+			b.excluded[s.ID] = s.Unwrappable
+		}
+	}
 	if err := b.regenerate(); err != nil {
 		return nil, err
 	}

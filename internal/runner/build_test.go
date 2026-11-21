@@ -138,25 +138,21 @@ func runNamedBool(t *testing.T, cfg Config) (*Report, map[string]MutantResult) {
 	return rep, got
 }
 
-// TestRunNamedBoolDefault は、1 段目の型検査で、包むとビルドできない比較を作らないことを確かめます。
+// TestRunNamedBoolDefault は、1 段目の型検査で包めないとわかった比較を、埋め込まずに
+// CompileError として報告し、ビルドは 1 回で済むことを確かめます。
 func TestRunNamedBoolDefault(t *testing.T) {
 	rep, got := runNamedBool(t, Config{})
+	checkCompileErrors(t, rep, got, "比較の結果が MyBool 型として使われているので")
 	if rep.Builds != 1 {
-		t.Errorf("ビルドの回数 = %d, want 1", rep.Builds)
+		t.Errorf("ビルドの回数 = %d, want 1(型検査で外すので、ビルドは失敗しない)", rep.Builds)
 	}
-	if n := rep.Count(CompileError); n != 0 {
-		t.Errorf("CompileError = %d, want 0", n)
-	}
-	// 対象は G と K の a < b の 2 か所だけ。
-	if len(rep.Results) != 10 {
-		t.Errorf("ミュータントの数 = %d, want 10", len(rep.Results))
-	}
-	if _, ok := got["5:<→<="]; ok {
-		t.Error("F の比較(MyBool の戻り値)が対象になっています")
+	if rep.TestRuns != 10 {
+		t.Errorf("ミュータントの実行 = %d 回, want 10(CompileError は実行しない)", rep.TestRuns)
 	}
 }
 
 // checkCompileErrors は、F と K の a == b の比較だけが CompileError になったことを確かめます。
+// ビルドの回数は呼び出し側で確かめます。
 func checkCompileErrors(t *testing.T, rep *Report, got map[string]MutantResult, reason string) {
 	t.Helper()
 	if len(rep.Results) != 20 {
@@ -181,9 +177,6 @@ func checkCompileErrors(t *testing.T, rep *Report, got map[string]MutantResult, 
 	if r := got["7:<→<="]; r.Status != Killed {
 		t.Errorf("7:<→<=: %s, want Killed", r.Status)
 	}
-	if rep.Builds < 2 {
-		t.Errorf("ビルドの回数 = %d, やり直しで 2 回以上のはず", rep.Builds)
-	}
 }
 
 // TestRunCompileErrorAttribute は、ビルドが失敗したら、エラーの位置から原因の比較を特定して外し、
@@ -201,6 +194,9 @@ func TestRunCompileErrorAttribute(t *testing.T) {
 func TestRunCompileErrorBisect(t *testing.T) {
 	rep, got := runNamedBool(t, Config{noResultTypeCheck: true, noAttribute: true})
 	checkCompileErrors(t, rep, got, "二分探索")
+	if rep.Builds < 3 {
+		t.Errorf("ビルドの回数 = %d, 二分探索で 3 回以上のはず", rep.Builds)
+	}
 }
 
 // TestRunCompileErrorNotMutant は、比較を埋め込まなくてもビルドが失敗するなら、探さずにエラーで止めることを確かめます。

@@ -277,3 +277,38 @@ func TestNewOldGoVersion(t *testing.T) {
 		t.Errorf("go 1.18 でエラー: %v", err)
 	}
 }
+
+// TestUnwrappable は、名前付きの bool 型として使われる比較が、ミュータントは作られるが
+// 埋め込まれないことを確かめます。
+func TestUnwrappable(t *testing.T) {
+	const src = "package p\n\ntype MyBool bool\n\nfunc F(a, b int) MyBool { return a < b }\n\nfunc G(a, b int) bool { return a > b }\n"
+	dir := t.TempDir()
+	p := checkPkg(t, dir, src)
+	in, err := New([]*Package{p}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.Sites) != 2 || len(in.Mutants) != 10 {
+		t.Fatalf("比較 %d 個、ミュータント %d 個, want 2 個と 10 個", len(in.Sites), len(in.Mutants))
+	}
+	want := "比較の結果が MyBool 型として使われているので、bool を返すヘルパーで包むとビルドできません"
+	if in.Sites[0].Unwrappable != want || in.Sites[1].Unwrappable != "" {
+		t.Errorf("Unwrappable = %q, %q; want %q, 空", in.Sites[0].Unwrappable, in.Sites[1].Unwrappable, want)
+	}
+	out, err := in.Write(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out.Overlay[filepath.Join(dir, "p.go")])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "return a < b }") || !strings.Contains(string(got), "_gomutator_cmp(5, 2, a , b)") {
+		t.Errorf("F は包まず、G だけ包むはず:\n%s", got)
+	}
+	rtSrc, err := os.ReadFile(out.Overlay[filepath.Join(dir, RuntimeFileName)])
+	if err != nil {
+		t.Fatal(err)
+	}
+	typeCheck(t, map[string][]byte{"p.go": got, RuntimeFileName: rtSrc})
+}

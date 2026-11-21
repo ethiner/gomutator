@@ -67,6 +67,9 @@ type Site struct {
 	PkgPath string
 	File    string // 元ファイルの絶対パス
 	Mutants []Mutant
+	// Unwrappable は、型検査で、包むとビルドできないとわかった理由です(名前付きの bool 型として
+	// 使われている比較など)。空でなければ、この比較は埋め込まず、CompileError として報告します。
+	Unwrappable string
 
 	start, opOff, opEnd, end int // 元ファイルのバイトオフセット
 	op                       token.Token
@@ -74,7 +77,7 @@ type Site struct {
 
 // Options は New の設定です。
 type Options struct {
-	// NoResultTypeCheck は、比較の結果の型が bool でない場所も変異の対象にします。
+	// NoResultTypeCheck は、比較の結果の型が bool でない場所も、包めないとみなさずに埋め込みます。
 	// ビルドが失敗したときの処理をテストするためのものです。
 	NoResultTypeCheck bool
 }
@@ -154,6 +157,7 @@ type span struct {
 }
 
 // Write は、include が true を返す比較だけを埋め込んだファイルを outDir に書き出します。
+// Unwrappable の比較は、include によらず埋め込みません。
 // 比較のあるパッケージには、埋め込む比較が 1 つもなくてもランタイムファイルを足します。
 // outDir は空のディレクトリにしてください(前の書き出しのファイルを残さないため)。
 func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output, error) {
@@ -175,7 +179,7 @@ func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output,
 		}
 		var sites []*Site
 		for _, s := range f.sites {
-			if include == nil || include(s) {
+			if s.Unwrappable == "" && (include == nil || include(s)) {
 				sites = append(sites, s)
 			}
 		}
@@ -316,12 +320,7 @@ func planFile(p *Package, f *ast.File, src []byte, nextID *int, opts Options) ([
 		if !ok {
 			return true
 		}
-		var ms []mutators.Mutation
-		if opts.NoResultTypeCheck {
-			ms = mutators.RORAnyResult(e, p.Info)
-		} else {
-			ms = mutators.ROR(e, p.Info)
-		}
+		ms := mutators.RORAnyResult(e, p.Info)
 		if len(ms) == 0 {
 			return true
 		}
@@ -335,6 +334,10 @@ func planFile(p *Package, f *ast.File, src []byte, nextID *int, opts Options) ([
 			opEnd:   opOff + len(e.Op.String()),
 			end:     tf.Offset(e.Y.End()),
 			op:      e.Op,
+		}
+		if t := p.Info.TypeOf(e); !opts.NoResultTypeCheck && !mutators.ResultIsBool(t) {
+			s.Unwrappable = fmt.Sprintf("比較の結果が %s 型として使われているので、bool を返すヘルパーで包むとビルドできません",
+				types.TypeString(t, types.RelativeTo(p.Types)))
 		}
 		pos := p.Fset.Position(e.OpPos)
 		for _, m := range ms {

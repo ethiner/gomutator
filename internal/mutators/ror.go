@@ -54,20 +54,22 @@ func OpIndex(op token.Token) int {
 // 埋め込むヘルパーの戻り値は bool なので、そこで包むとコンパイルできないためです。
 // go/types は、型の決まっていない bool の式に、使われた場所で決まった型を記録します。
 func ROR(e *ast.BinaryExpr, info *types.Info) []Mutation {
-	if !resultIsBool(info.TypeOf(e)) {
+	if !ResultIsBool(info.TypeOf(e)) {
 		return nil
 	}
 	return RORAnyResult(e, info)
 }
 
-// resultIsBool は、比較の結果の型 t が bool か、型の決まっていない bool かを返します。
-func resultIsBool(t types.Type) bool {
+// ResultIsBool は、比較の結果の型 t が bool か、型の決まっていない bool かを返します。
+// そうでない比較は、bool を返すヘルパーで包むとビルドできません。
+func ResultIsBool(t types.Type) bool {
 	b, ok := t.(*types.Basic)
 	return ok && (b.Kind() == types.Bool || b.Kind() == types.UntypedBool)
 }
 
 // RORAnyResult は ROR と同じですが、比較の結果の型を調べません。
-// コンパイルできない変異を作るので、ビルドが失敗したときの処理を試すときだけに使います。
+// 埋め込む側は、これで候補を集めてから ResultIsBool で包めるかを分け、包めないものを
+// CompileError として報告します。
 func RORAnyResult(e *ast.BinaryExpr, info *types.Info) []Mutation {
 	reps := RORReplacements(e.Op)
 	if reps == nil {
