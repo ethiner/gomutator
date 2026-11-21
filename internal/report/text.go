@@ -12,7 +12,7 @@ import (
 func Text(w io.Writer, dir string, rep *runner.Report) {
 	if rep.Since != "" {
 		if len(rep.Results) == 0 {
-			fmt.Fprintf(w, "--since %s: 全体 %d 個のうち、変更と交差するミュータントはありません\n", rep.Since, rep.Total)
+			fmt.Fprintln(w, noneLine(rep))
 			return
 		}
 		fmt.Fprintln(w, sinceLine(rep))
@@ -34,6 +34,11 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 			r.Status, relPath(dir, r.Pos.Filename), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, tests)
 	}
 	fmt.Fprintf(w, "\n%s\n%s\n", scoreLine(rep), statsLine(rep))
+}
+
+// noneLine は --since で判定するミュータントがなかったときの 1 行です。
+func noneLine(rep *runner.Report) string {
+	return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差するミュータントはありません", rep.Since, rep.Total)
 }
 
 // sinceLine は --since で判定した数の 1 行です。

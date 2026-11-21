@@ -290,6 +290,44 @@ func TestGitHub(t *testing.T) {
 	}
 }
 
+// TestGitHubMultiline は、複数の行にわたる範囲(文の削除など)には列を付けないことを確かめます。
+func TestGitHubMultiline(t *testing.T) {
+	dir := t.TempDir()
+	src := "package p\n\nfunc F() {\n\tg(1,\n\t\t2)\n}\n"
+	path := filepath.Join(dir, "a.go")
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start := strings.Index(src, "g(1")
+	r := runner.MutantResult{
+		Mutant: instrument.Mutant{
+			Pos:     token.Position{Filename: path, Offset: start, Line: 4, Column: 2},
+			End:     token.Position{Filename: path, Offset: strings.Index(src, "2)") + 2, Line: 5, Column: 5},
+			Mutator: "STMT", Original: "文", Replacement: "削除",
+		},
+		Status: runner.Survived, Tests: []string{"TestF"},
+	}
+	var buf bytes.Buffer
+	if err := GitHub(&buf, dir, &runner.Report{Results: []runner.MutantResult{r}}); err != nil {
+		t.Fatal(err)
+	}
+	want := "::warning file=a.go,line=4,endLine=5,title=gomutator Survived::STMT 文 → 削除 が生き残りました(テスト 1 個がすべて通りました)\n"
+	if got := strings.SplitAfter(buf.String(), "\n")[0]; got != want {
+		t.Errorf("1 行目 = %q, want %q", got, want)
+	}
+}
+
+// TestGitHubSinceNone は、--since で 0 個のときは、その旨の 1 行だけを出すことを確かめます。
+func TestGitHubSinceNone(t *testing.T) {
+	var buf bytes.Buffer
+	if err := GitHub(&buf, t.TempDir(), &runner.Report{Since: "main", Total: 20}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n"; got != want {
+		t.Errorf("出力 = %q, want %q", got, want)
+	}
+}
+
 func TestEscape(t *testing.T) {
 	if got, want := escapeData("50%\r\na:b,c"), "50%25%0D%0Aa:b,c"; got != want {
 		t.Errorf("escapeData = %q, want %q", got, want)

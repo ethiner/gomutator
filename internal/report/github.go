@@ -11,10 +11,16 @@ import (
 // GitHub は結果を GitHub Actions のワークフローコマンドで書き出します。
 //
 // 検出できなかったミュータント(Survived と NoCoverage)を ::warning として、その位置に付けます。
-// 最後にスコアの行を ::notice で出します。GitHub は 1 ステップの警告を 10 件までしか表示しないので、
+// 最後にスコアの行を ::notice で出します。GitHub はアノテーションの表示数に上限があるので、
 // 全体の数はこの行で見ます。root はリポジトリのルートで、file= はそこからの相対パスにします。
+// 範囲が複数の行にわたるときは、列を付けません(GitHub は開始行と終了行が違うと列を受け付けない)。
+// --since で 0 個のときは、その旨の 1 行だけを出します(変更のたびに 0% の通知を付けないため)。
 func GitHub(w io.Writer, root string, rep *runner.Report) error {
 	if rep.Since != "" {
+		if len(rep.Results) == 0 {
+			fmt.Fprintln(w, noneLine(rep))
+			return nil
+		}
 		fmt.Fprintln(w, sinceLine(rep))
 	}
 	src := sources{}
@@ -36,9 +42,12 @@ func GitHub(w io.Writer, root string, rep *runner.Report) error {
 		if err != nil {
 			return fmt.Errorf("レポートのためにソースを読めませんでした: %w", err)
 		}
-		fmt.Fprintf(w, "::warning file=%s,line=%d,col=%d,endLine=%d,endColumn=%d,title=%s::%s\n",
-			escapeProperty(relPath(root, r.Pos.Filename)), r.Pos.Line, column(b, r.Pos), r.End.Line, column(b, r.End),
-			escapeProperty("gomutator "+r.Status.String()), escapeData(msg))
+		loc := fmt.Sprintf("line=%d,endLine=%d", r.Pos.Line, r.End.Line)
+		if r.Pos.Line == r.End.Line {
+			loc = fmt.Sprintf("line=%d,col=%d,endLine=%d,endColumn=%d", r.Pos.Line, column(b, r.Pos), r.End.Line, column(b, r.End))
+		}
+		fmt.Fprintf(w, "::warning file=%s,%s,title=%s::%s\n",
+			escapeProperty(relPath(root, r.Pos.Filename)), loc, escapeProperty("gomutator "+r.Status.String()), escapeData(msg))
 	}
 	fmt.Fprintf(w, "::notice title=gomutator::%s\n", escapeData(scoreLine(rep)))
 	fmt.Fprintln(w, statsLine(rep))
