@@ -285,3 +285,63 @@ func TestRunAllMutatorsTraps(t *testing.T) {
 		}
 	}
 }
+
+// TestRunZeroShadowedType は、ZERO で書き写した結果の型が関数の中の変数名に隠される場合に、
+// ビルドの失敗から原因の return を特定して CompileError にし、ほかは判定することを確かめます。
+func TestRunZeroShadowedType(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go test -c を実行するので -short では飛ばす")
+	}
+	dir := t.TempDir()
+	writeModule(t, dir, map[string]string{
+		"go.mod": "module example.com/shadow\n\ngo 1.22\n",
+		"a.go": `package shadow
+
+import "strings"
+
+// Build の中では strings が変数なので、結果の型 *strings.Builder を書けない。
+func Build(s string) (*strings.Builder, error) {
+	strings := &strings.Builder{}
+	strings.WriteString(s)
+	return strings, nil
+}
+
+func Double(n int) int { return n * 2 }
+`,
+		"a_test.go": `package shadow
+
+import "testing"
+
+func TestAll(t *testing.T) {
+	if b, err := Build("x"); err != nil || b.String() != "x" {
+		t.Error("Build")
+	}
+	if Double(3) != 6 {
+		t.Error("Double")
+	}
+}
+`,
+	})
+	rep, err := Run(context.Background(), Config{Dir: dir})
+	if err != nil {
+		t.Fatalf("止まらずに続けるはず: %v", err)
+	}
+	if rep.Builds != 2 {
+		t.Errorf("ビルドの回数 = %d, want 2", rep.Builds)
+	}
+	for _, r := range rep.Results {
+		bad := strings.HasSuffix(r.Scope, " Build") && r.Mutator == "ZERO"
+		if bad != (r.Status == CompileError) {
+			t.Errorf("%s %s %s: %s(%s), CompileError になるのは Build の ZERO だけのはず", r.Scope, r.Mutator, key(r), r.Status, r.Reason)
+		}
+		if bad && r.Reason == "" {
+			t.Errorf("Build の ZERO に理由がありません")
+		}
+	}
+	if got := find(rep.Results, "Build", "STMT", "", "削除"); len(got) != 1 || got[0].Status != Killed {
+		t.Errorf("Build の STMT = %+v, 1 個で Killed のはず", got)
+	}
+	if got := find(rep.Results, "Double", "AOR", "*", "/"); len(got) != 1 || got[0].Status != Killed {
+		t.Errorf("Double の AOR = %+v, 1 個で Killed のはず", got)
+	}
+}
