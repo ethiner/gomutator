@@ -57,7 +57,7 @@ func TestInstrumentNested(t *testing.T) {
 	dir := t.TempDir()
 	p := checkPkg(t, dir, src)
 	out := t.TempDir()
-	res, err := Instrument([]*Package{p}, out)
+	res, err := Instrument([]*Package{p}, out, Options{Mutators: rorOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestInstrumentCRLFAndMultiline(t *testing.T) {
 	src := strings.ReplaceAll("package p\n\nfunc F(a, b int) bool {\n\treturn a >=\n\t\tb\n}\n", "\n", "\r\n")
 	dir := t.TempDir()
 	p := checkPkg(t, dir, src)
-	res, err := Instrument([]*Package{p}, t.TempDir())
+	res, err := Instrument([]*Package{p}, t.TempDir(), Options{Mutators: rorOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestInstrumentCRLFAndMultiline(t *testing.T) {
 func TestInstrumentNoMutants(t *testing.T) {
 	dir := t.TempDir()
 	p := checkPkg(t, dir, "package p\n\nfunc F(a, b int) int { return a + b }\n")
-	res, err := Instrument([]*Package{p}, t.TempDir())
+	res, err := Instrument([]*Package{p}, t.TempDir(), Options{Mutators: rorOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestInstrumentNoMutants(t *testing.T) {
 func TestInstrumentCollisions(t *testing.T) {
 	t.Run("識別子", func(t *testing.T) {
 		p := checkPkg(t, t.TempDir(), "package p\n\nvar _gomutator_cmp = 1\n\nfunc F(a, b int) bool { return a < b }\n")
-		_, err := Instrument([]*Package{p}, t.TempDir())
+		_, err := Instrument([]*Package{p}, t.TempDir(), Options{Mutators: rorOnly})
 		if err == nil || !strings.Contains(err.Error(), "_gomutator_cmp") {
 			t.Errorf("err = %v, 識別子の衝突のエラーになるはず", err)
 		}
@@ -141,7 +141,7 @@ func TestInstrumentCollisions(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := checkPkg(t, dir, "package p\n\nfunc F(a, b int) bool { return a < b }\n")
-		_, err := Instrument([]*Package{p}, t.TempDir())
+		_, err := Instrument([]*Package{p}, t.TempDir(), Options{Mutators: rorOnly})
 		if err == nil || !strings.Contains(err.Error(), RuntimeFileName) {
 			t.Errorf("err = %v, ファイル名の衝突のエラーになるはず", err)
 		}
@@ -173,7 +173,7 @@ func TestWriteSubset(t *testing.T) {
 	const src = "package p\n\nfunc F(a, b int) bool { return a < b }\n\nfunc G(a, b int) bool { return a > b }\n"
 	dir := t.TempDir()
 	p := checkPkg(t, dir, src)
-	in, err := New([]*Package{p}, Options{})
+	in, err := New([]*Package{p}, Options{Mutators: rorOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestSiteAt(t *testing.T) {
 	const src = "package p\n\nfunc g(b bool) int {\n\tif b {\n\t\treturn 1\n\t}\n\treturn 0\n}\n\nfunc F(a, b, c int) bool {\n\treturn g(a < b) < c\n}\n"
 	dir := t.TempDir()
 	p := checkPkg(t, dir, src)
-	in, err := New([]*Package{p}, Options{})
+	in, err := New([]*Package{p}, Options{Mutators: rorOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,11 +269,11 @@ func TestSiteAt(t *testing.T) {
 func TestNewOldGoVersion(t *testing.T) {
 	p := checkPkg(t, t.TempDir(), "package p\n\nfunc F(a, b int) bool { return a < b }\n")
 	p.GoVersion = "1.17"
-	if _, err := New([]*Package{p}, Options{}); err == nil || !strings.Contains(err.Error(), "1.18 以上") {
+	if _, err := New([]*Package{p}, Options{Mutators: rorOnly}); err == nil || !strings.Contains(err.Error(), "1.18 以上") {
 		t.Errorf("err = %v, go 1.17 のエラーになるはず", err)
 	}
 	p.GoVersion = "1.18"
-	if _, err := New([]*Package{p}, Options{}); err != nil {
+	if _, err := New([]*Package{p}, Options{Mutators: rorOnly}); err != nil {
 		t.Errorf("go 1.18 でエラー: %v", err)
 	}
 }
@@ -284,7 +284,7 @@ func TestUnwrappable(t *testing.T) {
 	const src = "package p\n\ntype MyBool bool\n\nfunc F(a, b int) MyBool { return a < b }\n\nfunc G(a, b int) bool { return a > b }\n"
 	dir := t.TempDir()
 	p := checkPkg(t, dir, src)
-	in, err := New([]*Package{p}, Options{})
+	in, err := New([]*Package{p}, Options{Mutators: rorOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,4 +311,115 @@ func TestUnwrappable(t *testing.T) {
 		t.Fatal(err)
 	}
 	typeCheck(t, map[string][]byte{"p.go": got, RuntimeFileName: rtSrc})
+}
+
+// TestInstrumentAllMutators は、全種類の mutator で埋め込んだソースが型検査を通り、行の数が変わらず、
+// 同じ範囲の入れ子(if の条件と比較、return の結果と比較)が正しい順で包まれることを確かめます。
+func TestInstrumentAllMutators(t *testing.T) {
+	const src = `package p
+
+type MyBool bool
+
+type E struct{}
+
+func (*E) Error() string { return "e" }
+
+var sink int
+
+func F(a, b int) bool {
+	if a < b {
+		return a < b
+	}
+	return false
+}
+
+func G(m MyBool, x float64) (float64, error) {
+	if m {
+		return 1, nil
+	}
+	f := func() int { return 2 }
+	sink = f()
+	x = x * 2
+	if x > 10 {
+		return x, &E{}
+	} else if x > 5 {
+		sink++
+	}
+	return x / 2, nil
+}
+`
+	dir := t.TempDir()
+	p := checkPkg(t, dir, src)
+	in, err := New([]*Package{p}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := in.Write(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out.Overlay[filepath.Join(dir, "p.go")])
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := os.ReadFile(out.Overlay[filepath.Join(dir, RuntimeFileName)])
+	if err != nil {
+		t.Fatal(err)
+	}
+	typeCheck(t, map[string][]byte{"p.go": got, RuntimeFileName: rt})
+	if strings.Count(string(got), "\n") != strings.Count(src, "\n") {
+		t.Errorf("行の数が変わりました:\n%s", got)
+	}
+	for _, want := range []string{
+		// if の条件が外側、比較が内側。
+		"if _gomutator_cond(1, _gomutator_cmp(3, 0, a , b)) {",
+		// return の結果が外側、比較が内側。
+		"return _gomutator_zero[bool](8, _gomutator_cmp(9, 0, a , b))",
+		// 結果が 2 つの return は、同じ ID で両方を包む。型はシグネチャから取る。
+		"return _gomutator_zero[float64](18, 1), _gomutator_zero[error](18, nil)",
+		// 関数リテラルの中の return は、リテラルのシグネチャを使う。
+		"return _gomutator_zero[int](",
+		// 文の削除。
+		"if _gomutator_on(",
+		"_gomutator_farith(",
+		// 名前付き bool の条件。
+		"if _gomutator_cond(16, m) {",
+	} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("変換後のソースに %q がありません:\n%s", want, got)
+		}
+	}
+	// return false はすでにゼロ値なので包まない。
+	if strings.Contains(string(got), "_gomutator_zero[bool]") && strings.Contains(string(got), ", false)") || !strings.Contains(string(got), "return false") {
+		t.Errorf("return false を包んでいます:\n%s", got)
+	}
+
+	// 種類ごとの個数と、MutantKey が重ならないこと。
+	count := map[string]int{}
+	keys := map[string]bool{}
+	for _, m := range in.Mutants {
+		count[m.Mutator]++
+		if keys[m.Key] {
+			t.Errorf("MutantKey が重なっています: %+v", m)
+		}
+		keys[m.Key] = true
+	}
+	want := map[string]int{
+		"ROR":  20, // a < b が 2 か所、x > 10、x > 5 の 4 か所 × 5
+		"AOR":  2,  // x * 2、x / 2
+		"COND": 8,  // a < b、m、x > 10、x > 5
+		"STMT": 3,  // sink = f()、x = x * 2、sink++
+		"ZERO": 6,  // return a < b、return 1, nil、return 2、return x, &E{}、return x / 2, nil、Error の return "e"
+	}
+	for k, n := range want {
+		if count[k] != n {
+			t.Errorf("%s のミュータント = %d, want %d(全体 %v)", k, count[k], n, count)
+		}
+	}
+}
+
+// TestRuntimeSource は、ランタイムファイルだけでも型検査を通ることを確かめます。
+// ここが通らないと、すべてのパッケージがビルドできなくなります。
+func TestRuntimeSource(t *testing.T) {
+	typeCheck(t, map[string][]byte{RuntimeFileName: RuntimeSource("p")})
 }

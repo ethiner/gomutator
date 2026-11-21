@@ -88,7 +88,7 @@ type cacheEnv struct {
 
 func (c *cacheEnv) run(patterns ...string) (*Report, map[string]MutantResult) {
 	c.t.Helper()
-	rep, err := Run(context.Background(), Config{
+	rep, err := Run(context.Background(), Config{Mutators: rorOnly,
 		Dir: c.dir, Patterns: patterns, CacheDir: c.cacheDir, ToolVersion: "test",
 		// Steps の止まらない変異のための上限。負荷が高いと短すぎて誤判定する。
 		Timeout: 8 * time.Second,
@@ -375,7 +375,7 @@ func TestRunCacheDeps(t *testing.T) {
 	}
 
 	// NoReuse では、前回の結果を使わずに全部やり直し、結果は保存し直す。
-	rep, err := Run(context.Background(), Config{Dir: c.dir, CacheDir: c.cacheDir, ToolVersion: "test", NoReuse: true})
+	rep, err := Run(context.Background(), Config{Mutators: rorOnly, Dir: c.dir, CacheDir: c.cacheDir, ToolVersion: "test", NoReuse: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +409,7 @@ func TestRunCacheDepsVariant(t *testing.T) {
 
 	// NoReuse で一部のパッケージ(vr)だけをやり直しても、ほかのパッケージ(testutil)の記録は消えない。
 	c.run("./...")
-	if _, err := Run(context.Background(), Config{Dir: c.dir, Patterns: []string{"."}, CacheDir: c.cacheDir, ToolVersion: "test", NoReuse: true}); err != nil {
+	if _, err := Run(context.Background(), Config{Mutators: rorOnly, Dir: c.dir, Patterns: []string{"."}, CacheDir: c.cacheDir, ToolVersion: "test", NoReuse: true}); err != nil {
 		t.Fatal(err)
 	}
 	rep, _ = c.run("./...")

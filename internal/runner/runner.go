@@ -79,6 +79,8 @@ type Config struct {
 	// NoReuse は、前回の結果を使わずに全部やり直します。今回の結果は CacheDir に保存し直します
 	// (今回対象にしなかったパッケージの記録は残します)。
 	NoReuse bool
+	// Mutators は使う mutator の名前です(mutators.All の中から)。nil ならすべてを使います。
+	Mutators []string
 	// Since が空でなければ、その ref と HEAD の共通の祖先から作業ツリーまでの変更範囲と
 	// 交差するミュータントだけを判定して報告します(internal/diff)。
 	Since string
@@ -144,7 +146,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	defer os.RemoveAll(tmp)
 
-	in, err := instrument.New(pkgs, instrument.Options{NoResultTypeCheck: cfg.noResultTypeCheck})
+	in, err := instrument.New(pkgs, instrument.Options{Mutators: cfg.Mutators, NoResultTypeCheck: cfg.noResultTypeCheck})
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +172,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				goMods = append(goMods, p.GoMod)
 			}
 		}
-		env, err := cache.EnvKey(ctx, dir, goMods, cfg.ToolVersion, mutatorsDesc())
+		env, err := cache.EnvKey(ctx, dir, goMods, cfg.ToolVersion, mutatorsDesc(cfg.Mutators))
 		if err != nil {
 			return nil, err
 		}

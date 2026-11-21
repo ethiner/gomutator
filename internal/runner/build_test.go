@@ -141,7 +141,7 @@ func runNamedBool(t *testing.T, cfg Config) (*Report, map[string]MutantResult) {
 // TestRunNamedBoolDefault は、1 段目の型検査で包めないとわかった比較を、埋め込まずに
 // CompileError として報告し、ビルドは 1 回で済むことを確かめます。
 func TestRunNamedBoolDefault(t *testing.T) {
-	rep, got := runNamedBool(t, Config{})
+	rep, got := runNamedBool(t, Config{Mutators: rorOnly})
 	checkCompileErrors(t, rep, got, "比較の結果が MyBool 型として使われているので")
 	if rep.Builds != 1 {
 		t.Errorf("ビルドの回数 = %d, want 1(型検査で外すので、ビルドは失敗しない)", rep.Builds)
@@ -182,7 +182,7 @@ func checkCompileErrors(t *testing.T, rep *Report, got map[string]MutantResult, 
 // TestRunCompileErrorAttribute は、ビルドが失敗したら、エラーの位置から原因の比較を特定して外し、
 // ビルドし直すことを確かめます。
 func TestRunCompileErrorAttribute(t *testing.T) {
-	rep, got := runNamedBool(t, Config{noResultTypeCheck: true})
+	rep, got := runNamedBool(t, Config{Mutators: rorOnly, noResultTypeCheck: true})
 	checkCompileErrors(t, rep, got, "MyBool")
 	// 2 か所とも 1 回目のエラーで見つかるので、ビルドは 2 回。
 	if rep.Builds != 2 {
@@ -192,7 +192,7 @@ func TestRunCompileErrorAttribute(t *testing.T) {
 
 // TestRunCompileErrorBisect は、位置で特定できないときに、二分探索で原因の比較を見つけることを確かめます。
 func TestRunCompileErrorBisect(t *testing.T) {
-	rep, got := runNamedBool(t, Config{noResultTypeCheck: true, noAttribute: true})
+	rep, got := runNamedBool(t, Config{Mutators: rorOnly, noResultTypeCheck: true, noAttribute: true})
 	checkCompileErrors(t, rep, got, "二分探索")
 	if rep.Builds < 3 {
 		t.Errorf("ビルドの回数 = %d, 二分探索で 3 回以上のはず", rep.Builds)
@@ -211,7 +211,7 @@ func TestRunCompileErrorNotMutant(t *testing.T) {
 		// テストファイルの識別子がランタイムファイルと衝突する。
 		"a_test.go": "package clash\n\nimport \"testing\"\n\nvar _gomutator_active = 1\n\nfunc TestLess(t *testing.T) {\n\tif !Less(1, 2) {\n\t\tt.Fatal()\n\t}\n}\n",
 	})
-	_, err := Run(context.Background(), Config{Dir: dir})
+	_, err := Run(context.Background(), Config{Mutators: rorOnly, Dir: dir})
 	if err == nil || !strings.Contains(err.Error(), "ランタイムファイル") {
 		t.Fatalf("err = %v, 比較のせいでない失敗のエラーになるはず", err)
 	}

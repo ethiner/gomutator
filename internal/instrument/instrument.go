@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -30,9 +31,18 @@ const (
 	identOrdered = "_gomutator_ordered"
 	identCmp     = "_gomutator_cmp"
 	identTable   = "_gomutator_ror"
+	identInt     = "_gomutator_int"
+	identFloat   = "_gomutator_float"
+	identAOR     = "_gomutator_aor"
+	identIArith  = "_gomutator_iarith"
+	identFArith  = "_gomutator_farith"
+	identCond    = "_gomutator_cond"
+	identOn      = "_gomutator_on"
+	identZero    = "_gomutator_zero"
 )
 
-var runtimeIdents = []string{identActive, identOrdered, identCmp, identTable}
+var runtimeIdents = []string{identActive, identOrdered, identCmp, identTable, identInt, identFloat,
+	identAOR, identIArith, identFArith, identCond, identOn, identZero}
 
 // minGoVersion は、ランタイムファイルがジェネリクスを使うために必要な言語のバージョンです。
 const minGoVersion = "go1.18"
@@ -68,26 +78,51 @@ type Package struct {
 	Info      *types.Info
 }
 
-// Site はミュータントを埋め込む 1 か所(1 つの比較式)です。
-// コンパイルできるかどうかは置換先の演算子によらないので、外すときはこの単位で外します。
+// Site はミュータントを埋め込む 1 か所(1 つの比較式、算術の式、if の条件、文、return)です。
+// コンパイルできるかどうかは置換先によらないので、外すときはこの単位で外します。
 type Site struct {
-	ID      int // この比較の最初のミュータントの ID
+	ID      int // この場所の最初のミュータントの ID
 	PkgPath string
 	File    string // 元ファイルの絶対パス
 	Mutants []Mutant
 	// Unwrappable は、型検査で、包むとビルドできないとわかった理由です(名前付きの bool 型として
-	// 使われている比較など)。空でなければ、この比較は埋め込まず、CompileError として報告します。
+	// 使われている比較など)。空でなければ、この場所は埋め込まず、CompileError として報告します。
 	Unwrappable string
 
-	start, opOff, opEnd, end int // 元ファイルのバイトオフセット
-	op                       token.Token
+	wraps []wrap // 包む範囲。return の結果が複数あるときは複数になる
 }
+
+// wrap は、元ファイルの [start, end) を open と close で包む書き換えです。
+// hasOp なら、[opOff, opEnd)(二項演算子)を "," に置き換えて、両辺をヘルパーの引数にします。
+type wrap struct {
+	start, end   int
+	open, close  string
+	hasOp        bool
+	opOff, opEnd int
+	// rank は、同じ範囲を包むものどうしの外側からの順です(小さいほど外側)。
+	// return a < b のように、戻り値と比較が同じ範囲を包むことがあるためです。
+	rank int
+}
+
+// 同じ範囲を包むときの外側からの順です。
+const (
+	rankStmt  = iota // 文の削除
+	rankOuter        // return の結果、if の条件
+	rankArith        // 算術
+	rankCmp          // 比較
+)
 
 // Options は New の設定です。
 type Options struct {
+	// Mutators は使う mutator の名前です(mutators.All の中から)。nil ならすべてを使います。
+	Mutators []string
 	// NoResultTypeCheck は、比較の結果の型が bool でない場所も、包めないとみなさずに埋め込みます。
 	// ビルドが失敗したときの処理をテストするためのものです。
 	NoResultTypeCheck bool
+}
+
+func (o Options) use(name string) bool {
+	return o.Mutators == nil || slices.Contains(o.Mutators, name)
 }
 
 // Instrumenter は、ミュータントの ID を決めたあと、選んだ比較だけを埋め込んだファイルを
@@ -159,10 +194,17 @@ type outFile struct {
 	spans   []span
 }
 
-// span は変換後のファイルで、1 か所の比較を包んだ呼び出しが占める範囲 [start, end) です。
+// span は変換後のファイルで、1 つの包みが占める範囲 [start, end) です。
 type span struct {
 	start, end int
+	rank       int
 	site       *Site
+}
+
+// inner は、s が b より内側の包みかを返します(幅が狭いか、同じ幅で rank が大きい)。
+func (s *span) inner(b *span) bool {
+	ws, wb := s.end-s.start, b.end-b.start
+	return ws < wb || (ws == wb && s.rank > b.rank)
 }
 
 // Write は、include が true を返す比較だけを埋め込んだファイルを outDir に書き出します。
@@ -235,7 +277,7 @@ func (o *Output) SiteAt(file string, line, col int) *Site {
 	var best *span
 	for i := range f.spans {
 		sp := &f.spans[i]
-		if sp.start <= off && off < sp.end && (best == nil || sp.end-sp.start < best.end-best.start) {
+		if sp.start <= off && off < sp.end && (best == nil || sp.inner(best)) {
 			best = sp
 		}
 	}
@@ -281,8 +323,8 @@ type Result struct {
 
 // Instrument は pkgs の全ミュータントを埋め込んだファイルを outDir に書き出します。
 // New と Write をまとめて呼ぶのと同じです。
-func Instrument(pkgs []*Package, outDir string) (*Result, error) {
-	in, err := New(pkgs, Options{})
+func Instrument(pkgs []*Package, outDir string, opts Options) (*Result, error) {
+	in, err := New(pkgs, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +359,7 @@ func checkCollisions(p *Package) error {
 	return nil
 }
 
-// planFile はファイル f の比較を調べ、ID を振った Site の一覧を返します。
+// planFile はファイル f の埋め込む場所を調べ、ID を振った Site の一覧を返します。
 //
 // 各ミュータントには、行と列を含まない MutantKey と、それを含むスコープ(トップレベルの宣言)の
 // ScopeHash を付けます。scopeNames はパッケージ内で使ったスコープの名前の数です。
@@ -332,71 +374,212 @@ func planFile(p *Package, f *ast.File, src []byte, nextID *int, scopeNames map[s
 		if n := scopeNames[sc.Name]; n > 1 {
 			sc.Name = fmt.Sprintf("%s#%d", sc.Name, n)
 		}
-		sites = append(sites, planScope(p, tf, sc, nextID, opts)...)
+		sites = append(sites, planScope(p, tf, src, sc, nextID, opts)...)
 	}
 	return sites, nil
 }
 
-// planScope はスコープ sc の中の比較を調べます。
-func planScope(p *Package, tf *token.File, sc identity.Scope, nextID *int, opts Options) []*Site {
-	var sites []*Site
-	paths := identity.Paths(sc.Node)
+// planner はスコープ 1 つの中の埋め込む場所を調べます。
+type planner struct {
+	p      *Package
+	tf     *token.File
+	src    []byte
+	sc     identity.Scope
+	paths  map[ast.Node]string
+	nextID *int
+	opts   Options
+	sites  []*Site
+	funcs  []*ast.FuncType // 囲んでいる関数(関数リテラルを含む)のシグネチャ。内側ほど後ろ
+}
+
+// planScope はスコープ sc の中の埋め込む場所を調べます。
+func planScope(p *Package, tf *token.File, src []byte, sc identity.Scope, nextID *int, opts Options) []*Site {
+	pl := &planner{p: p, tf: tf, src: src, sc: sc, paths: identity.Paths(sc.Node), nextID: nextID, opts: opts}
+	var stack []ast.Node
 	ast.Inspect(sc.Node, func(n ast.Node) bool {
-		e, ok := n.(*ast.BinaryExpr)
-		if !ok {
+		if n == nil {
+			top := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			switch top.(type) {
+			case *ast.FuncDecl, *ast.FuncLit:
+				pl.funcs = pl.funcs[:len(pl.funcs)-1]
+			}
 			return true
 		}
-		ms := mutators.RORAnyResult(e, p.Info)
-		if len(ms) == 0 {
-			return true
+		stack = append(stack, n)
+		switch n := n.(type) {
+		case *ast.FuncDecl:
+			pl.funcs = append(pl.funcs, n.Type)
+		case *ast.FuncLit:
+			pl.funcs = append(pl.funcs, n.Type)
+		case *ast.BlockStmt:
+			pl.stmts(n.List)
+		case *ast.CaseClause:
+			pl.stmts(n.Body)
+		case *ast.CommClause:
+			pl.stmts(n.Body)
+		case *ast.IfStmt:
+			pl.cond(n.Cond)
+		case *ast.ReturnStmt:
+			pl.zero(n)
+		case *ast.BinaryExpr:
+			pl.binary(n)
 		}
-		opOff := tf.Offset(e.OpPos)
-		s := &Site{
-			ID:      *nextID,
-			PkgPath: p.PkgPath,
-			File:    tf.Name(),
-			start:   tf.Offset(e.X.Pos()),
-			opOff:   opOff,
-			opEnd:   opOff + len(e.Op.String()),
-			end:     tf.Offset(e.Y.End()),
-			op:      e.Op,
-		}
-		if t := p.Info.TypeOf(e); !opts.NoResultTypeCheck && !mutators.ResultIsBool(t) {
-			s.Unwrappable = fmt.Sprintf("比較の結果が %s 型として使われているので、bool を返すヘルパーで包むとビルドできません",
-				types.TypeString(t, types.RelativeTo(p.Types)))
-		}
-		pos := p.Fset.Position(e.OpPos)
-		for _, m := range ms {
-			orig, repl := m.Original.String(), m.Replacement.String()
-			s.Mutants = append(s.Mutants, Mutant{
-				ID:          *nextID,
-				Site:        s.ID,
-				Key:         identity.MutantKey(p.PkgPath, sc.Name, paths[e], m.Mutator, orig, repl),
-				Scope:       sc.Name,
-				ScopeHash:   sc.Hash,
-				PkgPath:     p.PkgPath,
-				File:        tf.Name(),
-				Pos:         pos,
-				StartLine:   tf.Line(e.X.Pos()),
-				EndLine:     tf.Line(e.Y.End()),
-				Mutator:     m.Mutator,
-				Original:    orig,
-				Replacement: repl,
-			})
-			*nextID++
-		}
-		sites = append(sites, s)
 		return true
 	})
-	return sites
+	return pl.sites
+}
+
+// add は、ID を振ったミュータントを持つ Site を作って足します。node は MutantKey の AST パスと
+// 位置に使うノード、pos はカバレッジと表示に使う位置、[from, to] は --since に使う範囲です。
+func (pl *planner) add(node ast.Node, pos token.Pos, from, to token.Pos, mutator string, pairs [][2]string, wraps []wrap) *Site {
+	s := &Site{ID: *pl.nextID, PkgPath: pl.p.PkgPath, File: pl.tf.Name(), wraps: wraps}
+	position := pl.p.Fset.Position(pos)
+	for _, pr := range pairs {
+		s.Mutants = append(s.Mutants, Mutant{
+			ID:          *pl.nextID,
+			Site:        s.ID,
+			Key:         identity.MutantKey(pl.p.PkgPath, pl.sc.Name, pl.paths[node], mutator, pr[0], pr[1]),
+			Scope:       pl.sc.Name,
+			ScopeHash:   pl.sc.Hash,
+			PkgPath:     pl.p.PkgPath,
+			File:        pl.tf.Name(),
+			Pos:         position,
+			StartLine:   pl.tf.Line(from),
+			EndLine:     pl.tf.Line(to),
+			Mutator:     mutator,
+			Original:    pr[0],
+			Replacement: pr[1],
+		})
+		*pl.nextID++
+	}
+	pl.sites = append(pl.sites, s)
+	return s
+}
+
+func (pl *planner) off(pos token.Pos) int { return pl.tf.Offset(pos) }
+
+// binary は比較(ROR)と算術(AOR)の式を調べます。
+func (pl *planner) binary(e *ast.BinaryExpr) {
+	start, end := pl.off(e.X.Pos()), pl.off(e.Y.End())
+	opOff := pl.off(e.OpPos)
+	opEnd := opOff + len(e.Op.String())
+	if pl.opts.use(mutators.RORName) {
+		if ms := mutators.RORAnyResult(e, pl.p.Info); len(ms) > 0 {
+			pairs := make([][2]string, len(ms))
+			for i, m := range ms {
+				pairs[i] = [2]string{m.Original.String(), m.Replacement.String()}
+			}
+			id := *pl.nextID
+			s := pl.add(e, e.OpPos, e.X.Pos(), e.Y.End(), mutators.RORName, pairs, []wrap{{
+				start: start, end: end, hasOp: true, opOff: opOff, opEnd: opEnd, rank: rankCmp,
+				open: fmt.Sprintf("%s(%d, %d, ", identCmp, id, mutators.OpIndex(e.Op)), close: ")",
+			}})
+			if t := pl.p.Info.TypeOf(e); !pl.opts.NoResultTypeCheck && !mutators.ResultIsBool(t) {
+				s.Unwrappable = fmt.Sprintf("比較の結果が %s 型として使われているので、bool を返すヘルパーで包むとビルドできません",
+					types.TypeString(t, types.RelativeTo(pl.p.Types)))
+			}
+			return
+		}
+	}
+	if pl.opts.use(mutators.AORName) {
+		if m, kind, ok := mutators.AOR(e, pl.p.Info); ok {
+			helper := identIArith
+			if kind == mutators.ArithFloat {
+				helper = identFArith
+			}
+			id := *pl.nextID
+			pl.add(e, e.OpPos, e.X.Pos(), e.Y.End(), mutators.AORName, [][2]string{{m.Original.String(), m.Replacement.String()}}, []wrap{{
+				start: start, end: end, hasOp: true, opOff: opOff, opEnd: opEnd, rank: rankArith,
+				open: fmt.Sprintf("%s(%d, %d, ", helper, id, mutators.ArithIndex(e.Op)), close: ")",
+			}})
+		}
+	}
+}
+
+// cond は if の条件を true と false にする場所(COND)を調べます。
+func (pl *planner) cond(c ast.Expr) {
+	if !pl.opts.use(mutators.CondName) || !mutators.CondTarget(c, pl.p.Info) {
+		return
+	}
+	id := *pl.nextID
+	pl.add(c, c.Pos(), c.Pos(), c.End(), mutators.CondName, [][2]string{{"条件", "true"}, {"条件", "false"}}, []wrap{{
+		start: pl.off(c.Pos()), end: pl.off(c.End()), rank: rankOuter,
+		open: fmt.Sprintf("%s(%d, ", identCond, id), close: ")",
+	}})
+}
+
+// stmts は、ブロックと case の本体に並ぶ文のうち、削除する場所(STMT)を調べます。
+// 文は if _gomutator_on(id) {} else { 元の文 } で包みます。クロージャは使いません。
+func (pl *planner) stmts(list []ast.Stmt) {
+	if !pl.opts.use(mutators.StmtName) {
+		return
+	}
+	for _, s := range list {
+		if !mutators.StmtTarget(s, pl.p.Info) {
+			continue
+		}
+		id := *pl.nextID
+		pl.add(s, s.Pos(), s.Pos(), s.End(), mutators.StmtName, [][2]string{{"文", "削除"}}, []wrap{{
+			start: pl.off(s.Pos()), end: pl.off(s.End()), rank: rankStmt,
+			open: fmt.Sprintf("if %s(%d) {} else { ", identOn, id), close: " }",
+		}})
+	}
+}
+
+// zero は、return の結果をすべてゼロ値にする場所(ZERO)を調べます。
+//
+// ゼロ値の型は、式から推論させずに、囲んでいる関数のシグネチャの結果の型を明示します。
+// 推論させると、return 1(結果が float64)が型違いになり、具体型のポインターを返す
+// error の関数では nil でない error が返るためです。名前付き結果の裸の return、多値の呼び出しを
+// 1 つだけ返す return、すでに全部がゼロ値の return は外します。
+func (pl *planner) zero(r *ast.ReturnStmt) {
+	if !pl.opts.use(mutators.ZeroName) || len(r.Results) == 0 || len(pl.funcs) == 0 {
+		return
+	}
+	ft := pl.funcs[len(pl.funcs)-1]
+	if ft.Results == nil {
+		return
+	}
+	var typs []string
+	for _, f := range ft.Results.List {
+		t := string(pl.src[pl.off(f.Type.Pos()):pl.off(f.Type.End())])
+		n := max(len(f.Names), 1)
+		for range n {
+			typs = append(typs, t)
+		}
+	}
+	if len(typs) != len(r.Results) {
+		return
+	}
+	allZero := true
+	for _, e := range r.Results {
+		if !mutators.IsZeroValue(e, pl.p.Info) {
+			allZero = false
+		}
+	}
+	if allZero {
+		return
+	}
+	id := *pl.nextID
+	var wraps []wrap
+	for i, e := range r.Results {
+		wraps = append(wraps, wrap{
+			start: pl.off(e.Pos()), end: pl.off(e.End()), rank: rankOuter,
+			open: fmt.Sprintf("%s[%s](%d, ", identZero, typs[i], id), close: ")",
+		})
+	}
+	pl.add(r, r.Pos(), r.Pos(), r.End(), mutators.ZeroName, [][2]string{{"return", "ゼロ値"}}, wraps)
 }
 
 // edit はバイトオフセット off への挿入または置換です。
 type edit struct {
 	off, end int // 置き換える範囲 [off, end)。挿入なら off == end
 	text     string
-	// 同じ位置の挿入を並べるための値です。閉じ括弧を先、開き括弧を後に置きます。
+	// 同じ位置の挿入を並べるための値です。閉じ括弧を先、開き括弧を後に置き、入れ子では
+	// 外側の開き括弧を前に、閉じ括弧を後に置きます。
 	order int
+	w     *wrap
 	site  *Site
 	kind  int // editOpen、editOp、editClose
 }
@@ -407,18 +590,23 @@ const (
 	editClose
 )
 
-// applySites は sites を包んだソースと、変換後のソースで各比較が占める範囲を返します。
+// applySites は sites を包んだソースと、変換後のソースで各包みが占める範囲を返します。
 // 書き換えは元のバイト列への挿入と置換だけで、改行を足さないので行番号は変わりません。
 func applySites(src []byte, sites []*Site) ([]byte, []span) {
 	var edits []edit
 	for _, s := range sites {
-		// 入れ子のとき、外側の式ほど開き括弧を前に、閉じ括弧を後に置く。
-		width := s.end - s.start
-		edits = append(edits,
-			edit{off: s.start, end: s.start, text: fmt.Sprintf("%s(%d, %d, ", identCmp, s.ID, mutators.OpIndex(s.op)), order: 1<<30 - width, site: s, kind: editOpen},
-			edit{off: s.opOff, end: s.opEnd, text: ",", site: s, kind: editOp},
-			edit{off: s.end, end: s.end, text: ")", order: -(1<<30 - width), site: s, kind: editClose},
-		)
+		for i := range s.wraps {
+			w := &s.wraps[i]
+			// 幅が広いほど、同じ幅なら rank が小さいほど外側。
+			outer := (1<<30-(w.end-w.start))*8 + w.rank
+			edits = append(edits,
+				edit{off: w.start, end: w.start, text: w.open, order: outer, w: w, site: s, kind: editOpen},
+				edit{off: w.end, end: w.end, text: w.close, order: -outer, w: w, site: s, kind: editClose},
+			)
+			if w.hasOp {
+				edits = append(edits, edit{off: w.opOff, end: w.opEnd, text: ",", w: w, site: s, kind: editOp})
+			}
+		}
 	}
 	sort.SliceStable(edits, func(i, j int) bool {
 		if edits[i].off != edits[j].off {
@@ -428,17 +616,16 @@ func applySites(src []byte, sites []*Site) ([]byte, []span) {
 	})
 	var buf bytes.Buffer
 	last := 0
-	starts := map[*Site]int{}
+	starts := map[*wrap]int{}
 	var spans []span
 	for _, e := range edits {
 		buf.Write(src[last:e.off])
-		switch e.kind {
-		case editOpen:
-			starts[e.site] = buf.Len()
+		if e.kind == editOpen {
+			starts[e.w] = buf.Len()
 		}
 		buf.WriteString(e.text)
 		if e.kind == editClose {
-			spans = append(spans, span{start: starts[e.site], end: buf.Len(), site: e.site})
+			spans = append(spans, span{start: starts[e.w], end: buf.Len(), rank: e.w.rank, site: e.site})
 		}
 		last = e.end
 	}

@@ -51,7 +51,7 @@ func TestRunSample(t *testing.T) {
 	}
 	before := snapshot(t, dir)
 
-	rep, err := Run(context.Background(), Config{Dir: dir})
+	rep, err := Run(context.Background(), Config{Mutators: rorOnly, Dir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func BenchmarkSteps(b *testing.B) {
 		}
 	}
 	// 上限は Steps の止まらない変異のためのもの。負荷が高いと 3 秒では足りないことがある。
-	rep, err := Run(context.Background(), Config{Dir: dir, Timeout: 10 * time.Second})
+	rep, err := Run(context.Background(), Config{Mutators: rorOnly, Dir: dir, Timeout: 10 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestNeedsSet(t *testing.T) {
 }
 `,
 	})
-	rep, err := Run(context.Background(), Config{Dir: dir})
+	rep, err := Run(context.Background(), Config{Mutators: rorOnly, Dir: dir})
 	if err != nil {
 		t.Fatalf("止まらずに続けるはず: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestRunBaselineFails(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err := Run(context.Background(), Config{Dir: dir})
+	_, err := Run(context.Background(), Config{Mutators: rorOnly, Dir: dir})
 	if err == nil || !strings.Contains(err.Error(), "変異なしでテストが失敗しました") {
 		t.Errorf("err = %v, 変異なしの失敗のエラーになるはず", err)
 	}
