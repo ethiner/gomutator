@@ -46,15 +46,16 @@ func Load(dir string, patterns []string) ([]*Package, error) {
 		if len(files) == 0 {
 			continue
 		}
-		goVersion := ""
+		goVersion, goMod := "", ""
 		if p.Module != nil {
-			goVersion = p.Module.GoVersion
+			goVersion, goMod = p.Module.GoVersion, p.Module.GoMod
 		}
 		out = append(out, &Package{
 			PkgPath:   p.PkgPath,
 			Name:      p.Name,
 			Dir:       p.Dir,
 			GoVersion: goVersion,
+			GoMod:     goMod,
 			Fset:      p.Fset,
 			Files:     files,
 			Types:     p.Types,

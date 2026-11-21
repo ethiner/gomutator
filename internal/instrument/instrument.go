@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/ethiner/gomutator/internal/identity"
 	"github.com/ethiner/gomutator/internal/mutators"
 )
 
@@ -38,8 +39,12 @@ const minGoVersion = "go1.18"
 
 // Mutant は埋め込んだ 1 つのミュータントです。
 type Mutant struct {
-	ID          int
-	Site        int // ミュータントを埋め込む比較の ID(Site.ID)
+	ID   int // この実行の中での番号。GOMUTATOR_ACTIVE に渡す
+	Site int // ミュータントを埋め込む比較の ID(Site.ID)
+	// Key は行と列を含まない ID で、実行をまたいで同じミュータントを指します(internal/identity)。
+	Key         string
+	Scope       string // ミュータントを含むトップレベルの宣言の名前
+	ScopeHash   string // そのスコープの正規化した AST のハッシュ
 	PkgPath     string
 	File        string // 元ファイルの絶対パス
 	Pos         token.Position
@@ -54,6 +59,7 @@ type Package struct {
 	Name      string
 	Dir       string
 	GoVersion string // go.mod の go の値(例: "1.22")。わからなければ空
+	GoMod     string // go.mod の絶対パス。わからなければ空
 	Fset      *token.FileSet
 	Files     []*ast.File // テストでないソースファイル
 	Types     *types.Package
@@ -108,6 +114,7 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 		if err := checkCollisions(p); err != nil {
 			return nil, err
 		}
+		scopeNames := map[string]int{} // 同じ名前のスコープ(init の複数定義など)を区別する
 		for fi, f := range p.Files {
 			if ast.IsGenerated(f) {
 				continue
@@ -117,7 +124,7 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 			if err != nil {
 				return nil, err
 			}
-			sites, err := planFile(p, f, src, &nextID, opts)
+			sites, err := planFile(p, f, src, &nextID, scopeNames, opts)
 			if err != nil {
 				return nil, fmt.Errorf("%s の変換に失敗しました: %w", path, err)
 			}
@@ -309,13 +316,30 @@ func checkCollisions(p *Package) error {
 }
 
 // planFile はファイル f の比較を調べ、ID を振った Site の一覧を返します。
-func planFile(p *Package, f *ast.File, src []byte, nextID *int, opts Options) ([]*Site, error) {
+//
+// 各ミュータントには、行と列を含まない MutantKey と、それを含むスコープ(トップレベルの宣言)の
+// ScopeHash を付けます。scopeNames はパッケージ内で使ったスコープの名前の数です。
+func planFile(p *Package, f *ast.File, src []byte, nextID *int, scopeNames map[string]int, opts Options) ([]*Site, error) {
 	tf := p.Fset.File(f.Pos())
 	if tf.Size() != len(src) {
 		return nil, fmt.Errorf("パースしたときとファイルの大きさが違います")
 	}
 	var sites []*Site
-	ast.Inspect(f, func(n ast.Node) bool {
+	for _, sc := range identity.Scopes(f) {
+		scopeNames[sc.Name]++
+		if n := scopeNames[sc.Name]; n > 1 {
+			sc.Name = fmt.Sprintf("%s#%d", sc.Name, n)
+		}
+		sites = append(sites, planScope(p, tf, sc, nextID, opts)...)
+	}
+	return sites, nil
+}
+
+// planScope はスコープ sc の中の比較を調べます。
+func planScope(p *Package, tf *token.File, sc identity.Scope, nextID *int, opts Options) []*Site {
+	var sites []*Site
+	paths := identity.Paths(sc.Node)
+	ast.Inspect(sc.Node, func(n ast.Node) bool {
 		e, ok := n.(*ast.BinaryExpr)
 		if !ok {
 			return true
@@ -341,22 +365,26 @@ func planFile(p *Package, f *ast.File, src []byte, nextID *int, opts Options) ([
 		}
 		pos := p.Fset.Position(e.OpPos)
 		for _, m := range ms {
+			orig, repl := m.Original.String(), m.Replacement.String()
 			s.Mutants = append(s.Mutants, Mutant{
 				ID:          *nextID,
 				Site:        s.ID,
+				Key:         identity.MutantKey(p.PkgPath, sc.Name, paths[e], m.Mutator, orig, repl),
+				Scope:       sc.Name,
+				ScopeHash:   sc.Hash,
 				PkgPath:     p.PkgPath,
 				File:        tf.Name(),
 				Pos:         pos,
 				Mutator:     m.Mutator,
-				Original:    m.Original.String(),
-				Replacement: m.Replacement.String(),
+				Original:    orig,
+				Replacement: repl,
 			})
 			*nextID++
 		}
 		sites = append(sites, s)
 		return true
 	})
-	return sites, nil
+	return sites
 }
 
 // edit はバイトオフセット off への挿入または置換です。

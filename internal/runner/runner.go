@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/coverage"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
@@ -56,6 +57,12 @@ type MutantResult struct {
 	AllTests bool
 	// Reason は CompileError のとき、外した理由(コンパイラのメッセージなど)です。
 	Reason string
+	// KilledBy は Killed のとき、失敗したトップレベルのテストです。わからなければ空です。
+	KilledBy string
+	// Reused は、実行せずに前回の結果を使ったことを表します。
+	Reused bool
+
+	testHashes map[string]string // 判定したときの Tests の各テストのハッシュ(キャッシュに保存する)
 }
 
 // Config は Run の設定です。
@@ -66,6 +73,10 @@ type Config struct {
 	Timeout time.Duration
 	// Parallel は同時に実行するミュータントの数です。0 なら CPU の数です。
 	Parallel int
+	// CacheDir は前回の結果(スナップショット)を置くディレクトリです。空ならキャッシュを使いません。
+	CacheDir string
+	// ToolVersion は gomutator のバージョンです。変わったらキャッシュをすべて無効にします。
+	ToolVersion string
 
 	// 以下はビルドが失敗したときの処理をテストするためのものです。
 	noResultTypeCheck bool // 結果の型が bool でない比較も埋め込む(ビルドが失敗する)
@@ -80,6 +91,7 @@ type Report struct {
 	Builds      int
 	CoverBuilds int // カバレッジ用のテストバイナリをビルドした回数
 	TestRuns    int // ミュータントを判定するためにテストバイナリを起動した回数
+	Reused      int // 前回の結果を使ったミュータントの数
 	// Warnings は、止めずに続けたが利用者に知らせたいことです(先頭に「警告: 」は付けません)。
 	Warnings []string
 }
@@ -137,67 +149,82 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		return nil, err
 	}
 
+	// キャッシュ。保存先が空なら使わない。
+	var snap *cache.Snapshot
+	var fps map[string]string
+	var testHashes map[string]map[string]string
+	if cfg.CacheDir != "" {
+		var goMods []string
+		for _, p := range pkgs {
+			if p.GoMod != "" {
+				goMods = append(goMods, p.GoMod)
+			}
+		}
+		env, err := cache.EnvKey(ctx, dir, goMods, cfg.ToolVersion, mutatorsDesc())
+		if err != nil {
+			return nil, err
+		}
+		snap = cache.Load(filepath.Join(cfg.CacheDir, cache.FileName), env)
+		if fps, testHashes, err = fingerprints(pkgs, env); err != nil {
+			return nil, err
+		}
+	}
+
 	byPkg := map[string][]instrument.Mutant{}
 	for _, m := range in.Mutants {
 		byPkg[m.PkgPath] = append(byPkg[m.PkgPath], m)
 	}
 	rep := &Report{}
+	pkgWarnings := map[string][]string{}
 	for i, p := range pkgs {
 		mutants := byPkg[p.PkgPath]
 		if len(mutants) == 0 {
 			continue
 		}
-		if !hasTestFiles(p.Dir) {
-			// テストがないので、どのミュータントにも通るテストがない。
-			for _, m := range mutants {
-				rep.Results = append(rep.Results, MutantResult{Mutant: m, Status: NoCoverage})
+		var prev *cache.Package
+		if snap != nil {
+			prev = snap.Packages[p.PkgPath]
+		}
+
+		// 1 段目: パッケージが前回と同じなら、何も実行せずに全部使い回す。
+		if prev != nil && prev.Fingerprint == fps[p.PkgPath] {
+			if results, ok := reuseAll(mutants, prev, b.excluded); ok {
+				rep.Results = append(rep.Results, results...)
+				rep.Warnings = append(rep.Warnings, prev.Warnings...)
+				pkgWarnings[p.PkgPath] = prev.Warnings
+				continue
 			}
-			continue
 		}
-		bin := filepath.Join(tmp, "bin", fmt.Sprintf("p%d.test", i))
-		covBin := filepath.Join(tmp, "bin", fmt.Sprintf("p%d.cover.test", i))
-		if runtime.GOOS == "windows" {
-			bin += ".exe"
-			covBin += ".exe"
-		}
-		if err := b.build(ctx, p.PkgPath, bin); err != nil {
-			return nil, err
-		}
-		took, err := Baseline(ctx, bin, p.Dir)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", p.PkgPath, err)
-		}
-		rep.CoverBuilds++
-		if err := coverage.Build(ctx, dir, p.PkgPath, covBin, environ(-1)); err != nil {
-			return nil, err
-		}
-		cov, err := coverage.Measure(ctx, covBin, p.Dir, p.PkgPath, filepath.Join(tmp, "cover", strconv.Itoa(i)), environ(-1), cfg.Parallel)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", p.PkgPath, err)
-		}
-		if len(cov.Failed) > 0 {
-			rep.Warnings = append(rep.Warnings, isolatedFailureWarning(p.PkgPath, cov.Failed))
-		}
-		timeout := cfg.Timeout
-		if timeout == 0 {
-			timeout = 3*took + 5*time.Second
-		}
-		results, runs, err := runMutants(ctx, bin, p.Dir, mutants, cov, b.excluded, timeout, cfg.Parallel)
+
+		pr := pkgRun{rep: rep, b: b, cfg: cfg, dir: dir, tmp: tmp, index: i, p: p, mutants: mutants, prev: prev, testHashes: testHashes[p.PkgPath]}
+		results, warnings, err := pr.run(ctx)
 		if err != nil {
 			return nil, err
 		}
-		rep.TestRuns += runs
 		rep.Results = append(rep.Results, results...)
+		rep.Warnings = append(rep.Warnings, warnings...)
+		pkgWarnings[p.PkgPath] = warnings
 	}
 	// 外した比較のミュータントは、実行したかどうかによらず CompileError にする。
 	// (テストのないパッケージの比較が、それを import するパッケージのビルドで外れることがある)
 	for i := range rep.Results {
 		if reason, ok := b.excluded[rep.Results[i].Site]; ok {
 			r := &rep.Results[i]
-			r.Status, r.Reason, r.Tests, r.AllTests = CompileError, reason, nil, false
+			r.Status, r.Reason, r.Tests, r.AllTests, r.Reused, r.KilledBy = CompileError, reason, nil, false, false, ""
+		}
+	}
+	if snap != nil {
+		saveSnapshot(snap, rep.Results, pkgWarnings, fps)
+		if err := snap.Save(filepath.Join(cfg.CacheDir, cache.FileName)); err != nil {
+			return nil, fmt.Errorf("キャッシュを保存できませんでした: %w", err)
 		}
 	}
 	rep.Builds = b.builds
+	for _, r := range rep.Results {
+		if r.Reused {
+			rep.Reused++
+		}
+	}
 	sort.SliceStable(rep.Results, func(i, j int) bool {
 		a, b := rep.Results[i], rep.Results[j]
 		if a.Pos.Filename != b.Pos.Filename {
@@ -283,54 +310,42 @@ func selectTests(m instrument.Mutant, cov *coverage.Map) MutantResult {
 	return r
 }
 
-// runMutants は通るテストのあるミュータントを実行し、判定とテストバイナリの起動回数を返します。
-// excluded にある比較のミュータントは実行せず、CompileError にします。
-func runMutants(ctx context.Context, bin, pkgDir string, mutants []instrument.Mutant, cov *coverage.Map, excluded map[int]string, timeout time.Duration, parallel int) ([]MutantResult, int, error) {
+// runMutants は、results のうち添字が toRun にあるものを実行し、Status と KilledBy を埋めます。
+// results[i].Tests と AllTests は、selectTests で決めておきます。
+func runMutants(ctx context.Context, bin, pkgDir string, results []MutantResult, toRun []int, timeout time.Duration, parallel int) error {
 	if parallel <= 0 {
 		parallel = runtime.NumCPU()
 	}
-	results := make([]MutantResult, len(mutants))
-	errs := make([]error, len(mutants))
+	errs := make([]error, len(toRun))
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
-	runs := 0
-	for i, m := range mutants {
-		if reason, ok := excluded[m.Site]; ok {
-			results[i] = MutantResult{Mutant: m, Status: CompileError, Reason: reason}
-			continue
-		}
-		results[i] = selectTests(m, cov)
-		if results[i].Status == NoCoverage {
-			continue
-		}
+	for j, i := range toRun {
+		r := &results[i]
 		args := []string{"-test.failfast"}
-		if p := coverage.RunPattern(results[i].Tests); !results[i].AllTests && len(p) <= maxRunPattern {
+		if p := coverage.RunPattern(r.Tests); !r.AllTests && len(p) <= maxRunPattern {
 			args = append(args, "-test.run="+p)
 		}
-		runs++
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			results[i].Status, errs[i] = execTest(ctx, bin, pkgDir, args, environ(m.ID), timeout)
+			r.Status, r.KilledBy, errs[j] = execTest(ctx, bin, pkgDir, args, environ(r.ID), timeout)
 		}()
 	}
 	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
-		return nil, 0, err
-	}
-	return results, runs, nil
+	return errors.Join(errs...)
 }
 
-// execTest はテストバイナリを 1 回実行して判定します。
+// execTest はテストバイナリを 1 回実行して判定します。Killed のときは、出力の
+// 「--- FAIL: 名前」の行から、最初に失敗したトップレベルのテストの名前も返します。
 //
 // 時間切れのときは exec.CommandContext がプロセスを終了させます(Windows では TerminateProcess)。
 // テストが起動した孫プロセスまでは終了させません。WaitDelay を付けているので、
 // 孫プロセスが出力を握ったままでも待ち続けることはありません。
-func execTest(ctx context.Context, bin, dir string, args, env []string, timeout time.Duration) (Status, error) {
+func execTest(ctx context.Context, bin, dir string, args, env []string, timeout time.Duration) (Status, string, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -338,23 +353,66 @@ func execTest(ctx context.Context, bin, dir string, args, env []string, timeout 
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.WaitDelay = time.Second
-	// 出力は判定に使わないので捨てる。
-	cmd.Stdout = nil
-	cmd.Stderr = nil
+	// 出力は貯めず、失敗したテストの名前だけを拾う。
+	fw := &failWatcher{}
+	cmd.Stdout = fw
+	cmd.Stderr = fw
 	err := cmd.Run()
 	switch {
 	case ctx.Err() != nil:
-		return 0, ctx.Err()
+		return 0, "", ctx.Err()
 	case tctx.Err() != nil:
-		return Timeout, nil
+		return Timeout, "", nil
 	case err == nil:
-		return Survived, nil
+		return Survived, "", nil
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return Killed, nil
+		return Killed, fw.name(), nil
 	}
-	return 0, fmt.Errorf("テストバイナリを実行できませんでした: %w", err)
+	return 0, "", fmt.Errorf("テストバイナリを実行できませんでした: %w", err)
+}
+
+// failWatcher は、テストの出力から行頭の「--- FAIL: 名前 (時間)」を探し、最初の名前を覚えます。
+// 字下げのある行はサブテストなので見ません。
+type failWatcher struct {
+	mu      sync.Mutex
+	partial []byte
+	first   string
+}
+
+func (w *failWatcher) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.first != "" {
+		return len(p), nil
+	}
+	w.partial = append(w.partial, p...)
+	for {
+		i := bytes.IndexByte(w.partial, '\n')
+		if i < 0 {
+			break
+		}
+		line := strings.TrimRight(string(w.partial[:i]), "\r")
+		w.partial = w.partial[i+1:]
+		if rest, ok := strings.CutPrefix(line, "--- FAIL: "); ok {
+			name, _, _ := strings.Cut(rest, " ")
+			w.first = name
+			w.partial = nil
+			break
+		}
+	}
+	// 改行のない長い出力をためこまない。
+	if len(w.partial) > 64<<10 {
+		w.partial = nil
+	}
+	return len(p), nil
+}
+
+func (w *failWatcher) name() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.first
 }
 
 // environ は親の環境変数から GOMUTATOR_ACTIVE を除き、id が 0 以上ならその ID を設定して返します。

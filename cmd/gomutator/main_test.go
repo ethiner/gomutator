@@ -60,6 +60,8 @@ func TestPrintReport(t *testing.T) {
 		},
 		Builds: 1, CoverBuilds: 1, TestRuns: 3,
 	}
+	rep.Results[1].Reused = true
+	rep.Reused = 1
 	ce := mk(5, runner.CompileError, nil, false)
 	ce.Reason = "cannot use x"
 	rep.Results = append(rep.Results, ce)
@@ -68,13 +70,13 @@ func TestPrintReport(t *testing.T) {
 	out := buf.String()
 	for _, want := range []string{
 		"Killed       a.go:1:3 ROR < → <= (テスト 1 個)\n",
-		"Survived     a.go:2:3 ROR < → <= (テスト 2 個)\n",
+		"Survived     a.go:2:3 ROR < → <= (テスト 2 個) [前回の結果]\n",
 		"Killed       a.go:3:3 ROR < → <= (全テスト)\n",
 		"NoCoverage   a.go:4:3 ROR < → <=\n",
 		"CompileError a.go:5:3 ROR < → <= (cannot use x)\n",
 		// CompileError は分母に入れないので、2 / 4 = 50%。
 		"ミュータント 5 個: Killed 2、Survived 1、Timeout 0、NoCoverage 1、CompileError 1、スコア 50.0%(CompileError を除く 4 個に対して)",
-		"ミュータントの実行 3 回",
+		"ミュータントの実行 3 回、前回の結果を使ったミュータント 1 個",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("出力に %q がありません:\n%s", want, out)

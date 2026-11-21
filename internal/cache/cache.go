@@ -1,0 +1,276 @@
+package cache
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/ethiner/gomutator/internal/identity"
+)
+
+// FormatVersion はスナップショットの形式の版です。形式や再利用の条件を変えたら上げます。
+// gomutator のバージョンは開発中ずっと同じなので、これで古いスナップショットを捨てます。
+const FormatVersion = 1
+
+// FileName はスナップショットのファイル名です。
+const FileName = "snapshot.json"
+
+// Entry は 1 つのミュータントの前回の結果です。
+type Entry struct {
+	ScopeHash string
+	Status    string   // "Killed"、"Survived"、"Timeout"、"NoCoverage"、"CompileError"
+	Tests     []string `json:",omitempty"` // 判定に使ったテスト
+	AllTests  bool     `json:",omitempty"`
+	KilledBy  string   `json:",omitempty"` // 失敗したテスト。わからなければ空
+	// TestHashes は Tests の各テストの、判定したときのハッシュです。
+	TestHashes map[string]string `json:",omitempty"`
+	Reason     string            `json:",omitempty"` // CompileError の理由
+}
+
+// Package は 1 つのパッケージの前回の結果です。
+type Package struct {
+	// Fingerprint は、パッケージのソース、テスト、import 先、環境をまとめたハッシュです。
+	// 同じなら、何も実行せずに全部の結果を使い回します。
+	Fingerprint string
+	Mutants     map[string]Entry // MutantKey → 結果
+	Warnings    []string         `json:",omitempty"` // 使い回すときに出し直す警告
+}
+
+// Snapshot は保存する結果の全体です。
+type Snapshot struct {
+	Format   int
+	Env      string
+	Packages map[string]*Package
+}
+
+// New は空のスナップショットを返します。
+func New(env string) *Snapshot {
+	return &Snapshot{Format: FormatVersion, Env: env, Packages: map[string]*Package{}}
+}
+
+// Load は path のスナップショットを読みます。ファイルがない、読めない、形式の版か env が違う
+// ときは、空のスナップショットを返します(すべて無効にする)。
+func Load(path, env string) *Snapshot {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return New(env)
+	}
+	var s Snapshot
+	if err := json.Unmarshal(b, &s); err != nil || s.Format != FormatVersion || s.Env != env || s.Packages == nil {
+		return New(env)
+	}
+	return &s
+}
+
+// Save は s を path に書きます。途中で止まっても壊れたファイルが残らないよう、
+// 一時ファイルに書いてから名前を変えます。ディレクトリには、中身を Git に入れない
+// .gitignore も置きます。
+func (s *Snapshot) Save(path string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	ignore := filepath.Join(dir, ".gitignore")
+	if _, err := os.Stat(ignore); err != nil {
+		if err := os.WriteFile(ignore, []byte("# gomutator のキャッシュです。\n*\n"), 0o644); err != nil {
+			return err
+		}
+	}
+	b, err := json.MarshalIndent(s, "", " ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, FileName+".*.tmp")
+	if err != nil {
+		return err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return nil
+}
+
+// EnvKey は、変わったらすべての結果を無効にするもののハッシュを返します。
+// Go のバージョン(対象のディレクトリで go env を実行して得る)、GOOS などのビルドの設定、
+// go.mod と go.sum、gomutator のバージョン、mutator の種類、スナップショットの形式の版です。
+func EnvKey(ctx context.Context, dir string, goMods []string, toolVersion, mutators string) (string, error) {
+	cmd := exec.CommandContext(ctx, "go", "env", "GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED", "GOEXPERIMENT")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("go env を実行できませんでした: %w", err)
+	}
+	parts := []string{fmt.Sprint(FormatVersion), toolVersion, mutators, strings.ReplaceAll(string(out), "\r\n", "\n")}
+	mods := slices.Clone(goMods)
+	sort.Strings(mods)
+	for _, m := range slices.Compact(mods) {
+		for _, f := range []string{m, filepath.Join(filepath.Dir(m), "go.sum")} {
+			b, err := os.ReadFile(f)
+			if err != nil && !os.IsNotExist(err) {
+				return "", err
+			}
+			parts = append(parts, f, string(b))
+		}
+	}
+	return identity.Hash(parts...), nil
+}
+
+// TestHashes は、ディレクトリ dir の *_test.go にあるトップレベルのテスト(Test、Example、Fuzz)の
+// ハッシュと、テストファイル全体のハッシュを返します。
+//
+// テストのハッシュには、テスト関数そのもの(Example は // Output: のコメントも)に加え、
+// テストファイルのほかの宣言(ヘルパー、TestMain、変数、import)と dir/testdata の中身を含めます。
+// ヘルパーやテスト用のデータを変えたら、そのパッケージのテストはすべて変わったとみなします。
+func TestHashes(dir string) (tests map[string]string, all string, err error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if err != nil {
+		return nil, "", err
+	}
+	sort.Strings(files)
+	fset := token.NewFileSet()
+	type fn struct{ name, hash string }
+	var fns []fn
+	var support []string
+	for _, path := range files {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return nil, "", err
+		}
+		f, err := parser.ParseFile(fset, path, src, parser.ParseComments)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s を読めません: %w", path, err)
+		}
+		support = append(support, "package "+f.Name.Name)
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && isTestName(fd.Name.Name) {
+				h := identity.HashNode(fd)
+				if strings.HasPrefix(fd.Name.Name, "Example") {
+					// 出力の比較は // Output: のコメントにあるので、ソースの文字列も入れる。
+					tf := fset.File(fd.Pos())
+					h = identity.Hash(h, string(src[tf.Offset(fd.Pos()):tf.Offset(fd.End())]))
+				}
+				fns = append(fns, fn{fd.Name.Name, h})
+				continue
+			}
+			support = append(support, identity.HashNode(d))
+		}
+	}
+	td, err := hashDir(filepath.Join(dir, "testdata"))
+	if err != nil {
+		return nil, "", err
+	}
+	supportHash := identity.Hash(append(support, td)...)
+	tests = map[string]string{}
+	allParts := []string{supportHash}
+	for _, f := range fns {
+		tests[f.name] = identity.Hash(f.hash, supportHash)
+		allParts = append(allParts, f.name, tests[f.name])
+	}
+	return tests, identity.Hash(allParts...), nil
+}
+
+func isTestName(name string) bool {
+	for _, p := range []string{"Test", "Example", "Fuzz"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// hashDir はディレクトリの中のファイルの名前と中身のハッシュを返します。なければ空文字列です。
+func hashDir(dir string) (string, error) {
+	if _, err := os.Stat(dir); err != nil {
+		return "", nil
+	}
+	var parts []string
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		var buf bytes.Buffer
+		if _, err := io.Copy(&buf, f); err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		parts = append(parts, filepath.ToSlash(rel), identity.Hash(buf.String()))
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return identity.Hash(parts...), nil
+}
+
+// Reusable は、カバレッジを測り直したあとで、前回の結果 e をそのまま使えるかを返します。
+//
+//   - ScopeHash が変わっていたら使えません。
+//   - CompileError と NoCoverage は、実行せずに求め直せるので使いません。
+//   - Killed で失敗したテストがわかっているなら、そのテストが今もこの位置を通り、
+//     内容が変わっていなければ使えます。
+//   - それ以外(Survived、Timeout、失敗したテストがわからない Killed)は、通るテストの集合が
+//     同じで、どのテストの内容も変わっていなければ使えます。
+//
+// tests と allTests は今回の判定で使うテスト、testHashes は今回のテストのハッシュです。
+func (e Entry) Reusable(scopeHash string, tests []string, allTests bool, testHashes map[string]string) bool {
+	if e.ScopeHash != scopeHash {
+		return false
+	}
+	switch e.Status {
+	case "Killed":
+		if e.KilledBy != "" {
+			h, ok := testHashes[e.KilledBy]
+			return ok && h == e.TestHashes[e.KilledBy] && slices.Contains(tests, e.KilledBy)
+		}
+	case "Survived", "Timeout":
+	default:
+		return false
+	}
+	if allTests != e.AllTests || !sameSet(tests, e.Tests) {
+		return false
+	}
+	for _, t := range tests {
+		h, ok := testHashes[t]
+		if !ok || h != e.TestHashes[t] {
+			return false
+		}
+	}
+	return true
+}
+
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	x, y := slices.Clone(a), slices.Clone(b)
+	sort.Strings(x)
+	sort.Strings(y)
+	return slices.Equal(x, y)
+}

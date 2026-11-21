@@ -1,0 +1,132 @@
+package cache
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestReusable(t *testing.T) {
+	hashes := map[string]string{"TestA": "a1", "TestB": "b1"}
+	killed := Entry{ScopeHash: "s", Status: "Killed", Tests: []string{"TestA", "TestB"}, KilledBy: "TestB", TestHashes: map[string]string{"TestA": "a0", "TestB": "b1"}}
+	survived := Entry{ScopeHash: "s", Status: "Survived", Tests: []string{"TestA", "TestB"}, TestHashes: map[string]string{"TestA": "a1", "TestB": "b1"}}
+	tests := []struct {
+		name     string
+		e        Entry
+		scope    string
+		tests    []string
+		allTests bool
+		hashes   map[string]string
+		want     bool
+	}{
+		{"Killed: 失敗したテストが同じ(ほかのテストは変わってよい)", killed, "s", []string{"TestA", "TestB"}, false, hashes, true},
+		{"Killed: ScopeHash が違う", killed, "x", []string{"TestA", "TestB"}, false, hashes, false},
+		{"Killed: 失敗したテストが変わった", killed, "s", []string{"TestA", "TestB"}, false, map[string]string{"TestA": "a1", "TestB": "b2"}, false},
+		{"Killed: 失敗したテストがもう通らない", killed, "s", []string{"TestA"}, false, hashes, false},
+		{"Killed: 失敗したテストが消えた", killed, "s", []string{"TestA", "TestB"}, false, map[string]string{"TestA": "a1"}, false},
+		{"Survived: 同じ", survived, "s", []string{"TestB", "TestA"}, false, hashes, true},
+		{"Survived: テストが増えた", survived, "s", []string{"TestA", "TestB", "TestC"}, false, map[string]string{"TestA": "a1", "TestB": "b1", "TestC": "c1"}, false},
+		{"Survived: テストの内容が変わった", survived, "s", []string{"TestA", "TestB"}, false, map[string]string{"TestA": "a2", "TestB": "b1"}, false},
+		{"Survived: 全テストに変わった", survived, "s", []string{"TestA", "TestB"}, true, hashes, false},
+		{"Killed: 失敗したテストがわからない(Survived と同じ条件)", Entry{ScopeHash: "s", Status: "Killed", Tests: []string{"TestA"}, TestHashes: map[string]string{"TestA": "a1"}}, "s", []string{"TestA"}, false, hashes, true},
+		{"Timeout: 内容が変わった", Entry{ScopeHash: "s", Status: "Timeout", Tests: []string{"TestA"}, TestHashes: map[string]string{"TestA": "a0"}}, "s", []string{"TestA"}, false, hashes, false},
+		{"CompileError は使わない", Entry{ScopeHash: "s", Status: "CompileError"}, "s", nil, false, hashes, false},
+		{"NoCoverage は使わない", Entry{ScopeHash: "s", Status: "NoCoverage"}, "s", nil, false, hashes, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.e.Reusable(tt.scope, tt.tests, tt.allTests, tt.hashes); got != tt.want {
+				t.Errorf("Reusable = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func writeFile(t *testing.T, path, src string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTestHashes(t *testing.T) {
+	dir := t.TempDir()
+	base := "package p\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nfunc helper() int { return 1 }\n\nfunc TestA(t *testing.T) { _ = helper() }\n\nfunc TestB(t *testing.T) {}\n\nfunc Example_x() {\n\tfmt.Println(1)\n\t// Output: 1\n}\n"
+	write := func(src string) {
+		writeFile(t, filepath.Join(dir, "p_test.go"), src)
+	}
+	hashes := func() (map[string]string, string) {
+		t.Helper()
+		h, all, err := TestHashes(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h, all
+	}
+	write(base)
+	h0, all0 := hashes()
+	if len(h0) != 3 {
+		t.Fatalf("テストの数 = %d, want 3: %v", len(h0), h0)
+	}
+
+	// コメントと空白だけの変更では変わらない。
+	write("// コメント\n" + base + "\n\n")
+	if h, all := hashes(); h["TestA"] != h0["TestA"] || all != all0 {
+		t.Error("コメントと空白で変わりました")
+	}
+
+	// テスト関数を変えると、そのテストだけが変わる。
+	write(base[:len(base)-len("func TestB(t *testing.T) {}\n\nfunc Example_x() {\n\tfmt.Println(1)\n\t// Output: 1\n}\n")] +
+		"func TestB(t *testing.T) { t.Log(1) }\n\nfunc Example_x() {\n\tfmt.Println(1)\n\t// Output: 1\n}\n")
+	if h, _ := hashes(); h["TestA"] != h0["TestA"] || h["TestB"] == h0["TestB"] {
+		t.Error("TestB の変更で、TestB だけが変わるはず")
+	}
+
+	// Example の // Output: を変えると、その Example が変わる。
+	write(base[:len(base)-len("1\n}\n")] + "2\n}\n")
+	if h, _ := hashes(); h["Example_x"] == h0["Example_x"] || h["TestA"] != h0["TestA"] {
+		t.Error("Output のコメントの変更で、Example_x だけが変わるはず")
+	}
+
+	// ヘルパーを変えると、全部のテストが変わる。
+	write(base)
+	writeFile(t, filepath.Join(dir, "q_test.go"), "package p\n\nfunc other() {}\n")
+	if h, _ := hashes(); h["TestA"] == h0["TestA"] || h["TestB"] == h0["TestB"] {
+		t.Error("テストファイルのほかの宣言の変更で、全部のテストが変わるはず")
+	}
+	os.Remove(filepath.Join(dir, "q_test.go"))
+
+	// testdata を変えると、全部のテストが変わる。
+	writeFile(t, filepath.Join(dir, "testdata", "in.txt"), "x")
+	if h, _ := hashes(); h["TestA"] == h0["TestA"] {
+		t.Error("testdata の変更で、テストが変わるはず")
+	}
+}
+
+func TestSaveLoad(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".gomutator")
+	path := filepath.Join(dir, FileName)
+	s := New("env1")
+	s.Packages["p"] = &Package{Fingerprint: "f", Mutants: map[string]Entry{"k": {ScopeHash: "s", Status: "Survived"}}}
+	if err := s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load(path, "env1"); got.Packages["p"] == nil || got.Packages["p"].Mutants["k"].Status != "Survived" {
+		t.Errorf("読み直した中身が違います: %+v", got.Packages)
+	}
+	if got := Load(path, "env2"); len(got.Packages) != 0 {
+		t.Errorf("env が違うのに中身が残っています")
+	}
+	if got := Load(filepath.Join(dir, "none.json"), "env1"); len(got.Packages) != 0 {
+		t.Errorf("ないファイルから中身が出てきました")
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if e.Name() != FileName && e.Name() != ".gitignore" {
+			t.Errorf("余分なファイルがあります: %s", e.Name())
+		}
+	}
+}

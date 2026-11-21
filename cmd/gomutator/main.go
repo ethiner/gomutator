@@ -70,7 +70,12 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	rep, err := runner.Run(ctx, runner.Config{Dir: dir, Patterns: args})
+	rep, err := runner.Run(ctx, runner.Config{
+		Dir: dir, Patterns: args,
+		// 前回の結果は、カレントディレクトリの .gomutator/ に置く。
+		CacheDir:    filepath.Join(dir, ".gomutator"),
+		ToolVersion: version,
+	})
 	if err != nil {
 		fmt.Fprintf(stderr, "gomutator: %v\n", err)
 		return 1
@@ -103,6 +108,9 @@ func printReport(w io.Writer, dir string, rep *runner.Report) {
 		case r.Status == runner.CompileError:
 			tests = fmt.Sprintf(" (%s)", r.Reason)
 		}
+		if r.Reused {
+			tests += " [前回の結果]"
+		}
 		fmt.Fprintf(w, "%-12s %s:%d:%d %s %s → %s%s\n",
 			r.Status, filepath.ToSlash(name), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, tests)
 	}
@@ -117,5 +125,6 @@ func printReport(w io.Writer, dir string, rep *runner.Report) {
 	}
 	fmt.Fprintf(w, "\nミュータント %d 個: Killed %d、Survived %d、Timeout %d、NoCoverage %d、CompileError %d、スコア %.1f%%(CompileError を除く %d 個に対して)\n",
 		scored+compileErr, killed, survived, timeout, noCov, compileErr, score, scored)
-	fmt.Fprintf(w, "ビルド %d 回(カバレッジ用 %d 回)、ミュータントの実行 %d 回\n", rep.Builds, rep.CoverBuilds, rep.TestRuns)
+	fmt.Fprintf(w, "ビルド %d 回(カバレッジ用 %d 回)、ミュータントの実行 %d 回、前回の結果を使ったミュータント %d 個\n",
+		rep.Builds, rep.CoverBuilds, rep.TestRuns, rep.Reused)
 }

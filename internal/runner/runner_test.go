@@ -383,24 +383,25 @@ func TestHelperProcess(t *testing.T) {
 
 func TestExecTest(t *testing.T) {
 	tests := []struct {
-		mode    string
-		timeout time.Duration
-		want    Status
+		mode       string
+		timeout    time.Duration
+		want       Status
+		wantKiller string
 	}{
-		{"pass", time.Minute, Survived},
-		{"fail", time.Minute, Killed},
-		{"sleep", 500 * time.Millisecond, Timeout},
+		{"pass", time.Minute, Survived, ""},
+		{"fail", time.Minute, Killed, "TestHelperProcess"},
+		{"sleep", 500 * time.Millisecond, Timeout, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.mode, func(t *testing.T) {
 			env := append(os.Environ(), "GOMUTATOR_HELPER="+tt.mode)
 			start := time.Now()
-			got, err := execTest(context.Background(), os.Args[0], t.TempDir(), []string{"-test.run=^TestHelperProcess$"}, env, tt.timeout)
+			got, killer, err := execTest(context.Background(), os.Args[0], t.TempDir(), []string{"-test.run=^TestHelperProcess$"}, env, tt.timeout)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != tt.want {
-				t.Errorf("判定 = %s, want %s", got, tt.want)
+			if got != tt.want || killer != tt.wantKiller {
+				t.Errorf("判定 = %s(%q), want %s(%q)", got, killer, tt.want, tt.wantKiller)
 			}
 			if d := time.Since(start); d > 30*time.Second {
 				t.Errorf("%v かかりました。時間切れでプロセスが終了していないかもしれません", d)
@@ -425,5 +426,16 @@ func TestEnviron(t *testing.T) {
 	env := environ(3)
 	if !has(env, instrument.EnvActive+"=3") || has(env, instrument.EnvActive+"=7") {
 		t.Errorf("%s=3 だけが入っているはず", instrument.EnvActive)
+	}
+}
+
+func TestFailWatcher(t *testing.T) {
+	w := &failWatcher{}
+	// 書き込みが行の途中で切れても読める。サブテストの行(字下げあり)は見ない。
+	for _, chunk := range []string{"=== RUN TestA\n    --- FAIL: TestA/sub (0.0", "0s)\n--- FA", "IL: TestA (0.00s)\r\n--- FAIL: TestB (0.00s)\n"} {
+		w.Write([]byte(chunk))
+	}
+	if got := w.name(); got != "TestA" {
+		t.Errorf("name = %q, want TestA", got)
 	}
 }
