@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ethiner/gomutator/internal/coverage"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
@@ -22,9 +23,10 @@ import (
 type Status int
 
 const (
-	Killed   Status = iota // テストが失敗した
-	Survived               // テストがすべて通った
-	Timeout                // 時間切れ
+	Killed     Status = iota // テストが失敗した
+	Survived                 // テストがすべて通った
+	Timeout                  // 時間切れ
+	NoCoverage               // 通るテストがないので実行しなかった
 )
 
 func (s Status) String() string {
@@ -35,6 +37,8 @@ func (s Status) String() string {
 		return "Survived"
 	case Timeout:
 		return "Timeout"
+	case NoCoverage:
+		return "NoCoverage"
 	}
 	return "Unknown"
 }
@@ -43,6 +47,10 @@ func (s Status) String() string {
 type MutantResult struct {
 	instrument.Mutant
 	Status Status
+	// Tests は実行したテストです。AllTests が true なら、パッケージの全テストを実行しました
+	// (ミュータントの位置がカバレッジの計測対象でなく、通るテストがわからなかったとき)。
+	Tests    []string
+	AllTests bool
 }
 
 // Config は Run の設定です。
@@ -57,9 +65,10 @@ type Config struct {
 
 // Report は Run の結果です。
 type Report struct {
-	Results []MutantResult
-	Builds  int      // go test -c を実行した回数
-	Skipped []string // テストファイルがないので実行しなかったパッケージ
+	Results     []MutantResult
+	Builds      int // ミュータントを埋め込んだテストバイナリをビルドした回数
+	CoverBuilds int // カバレッジ用のテストバイナリをビルドした回数
+	TestRuns    int // ミュータントを判定するためにテストバイナリを起動した回数
 }
 
 // Count は status の判定になったミュータントの数を返します。
@@ -114,12 +123,17 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			continue
 		}
 		if !hasTestFiles(p.Dir) {
-			rep.Skipped = append(rep.Skipped, p.PkgPath)
+			// テストがないので、どのミュータントにも通るテストがない。
+			for _, m := range mutants {
+				rep.Results = append(rep.Results, MutantResult{Mutant: m, Status: NoCoverage})
+			}
 			continue
 		}
 		bin := filepath.Join(tmp, "bin", fmt.Sprintf("p%d.test", i))
+		covBin := filepath.Join(tmp, "bin", fmt.Sprintf("p%d.cover.test", i))
 		if runtime.GOOS == "windows" {
 			bin += ".exe"
+			covBin += ".exe"
 		}
 		rep.Builds++
 		if err := Build(ctx, dir, p.PkgPath, overlay, bin); err != nil {
@@ -129,14 +143,23 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p.PkgPath, err)
 		}
+		rep.CoverBuilds++
+		if err := coverage.Build(ctx, dir, p.PkgPath, covBin, environ(-1)); err != nil {
+			return nil, err
+		}
+		cov, err := coverage.Measure(ctx, covBin, p.Dir, p.PkgPath, filepath.Join(tmp, "cover", strconv.Itoa(i)), environ(-1), cfg.Parallel)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", p.PkgPath, err)
+		}
 		timeout := cfg.Timeout
 		if timeout == 0 {
 			timeout = 3*took + 5*time.Second
 		}
-		results, err := runMutants(ctx, bin, p.Dir, mutants, timeout, cfg.Parallel)
+		results, runs, err := runMutants(ctx, bin, p.Dir, mutants, cov, timeout, cfg.Parallel)
 		if err != nil {
 			return nil, err
 		}
+		rep.TestRuns += runs
 		rep.Results = append(rep.Results, results...)
 	}
 	sort.SliceStable(rep.Results, func(i, j int) bool {
@@ -185,7 +208,31 @@ func Baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error) {
 	return time.Since(start), nil
 }
 
-func runMutants(ctx context.Context, bin, pkgDir string, mutants []instrument.Mutant, timeout time.Duration, parallel int) ([]MutantResult, error) {
+// maxRunPattern は -test.run に渡す正規表現の長さの上限です。Windows のコマンドラインは
+// 32767 文字までなので、余裕をみて、これを超えるときは全テストを実行します。
+const maxRunPattern = 16 << 10
+
+// selectTests は、ミュータント m を判定するために実行するテストを決めます。
+func selectTests(m instrument.Mutant, cov *coverage.Map) MutantResult {
+	r := MutantResult{Mutant: m}
+	if len(cov.Tests) == 0 {
+		r.Status = NoCoverage
+		return r
+	}
+	tests, known := cov.TestsFor(m.File, m.Pos.Line, m.Pos.Column)
+	switch {
+	case !known:
+		r.Tests, r.AllTests = cov.Tests, true
+	case len(tests) == 0:
+		r.Status = NoCoverage
+	default:
+		r.Tests = tests
+	}
+	return r
+}
+
+// runMutants は通るテストのあるミュータントを実行し、判定とテストバイナリの起動回数を返します。
+func runMutants(ctx context.Context, bin, pkgDir string, mutants []instrument.Mutant, cov *coverage.Map, timeout time.Duration, parallel int) ([]MutantResult, int, error) {
 	if parallel <= 0 {
 		parallel = runtime.NumCPU()
 	}
@@ -193,22 +240,30 @@ func runMutants(ctx context.Context, bin, pkgDir string, mutants []instrument.Mu
 	errs := make([]error, len(mutants))
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
+	runs := 0
 	for i, m := range mutants {
+		results[i] = selectTests(m, cov)
+		if results[i].Status == NoCoverage {
+			continue
+		}
+		args := []string{"-test.failfast"}
+		if p := coverage.RunPattern(results[i].Tests); !results[i].AllTests && len(p) <= maxRunPattern {
+			args = append(args, "-test.run="+p)
+		}
+		runs++
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			st, err := execTest(ctx, bin, pkgDir, []string{"-test.failfast"}, environ(m.ID), timeout)
-			results[i] = MutantResult{Mutant: m, Status: st}
-			errs[i] = err
+			results[i].Status, errs[i] = execTest(ctx, bin, pkgDir, args, environ(m.ID), timeout)
 		}()
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return results, nil
+	return results, runs, nil
 }
 
 // execTest はテストバイナリを 1 回実行して判定します。

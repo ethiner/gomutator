@@ -1,0 +1,259 @@
+package coverage
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// Block はカバレッジプロファイルの 1 行(1 つのブロック)です。行と列は 1 から数えます。
+type Block struct {
+	File                string // プロファイルに書かれた名前(通常は「インポートパス/ファイル名」)
+	StartLine, StartCol int
+	EndLine, EndCol     int
+	NumStmt             int
+	Count               int
+}
+
+// contains は (line, col) がブロックの範囲に入っているかを返します。
+func (b Block) contains(line, col int) bool {
+	if line < b.StartLine || line > b.EndLine {
+		return false
+	}
+	if line == b.StartLine && col < b.StartCol {
+		return false
+	}
+	if line == b.EndLine && col > b.EndCol {
+		return false
+	}
+	return true
+}
+
+// ParseProfile は go test -coverprofile が書き出すテキスト形式のプロファイルを読みます。
+func ParseProfile(r io.Reader) ([]Block, error) {
+	var blocks []Block
+	sc := bufio.NewScanner(r)
+	first := true
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		if first {
+			first = false
+			if strings.HasPrefix(line, "mode:") {
+				continue
+			}
+		}
+		b, err := parseLine(line)
+		if err != nil {
+			return nil, fmt.Errorf("プロファイルの行を読めません: %q: %w", line, err)
+		}
+		blocks = append(blocks, b)
+	}
+	return blocks, sc.Err()
+}
+
+// parseLine は「name.go:8.2,8.12 1 1」の形の行を読みます。
+// Windows の絶対パスにはコロンが含まれるので、最後のコロンで分けます。
+func parseLine(line string) (Block, error) {
+	i := strings.LastIndex(line, ":")
+	if i < 0 {
+		return Block{}, errors.New("コロンがありません")
+	}
+	var b Block
+	b.File = line[:i]
+	n, err := fmt.Sscanf(line[i+1:], "%d.%d,%d.%d %d %d",
+		&b.StartLine, &b.StartCol, &b.EndLine, &b.EndCol, &b.NumStmt, &b.Count)
+	if err != nil || n != 6 {
+		return Block{}, fmt.Errorf("形式が違います: %v", err)
+	}
+	return b, nil
+}
+
+// Map はテストごとのカバレッジです。
+type Map struct {
+	PkgPath string
+	Tests   []string // パッケージのトップレベルのテスト(Test、Example、Fuzz)
+	blocks  []Block  // 全ブロック(どのテストにも通られなかったものも含む)
+	covered map[int][]string
+}
+
+// NewMap は、テスト名からそのテストのプロファイルへの対応から Map を作ります。
+// tests の順に、各ブロックを通るテストを並べます。
+func NewMap(pkgPath string, tests []string, profiles map[string][]Block) *Map {
+	m := &Map{PkgPath: pkgPath, Tests: tests, covered: map[int][]string{}}
+	index := map[Block]int{}
+	key := func(b Block) Block { b.Count = 0; return b }
+	for _, t := range tests {
+		for _, b := range profiles[t] {
+			k := key(b)
+			i, ok := index[k]
+			if !ok {
+				i = len(m.blocks)
+				index[k] = i
+				m.blocks = append(m.blocks, k)
+			}
+			if b.Count > 0 {
+				m.covered[i] = append(m.covered[i], t)
+			}
+		}
+	}
+	return m
+}
+
+// TestsFor は、ファイル file の (line, col) を通るテストを返します。
+//
+// その位置を含むブロックがプロファイルに 1 つもなければ、known は false です。
+// パッケージ変数の初期化式や switch の case の式は、カバレッジの計測対象になりません。
+// そうした位置では、どのテストが通るかわからないので、呼び出し側で全テストを実行します。
+func (m *Map) TestsFor(file string, line, col int) (tests []string, known bool) {
+	seen := map[string]bool{}
+	for i, b := range m.blocks {
+		if !m.sameFile(b.File, file) || !b.contains(line, col) {
+			continue
+		}
+		known = true
+		for _, t := range m.covered[i] {
+			seen[t] = true
+		}
+	}
+	// 順番を Tests にそろえる。
+	for _, t := range m.Tests {
+		if seen[t] {
+			tests = append(tests, t)
+		}
+	}
+	return tests, known
+}
+
+// sameFile は、プロファイルのファイル名 name が、元ファイルの絶対パス file を指すかを返します。
+func (m *Map) sameFile(name, file string) bool {
+	if name == path.Join(m.PkgPath, filepath.Base(file)) {
+		return true
+	}
+	// モジュールの外などでは、絶対パスが書かれることがある。
+	a, b := filepath.Clean(name), filepath.Clean(file)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// Build は、パッケージ pkgPath のカバレッジ付きテストバイナリを out に作ります。
+// overlay は使わず、変換していない元のソースから作ります。
+func Build(ctx context.Context, dir, pkgPath, out string, env []string) error {
+	cmd := exec.CommandContext(ctx, "go", "test", "-c", "-cover", "-covermode=set",
+		"-coverpkg="+pkgPath, "-o", out, pkgPath)
+	cmd.Dir = dir
+	cmd.Env = env
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s のカバレッジ用テストバイナリをビルドできませんでした: %w\n%s", pkgPath, err, buf.String())
+	}
+	if _, err := os.Stat(out); err != nil {
+		return fmt.Errorf("%s のカバレッジ用テストバイナリが作られませんでした\n%s", pkgPath, buf.String())
+	}
+	return nil
+}
+
+var testNameRE = regexp.MustCompile(`^(Test|Example|Fuzz)[\p{L}\p{N}_]*$`)
+
+// ParseTestList は -test.list の出力からテストの名前を取り出します。
+// ベンチマークは -test.run では実行されないので外します。TestMain が書いた行などは無視します。
+func ParseTestList(out []byte) []string {
+	var tests []string
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if testNameRE.MatchString(line) {
+			tests = append(tests, line)
+		}
+	}
+	return tests
+}
+
+// ListTests は、テストバイナリ bin が持つトップレベルのテストの名前を返します。
+func ListTests(ctx context.Context, bin, pkgDir string, env []string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, bin, "-test.list", ".")
+	cmd.Dir = pkgDir
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("テストの一覧を取れませんでした: %w\n%s", err, out)
+	}
+	return ParseTestList(out), nil
+}
+
+// Measure は、テストを 1 つずつ実行してカバレッジを測り、Map を返します。
+// プロファイルは workDir に書き出します。parallel が 0 以下なら CPU の数だけ同時に実行します。
+func Measure(ctx context.Context, bin, pkgDir, pkgPath, workDir string, env []string, parallel int) (*Map, error) {
+	tests, err := ListTests(ctx, bin, pkgDir, env)
+	if err != nil {
+		return nil, err
+	}
+	if parallel <= 0 {
+		parallel = runtime.NumCPU()
+	}
+	profiles := make([][]Block, len(tests))
+	errs := make([]error, len(tests))
+	sem := make(chan struct{}, parallel)
+	var wg sync.WaitGroup
+	for i, t := range tests {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			profiles[i], errs[i] = measureOne(ctx, bin, pkgDir, filepath.Join(workDir, strconv.Itoa(i)), t, env)
+		}()
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	byTest := map[string][]Block{}
+	for i, t := range tests {
+		byTest[t] = profiles[i]
+	}
+	return NewMap(pkgPath, tests, byTest), nil
+}
+
+func measureOne(ctx context.Context, bin, pkgDir, work, test string, env []string) ([]Block, error) {
+	covDir := filepath.Join(work, "covdata")
+	if err := os.MkdirAll(covDir, 0o755); err != nil {
+		return nil, err
+	}
+	prof := filepath.Join(work, "cover.out")
+	cmd := exec.CommandContext(ctx, bin, "-test.run=^"+test+"$", "-test.coverprofile="+prof, "-test.gocoverdir="+covDir)
+	cmd.Dir = pkgDir
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("%s を単独で実行すると失敗します。テストどうしが依存していないか確かめてください: %w\n%s", test, err, out)
+	}
+	f, err := os.Open(prof)
+	if err != nil {
+		return nil, fmt.Errorf("%s のカバレッジを読めません: %w", test, err)
+	}
+	defer f.Close()
+	return ParseProfile(f)
+}
+
+// RunPattern は、tests だけを実行する -test.run の正規表現を返します。
+func RunPattern(tests []string) string {
+	return "^(" + strings.Join(tests, "|") + ")$"
+}

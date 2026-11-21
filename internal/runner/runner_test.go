@@ -55,11 +55,18 @@ func TestRunSample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Builds != 1 {
-		t.Errorf("ビルドの回数 = %d, want 1(パッケージは 1 つ)", rep.Builds)
+	if rep.Builds != 1 || rep.CoverBuilds != 1 {
+		t.Errorf("ビルドの回数 = %d(カバレッジ用 %d), want どちらも 1(パッケージは 1 つ)", rep.Builds, rep.CoverBuilds)
 	}
 	if len(rep.Results) != 20 {
 		t.Errorf("ミュータントの数 = %d, want 20(比較 4 か所 × 置換 5 種類)", len(rep.Results))
+	}
+	// 各ミュータントは、その関数を通るテストだけで判定する。
+	testsByLine := map[int]string{8: "TestClamp", 11: "TestClamp", 19: "TestIsAdult", 24: "TestDiscount"}
+	for _, r := range rep.Results {
+		if got := strings.Join(r.Tests, ","); r.AllTests || got != testsByLine[r.Pos.Line] {
+			t.Errorf("%s: 実行したテスト = %q (全テスト=%v), want %q", key(r), got, r.AllTests, testsByLine[r.Pos.Line])
+		}
 	}
 	// README の表に載っている変異。
 	want := map[string]Status{
@@ -98,8 +105,9 @@ func TestRunSample(t *testing.T) {
 	}
 }
 
-// TestRunTricky は、入れ子の比較、パッケージ変数の初期化、メソッド、文字列、無限ループになる変異を含む
-// モジュールで、ビルドが通り、判定が正しいことを確かめます。
+// TestRunTricky は、入れ子の比較、パッケージ変数の初期化、メソッド、文字列、無限ループになる変異、
+// どのテストも通らない関数、switch の case、テストファイルのないパッケージを含むモジュールで、
+// ビルドが通り、判定と実行するテストの選び方が正しいことを確かめます。
 func TestRunTricky(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -140,6 +148,18 @@ func Steps(n int) int {
 	}
 	return k
 }
+
+// Unused はどのテストからも呼ばれない。
+func Unused(a, b int) bool { return a < b }
+
+// Sign は switch の case で比較を使う。
+func Sign(x int) int {
+	switch {
+	case x < 0:
+		return -1
+	}
+	return 1
+}
 `,
 		"a_test.go": `package tricky
 
@@ -158,42 +178,90 @@ func TestAll(t *testing.T) {
 	if !Before("a", "b") || Before("b", "a") {
 		t.Error("Before")
 	}
+}
+
+func TestSteps(t *testing.T) {
 	if Steps(5) != 3 {
 		t.Error("Steps")
 	}
 }
+
+func TestSign(t *testing.T) {
+	if Sign(-1) != -1 || Sign(1) != 1 {
+		t.Error("Sign")
+	}
+}
+
+func TestNothing(t *testing.T) {}
+
+func BenchmarkSteps(b *testing.B) {
+	for range b.N {
+		Steps(5)
+	}
+}
 `,
+		"notest/n.go": "package notest\n\nfunc Less(a, b int) bool { return a < b }\n",
 	}
 	for name, src := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rep, err := Run(context.Background(), Config{Dir: dir, Timeout: 3 * time.Second})
+	// 上限は Steps の止まらない変異のためのもの。負荷が高いと 3 秒では足りないことがある。
+	rep, err := Run(context.Background(), Config{Dir: dir, Timeout: 10 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Builds != 1 {
-		t.Errorf("ビルドの回数 = %d, want 1", rep.Builds)
+	// テストファイルのない notest はビルドしない。
+	if rep.Builds != 1 || rep.CoverBuilds != 1 {
+		t.Errorf("ビルドの回数 = %d(カバレッジ用 %d), want どちらも 1", rep.Builds, rep.CoverBuilds)
 	}
-	// 比較は 6 か所(Big、Nested の 2 つ、Less、Before、Steps)。
-	if len(rep.Results) != 30 {
-		t.Errorf("ミュータントの数 = %d, want 30", len(rep.Results))
+	// tricky の比較は 8 か所(Big、Nested の 2 つ、Less、Before、Steps、Unused、Sign)、notest は 1 か所。
+	if len(rep.Results) != 45 {
+		t.Errorf("ミュータントの数 = %d, want 45", len(rep.Results))
 	}
-	got := map[string]Status{}
+	// NoCoverage は Unused の 5 個と notest の 5 個で、それ以外を実行する。
+	if n := rep.Count(NoCoverage); n != 10 {
+		t.Errorf("NoCoverage = %d, want 10", n)
+	}
+	if rep.TestRuns != 35 {
+		t.Errorf("ミュータントの実行 = %d 回, want 35", rep.TestRuns)
+	}
+
+	type want struct {
+		status Status
+		tests  string // 実行したテスト。"*" は全テスト
+	}
+	got := map[string]want{}
 	for _, r := range rep.Results {
-		got[key(r)] = r.Status
+		k := key(r)
+		if strings.HasSuffix(filepath.ToSlash(r.File), "notest/n.go") {
+			k = "notest:" + k
+		}
+		tests := strings.Join(r.Tests, ",")
+		if r.AllTests {
+			tests = "*"
+		}
+		got[k] = want{r.Status, tests}
 	}
-	checks := map[string]Status{
-		"29:<→!=": Timeout,  // Steps: 止まらない
-		"29:<→<=": Survived, // Steps: n が奇数なので結果が同じ
-		"29:<→>":  Killed,
-		"8:>→<":   Killed, // Big
-		"24:<→>=": Killed, // Before
+	checks := map[string]want{
+		"29:<→!=":       {Timeout, "TestSteps"},  // Steps: 止まらない
+		"29:<→<=":       {Survived, "TestSteps"}, // Steps: n が奇数なので結果が同じ
+		"29:<→>":        {Killed, "TestSteps"},
+		"8:>→<":         {Killed, "*"}, // Big: パッケージ変数の初期化はカバレッジの計測対象でない
+		"24:<→>=":       {Killed, "TestAll"},
+		"22:<→<=":       {Killed, "TestAll"}, // Less
+		"36:<→<=":       {NoCoverage, ""},    // Unused
+		"41:<→>=":       {Killed, "*"},       // Sign: case の式はカバレッジの計測対象でない
+		"notest:3:<→>=": {NoCoverage, ""},
 	}
 	for k, w := range checks {
 		if g, ok := got[k]; !ok || g != w {
-			t.Errorf("%s: %v (ok=%v), want %s", k, g, ok, w)
+			t.Errorf("%s: %+v (ok=%v), want %+v", k, g, ok, w)
 		}
 	}
 }

@@ -2,8 +2,13 @@ package main
 
 import (
 	"bytes"
+	"go/token"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ethiner/gomutator/internal/instrument"
+	"github.com/ethiner/gomutator/internal/runner"
 )
 
 func TestRun(t *testing.T) {
@@ -33,5 +38,41 @@ func TestRun(t *testing.T) {
 				t.Errorf("stderr = %q, %q を含むはず", stderr.String(), tt.wantStderr)
 			}
 		})
+	}
+}
+
+func TestPrintReport(t *testing.T) {
+	mk := func(line int, st runner.Status, tests []string, all bool) runner.MutantResult {
+		return runner.MutantResult{
+			Mutant: instrument.Mutant{
+				Pos:     token.Position{Filename: filepath.Join("dir", "a.go"), Line: line, Column: 3},
+				Mutator: "ROR", Original: "<", Replacement: "<=",
+			},
+			Status: st, Tests: tests, AllTests: all,
+		}
+	}
+	rep := &runner.Report{
+		Results: []runner.MutantResult{
+			mk(1, runner.Killed, []string{"TestA"}, false),
+			mk(2, runner.Survived, []string{"TestA", "TestB"}, false),
+			mk(3, runner.Killed, []string{"TestA", "TestB"}, true),
+			mk(4, runner.NoCoverage, nil, false),
+		},
+		Builds: 1, CoverBuilds: 1, TestRuns: 3,
+	}
+	var buf bytes.Buffer
+	printReport(&buf, "dir", rep)
+	out := buf.String()
+	for _, want := range []string{
+		"Killed     a.go:1:3 ROR < → <= (テスト 1 個)\n",
+		"Survived   a.go:2:3 ROR < → <= (テスト 2 個)\n",
+		"Killed     a.go:3:3 ROR < → <= (全テスト)\n",
+		"NoCoverage a.go:4:3 ROR < → <=\n",
+		"NoCoverage 1、スコア 50.0%",
+		"ミュータントの実行 3 回",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("出力に %q がありません:\n%s", want, out)
+		}
 	}
 }
