@@ -144,7 +144,10 @@ func EnvKey(ctx context.Context, dir string, goMods []string, toolVersion, mutat
 // テストのハッシュには、テスト関数そのもの(Example は // Output: のコメントも)に加え、
 // テストファイルのほかの宣言(ヘルパー、TestMain、変数、import)と dir/testdata の中身を含めます。
 // ヘルパーやテスト用のデータを変えたら、そのパッケージのテストはすべて変わったとみなします。
-func TestHashes(dir string) (tests map[string]string, all string, err error) {
+//
+// extra は、テストの共通部分に足すハッシュです(テストだけが import するパッケージや、
+// go:embed で埋め込むファイルのハッシュ。呼び出し側で求める)。
+func TestHashes(dir, extra string) (tests map[string]string, all string, err error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
 	if err != nil {
 		return nil, "", err
@@ -182,7 +185,7 @@ func TestHashes(dir string) (tests map[string]string, all string, err error) {
 	if err != nil {
 		return nil, "", err
 	}
-	supportHash := identity.Hash(append(support, td)...)
+	supportHash := identity.Hash(append(support, td, extra)...)
 	tests = map[string]string{}
 	allParts := []string{supportHash}
 	for _, f := range fns {

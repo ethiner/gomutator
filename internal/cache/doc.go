@@ -12,7 +12,8 @@
 //   - Survived、Timeout: ScopeHash と、通るテストの集合とその内容が同じ
 //   - NoCoverage、CompileError: 実行せずに求め直せるので使わない
 //
-// テストの内容には、テストファイルのほかの宣言(ヘルパー、TestMain など)と testdata の中身も含めます。
+// テストの内容には、テストファイルのほかの宣言(ヘルパー、TestMain など)、testdata の中身、
+// テストだけが import するメインモジュールのパッケージ、go:embed で埋め込むファイルも含めます。
 //
 // Go のバージョン、GOOS などのビルドの設定、go.mod と go.sum、gomutator のバージョン、
 // mutator の種類、スナップショットの形式の版が変わったら、すべて無効にします。

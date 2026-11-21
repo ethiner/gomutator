@@ -49,19 +49,46 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `使い方: gomutator <サブコマンド> [引数]
 
 サブコマンド:
-  run [パッケージ...]   ミューテーションテストを実行する(省略時は ./...)
-  version              バージョンを表示する
-  help                 この説明を表示する
+  run [フラグ] [パッケージ...]   ミューテーションテストを実行する(省略時は ./...)
+  version                       バージョンを表示する
+  help                          この説明を表示する
+
+run のフラグ:
+  --no-cache   前回の結果(.gomutator/)を使わずに全部やり直す。今回の結果は保存し直す
 `)
+}
+
+// runOptions は run サブコマンドの引数です。
+type runOptions struct {
+	patterns []string
+	noCache  bool
+}
+
+// parseRunArgs は run の引数を読みます。flag パッケージのエラーは英語なので、自分で読みます。
+// フラグは -name と --name のどちらでも書けます。
+func parseRunArgs(args []string) (runOptions, error) {
+	var o runOptions
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			o.patterns = append(o.patterns, a)
+			continue
+		}
+		switch strings.TrimLeft(a, "-") {
+		case "no-cache":
+			o.noCache = true
+		default:
+			return o, fmt.Errorf("不明なフラグです: %s", a)
+		}
+	}
+	return o, nil
 }
 
 // runCmd は run サブコマンドです。カレントディレクトリを基準にパッケージを解釈します。
 func runCmd(args []string, stdout, stderr io.Writer) int {
-	for _, a := range args {
-		if strings.HasPrefix(a, "-") {
-			fmt.Fprintf(stderr, "不明なフラグです: %s\n", a)
-			return 1
-		}
+	opts, err := parseRunArgs(args)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -71,9 +98,10 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	rep, err := runner.Run(ctx, runner.Config{
-		Dir: dir, Patterns: args,
+		Dir: dir, Patterns: opts.patterns,
 		// 前回の結果は、カレントディレクトリの .gomutator/ に置く。
 		CacheDir:    filepath.Join(dir, ".gomutator"),
+		NoReuse:     opts.noCache,
 		ToolVersion: version,
 	})
 	if err != nil {

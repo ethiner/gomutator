@@ -47,7 +47,14 @@ func statusFromString(s string) (Status, bool) {
 // 変えても、import する側の結果は変わらないため)。今回読み込んでいない import 先(標準ライブラリ、
 // 外部モジュール、対象外のパッケージ)は含めません。外部モジュールの変化は go.mod と go.sum で
 // env に入ります。
-func fingerprints(pkgs []*instrument.Package, env string) (map[string]string, map[string]map[string]string, error) {
+//
+// ソースの AST だけでは追えないもの(go:embed のファイルと、テストだけが import するメインモジュールの
+// パッケージ)は depHashes で求めて足します。
+func fingerprints(ctx context.Context, dir string, patterns []string, pkgs []*instrument.Package, env string) (map[string]string, map[string]map[string]string, error) {
+	codeDeps, testDeps, err := depHashes(ctx, dir, patterns)
+	if err != nil {
+		return nil, nil, err
+	}
 	own := map[string]string{}      // テストでないソースだけ
 	testsAll := map[string]string{} // テストファイルと testdata
 	tests := map[string]map[string]string{}
@@ -69,8 +76,8 @@ func fingerprints(pkgs []*instrument.Package, env string) (map[string]string, ma
 			}
 		}
 		sort.Strings(decls)
-		parts := append([]string{env, p.PkgPath, p.Name}, decls...)
-		th, all, err := cache.TestHashes(p.Dir)
+		parts := append([]string{env, p.PkgPath, p.Name, "embed " + codeDeps[p.PkgPath]}, decls...)
+		th, all, err := cache.TestHashes(p.Dir, testDeps[p.PkgPath])
 		if err != nil {
 			return nil, nil, err
 		}

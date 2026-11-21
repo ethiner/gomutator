@@ -91,3 +91,18 @@ func TestPrintWarnings(t *testing.T) {
 		t.Errorf("出力 = %q, want %q", got, want)
 	}
 }
+
+func TestParseRunArgs(t *testing.T) {
+	for _, args := range [][]string{{"--no-cache", "./..."}, {"./...", "-no-cache"}} {
+		o, err := parseRunArgs(args)
+		if err != nil || !o.noCache || len(o.patterns) != 1 || o.patterns[0] != "./..." {
+			t.Errorf("parseRunArgs(%q) = %+v, %v", args, o, err)
+		}
+	}
+	if o, err := parseRunArgs([]string{"./a", "./b"}); err != nil || o.noCache || len(o.patterns) != 2 {
+		t.Errorf("フラグなし = %+v, %v", o, err)
+	}
+	if _, err := parseRunArgs([]string{"--nope"}); err == nil || err.Error() != "不明なフラグです: --nope" {
+		t.Errorf("不明なフラグのエラー = %v", err)
+	}
+}

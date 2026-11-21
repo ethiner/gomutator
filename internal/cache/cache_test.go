@@ -60,7 +60,7 @@ func TestTestHashes(t *testing.T) {
 	}
 	hashes := func() (map[string]string, string) {
 		t.Helper()
-		h, all, err := TestHashes(dir)
+		h, all, err := TestHashes(dir, "")
 		if err != nil {
 			t.Fatal(err)
 		}

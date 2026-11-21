@@ -294,3 +294,92 @@ func TestRunCacheBroken(t *testing.T) {
 		t.Errorf("2 回目: 使い回し %d、実行 %d 回, want 5 と 0", rep.Reused, rep.TestRuns)
 	}
 }
+
+// depsModule は、go:embed のファイルと、テストだけが import するパッケージ(testutil)を使うモジュールです。
+var depsModule = map[string]string{
+	"go.mod":    "module example.com/dl\n\ngo 1.22\n",
+	"limit.txt": "abc",
+	"a.go": `package dl
+
+import _ "embed"
+
+//go:embed limit.txt
+var limitText string
+
+func Over(n int) bool { return n > len(limitText) }
+
+func Under(n int) bool { return n < 100 }
+`,
+	"a_test.go": `package dl
+
+import (
+	"testing"
+
+	"example.com/dl/testutil"
+)
+
+func TestOver(t *testing.T) {
+	testutil.Check(t, Over(10) && !Over(1))
+}
+
+func TestUnder(t *testing.T) {
+	if !Under(1) {
+		t.Error("Under")
+	}
+}
+`,
+	"testutil/u.go": `package testutil
+
+import "testing"
+
+func Check(t *testing.T, ok bool) {
+	t.Helper()
+	if !ok {
+		t.Fatal("失敗")
+	}
+}
+`,
+}
+
+// TestRunCacheDeps は、テストだけが import するパッケージや go:embed のファイルを変えたら、
+// 前回の結果を使わずに実行し直すこと、NoReuse で全部やり直すことを確かめます。
+func TestRunCacheDeps(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go test -c を実行するので -short では飛ばす")
+	}
+	c := &cacheEnv{t: t, dir: t.TempDir(), cacheDir: t.TempDir()}
+	writeModule(t, c.dir, depsModule)
+	const all = 10 // Over と Under の 2 か所 × 5
+
+	rep, _ := c.run()
+	expectRuns(t, "1 回目", rep, 1, 1, all)
+	rep, _ = c.run()
+	expectRuns(t, "2 回目", rep, 0, 0, 0)
+
+	// テストだけが import する testutil を変えると、テストがすべて変わったとみなして実行し直す。
+	c.edit("testutil/u.go", "\tt.Helper()\n", "\tt.Helper()\n\t_ = 1\n")
+	rep, _ = c.run()
+	expectRuns(t, "testutil の変更", rep, 1, 1, all)
+	if rep.Reused != 0 {
+		t.Errorf("testutil の変更: 使い回し = %d, want 0", rep.Reused)
+	}
+	rep, _ = c.run()
+	expectRuns(t, "testutil の変更のあと", rep, 0, 0, 0)
+
+	// go:embed で埋め込むファイルを変えても、実行し直す。
+	c.edit("limit.txt", "abc", "abcd")
+	rep, _ = c.run()
+	expectRuns(t, "limit.txt の変更", rep, 1, 1, all)
+	if rep.Reused != 0 {
+		t.Errorf("limit.txt の変更: 使い回し = %d, want 0", rep.Reused)
+	}
+
+	// NoReuse では、前回の結果を使わずに全部やり直し、結果は保存し直す。
+	rep, err := Run(context.Background(), Config{Dir: c.dir, CacheDir: c.cacheDir, ToolVersion: "test", NoReuse: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectRuns(t, "NoReuse", rep, 1, 1, all)
+	rep, _ = c.run()
+	expectRuns(t, "NoReuse のあと", rep, 0, 0, 0)
+}

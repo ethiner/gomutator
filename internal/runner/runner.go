@@ -75,6 +75,8 @@ type Config struct {
 	Parallel int
 	// CacheDir は前回の結果(スナップショット)を置くディレクトリです。空ならキャッシュを使いません。
 	CacheDir string
+	// NoReuse は、前回の結果を使わずに全部やり直します。今回の結果は CacheDir に保存し直します。
+	NoReuse bool
 	// ToolVersion は gomutator のバージョンです。変わったらキャッシュをすべて無効にします。
 	ToolVersion string
 
@@ -164,8 +166,13 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		if err != nil {
 			return nil, err
 		}
-		snap = cache.Load(filepath.Join(cfg.CacheDir, cache.FileName), env)
-		if fps, testHashes, err = fingerprints(pkgs, env); err != nil {
+		if cfg.NoReuse {
+			// 前回の結果は読まずに全部やり直し、今回の結果で保存し直す。
+			snap = cache.New(env)
+		} else {
+			snap = cache.Load(filepath.Join(cfg.CacheDir, cache.FileName), env)
+		}
+		if fps, testHashes, err = fingerprints(ctx, dir, patterns, pkgs, env); err != nil {
 			return nil, err
 		}
 	}
