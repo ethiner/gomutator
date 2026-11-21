@@ -59,7 +59,9 @@ type Mutant struct {
 	ScopeHash string // そのスコープの正規化した AST のハッシュ
 	PkgPath   string
 	File      string         // 元ファイルの絶対パス
-	Pos       token.Position // 演算子の位置
+	Pos       token.Position // 演算子の位置(条件、文、return では、その先頭)
+	// End は、置き換えた範囲(演算子、条件、文、return)の直後の位置です。レポートに使います。
+	End token.Position
 	// StartLine と EndLine は、比較式が占める行の範囲です(--since の交差の判定に使う)。
 	StartLine, EndLine int
 	Mutator            string
@@ -439,10 +441,11 @@ func planScope(p *Package, tf *token.File, src []byte, sc identity.Scope, nextID
 }
 
 // add は、ID を振ったミュータントを持つ Site を作って足します。node は MutantKey の AST パスと
-// 位置に使うノード、pos はカバレッジと表示に使う位置、[from, to] は --since に使う範囲です。
-func (pl *planner) add(node ast.Node, pos token.Pos, from, to token.Pos, mutator string, pairs [][2]string, wraps []wrap) *Site {
+// 位置に使うノード、pos はカバレッジと表示に使う位置、[pos, end) はレポートで置き換えた範囲として
+// 示す範囲(演算子、条件、文、return)、[from, to] は --since に使う範囲です。
+func (pl *planner) add(node ast.Node, pos, end token.Pos, from, to token.Pos, mutator string, pairs [][2]string, wraps []wrap) *Site {
 	s := &Site{ID: *pl.nextID, PkgPath: pl.p.PkgPath, File: pl.tf.Name(), wraps: wraps}
-	position := pl.p.Fset.Position(pos)
+	position, endPosition := pl.p.Fset.Position(pos), pl.p.Fset.Position(end)
 	for _, pr := range pairs {
 		s.Mutants = append(s.Mutants, Mutant{
 			ID:          *pl.nextID,
@@ -453,6 +456,7 @@ func (pl *planner) add(node ast.Node, pos token.Pos, from, to token.Pos, mutator
 			PkgPath:     pl.p.PkgPath,
 			File:        pl.tf.Name(),
 			Pos:         position,
+			End:         endPosition,
 			StartLine:   pl.tf.Line(from),
 			EndLine:     pl.tf.Line(to),
 			Mutator:     mutator,
@@ -467,6 +471,9 @@ func (pl *planner) add(node ast.Node, pos token.Pos, from, to token.Pos, mutator
 
 func (pl *planner) off(pos token.Pos) int { return pl.tf.Offset(pos) }
 
+// opEndPos は、pos から始まる演算子 op の直後の位置を返します。
+func opEndPos(pos token.Pos, op token.Token) token.Pos { return pos + token.Pos(len(op.String())) }
+
 // binary は比較(ROR)と算術(AOR)の式を調べます。
 func (pl *planner) binary(e *ast.BinaryExpr) {
 	start, end := pl.off(e.X.Pos()), pl.off(e.Y.End())
@@ -479,7 +486,7 @@ func (pl *planner) binary(e *ast.BinaryExpr) {
 				pairs[i] = [2]string{m.Original.String(), m.Replacement.String()}
 			}
 			id := *pl.nextID
-			s := pl.add(e, e.OpPos, e.X.Pos(), e.Y.End(), mutators.RORName, pairs, []wrap{{
+			s := pl.add(e, e.OpPos, opEndPos(e.OpPos, e.Op), e.X.Pos(), e.Y.End(), mutators.RORName, pairs, []wrap{{
 				start: start, end: end, hasOp: true, opOff: opOff, opEnd: opEnd, rank: rankCmp,
 				open: fmt.Sprintf("%s(%d, %d, ", identCmp, id, mutators.OpIndex(e.Op)), close: ")",
 			}})
@@ -497,7 +504,7 @@ func (pl *planner) binary(e *ast.BinaryExpr) {
 				helper = identFArith
 			}
 			id := *pl.nextID
-			pl.add(e, e.OpPos, e.X.Pos(), e.Y.End(), mutators.AORName, [][2]string{{m.Original.String(), m.Replacement.String()}}, []wrap{{
+			pl.add(e, e.OpPos, opEndPos(e.OpPos, e.Op), e.X.Pos(), e.Y.End(), mutators.AORName, [][2]string{{m.Original.String(), m.Replacement.String()}}, []wrap{{
 				start: start, end: end, hasOp: true, opOff: opOff, opEnd: opEnd, rank: rankArith,
 				open: fmt.Sprintf("%s(%d, %d, ", helper, id, mutators.ArithIndex(e.Op)), close: ")",
 			}})
@@ -523,7 +530,7 @@ func (pl *planner) assign(s *ast.AssignStmt) {
 	op, _ := mutators.AssignOp(s.Tok)
 	opOff := pl.off(s.TokPos)
 	id := *pl.nextID
-	pl.add(s, s.TokPos, s.Pos(), s.End(), mutators.AORName, [][2]string{{m.Original.String(), m.Replacement.String()}}, []wrap{{
+	pl.add(s, s.TokPos, opEndPos(s.TokPos, s.Tok), s.Pos(), s.End(), mutators.AORName, [][2]string{{m.Original.String(), m.Replacement.String()}}, []wrap{{
 		start: pl.off(s.Pos()), end: pl.off(s.End()), hasOp: true, opOff: opOff, opEnd: opOff + len(s.Tok.String()), rank: rankArith,
 		open: fmt.Sprintf("%s(%d, %d, &", helper, id, mutators.ArithIndex(op)), close: ")",
 	}})
@@ -535,7 +542,7 @@ func (pl *planner) cond(c ast.Expr) {
 		return
 	}
 	id := *pl.nextID
-	pl.add(c, c.Pos(), c.Pos(), c.End(), mutators.CondName, [][2]string{{"条件", "true"}, {"条件", "false"}}, []wrap{{
+	pl.add(c, c.Pos(), c.End(), c.Pos(), c.End(), mutators.CondName, [][2]string{{"条件", "true"}, {"条件", "false"}}, []wrap{{
 		start: pl.off(c.Pos()), end: pl.off(c.End()), rank: rankOuter,
 		open: fmt.Sprintf("%s(%d, ", identCond, id), close: ")",
 	}})
@@ -552,7 +559,7 @@ func (pl *planner) stmts(list []ast.Stmt) {
 			continue
 		}
 		id := *pl.nextID
-		pl.add(s, s.Pos(), s.Pos(), s.End(), mutators.StmtName, [][2]string{{"文", "削除"}}, []wrap{{
+		pl.add(s, s.Pos(), s.End(), s.Pos(), s.End(), mutators.StmtName, [][2]string{{"文", "削除"}}, []wrap{{
 			start: pl.off(s.Pos()), end: pl.off(s.End()), rank: rankStmt,
 			open: fmt.Sprintf("if %s(%d) {} else { ", identOn, id), close: " }",
 		}})
@@ -601,7 +608,7 @@ func (pl *planner) zero(r *ast.ReturnStmt) {
 			open: fmt.Sprintf("%s[%s](%d, ", identZero, typs[i], id), close: ")",
 		})
 	}
-	pl.add(r, r.Pos(), r.Pos(), r.End(), mutators.ZeroName, [][2]string{{"return", "ゼロ値"}}, wraps)
+	pl.add(r, r.Pos(), r.End(), r.Pos(), r.End(), mutators.ZeroName, [][2]string{{"return", "ゼロ値"}}, wraps)
 }
 
 // edit はバイトオフセット off への挿入または置換です。

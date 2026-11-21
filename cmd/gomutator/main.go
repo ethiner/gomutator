@@ -5,15 +5,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ethiner/gomutator/internal/mutators"
+	"github.com/ethiner/gomutator/internal/report"
 	"github.com/ethiner/gomutator/internal/runner"
 )
 
@@ -61,8 +65,16 @@ run のフラグ:
   --mutators <名前,…>  使う mutator をカンマ区切りで選ぶ(省略時はすべて)。大文字と小文字は区別しない
                        ROR(比較演算子)、AOR(算術演算子と代入演算子)、COND(if と for の条件)、
                        STMT(文の削除)、ZERO(戻り値のゼロ値)
+  --format <形式>      結果の形式(省略時は text)
+                       text   1 行に 1 ミュータントずつと、最後にスコア
+                       json   mutation-testing-elements の JSON(HTML のビューアで読める)
+                       github GitHub Actions のアノテーション(検出できなかったミュータントに警告を付ける)
+  --output <パス>      結果を標準出力ではなくファイルに UTF-8 で書く(PowerShell 5.1 の > は UTF-16 になるため)
 `)
 }
+
+// formats は --format で選べる形式です。
+var formats = []string{"text", "json", "github"}
 
 // runOptions は run サブコマンドの引数です。
 type runOptions struct {
@@ -70,12 +82,14 @@ type runOptions struct {
 	noCache  bool
 	since    string
 	mutators []string // nil ならすべて
+	format   string   // formats のどれか
+	output   string   // 空なら標準出力
 }
 
 // parseRunArgs は run の引数を読みます。flag パッケージのエラーは英語なので、自分で読みます。
 // フラグは -name と --name のどちらでも書けます。値は「--since ref」と「--since=ref」のどちらでも書けます。
 func parseRunArgs(args []string) (runOptions, error) {
-	var o runOptions
+	o := runOptions{format: "text"}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") {
@@ -83,6 +97,21 @@ func parseRunArgs(args []string) (runOptions, error) {
 			continue
 		}
 		name, value, hasValue := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		// takeValue はフラグの値を読みます。「--name 値」なら次の引数を使います。
+		// 空の値と、- で始まる値(次のフラグを値と取り違えたもの)はエラーにします。
+		takeValue := func(example string) error {
+			if !hasValue {
+				if i+1 >= len(args) {
+					return fmt.Errorf("--%s には値を指定してください(例: --%s %s)", name, name, example)
+				}
+				i++
+				value = args[i]
+			}
+			if value == "" || strings.HasPrefix(value, "-") {
+				return fmt.Errorf("--%s の値が正しくありません: %q", name, value)
+			}
+			return nil
+		}
 		switch name {
 		case "no-cache":
 			if hasValue {
@@ -90,30 +119,32 @@ func parseRunArgs(args []string) (runOptions, error) {
 			}
 			o.noCache = true
 		case "since":
-			if !hasValue {
-				if i+1 >= len(args) {
-					return o, fmt.Errorf("--since には ref を指定してください(例: --since main)")
-				}
-				i++
-				value = args[i]
-			}
-			if value == "" || strings.HasPrefix(value, "-") {
-				return o, fmt.Errorf("--since の値が正しくありません: %q", value)
+			if err := takeValue("main"); err != nil {
+				return o, err
 			}
 			o.since = value
 		case "mutators":
-			if !hasValue {
-				if i+1 >= len(args) {
-					return o, fmt.Errorf("--mutators には mutator の名前を指定してください(例: --mutators ROR,AOR)")
-				}
-				i++
-				value = args[i]
+			if err := takeValue("ROR,AOR"); err != nil {
+				return o, err
 			}
 			names, err := mutators.Select(strings.Split(value, ","))
 			if err != nil {
 				return o, fmt.Errorf("--mutators: %w", err)
 			}
 			o.mutators = names
+		case "format":
+			if err := takeValue("json"); err != nil {
+				return o, err
+			}
+			if !slices.Contains(formats, value) {
+				return o, fmt.Errorf("--format: 不明な形式です: %q(%s から選んでください)", value, strings.Join(formats, ", "))
+			}
+			o.format = value
+		case "output":
+			if err := takeValue("report.json"); err != nil {
+				return o, err
+			}
+			o.output = value
 		default:
 			return o, fmt.Errorf("不明なフラグです: %s", a)
 		}
@@ -149,7 +180,10 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	printWarnings(stderr, rep)
-	printReport(stdout, dir, rep)
+	if err := writeReport(ctx, stdout, dir, opts, rep); err != nil {
+		fmt.Fprintf(stderr, "gomutator: %v\n", err)
+		return 1
+	}
 	return 0
 }
 
@@ -160,46 +194,40 @@ func printWarnings(w io.Writer, rep *runner.Report) {
 	}
 }
 
-// printReport は結果をテキストで書き出します。
-func printReport(w io.Writer, dir string, rep *runner.Report) {
-	if rep.Since != "" {
-		if len(rep.Results) == 0 {
-			fmt.Fprintf(w, "--since %s: 全体 %d 個のうち、変更と交差するミュータントはありません\n", rep.Since, rep.Total)
-			return
+// writeReport は opts.format の形式で結果を書き出します。opts.output が空でなければ、stdout ではなく
+// そのファイルに書きます。
+func writeReport(ctx context.Context, stdout io.Writer, dir string, opts runOptions, rep *runner.Report) error {
+	var buf bytes.Buffer
+	switch opts.format {
+	case "json":
+		if err := report.JSON(&buf, dir, rep, version); err != nil {
+			return err
 		}
-		fmt.Fprintf(w, "--since %s: 全体 %d 個のうち、変更と交差する %d 個を判定しました\n", rep.Since, rep.Total, len(rep.Results))
+	case "github":
+		if err := report.GitHub(&buf, repoRoot(ctx, dir), rep); err != nil {
+			return err
+		}
+	default:
+		report.Text(&buf, dir, rep)
 	}
-	for _, r := range rep.Results {
-		name := r.Pos.Filename
-		if rel, err := filepath.Rel(dir, name); err == nil {
-			name = rel
-		}
-		tests := ""
-		switch {
-		case r.AllTests:
-			tests = " (全テスト)"
-		case len(r.Tests) > 0:
-			tests = fmt.Sprintf(" (テスト %d 個)", len(r.Tests))
-		case r.Status == runner.CompileError:
-			tests = fmt.Sprintf(" (%s)", r.Reason)
-		}
-		if r.Reused {
-			tests += " [前回の結果]"
-		}
-		fmt.Fprintf(w, "%-12s %s:%d:%d %s %s → %s%s\n",
-			r.Status, filepath.ToSlash(name), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, tests)
+	if opts.output == "" {
+		_, err := stdout.Write(buf.Bytes())
+		return err
 	}
-	killed, survived := rep.Count(runner.Killed), rep.Count(runner.Survived)
-	timeout, noCov := rep.Count(runner.Timeout), rep.Count(runner.NoCoverage)
-	compileErr := rep.Count(runner.CompileError)
-	// CompileError はスコアに含めない。
-	scored := killed + survived + timeout + noCov
-	score := 0.0
-	if scored > 0 {
-		score = float64(killed+timeout) / float64(scored) * 100
+	if err := os.WriteFile(opts.output, buf.Bytes(), 0o644); err != nil {
+		return fmt.Errorf("結果を書き出せませんでした: %w", err)
 	}
-	fmt.Fprintf(w, "\nミュータント %d 個: Killed %d、Survived %d、Timeout %d、NoCoverage %d、CompileError %d、スコア %.1f%%(CompileError を除く %d 個に対して)\n",
-		scored+compileErr, killed, survived, timeout, noCov, compileErr, score, scored)
-	fmt.Fprintf(w, "ビルド %d 回(カバレッジ用 %d 回)、ミュータントの実行 %d 回、前回の結果を使ったミュータント %d 個\n",
-		rep.Builds, rep.CoverBuilds, rep.TestRuns, rep.Reused)
+	return nil
+}
+
+// repoRoot は dir を含む git リポジトリのルートを返します。GitHub のアノテーションのパスは
+// ルートからの相対パスにするためです。git の外なら dir を返します。
+func repoRoot(ctx context.Context, dir string) string {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return dir
+	}
+	return filepath.FromSlash(strings.TrimSpace(string(out)))
 }

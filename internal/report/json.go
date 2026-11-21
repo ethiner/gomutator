@@ -1,0 +1,145 @@
+package report
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"sort"
+
+	"github.com/ethiner/gomutator/internal/runner"
+)
+
+// JSON の形は mutation-testing-elements の mutation-testing-report-schema(schemaVersion 2)に従います。
+// https://github.com/stryker-mutator/mutation-testing-elements/tree/master/packages/report-schema
+
+type mteReport struct {
+	SchemaVersion string                  `json:"schemaVersion"`
+	Thresholds    mteThresholds           `json:"thresholds"`
+	ProjectRoot   string                  `json:"projectRoot,omitempty"`
+	Files         map[string]*mteFile     `json:"files"`
+	TestFiles     map[string]*mteTestFile `json:"testFiles,omitempty"`
+	Framework     mteFramework            `json:"framework"`
+}
+
+type mteThresholds struct {
+	High int `json:"high"`
+	Low  int `json:"low"`
+}
+
+type mteFile struct {
+	Language string      `json:"language"`
+	Source   string      `json:"source"`
+	Mutants  []mteMutant `json:"mutants"`
+}
+
+type mteMutant struct {
+	ID           string      `json:"id"`
+	MutatorName  string      `json:"mutatorName"`
+	Replacement  string      `json:"replacement,omitempty"`
+	Description  string      `json:"description,omitempty"`
+	Location     mteLocation `json:"location"`
+	Status       string      `json:"status"`
+	StatusReason string      `json:"statusReason,omitempty"`
+	CoveredBy    []string    `json:"coveredBy,omitempty"`
+	KilledBy     []string    `json:"killedBy,omitempty"`
+}
+
+type mteLocation struct {
+	Start mtePosition `json:"start"`
+	End   mtePosition `json:"end"`
+}
+
+type mtePosition struct {
+	Line   int `json:"line"`
+	Column int `json:"column"`
+}
+
+type mteTestFile struct {
+	Tests []mteTest `json:"tests"`
+}
+
+type mteTest struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type mteFramework struct {
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
+}
+
+// しきい値は Stryker の既定と同じにします。ビューアの色分けにだけ使われます。
+const (
+	thresholdHigh = 80
+	thresholdLow  = 60
+)
+
+// JSON は結果を mutation-testing-elements の形式で書き出します。dir はファイルの名前を相対パスにする
+// 基準で、projectRoot にも入れます。ファイルの中身を入れるため、ソースを読み直します。
+//
+// ミュータントの id は MutantKey です(実行をまたいで同じミュータントを指す)。テストの id は
+// 「パッケージパス.テスト名」で、testFiles のキーはパッケージパスです(テストのファイルは調べない)。
+func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
+	out := mteReport{
+		SchemaVersion: "2",
+		Thresholds:    mteThresholds{High: thresholdHigh, Low: thresholdLow},
+		ProjectRoot:   dir,
+		Files:         map[string]*mteFile{},
+		Framework:     mteFramework{Name: "gomutator", Version: version},
+	}
+	tests := map[string]map[string]bool{} // パッケージパス → テスト名
+	testID := func(pkg, name string) string {
+		if tests[pkg] == nil {
+			tests[pkg] = map[string]bool{}
+		}
+		tests[pkg][name] = true
+		return pkg + "." + name
+	}
+	src := sources{}
+	for _, r := range rep.Results {
+		b, err := src.read(r.Pos.Filename)
+		if err != nil {
+			return fmt.Errorf("レポートのためにソースを読めませんでした: %w", err)
+		}
+		name := relPath(dir, r.Pos.Filename)
+		f := out.Files[name]
+		if f == nil {
+			f = &mteFile{Language: "go", Source: string(b), Mutants: []mteMutant{}}
+			out.Files[name] = f
+		}
+		m := mteMutant{
+			ID:          r.Key,
+			MutatorName: r.Mutator,
+			Replacement: r.Replacement,
+			Description: fmt.Sprintf("%s: %s → %s", r.Mutator, r.Original, r.Replacement),
+			Location: mteLocation{
+				Start: mtePosition{Line: r.Pos.Line, Column: column(b, r.Pos)},
+				End:   mtePosition{Line: r.End.Line, Column: column(b, r.End)},
+			},
+			Status:       r.Status.String(),
+			StatusReason: r.Reason,
+		}
+		for _, t := range r.Tests {
+			m.CoveredBy = append(m.CoveredBy, testID(r.PkgPath, t))
+		}
+		if r.KilledBy != "" {
+			m.KilledBy = []string{testID(r.PkgPath, r.KilledBy)}
+		}
+		f.Mutants = append(f.Mutants, m)
+	}
+	if len(tests) > 0 {
+		out.TestFiles = map[string]*mteTestFile{}
+		for pkg, names := range tests {
+			tf := &mteTestFile{Tests: []mteTest{}}
+			for name := range names {
+				tf.Tests = append(tf.Tests, mteTest{ID: pkg + "." + name, Name: name})
+			}
+			sort.Slice(tf.Tests, func(i, j int) bool { return tf.Tests[i].Name < tf.Tests[j].Name })
+			out.TestFiles[pkg] = tf
+		}
+	}
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	return enc.Encode(out)
+}

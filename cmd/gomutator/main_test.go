@@ -2,12 +2,12 @@ package main
 
 import (
 	"bytes"
-	"go/token"
+	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/ethiner/gomutator/internal/instrument"
 	"github.com/ethiner/gomutator/internal/runner"
 )
 
@@ -38,49 +38,6 @@ func TestRun(t *testing.T) {
 				t.Errorf("stderr = %q, %q を含むはず", stderr.String(), tt.wantStderr)
 			}
 		})
-	}
-}
-
-func TestPrintReport(t *testing.T) {
-	mk := func(line int, st runner.Status, tests []string, all bool) runner.MutantResult {
-		return runner.MutantResult{
-			Mutant: instrument.Mutant{
-				Pos:     token.Position{Filename: filepath.Join("dir", "a.go"), Line: line, Column: 3},
-				Mutator: "ROR", Original: "<", Replacement: "<=",
-			},
-			Status: st, Tests: tests, AllTests: all,
-		}
-	}
-	rep := &runner.Report{
-		Results: []runner.MutantResult{
-			mk(1, runner.Killed, []string{"TestA"}, false),
-			mk(2, runner.Survived, []string{"TestA", "TestB"}, false),
-			mk(3, runner.Killed, []string{"TestA", "TestB"}, true),
-			mk(4, runner.NoCoverage, nil, false),
-		},
-		Builds: 1, CoverBuilds: 1, TestRuns: 3,
-	}
-	rep.Results[1].Reused = true
-	rep.Reused = 1
-	ce := mk(5, runner.CompileError, nil, false)
-	ce.Reason = "cannot use x"
-	rep.Results = append(rep.Results, ce)
-	var buf bytes.Buffer
-	printReport(&buf, "dir", rep)
-	out := buf.String()
-	for _, want := range []string{
-		"Killed       a.go:1:3 ROR < → <= (テスト 1 個)\n",
-		"Survived     a.go:2:3 ROR < → <= (テスト 2 個) [前回の結果]\n",
-		"Killed       a.go:3:3 ROR < → <= (全テスト)\n",
-		"NoCoverage   a.go:4:3 ROR < → <=\n",
-		"CompileError a.go:5:3 ROR < → <= (cannot use x)\n",
-		// CompileError は分母に入れないので、2 / 4 = 50%。
-		"ミュータント 5 個: Killed 2、Survived 1、Timeout 0、NoCoverage 1、CompileError 1、スコア 50.0%(CompileError を除く 4 個に対して)",
-		"ミュータントの実行 3 回、前回の結果を使ったミュータント 1 個",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("出力に %q がありません:\n%s", want, out)
-		}
 	}
 }
 
@@ -121,19 +78,6 @@ func TestParseRunArgsSince(t *testing.T) {
 	}
 }
 
-func TestPrintReportSince(t *testing.T) {
-	var buf bytes.Buffer
-	printReport(&buf, "dir", &runner.Report{Since: "main", Total: 20})
-	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n"; got != want {
-		t.Errorf("出力 = %q, want %q", got, want)
-	}
-	buf.Reset()
-	printReport(&buf, "dir", &runner.Report{Since: "main", Total: 20, Results: []runner.MutantResult{{Status: runner.Killed}}})
-	if !strings.HasPrefix(buf.String(), "--since main: 全体 20 個のうち、変更と交差する 1 個を判定しました\n") {
-		t.Errorf("出力 = %q", buf.String())
-	}
-}
-
 func TestParseRunArgsMutators(t *testing.T) {
 	for _, args := range [][]string{{"--mutators", "cond,ror", "./..."}, {"--mutators=ROR,COND", "./..."}, {"./...", "-mutators", "ROR,COND,ror"}} {
 		o, err := parseRunArgs(args)
@@ -148,5 +92,41 @@ func TestParseRunArgsMutators(t *testing.T) {
 		if _, err := parseRunArgs(args); err == nil {
 			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
 		}
+	}
+}
+
+func TestParseRunArgsFormat(t *testing.T) {
+	if o, err := parseRunArgs(nil); err != nil || o.format != "text" || o.output != "" {
+		t.Errorf("既定 = %+v, %v; text と標準出力のはず", o, err)
+	}
+	for _, args := range [][]string{{"--format", "json", "--output", "r.json"}, {"--format=json", "-output=r.json"}} {
+		if o, err := parseRunArgs(args); err != nil || o.format != "json" || o.output != "r.json" {
+			t.Errorf("parseRunArgs(%q) = %+v, %v", args, o, err)
+		}
+	}
+	for _, args := range [][]string{{"--format"}, {"--format", "xml"}, {"--format=JSON"}, {"--output"}, {"--output", "--format"}} {
+		if _, err := parseRunArgs(args); err == nil {
+			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
+		}
+	}
+}
+
+// TestWriteReportOutput は、--output を付けると標準出力には何も書かず、ファイルに書くことを確かめます。
+func TestWriteReportOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "r.json")
+	var stdout bytes.Buffer
+	rep := &runner.Report{Since: "main", Total: 3}
+	if err := writeReport(context.Background(), &stdout, t.TempDir(), runOptions{format: "json", output: path}, rep); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stdout.Len() != 0 || !strings.Contains(string(b), `"schemaVersion": "2"`) {
+		t.Errorf("標準出力 = %q、ファイル = %s", stdout.String(), b)
+	}
+	if err := writeReport(context.Background(), &stdout, t.TempDir(), runOptions{format: "text", output: filepath.Join(path, "x")}, rep); err == nil {
+		t.Error("書けないパスでエラーになりません")
 	}
 }

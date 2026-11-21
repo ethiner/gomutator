@@ -2,7 +2,7 @@
 
 Go 向けの差分駆動ミューテーションテストツールです。変更したコードだけを回し、前回の結果を使い回して、再実行を速くすることを目指します。
 
-> **状態:** プロトタイプです(マイルストーン 6 まで)。比較演算子、算術演算子、代入演算子(`+=` など)の置き換え、`if` と `for` の条件の true/false 化、文の削除、戻り値のゼロ値化を扱い(`--mutators` で種類を選べます)、全ミュータントを 1 回のビルドで判定します。各ミュータントは、それを通るテストだけで判定し、通るテストがなければ NoCoverage にします。埋め込むとビルドできない比較は外して CompileError として報告し、スコアには含めません。前回の結果を `.gomutator/` に保存し、何も変えずに再実行したら、ビルドもテストも実行せずに終わります(`--no-cache` で全部やり直せます)。`--since <ref>` で、ref からの変更(コミットしていない変更と未追跡のファイルを含む)と交差するミュータントだけを判定できます。
+> **状態:** プロトタイプです(マイルストーン 7 まで)。比較演算子、算術演算子、代入演算子(`+=` など)の置き換え、`if` と `for` の条件の true/false 化、文の削除、戻り値のゼロ値化を扱い(`--mutators` で種類を選べます)、全ミュータントを 1 回のビルドで判定します。各ミュータントは、それを通るテストだけで判定し、通るテストがなければ NoCoverage にします。埋め込むとビルドできない比較は外して CompileError として報告し、スコアには含めません。前回の結果を `.gomutator/` に保存し、何も変えずに再実行したら、ビルドもテストも実行せずに終わります(`--no-cache` で全部やり直せます)。`--since <ref>` で、ref からの変更(コミットしていない変更と未追跡のファイルを含む)と交差するミュータントだけを判定できます。
 
 ```bash
 go build -o gomutator.exe ./cmd/gomutator
@@ -11,6 +11,17 @@ cd testdata/sample
 ```
 
 結果は 1 行に 1 ミュータントずつ(判定、位置、mutator、置換、実行したテストの数)出て、最後にスコアが出ます。`testdata/sample` では 34 個のうち 4 個が Survived になります(期待は `testdata/sample/README.md`)。
+
+`--format` で結果の形式を変えられます。`--output` を付けると、標準出力ではなくファイルに UTF-8 で書きます(PowerShell 5.1 の `>` は UTF-16 になるため)。
+
+```bash
+# mutation-testing-elements の JSON。HTML のビューアで読めます
+../../gomutator.exe run --format json --output mutation.json ./...
+# GitHub Actions のアノテーション。検出できなかったミュータントの行に警告が付きます
+../../gomutator.exe run --format github ./...
+```
+
+フラグの一覧は `gomutator help` で見られます。
 
 ## 目指すもの
 
@@ -49,6 +60,7 @@ cd testdata/sample && go test ./...
 | `internal/runner` | テストバイナリのビルドと実行 |
 | `internal/cache` | スナップショットと再利用の判定 |
 | `internal/diff` | `git diff` からの対象選択 |
+| `internal/report` | テキスト、JSON、GitHub のアノテーションの書き出し |
 | `testdata/sample` | 動作確認用の対象モジュール |
 
 ## ロードマップ
