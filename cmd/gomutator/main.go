@@ -100,18 +100,22 @@ func printReport(w io.Writer, dir string, rep *runner.Report) {
 			tests = " (全テスト)"
 		case len(r.Tests) > 0:
 			tests = fmt.Sprintf(" (テスト %d 個)", len(r.Tests))
+		case r.Status == runner.CompileError:
+			tests = fmt.Sprintf(" (%s)", r.Reason)
 		}
-		fmt.Fprintf(w, "%-10s %s:%d:%d %s %s → %s%s\n",
+		fmt.Fprintf(w, "%-12s %s:%d:%d %s %s → %s%s\n",
 			r.Status, filepath.ToSlash(name), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, tests)
 	}
 	killed, survived := rep.Count(runner.Killed), rep.Count(runner.Survived)
 	timeout, noCov := rep.Count(runner.Timeout), rep.Count(runner.NoCoverage)
-	total := killed + survived + timeout + noCov
+	compileErr := rep.Count(runner.CompileError)
+	// CompileError はスコアに含めない。
+	scored := killed + survived + timeout + noCov
 	score := 0.0
-	if total > 0 {
-		score = float64(killed+timeout) / float64(total) * 100
+	if scored > 0 {
+		score = float64(killed+timeout) / float64(scored) * 100
 	}
-	fmt.Fprintf(w, "\nミュータント %d 個: Killed %d、Survived %d、Timeout %d、NoCoverage %d、スコア %.1f%%\n",
-		total, killed, survived, timeout, noCov, score)
+	fmt.Fprintf(w, "\nミュータント %d 個: Killed %d、Survived %d、Timeout %d、NoCoverage %d、CompileError %d、スコア %.1f%%(CompileError を除く %d 個に対して)\n",
+		scored+compileErr, killed, survived, timeout, noCov, compileErr, score, scored)
 	fmt.Fprintf(w, "ビルド %d 回(カバレッジ用 %d 回)、ミュータントの実行 %d 回\n", rep.Builds, rep.CoverBuilds, rep.TestRuns)
 }

@@ -70,3 +70,51 @@ func g(i, j int, f float64, s string, a Age, p, q *S, e, k any, u uint8) {
 		t.Errorf("対象の式 = %q, want %q", got, want)
 	}
 }
+
+// TestRORResultType は、比較の結果が bool 以外の型として使われる場所を ROR が外し、
+// RORAnyResult は外さないことを確かめます。
+func TestRORResultType(t *testing.T) {
+	const src = `package p
+
+type MyBool bool
+
+func h(m MyBool) {}
+
+func g(i, j int) MyBool {
+	var b bool = i < j // 対象: bool
+	if i > j {         // 対象: 型の決まっていない bool のまま
+	}
+	h(i == j)          // 対象外: MyBool の引数
+	var m MyBool = i != j // 対象外: MyBool の変数
+	_, _ = b, m
+	return i <= j // 対象外: MyBool の戻り値
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
+	if _, err := (&types.Config{}).Check("p", fset, []*ast.File{f}, info); err != nil {
+		t.Fatal(err)
+	}
+	var got, gotAny []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		if e, ok := n.(*ast.BinaryExpr); ok {
+			if len(ROR(e, info)) > 0 {
+				got = append(got, types.ExprString(e))
+			}
+			if len(RORAnyResult(e, info)) > 0 {
+				gotAny = append(gotAny, types.ExprString(e))
+			}
+		}
+		return true
+	})
+	if want := []string{"i < j", "i > j"}; !slices.Equal(got, want) {
+		t.Errorf("ROR の対象 = %q, want %q", got, want)
+	}
+	if want := []string{"i < j", "i > j", "i == j", "i != j", "i <= j"}; !slices.Equal(gotAny, want) {
+		t.Errorf("RORAnyResult の対象 = %q, want %q", gotAny, want)
+	}
+}

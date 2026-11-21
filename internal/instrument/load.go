@@ -14,7 +14,7 @@ import (
 func Load(dir string, patterns []string) ([]*Package, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
-			packages.NeedTypes | packages.NeedTypesInfo,
+			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedModule,
 		Dir: dir,
 	}
 	pkgs, err := packages.Load(cfg, patterns...)
@@ -46,14 +46,19 @@ func Load(dir string, patterns []string) ([]*Package, error) {
 		if len(files) == 0 {
 			continue
 		}
+		goVersion := ""
+		if p.Module != nil {
+			goVersion = p.Module.GoVersion
+		}
 		out = append(out, &Package{
-			PkgPath: p.PkgPath,
-			Name:    p.Name,
-			Dir:     p.Dir,
-			Fset:    p.Fset,
-			Files:   files,
-			Types:   p.Types,
-			Info:    p.TypesInfo,
+			PkgPath:   p.PkgPath,
+			Name:      p.Name,
+			Dir:       p.Dir,
+			GoVersion: goVersion,
+			Fset:      p.Fset,
+			Files:     files,
+			Types:     p.Types,
+			Info:      p.TypesInfo,
 		})
 	}
 	if len(out) == 0 {

@@ -9,6 +9,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -163,5 +164,116 @@ func TestWriteOverlay(t *testing.T) {
 	}
 	if got.Replace[`C:\src\a.go`] != `C:\tmp\a.go` {
 		t.Errorf("overlay = %s", b)
+	}
+}
+
+// TestWriteSubset は、一部の比較だけを埋め込んでも ID が変わらず、ランタイムファイルは
+// 残ることを確かめます。
+func TestWriteSubset(t *testing.T) {
+	const src = "package p\n\nfunc F(a, b int) bool { return a < b }\n\nfunc G(a, b int) bool { return a > b }\n"
+	dir := t.TempDir()
+	p := checkPkg(t, dir, src)
+	in, err := New([]*Package{p}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.Sites) != 2 || in.Sites[0].ID != 0 || in.Sites[1].ID != 5 {
+		t.Fatalf("比較 = %d 個(ID %v), want 2 個(ID 0 と 5)", len(in.Sites), in.Sites)
+	}
+	for _, m := range in.Mutants {
+		if m.Site != m.ID/5*5 {
+			t.Errorf("ミュータント %d の Site = %d", m.ID, m.Site)
+		}
+	}
+	orig := filepath.Join(dir, "p.go")
+	rt := filepath.Join(dir, RuntimeFileName)
+
+	// 2 つ目だけ埋め込む。ID は 5 のまま。
+	out, err := in.Write(t.TempDir(), func(s *Site) bool { return s.ID == 5 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out.Overlay[orig])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "return a < b }") || !strings.Contains(string(got), "_gomutator_cmp(5, 2, a , b)") {
+		t.Errorf("変換後のソース:\n%s", got)
+	}
+
+	// どれも埋め込まなくても、ランタイムファイルは足す(比較のせいでない失敗を見分けるため)。
+	out, err = in.Write(t.TempDir(), func(*Site) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := out.Overlay[orig]; ok {
+		t.Errorf("比較を埋め込まないのに、元ファイルが overlay にあります")
+	}
+	if _, ok := out.Overlay[rt]; !ok {
+		t.Errorf("ランタイムファイルが overlay にありません")
+	}
+}
+
+// TestSiteAt は、変換後のファイルの行と列から、それを含む一番内側の比較を返すことを確かめます。
+func TestSiteAt(t *testing.T) {
+	const src = "package p\n\nfunc g(b bool) int {\n\tif b {\n\t\treturn 1\n\t}\n\treturn 0\n}\n\nfunc F(a, b, c int) bool {\n\treturn g(a < b) < c\n}\n"
+	dir := t.TempDir()
+	p := checkPkg(t, dir, src)
+	in, err := New([]*Package{p}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := in.Write(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := filepath.Join(dir, "p.go")
+	dst := out.Overlay[orig]
+	// 11 行目は「\treturn _gomutator_cmp(0, 0, g(_gomutator_cmp(5, 0, a , b)) , c)」。
+	line := "\treturn _gomutator_cmp(0, 0, g(_gomutator_cmp(5, 0, a , b)) , c)"
+	col := func(sub string) int { return strings.Index(line, sub) + 1 }
+	tests := []struct {
+		name string
+		file string
+		col  int
+		want int // Site.ID。-1 は見つからない
+	}{
+		{"外側の呼び出しの始まり", dst, col("_gomutator_cmp(0"), 0},
+		{"内側の呼び出しの始まり", dst, col("_gomutator_cmp(5"), 5},
+		{"内側の引数", dst, col("a , b"), 5},
+		{"外側の 2 つ目の引数", dst, col(", c)") + 2, 0},
+		{"return", dst, col("return"), -1},
+		{"元ファイルのパスでも引ける", orig, col("_gomutator_cmp(5"), 5},
+		{"大文字小文字の違うパス", strings.ToUpper(dst), col("_gomutator_cmp(5"), 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.name == "大文字小文字の違うパス" && runtime.GOOS != "windows" {
+				t.Skip("Windows だけ")
+			}
+			s := out.SiteAt(tt.file, 11, tt.col)
+			got := -1
+			if s != nil {
+				got = s.ID
+			}
+			if got != tt.want {
+				t.Errorf("SiteAt(11, %d) = %d, want %d", tt.col, got, tt.want)
+			}
+		})
+	}
+	if s := out.SiteAt(dst, 99, 1); s != nil {
+		t.Errorf("範囲の外で %v が返りました", s.ID)
+	}
+}
+
+func TestNewOldGoVersion(t *testing.T) {
+	p := checkPkg(t, t.TempDir(), "package p\n\nfunc F(a, b int) bool { return a < b }\n")
+	p.GoVersion = "1.17"
+	if _, err := New([]*Package{p}, Options{}); err == nil || !strings.Contains(err.Error(), "1.18 以上") {
+		t.Errorf("err = %v, go 1.17 のエラーになるはず", err)
+	}
+	p.GoVersion = "1.18"
+	if _, err := New([]*Package{p}, Options{}); err != nil {
+		t.Errorf("go 1.18 でエラー: %v", err)
 	}
 }

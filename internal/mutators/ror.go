@@ -49,7 +49,26 @@ func OpIndex(op token.Token) int {
 // 対象は、両辺が順序のある基本型(整数、浮動小数点数、文字列とそれを基にした名前付き型)の
 // 比較だけです。定数式、型パラメータ、インターフェースやポインターなどの
 // 比較は扱いません。
+//
+// 比較の結果が bool 以外の型(type MyBool bool など)として使われている場所も外します。
+// 埋め込むヘルパーの戻り値は bool なので、そこで包むとコンパイルできないためです。
+// go/types は、型の決まっていない bool の式に、使われた場所で決まった型を記録します。
 func ROR(e *ast.BinaryExpr, info *types.Info) []Mutation {
+	if !resultIsBool(info.TypeOf(e)) {
+		return nil
+	}
+	return RORAnyResult(e, info)
+}
+
+// resultIsBool は、比較の結果の型 t が bool か、型の決まっていない bool かを返します。
+func resultIsBool(t types.Type) bool {
+	b, ok := t.(*types.Basic)
+	return ok && (b.Kind() == types.Bool || b.Kind() == types.UntypedBool)
+}
+
+// RORAnyResult は ROR と同じですが、比較の結果の型を調べません。
+// コンパイルできない変異を作るので、ビルドが失敗したときの処理を試すときだけに使います。
+func RORAnyResult(e *ast.BinaryExpr, info *types.Info) []Mutation {
 	reps := RORReplacements(e.Op)
 	if reps == nil {
 		return nil

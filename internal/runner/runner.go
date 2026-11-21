@@ -23,10 +23,11 @@ import (
 type Status int
 
 const (
-	Killed     Status = iota // テストが失敗した
-	Survived                 // テストがすべて通った
-	Timeout                  // 時間切れ
-	NoCoverage               // 通るテストがないので実行しなかった
+	Killed       Status = iota // テストが失敗した
+	Survived                   // テストがすべて通った
+	Timeout                    // 時間切れ
+	NoCoverage                 // 通るテストがないので実行しなかった
+	CompileError               // 埋め込むとビルドできないので外した(スコアに含めない)
 )
 
 func (s Status) String() string {
@@ -39,6 +40,8 @@ func (s Status) String() string {
 		return "Timeout"
 	case NoCoverage:
 		return "NoCoverage"
+	case CompileError:
+		return "CompileError"
 	}
 	return "Unknown"
 }
@@ -51,6 +54,8 @@ type MutantResult struct {
 	// (ミュータントの位置がカバレッジの計測対象でなく、通るテストがわからなかったとき)。
 	Tests    []string
 	AllTests bool
+	// Reason は CompileError のとき、外した理由(コンパイラのメッセージなど)です。
+	Reason string
 }
 
 // Config は Run の設定です。
@@ -61,12 +66,18 @@ type Config struct {
 	Timeout time.Duration
 	// Parallel は同時に実行するミュータントの数です。0 なら CPU の数です。
 	Parallel int
+
+	// 以下はビルドが失敗したときの処理をテストするためのものです。
+	noResultTypeCheck bool // 結果の型が bool でない比較も埋め込む(ビルドが失敗する)
+	noAttribute       bool // エラーの位置から比較を特定せず、二分探索だけで探す
 }
 
 // Report は Run の結果です。
 type Report struct {
-	Results     []MutantResult
-	Builds      int // ミュータントを埋め込んだテストバイナリをビルドした回数
+	Results []MutantResult
+	// Builds はミュータントを埋め込んだテストバイナリをビルドした回数です。
+	// ビルドが失敗して原因の比較を探したときの、やり直しや二分探索のビルドも含みます。
+	Builds      int
 	CoverBuilds int // カバレッジ用のテストバイナリをビルドした回数
 	TestRuns    int // ミュータントを判定するためにテストバイナリを起動した回数
 	// Warnings は、止めずに続けたが利用者に知らせたいことです(先頭に「警告: 」は付けません)。
@@ -111,17 +122,17 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	defer os.RemoveAll(tmp)
 
-	ins, err := instrument.Instrument(pkgs, filepath.Join(tmp, "src"))
+	in, err := instrument.New(pkgs, instrument.Options{NoResultTypeCheck: cfg.noResultTypeCheck})
 	if err != nil {
 		return nil, err
 	}
-	overlay := filepath.Join(tmp, "overlay.json")
-	if err := instrument.WriteOverlay(overlay, ins.Overlay); err != nil {
+	b := &builder{dir: dir, tmp: tmp, in: in, excluded: map[int]string{}, noAttribute: cfg.noAttribute}
+	if err := b.regenerate(); err != nil {
 		return nil, err
 	}
 
 	byPkg := map[string][]instrument.Mutant{}
-	for _, m := range ins.Mutants {
+	for _, m := range in.Mutants {
 		byPkg[m.PkgPath] = append(byPkg[m.PkgPath], m)
 	}
 	rep := &Report{}
@@ -143,8 +154,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			bin += ".exe"
 			covBin += ".exe"
 		}
-		rep.Builds++
-		if err := Build(ctx, dir, p.PkgPath, overlay, bin); err != nil {
+		if err := b.build(ctx, p.PkgPath, bin); err != nil {
 			return nil, err
 		}
 		took, err := Baseline(ctx, bin, p.Dir)
@@ -166,13 +176,22 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		if timeout == 0 {
 			timeout = 3*took + 5*time.Second
 		}
-		results, runs, err := runMutants(ctx, bin, p.Dir, mutants, cov, timeout, cfg.Parallel)
+		results, runs, err := runMutants(ctx, bin, p.Dir, mutants, cov, b.excluded, timeout, cfg.Parallel)
 		if err != nil {
 			return nil, err
 		}
 		rep.TestRuns += runs
 		rep.Results = append(rep.Results, results...)
 	}
+	// 外した比較のミュータントは、実行したかどうかによらず CompileError にする。
+	// (テストのないパッケージの比較が、それを import するパッケージのビルドで外れることがある)
+	for i := range rep.Results {
+		if reason, ok := b.excluded[rep.Results[i].Site]; ok {
+			r := &rep.Results[i]
+			r.Status, r.Reason, r.Tests, r.AllTests = CompileError, reason, nil, false
+		}
+	}
+	rep.Builds = b.builds
 	sort.SliceStable(rep.Results, func(i, j int) bool {
 		a, b := rep.Results[i], rep.Results[j]
 		if a.Pos.Filename != b.Pos.Filename {
@@ -188,21 +207,32 @@ func hasTestFiles(dir string) bool {
 	return len(m) > 0
 }
 
+// errBuildFailed は、go test -c がコンパイルエラーなどで失敗したことを表します。
+var errBuildFailed = errors.New("ビルドが失敗しました")
+
 // Build は overlay を使って、パッケージ pkgPath のテストバイナリを out に作ります。
-func Build(ctx context.Context, dir, pkgPath, overlay, out string) error {
+// go コマンドの出力を返します。ビルドが失敗したときのエラーは errBuildFailed を包みます。
+func Build(ctx context.Context, dir, pkgPath, overlay, out string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", "test", "-c", "-o", out, "-overlay="+overlay, pkgPath)
 	cmd.Dir = dir
 	cmd.Env = environ(-1)
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s のテストバイナリをビルドできませんでした: %w\n%s", pkgPath, err, buf.String())
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return buf.String(), ctx.Err()
+	case errors.As(err, &exitErr):
+		return buf.String(), fmt.Errorf("%s: %w(%v)", pkgPath, errBuildFailed, err)
+	case err != nil:
+		return buf.String(), fmt.Errorf("go コマンドを実行できませんでした: %w", err)
 	}
 	if _, err := os.Stat(out); err != nil {
-		return fmt.Errorf("%s のテストバイナリが作られませんでした\n%s", pkgPath, buf.String())
+		return buf.String(), fmt.Errorf("%s のテストバイナリが作られませんでした\n%s", pkgPath, buf.String())
 	}
-	return nil
+	return buf.String(), nil
 }
 
 // Baseline は、どのミュータントも有効にせずにテストを実行し、通ることを確かめます。
@@ -248,7 +278,8 @@ func selectTests(m instrument.Mutant, cov *coverage.Map) MutantResult {
 }
 
 // runMutants は通るテストのあるミュータントを実行し、判定とテストバイナリの起動回数を返します。
-func runMutants(ctx context.Context, bin, pkgDir string, mutants []instrument.Mutant, cov *coverage.Map, timeout time.Duration, parallel int) ([]MutantResult, int, error) {
+// excluded にある比較のミュータントは実行せず、CompileError にします。
+func runMutants(ctx context.Context, bin, pkgDir string, mutants []instrument.Mutant, cov *coverage.Map, excluded map[int]string, timeout time.Duration, parallel int) ([]MutantResult, int, error) {
 	if parallel <= 0 {
 		parallel = runtime.NumCPU()
 	}
@@ -258,6 +289,10 @@ func runMutants(ctx context.Context, bin, pkgDir string, mutants []instrument.Mu
 	var wg sync.WaitGroup
 	runs := 0
 	for i, m := range mutants {
+		if reason, ok := excluded[m.Site]; ok {
+			results[i] = MutantResult{Mutant: m, Status: CompileError, Reason: reason}
+			continue
+		}
 		results[i] = selectTests(m, cov)
 		if results[i].Status == NoCoverage {
 			continue

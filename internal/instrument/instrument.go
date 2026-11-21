@@ -7,8 +7,10 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"go/version"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -31,9 +33,13 @@ const (
 
 var runtimeIdents = []string{identActive, identOrdered, identCmp, identTable}
 
+// minGoVersion は、ランタイムファイルがジェネリクスを使うために必要な言語のバージョンです。
+const minGoVersion = "go1.18"
+
 // Mutant は埋め込んだ 1 つのミュータントです。
 type Mutant struct {
 	ID          int
+	Site        int // ミュータントを埋め込む比較の ID(Site.ID)
 	PkgPath     string
 	File        string // 元ファイルの絶対パス
 	Pos         token.Position
@@ -44,72 +50,234 @@ type Mutant struct {
 
 // Package は変換の対象になる、型検査済みのパッケージです。
 type Package struct {
+	PkgPath   string
+	Name      string
+	Dir       string
+	GoVersion string // go.mod の go の値(例: "1.22")。わからなければ空
+	Fset      *token.FileSet
+	Files     []*ast.File // テストでないソースファイル
+	Types     *types.Package
+	Info      *types.Info
+}
+
+// Site はミュータントを埋め込む 1 か所(1 つの比較式)です。
+// コンパイルできるかどうかは置換先の演算子によらないので、外すときはこの単位で外します。
+type Site struct {
+	ID      int // この比較の最初のミュータントの ID
 	PkgPath string
-	Name    string
-	Dir     string
-	Fset    *token.FileSet
-	Files   []*ast.File // テストでないソースファイル
-	Types   *types.Package
-	Info    *types.Info
-}
-
-// Result は Instrument の結果です。
-type Result struct {
+	File    string // 元ファイルの絶対パス
 	Mutants []Mutant
-	// Overlay は元ファイルの絶対パスから、変換後のファイルの絶対パスへの対応です。
-	// ランタイムファイルの追加も含みます。
-	Overlay map[string]string
+
+	start, opOff, opEnd, end int // 元ファイルのバイトオフセット
+	op                       token.Token
 }
 
-// Instrument は pkgs の全ミュータントを埋め込んだファイルを outDir に書き出します。
-// ミュータントの ID は 0 から順に、全パッケージを通して振ります。元ファイルは読むだけです。
-func Instrument(pkgs []*Package, outDir string) (*Result, error) {
-	res := &Result{Overlay: map[string]string{}}
+// Options は New の設定です。
+type Options struct {
+	// NoResultTypeCheck は、比較の結果の型が bool でない場所も変異の対象にします。
+	// ビルドが失敗したときの処理をテストするためのものです。
+	NoResultTypeCheck bool
+}
+
+// Instrumenter は、ミュータントの ID を決めたあと、選んだ比較だけを埋め込んだファイルを
+// 何度でも書き出せるようにします。ID は書き出し方によらず変わりません。
+type Instrumenter struct {
+	Sites   []*Site
+	Mutants []Mutant
+	files   []*srcFile
+	pkgs    []*Package
+}
+
+type srcFile struct {
+	pkg   int // pkgs の添字
+	index int // パッケージ内のファイルの番号
+	path  string
+	src   []byte
+	sites []*Site
+}
+
+// New は pkgs のすべての比較を調べて、ミュータントの ID を 0 から順に振ります。
+// 元ファイルは読むだけです。
+func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
+	in := &Instrumenter{pkgs: pkgs}
 	nextID := 0
 	for pi, p := range pkgs {
 		if err := checkCollisions(p); err != nil {
 			return nil, err
 		}
-		pkgOut := filepath.Join(outDir, fmt.Sprintf("p%d", pi))
-		if err := os.MkdirAll(pkgOut, 0o755); err != nil {
-			return nil, err
-		}
-		changed := false
 		for fi, f := range p.Files {
-			path := p.Fset.File(f.Pos()).Name()
 			if ast.IsGenerated(f) {
 				continue
 			}
+			path := p.Fset.File(f.Pos()).Name()
 			src, err := os.ReadFile(path)
 			if err != nil {
 				return nil, err
 			}
-			out, mutants, err := instrumentFile(p, f, src, nextID)
+			sites, err := planFile(p, f, src, &nextID, opts)
 			if err != nil {
 				return nil, fmt.Errorf("%s の変換に失敗しました: %w", path, err)
 			}
-			if len(mutants) == 0 {
+			if len(sites) == 0 {
 				continue
 			}
-			nextID += len(mutants)
-			res.Mutants = append(res.Mutants, mutants...)
-			dst := filepath.Join(pkgOut, fmt.Sprintf("f%d_%s", fi, filepath.Base(path)))
-			if err := os.WriteFile(dst, out, 0o644); err != nil {
-				return nil, err
+			if p.GoVersion != "" && version.Compare("go"+p.GoVersion, minGoVersion) < 0 {
+				return nil, fmt.Errorf("%s の go.mod の go が %s です。ミュータントの埋め込みにはジェネリクスを使うので、1.18 以上が必要です", p.PkgPath, p.GoVersion)
 			}
-			res.Overlay[path] = dst
-			changed = true
+			in.files = append(in.files, &srcFile{pkg: pi, index: fi, path: path, src: src, sites: sites})
+			in.Sites = append(in.Sites, sites...)
+			for _, s := range sites {
+				in.Mutants = append(in.Mutants, s.Mutants...)
+			}
 		}
-		if !changed {
-			continue
-		}
-		rt := filepath.Join(pkgOut, RuntimeFileName)
-		if err := os.WriteFile(rt, RuntimeSource(p.Name), 0o644); err != nil {
+	}
+	return in, nil
+}
+
+// Output は Write で書き出したファイルの情報です。
+type Output struct {
+	// Overlay は元ファイルの絶対パスから、変換後のファイルの絶対パスへの対応です。
+	// ランタイムファイルの追加も含みます。
+	Overlay map[string]string
+	files   map[string]*outFile // 変換後のファイルの絶対パス(正規化済み)をキーにする
+}
+
+type outFile struct {
+	content []byte
+	spans   []span
+}
+
+// span は変換後のファイルで、1 か所の比較を包んだ呼び出しが占める範囲 [start, end) です。
+type span struct {
+	start, end int
+	site       *Site
+}
+
+// Write は、include が true を返す比較だけを埋め込んだファイルを outDir に書き出します。
+// 比較のあるパッケージには、埋め込む比較が 1 つもなくてもランタイムファイルを足します。
+// outDir は空のディレクトリにしてください(前の書き出しのファイルを残さないため)。
+func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output, error) {
+	out := &Output{Overlay: map[string]string{}, files: map[string]*outFile{}}
+	runtimeDone := map[int]bool{}
+	for _, f := range in.files {
+		p := in.pkgs[f.pkg]
+		pkgOut := filepath.Join(outDir, fmt.Sprintf("p%d", f.pkg))
+		if err := os.MkdirAll(pkgOut, 0o755); err != nil {
 			return nil, err
 		}
-		res.Overlay[filepath.Join(p.Dir, RuntimeFileName)] = rt
+		if !runtimeDone[f.pkg] {
+			runtimeDone[f.pkg] = true
+			rt := filepath.Join(pkgOut, RuntimeFileName)
+			if err := os.WriteFile(rt, RuntimeSource(p.Name), 0o644); err != nil {
+				return nil, err
+			}
+			out.Overlay[filepath.Join(p.Dir, RuntimeFileName)] = rt
+		}
+		var sites []*Site
+		for _, s := range f.sites {
+			if include == nil || include(s) {
+				sites = append(sites, s)
+			}
+		}
+		if len(sites) == 0 {
+			continue
+		}
+		content, spans := applySites(f.src, sites)
+		dst := filepath.Join(pkgOut, fmt.Sprintf("f%d_%s", f.index, filepath.Base(f.path)))
+		if err := os.WriteFile(dst, content, 0o644); err != nil {
+			return nil, err
+		}
+		out.Overlay[f.path] = dst
+		out.files[normPath(dst)] = &outFile{content: content, spans: spans}
 	}
-	return res, nil
+	return out, nil
+}
+
+// SiteAt は、変換後のファイル file の line 行 col 列(1 から数える、バイト単位)を含む比較のうち、
+// 一番内側のものを返します。file は変換後のファイルのパスでも、元ファイルのパスでも構いません。
+// 見つからなければ nil を返します。
+func (o *Output) SiteAt(file string, line, col int) *Site {
+	f, ok := o.files[normPath(file)]
+	if !ok {
+		dst, ok2 := o.Overlay[file]
+		if !ok2 {
+			for k, v := range o.Overlay {
+				if normPath(k) == normPath(file) {
+					dst, ok2 = v, true
+					break
+				}
+			}
+		}
+		if !ok2 {
+			return nil
+		}
+		if f, ok = o.files[normPath(dst)]; !ok {
+			return nil
+		}
+	}
+	off := offsetOf(f.content, line, col)
+	if off < 0 {
+		return nil
+	}
+	var best *span
+	for i := range f.spans {
+		sp := &f.spans[i]
+		if sp.start <= off && off < sp.end && (best == nil || sp.end-sp.start < best.end-best.start) {
+			best = sp
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	return best.site
+}
+
+// offsetOf は line 行 col 列のバイトオフセットを返します。範囲の外なら -1 です。
+func offsetOf(content []byte, line, col int) int {
+	if line < 1 || col < 1 {
+		return -1
+	}
+	off := 0
+	for l := 1; l < line; l++ {
+		i := bytes.IndexByte(content[off:], '\n')
+		if i < 0 {
+			return -1
+		}
+		off += i + 1
+	}
+	off += col - 1
+	if off > len(content) {
+		return -1
+	}
+	return off
+}
+
+func normPath(p string) string {
+	p = filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		p = strings.ToLower(p)
+	}
+	return p
+}
+
+// Result は Instrument の結果です。
+type Result struct {
+	Mutants []Mutant
+	Overlay map[string]string
+}
+
+// Instrument は pkgs の全ミュータントを埋め込んだファイルを outDir に書き出します。
+// New と Write をまとめて呼ぶのと同じです。
+func Instrument(pkgs []*Package, outDir string) (*Result, error) {
+	in, err := New(pkgs, Options{})
+	if err != nil {
+		return nil, err
+	}
+	out, err := in.Write(outDir, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &Result{Mutants: in.Mutants, Overlay: out.Overlay}, nil
 }
 
 // WriteOverlay は go build の -overlay に渡す JSON を path に書き出します。
@@ -122,6 +290,7 @@ func WriteOverlay(path string, overlay map[string]string) error {
 }
 
 // checkCollisions は、ランタイムファイルの名前と識別子が対象パッケージと衝突しないかを確かめます。
+// テストファイルの中の衝突は、ここでは調べません(ビルドの失敗として見つかります)。
 func checkCollisions(p *Package) error {
 	rt := filepath.Join(p.Dir, RuntimeFileName)
 	if _, err := os.Stat(rt); err == nil {
@@ -135,45 +304,43 @@ func checkCollisions(p *Package) error {
 	return nil
 }
 
-// edit はバイトオフセット off への挿入または置換です。
-type edit struct {
-	off, end int // 置き換える範囲 [off, end)。挿入なら off == end
-	text     string
-	// 同じ位置の挿入を並べるための値です。閉じ括弧を先、開き括弧を後に置きます。
-	order int
-}
-
-func instrumentFile(p *Package, f *ast.File, src []byte, firstID int) ([]byte, []Mutant, error) {
+// planFile はファイル f の比較を調べ、ID を振った Site の一覧を返します。
+func planFile(p *Package, f *ast.File, src []byte, nextID *int, opts Options) ([]*Site, error) {
 	tf := p.Fset.File(f.Pos())
 	if tf.Size() != len(src) {
-		return nil, nil, fmt.Errorf("パースしたときとファイルの大きさが違います")
+		return nil, fmt.Errorf("パースしたときとファイルの大きさが違います")
 	}
-	var edits []edit
-	var mutants []Mutant
-	id := firstID
+	var sites []*Site
 	ast.Inspect(f, func(n ast.Node) bool {
 		e, ok := n.(*ast.BinaryExpr)
 		if !ok {
 			return true
 		}
-		ms := mutators.ROR(e, p.Info)
+		var ms []mutators.Mutation
+		if opts.NoResultTypeCheck {
+			ms = mutators.RORAnyResult(e, p.Info)
+		} else {
+			ms = mutators.ROR(e, p.Info)
+		}
 		if len(ms) == 0 {
 			return true
 		}
-		start := tf.Offset(e.X.Pos())
 		opOff := tf.Offset(e.OpPos)
-		end := tf.Offset(e.Y.End())
+		s := &Site{
+			ID:      *nextID,
+			PkgPath: p.PkgPath,
+			File:    tf.Name(),
+			start:   tf.Offset(e.X.Pos()),
+			opOff:   opOff,
+			opEnd:   opOff + len(e.Op.String()),
+			end:     tf.Offset(e.Y.End()),
+			op:      e.Op,
+		}
 		pos := p.Fset.Position(e.OpPos)
-		// 入れ子のとき、外側の式ほど開き括弧を前に、閉じ括弧を後に置く。
-		width := end - start
-		edits = append(edits,
-			edit{off: start, end: start, text: fmt.Sprintf("%s(%d, %d, ", identCmp, id, mutators.OpIndex(e.Op)), order: 1<<30 - width},
-			edit{off: opOff, end: opOff + len(e.Op.String()), text: ","},
-			edit{off: end, end: end, text: ")", order: -(1<<30 - width)},
-		)
 		for _, m := range ms {
-			mutants = append(mutants, Mutant{
-				ID:          id,
+			s.Mutants = append(s.Mutants, Mutant{
+				ID:          *nextID,
+				Site:        s.ID,
 				PkgPath:     p.PkgPath,
 				File:        tf.Name(),
 				Pos:         pos,
@@ -181,17 +348,43 @@ func instrumentFile(p *Package, f *ast.File, src []byte, firstID int) ([]byte, [
 				Original:    m.Original.String(),
 				Replacement: m.Replacement.String(),
 			})
-			id++
+			*nextID++
 		}
+		sites = append(sites, s)
 		return true
 	})
-	if len(edits) == 0 {
-		return nil, nil, nil
-	}
-	return applyEdits(src, edits), mutants, nil
+	return sites, nil
 }
 
-func applyEdits(src []byte, edits []edit) []byte {
+// edit はバイトオフセット off への挿入または置換です。
+type edit struct {
+	off, end int // 置き換える範囲 [off, end)。挿入なら off == end
+	text     string
+	// 同じ位置の挿入を並べるための値です。閉じ括弧を先、開き括弧を後に置きます。
+	order int
+	site  *Site
+	kind  int // editOpen、editOp、editClose
+}
+
+const (
+	editOpen = iota
+	editOp
+	editClose
+)
+
+// applySites は sites を包んだソースと、変換後のソースで各比較が占める範囲を返します。
+// 書き換えは元のバイト列への挿入と置換だけで、改行を足さないので行番号は変わりません。
+func applySites(src []byte, sites []*Site) ([]byte, []span) {
+	var edits []edit
+	for _, s := range sites {
+		// 入れ子のとき、外側の式ほど開き括弧を前に、閉じ括弧を後に置く。
+		width := s.end - s.start
+		edits = append(edits,
+			edit{off: s.start, end: s.start, text: fmt.Sprintf("%s(%d, %d, ", identCmp, s.ID, mutators.OpIndex(s.op)), order: 1<<30 - width, site: s, kind: editOpen},
+			edit{off: s.opOff, end: s.opEnd, text: ",", site: s, kind: editOp},
+			edit{off: s.end, end: s.end, text: ")", order: -(1<<30 - width), site: s, kind: editClose},
+		)
+	}
 	sort.SliceStable(edits, func(i, j int) bool {
 		if edits[i].off != edits[j].off {
 			return edits[i].off < edits[j].off
@@ -200,70 +393,20 @@ func applyEdits(src []byte, edits []edit) []byte {
 	})
 	var buf bytes.Buffer
 	last := 0
+	starts := map[*Site]int{}
+	var spans []span
 	for _, e := range edits {
 		buf.Write(src[last:e.off])
+		switch e.kind {
+		case editOpen:
+			starts[e.site] = buf.Len()
+		}
 		buf.WriteString(e.text)
+		if e.kind == editClose {
+			spans = append(spans, span{start: starts[e.site], end: buf.Len(), site: e.site})
+		}
 		last = e.end
 	}
 	buf.Write(src[last:])
-	return buf.Bytes()
-}
-
-// RuntimeSource は、パッケージ pkgName に追加するランタイムファイルのソースを返します。
-//
-// _gomutator_cmp(id, op, a, b) は、ID が id から始まる 5 つのミュータントのどれかが有効なら
-// 置き換え先の演算子で、そうでなければ元の演算子 op で a と b を比べます。
-// 引数は呼び出しのときに 1 回だけ、左から順に評価されます。
-func RuntimeSource(pkgName string) []byte {
-	var table strings.Builder
-	for _, op := range mutators.Comparisons {
-		table.WriteString("\t{")
-		for i, r := range mutators.RORReplacements(op) {
-			if i > 0 {
-				table.WriteString(", ")
-			}
-			fmt.Fprintf(&table, "%d", mutators.OpIndex(r))
-		}
-		fmt.Fprintf(&table, "}, // %s\n", op)
-	}
-	var cases strings.Builder
-	for i, op := range mutators.Comparisons {
-		fmt.Fprintf(&cases, "\tcase %d:\n\t\treturn a %s b\n", i, op)
-	}
-	return fmt.Appendf(nil, `// Code generated by gomutator. DO NOT EDIT.
-
-package %[1]s
-
-import (
-	"os"
-	"strconv"
-)
-
-var %[2]s = func() int {
-	n, err := strconv.Atoi(os.Getenv(%[6]q))
-	if err != nil {
-		return -1
-	}
-	return n
-}()
-
-type %[3]s interface {
-	~int | ~int8 | ~int16 | ~int32 | ~int64 |
-		~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~uintptr |
-		~float32 | ~float64 | ~string
-}
-
-var %[5]s = [%[7]d][%[8]d]int{
-%[9]s}
-
-func %[4]s[T %[3]s](id, op int, a, b T) bool {
-	if d := %[2]s - id; d >= 0 && d < %[8]d {
-		op = %[5]s[op][d]
-	}
-	switch op {
-%[10]s	}
-	panic("gomutator: 不明な演算子です")
-}
-`, pkgName, identActive, identOrdered, identCmp, identTable, EnvActive,
-		len(mutators.Comparisons), len(mutators.Comparisons)-1, table.String(), cases.String())
+	return buf.Bytes(), spans
 }

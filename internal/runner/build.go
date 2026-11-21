@@ -1,0 +1,231 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/ethiner/gomutator/internal/instrument"
+)
+
+// maxBuilds は 1 回の Run で切り替え用のバイナリをビルドする回数の上限です。
+// 原因の比較を探すのが終わらないときに、いつまでも続けないためのものです。
+const maxBuilds = 200
+
+// reasonBisect は、二分探索で見つけた比較を外すときの理由です。
+const reasonBisect = "エラーの位置から特定できなかったので、二分探索で、ビルドを失敗させる比較と特定しました"
+
+// builder は、切り替え用のテストバイナリをビルドし、失敗したら原因の比較を外してやり直します。
+//
+//  1. エラーの位置(変換後のファイルの行と列)を含む比較を外す
+//  2. 位置で特定できなければ、比較を半分ずつ埋め込んでビルドし、原因を絞り込む(二分探索)
+//
+// どの比較も埋め込まず、ランタイムファイルだけを足したビルドも失敗するなら、
+// 比較のせいではないので、探さずにエラーで止めます。
+type builder struct {
+	dir         string // go コマンドを実行するディレクトリ
+	tmp         string
+	in          *instrument.Instrumenter
+	excluded    map[int]string // 外した比較の Site.ID → 理由
+	noAttribute bool
+
+	out     *instrument.Output // いまの overlay の中身
+	overlay string             // いまの overlay.json のパス
+	gen     int                // 書き出した回数(書き出し先のディレクトリを毎回分ける)
+	builds  int
+}
+
+// regenerate は、外していない比較をすべて埋め込んだ overlay を作り直します。
+func (b *builder) regenerate() error {
+	out, path, err := b.write(func(s *instrument.Site) bool {
+		_, ex := b.excluded[s.ID]
+		return !ex
+	})
+	if err != nil {
+		return err
+	}
+	b.out, b.overlay = out, path
+	return nil
+}
+
+// write は include が選んだ比較だけを埋め込んだ overlay を、新しいディレクトリに書き出します。
+func (b *builder) write(include func(*instrument.Site) bool) (*instrument.Output, string, error) {
+	b.gen++
+	out, err := b.in.Write(filepath.Join(b.tmp, "src", strconv.Itoa(b.gen)), include)
+	if err != nil {
+		return nil, "", err
+	}
+	path := filepath.Join(b.tmp, fmt.Sprintf("overlay-%d.json", b.gen))
+	if err := instrument.WriteOverlay(path, out.Overlay); err != nil {
+		return nil, "", err
+	}
+	return out, path, nil
+}
+
+// tryBuild は 1 回ビルドします。コンパイルエラーなら ok が false で、err は nil です。
+func (b *builder) tryBuild(ctx context.Context, pkgPath, overlay, bin string) (ok bool, output string, err error) {
+	if b.builds >= maxBuilds {
+		return false, "", fmt.Errorf("ビルドの回数が上限(%d 回)に達したので止めます", maxBuilds)
+	}
+	b.builds++
+	output, err = Build(ctx, b.dir, pkgPath, overlay, bin)
+	if errors.Is(err, errBuildFailed) {
+		return false, output, nil
+	}
+	return err == nil, output, err
+}
+
+// build はパッケージ pkgPath の切り替え用のテストバイナリを bin に作ります。
+// ビルドが失敗したら原因の比較を外し、通るまでやり直します。
+func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
+	for {
+		ok, output, err := b.tryBuild(ctx, pkgPath, b.overlay, bin)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+		if !b.noAttribute {
+			if found := b.attribute(output); len(found) > 0 {
+				for id, msg := range found {
+					b.excluded[id] = msg
+				}
+				if err := b.regenerate(); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+
+		// 位置で特定できなかった。まず、比較のせいかどうかを確かめる。
+		trial := bin + ".trial" + filepath.Ext(bin)
+		test := func(sites []*instrument.Site) (bool, error) {
+			set := map[*instrument.Site]bool{}
+			for _, s := range sites {
+				set[s] = true
+			}
+			_, overlay, err := b.write(func(s *instrument.Site) bool { return set[s] })
+			if err != nil {
+				return false, err
+			}
+			ok, _, err := b.tryBuild(ctx, pkgPath, overlay, trial)
+			return ok, err
+		}
+		ok, err = test(nil)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%s: ミュータントを 1 つも埋め込まず、ランタイムファイル(%s)を足しただけでもビルドが失敗します。"+
+				"テストファイルの識別子が %s で始まっていないか、go.mod の go が 1.18 以上かを確かめてください\n%s",
+				pkgPath, instrument.RuntimeFileName, "_gomutator_", output)
+		}
+		var cands []*instrument.Site
+		for _, s := range b.in.Sites {
+			if _, ex := b.excluded[s.ID]; !ex {
+				cands = append(cands, s)
+			}
+		}
+		bad, err := bisect(cands, test)
+		if err != nil {
+			return err
+		}
+		if len(bad) == 0 {
+			// 全部を埋め込むと失敗したのに、もう一度試すと通った。
+			return fmt.Errorf("%s のテストバイナリのビルドが失敗しましたが、原因の比較を特定できませんでした\n%s", pkgPath, output)
+		}
+		for _, s := range bad {
+			b.excluded[s.ID] = reasonBisect
+		}
+		if err := b.regenerate(); err != nil {
+			return err
+		}
+	}
+}
+
+// errorLineRE はコンパイラのエラーの行(「パス:行:列: メッセージ」)です。
+// Windows の絶対パスにはコロンが含まれるので、.go: までをパスとみなします。
+var errorLineRE = regexp.MustCompile(`^(.+?\.go):(\d+):(\d+): (.+)$`)
+
+// attribute はビルドの出力からエラーの位置を読み、その位置を含む比較(まだ外していないもの)と、
+// 最初のエラーメッセージを返します。
+func (b *builder) attribute(output string) map[int]string {
+	found := map[int]string{}
+	for _, line := range strings.Split(output, "\n") {
+		m := errorLineRE.FindStringSubmatch(strings.TrimRight(line, "\r"))
+		if m == nil {
+			continue
+		}
+		path := m[1]
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(b.dir, path)
+		}
+		ln, _ := strconv.Atoi(m[2])
+		col, _ := strconv.Atoi(m[3])
+		s := b.out.SiteAt(path, ln, col)
+		if s == nil {
+			continue
+		}
+		if _, ex := b.excluded[s.ID]; ex {
+			continue
+		}
+		if _, dup := found[s.ID]; !dup {
+			found[s.ID] = m[4]
+		}
+	}
+	return found
+}
+
+// bisect は、ok(items) が false になる原因の要素を、半分ずつ試して絞り込みます。
+// ok(空) は true である(要素のせいでしか失敗しない)ことを前提にします。
+// ok(items) が true なら nil を返します。
+//
+// 半分ずつではどちらも通るのに、合わせると失敗するときは、その範囲をまとめて原因とみなします。
+func bisect[T any](items []T, ok func([]T) (bool, error)) ([]T, error) {
+	good, err := ok(items)
+	if err != nil || good {
+		return nil, err
+	}
+	return findBad(items, ok)
+}
+
+// findBad は、ok(items) が false だとわかっているときに原因を探します。
+func findBad[T any](items []T, ok func([]T) (bool, error)) ([]T, error) {
+	if len(items) <= 1 {
+		return items, nil
+	}
+	mid := len(items) / 2
+	left, right := items[:mid:mid], items[mid:]
+	okL, err := ok(left)
+	if err != nil {
+		return nil, err
+	}
+	okR, err := ok(right)
+	if err != nil {
+		return nil, err
+	}
+	if okL && okR {
+		return items, nil
+	}
+	var bad []T
+	if !okL {
+		b, err := findBad(left, ok)
+		if err != nil {
+			return nil, err
+		}
+		bad = append(bad, b...)
+	}
+	if !okR {
+		b, err := findBad(right, ok)
+		if err != nil {
+			return nil, err
+		}
+		bad = append(bad, b...)
+	}
+	return bad, nil
+}
