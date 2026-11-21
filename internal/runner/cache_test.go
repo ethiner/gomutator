@@ -383,3 +383,38 @@ func TestRunCacheDeps(t *testing.T) {
 	rep, _ = c.run()
 	expectRuns(t, "NoReuse のあと", rep, 0, 0, 0)
 }
+
+// TestRunCacheDepsVariant は、testutil が対象のパッケージを import し、外部テストから使われる場合
+// (go list が「testutil [p.test]」という変種しか出さない場合)でも、testutil の変更を追うことを
+// 確かめます。testutil を含まないパターン(.)で実行します。
+func TestRunCacheDepsVariant(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go test -c を実行するので -short では飛ばす")
+	}
+	c := &cacheEnv{t: t, dir: t.TempDir(), cacheDir: t.TempDir()}
+	writeModule(t, c.dir, map[string]string{
+		"go.mod":        "module example.com/vr\n\ngo 1.22\n",
+		"a.go":          "package vr\n\nfunc Under(n int) bool { return n < 100 }\n",
+		"a_test.go":     "package vr\n\nimport \"testing\"\n\nfunc TestIn(t *testing.T) {}\n",
+		"x_test.go":     "package vr_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/vr\"\n\t\"example.com/vr/testutil\"\n)\n\nfunc TestX(t *testing.T) { testutil.Check(t, vr.Under(1) && !vr.Under(200)) }\n",
+		"testutil/u.go": "package testutil\n\nimport (\n\t\"testing\"\n\n\t\"example.com/vr\"\n)\n\nfunc Check(t *testing.T, ok bool) {\n\t_ = vr.Under(1)\n\tif !ok {\n\t\tt.Fatal()\n\t}\n}\n\n// Small はテストがないので NoCoverage になる。\nfunc Small(n int) bool { return n < 3 }\n",
+	})
+	rep, _ := c.run(".")
+	expectRuns(t, "1 回目", rep, 1, 1, 5)
+	rep, _ = c.run(".")
+	expectRuns(t, "2 回目", rep, 0, 0, 0)
+	c.edit("testutil/u.go", "\t_ = vr.Under(1)\n", "\t_ = vr.Under(2)\n")
+	rep, _ = c.run(".")
+	expectRuns(t, "testutil の変更", rep, 1, 1, 5)
+
+	// NoReuse で一部のパッケージ(vr)だけをやり直しても、ほかのパッケージ(testutil)の記録は消えない。
+	c.run("./...")
+	if _, err := Run(context.Background(), Config{Dir: c.dir, Patterns: []string{"."}, CacheDir: c.cacheDir, ToolVersion: "test", NoReuse: true}); err != nil {
+		t.Fatal(err)
+	}
+	rep, _ = c.run("./...")
+	expectRuns(t, "NoReuse で vr だけのあと", rep, 0, 0, 0)
+	if rep.Reused != 10 {
+		t.Errorf("NoReuse で vr だけのあと: 使い回し = %d, want 10(vr と testutil の 5 個ずつ)", rep.Reused)
+	}
+}

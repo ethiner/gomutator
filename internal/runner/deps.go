@@ -61,6 +61,16 @@ func depHashes(ctx context.Context, dir string, patterns []string) (code, tests 
 		}
 		byPath[p.ImportPath] = &p
 	}
+	// plain は角括弧を外した名前から引く表です。testutil が対象のパッケージを import していると、
+	// go list はテスト用に作り直した「testutil [p.test]」だけを出し、素の testutil を出さないことがある。
+	// ファイルはどちらも同じなので、素のものがなければ変種を使う。
+	plain := map[string]*listedPkg{}
+	for path, p := range byPath {
+		name := stripVariant(path)
+		if _, ok := plain[name]; !ok || name == path {
+			plain[name] = p
+		}
+	}
 
 	code, tests = map[string]string{}, map[string]string{}
 	for path, p := range byPath {
@@ -86,7 +96,7 @@ func depHashes(ctx context.Context, dir string, patterns []string) (code, tests 
 		if tp, ok := byPath[path+".test"]; ok {
 			for _, d := range tp.Deps {
 				d = stripVariant(d)
-				if q, ok := byPath[d]; ok && !codeDeps[d] && isMainModule(q) && !strings.HasSuffix(d, ".test") {
+				if q, ok := plain[d]; ok && !codeDeps[d] && isMainModule(q) && !strings.HasSuffix(d, ".test") {
 					testOnly = append(testOnly, d)
 				}
 			}
@@ -94,7 +104,7 @@ func depHashes(ctx context.Context, dir string, patterns []string) (code, tests 
 		sort.Strings(testOnly)
 		parts := []string{allEmbed}
 		for _, d := range slices.Compact(testOnly) {
-			q := byPath[d]
+			q := plain[d]
 			h, err := hashFiles(q.Dir, append(append(append([]string{}, q.GoFiles...), q.CgoFiles...), q.EmbedFiles...))
 			if err != nil {
 				return nil, nil, err
