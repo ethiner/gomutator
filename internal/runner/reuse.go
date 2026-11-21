@@ -249,7 +249,11 @@ func subset(m map[string]string, keys []string) map[string]string {
 
 // saveSnapshot は、今回結果を出したパッケージの記録を snap に入れます。
 // 今回対象にしなかったパッケージの記録は残します。
-func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string) {
+//
+// partial にあるパッケージ(--since で一部のミュータントしか判定していない)は、前回の記録に
+// キーごとに併合し、パッケージのハッシュは空にします。次の実行で 1 段目を使わず、
+// 判定していないミュータントも 2 段目の条件で確かめ直すためです。
+func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, partial map[string]bool) {
 	byPkg := map[string]map[string]cache.Entry{}
 	for _, r := range results {
 		if byPkg[r.PkgPath] == nil {
@@ -266,6 +270,19 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 		}
 	}
 	for pkg, entries := range byPkg {
+		if partial[pkg] {
+			merged := map[string]cache.Entry{}
+			if prev := snap.Packages[pkg]; prev != nil {
+				for k, e := range prev.Mutants {
+					merged[k] = e
+				}
+			}
+			for k, e := range entries {
+				merged[k] = e
+			}
+			snap.Packages[pkg] = &cache.Package{Mutants: merged, Warnings: warnings[pkg]}
+			continue
+		}
 		snap.Packages[pkg] = &cache.Package{Fingerprint: fps[pkg], Mutants: entries, Warnings: warnings[pkg]}
 	}
 }

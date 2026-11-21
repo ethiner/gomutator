@@ -54,7 +54,9 @@ func usage(w io.Writer) {
   help                          この説明を表示する
 
 run のフラグ:
-  --no-cache   前回の結果(.gomutator/)を使わずに全部やり直す。今回の結果は保存し直す
+  --no-cache     前回の結果(.gomutator/)を使わずに全部やり直す。今回の結果は保存し直す
+  --since <ref>  ref と HEAD の共通の祖先から作業ツリーまでの変更(コミットしていない変更と
+                 未追跡のファイルを含む)と交差するミュータントだけを判定する
 `)
 }
 
@@ -62,20 +64,38 @@ run のフラグ:
 type runOptions struct {
 	patterns []string
 	noCache  bool
+	since    string
 }
 
 // parseRunArgs は run の引数を読みます。flag パッケージのエラーは英語なので、自分で読みます。
-// フラグは -name と --name のどちらでも書けます。
+// フラグは -name と --name のどちらでも書けます。値は「--since ref」と「--since=ref」のどちらでも書けます。
 func parseRunArgs(args []string) (runOptions, error) {
 	var o runOptions
-	for _, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if !strings.HasPrefix(a, "-") {
 			o.patterns = append(o.patterns, a)
 			continue
 		}
-		switch strings.TrimLeft(a, "-") {
+		name, value, hasValue := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		switch name {
 		case "no-cache":
+			if hasValue {
+				return o, fmt.Errorf("--no-cache は値を取りません: %s", a)
+			}
 			o.noCache = true
+		case "since":
+			if !hasValue {
+				if i+1 >= len(args) {
+					return o, fmt.Errorf("--since には ref を指定してください(例: --since main)")
+				}
+				i++
+				value = args[i]
+			}
+			if value == "" || strings.HasPrefix(value, "-") {
+				return o, fmt.Errorf("--since の値が正しくありません: %q", value)
+			}
+			o.since = value
 		default:
 			return o, fmt.Errorf("不明なフラグです: %s", a)
 		}
@@ -102,6 +122,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		// 前回の結果は、カレントディレクトリの .gomutator/ に置く。
 		CacheDir:    filepath.Join(dir, ".gomutator"),
 		NoReuse:     opts.noCache,
+		Since:       opts.since,
 		ToolVersion: version,
 	})
 	if err != nil {
@@ -122,6 +143,13 @@ func printWarnings(w io.Writer, rep *runner.Report) {
 
 // printReport は結果をテキストで書き出します。
 func printReport(w io.Writer, dir string, rep *runner.Report) {
+	if rep.Since != "" {
+		if len(rep.Results) == 0 {
+			fmt.Fprintf(w, "--since %s: 全体 %d 個のうち、変更と交差するミュータントはありません\n", rep.Since, rep.Total)
+			return
+		}
+		fmt.Fprintf(w, "--since %s: 全体 %d 個のうち、変更と交差する %d 個を判定しました\n", rep.Since, rep.Total, len(rep.Results))
+	}
 	for _, r := range rep.Results {
 		name := r.Pos.Filename
 		if rel, err := filepath.Rel(dir, name); err == nil {

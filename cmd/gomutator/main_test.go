@@ -106,3 +106,30 @@ func TestParseRunArgs(t *testing.T) {
 		t.Errorf("不明なフラグのエラー = %v", err)
 	}
 }
+
+func TestParseRunArgsSince(t *testing.T) {
+	for _, args := range [][]string{{"--since", "main", "./..."}, {"--since=main", "./..."}, {"./...", "-since", "main"}} {
+		o, err := parseRunArgs(args)
+		if err != nil || o.since != "main" || len(o.patterns) != 1 || o.patterns[0] != "./..." {
+			t.Errorf("parseRunArgs(%q) = %+v, %v", args, o, err)
+		}
+	}
+	for _, args := range [][]string{{"--since"}, {"--since="}, {"--since", "--no-cache"}, {"--no-cache=1"}} {
+		if _, err := parseRunArgs(args); err == nil {
+			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
+		}
+	}
+}
+
+func TestPrintReportSince(t *testing.T) {
+	var buf bytes.Buffer
+	printReport(&buf, "dir", &runner.Report{Since: "main", Total: 20})
+	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n"; got != want {
+		t.Errorf("出力 = %q, want %q", got, want)
+	}
+	buf.Reset()
+	printReport(&buf, "dir", &runner.Report{Since: "main", Total: 20, Results: []runner.MutantResult{{Status: runner.Killed}}})
+	if !strings.HasPrefix(buf.String(), "--since main: 全体 20 個のうち、変更と交差する 1 個を判定しました\n") {
+		t.Errorf("出力 = %q", buf.String())
+	}
+}

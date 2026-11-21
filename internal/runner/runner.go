@@ -17,6 +17,7 @@ import (
 
 	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/coverage"
+	"github.com/ethiner/gomutator/internal/diff"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
@@ -78,6 +79,9 @@ type Config struct {
 	// NoReuse は、前回の結果を使わずに全部やり直します。今回の結果は CacheDir に保存し直します
 	// (今回対象にしなかったパッケージの記録は残します)。
 	NoReuse bool
+	// Since が空でなければ、その ref と HEAD の共通の祖先から作業ツリーまでの変更範囲と
+	// 交差するミュータントだけを判定して報告します(internal/diff)。
+	Since string
 	// ToolVersion は gomutator のバージョンです。変わったらキャッシュをすべて無効にします。
 	ToolVersion string
 
@@ -95,6 +99,9 @@ type Report struct {
 	CoverBuilds int // カバレッジ用のテストバイナリをビルドした回数
 	TestRuns    int // ミュータントを判定するためにテストバイナリを起動した回数
 	Reused      int // 前回の結果を使ったミュータントの数
+	// Total は、--since で絞り込む前のミュータントの数です。Since は --since の値です。
+	Total int
+	Since string
 	// Warnings は、止めずに続けたが利用者に知らせたいことです(先頭に「警告: 」は付けません)。
 	Warnings []string
 }
@@ -175,11 +182,39 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 	}
 
+	// --since: 変更範囲と交差するミュータントだけを判定する。
+	rep := &Report{Total: len(in.Mutants), Since: cfg.Since}
+	selected := in.Mutants
+	if cfg.Since != "" {
+		changes, err := diff.Changed(ctx, dir, cfg.Since)
+		if err != nil {
+			return nil, err
+		}
+		selected = nil
+		for _, m := range in.Mutants {
+			if changes.Intersects(m.File, m.StartLine, m.EndLine) {
+				selected = append(selected, m)
+			}
+		}
+	}
 	byPkg := map[string][]instrument.Mutant{}
-	for _, m := range in.Mutants {
+	for _, m := range selected {
 		byPkg[m.PkgPath] = append(byPkg[m.PkgPath], m)
 	}
-	rep := &Report{}
+	// 一部のミュータントしか判定しないパッケージ。キャッシュには、パッケージのハッシュを付けずに
+	// 併合して保存する(付けると、次の全体の実行で、判定していないものまで 1 段目で使い回すため)。
+	partial := map[string]bool{}
+	if len(selected) < len(in.Mutants) {
+		chosen := map[int]bool{}
+		for _, m := range selected {
+			chosen[m.ID] = true
+		}
+		for _, m := range in.Mutants {
+			if !chosen[m.ID] && len(byPkg[m.PkgPath]) > 0 {
+				partial[m.PkgPath] = true
+			}
+		}
+	}
 	pkgWarnings := map[string][]string{}
 	for i, p := range pkgs {
 		mutants := byPkg[p.PkgPath]
@@ -221,7 +256,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 	}
 	if snap != nil {
-		saveSnapshot(snap, rep.Results, pkgWarnings, fps)
+		saveSnapshot(snap, rep.Results, pkgWarnings, fps, partial)
 		if err := snap.Save(filepath.Join(cfg.CacheDir, cache.FileName)); err != nil {
 			return nil, fmt.Errorf("キャッシュを保存できませんでした: %w", err)
 		}

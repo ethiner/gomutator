@@ -42,15 +42,17 @@ type Mutant struct {
 	ID   int // この実行の中での番号。GOMUTATOR_ACTIVE に渡す
 	Site int // ミュータントを埋め込む比較の ID(Site.ID)
 	// Key は行と列を含まない ID で、実行をまたいで同じミュータントを指します(internal/identity)。
-	Key         string
-	Scope       string // ミュータントを含むトップレベルの宣言の名前
-	ScopeHash   string // そのスコープの正規化した AST のハッシュ
-	PkgPath     string
-	File        string // 元ファイルの絶対パス
-	Pos         token.Position
-	Mutator     string
-	Original    string
-	Replacement string
+	Key       string
+	Scope     string // ミュータントを含むトップレベルの宣言の名前
+	ScopeHash string // そのスコープの正規化した AST のハッシュ
+	PkgPath   string
+	File      string         // 元ファイルの絶対パス
+	Pos       token.Position // 演算子の位置
+	// StartLine と EndLine は、比較式が占める行の範囲です(--since の交差の判定に使う)。
+	StartLine, EndLine int
+	Mutator            string
+	Original           string
+	Replacement        string
 }
 
 // Package は変換の対象になる、型検査済みのパッケージです。
@@ -375,6 +377,8 @@ func planScope(p *Package, tf *token.File, sc identity.Scope, nextID *int, opts 
 				PkgPath:     p.PkgPath,
 				File:        tf.Name(),
 				Pos:         pos,
+				StartLine:   tf.Line(e.X.Pos()),
+				EndLine:     tf.Line(e.Y.End()),
 				Mutator:     m.Mutator,
 				Original:    orig,
 				Replacement: repl,
