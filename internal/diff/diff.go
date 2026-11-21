@@ -113,14 +113,17 @@ var hunkRE = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
 func ParseDiff(out string) (map[string][]Range, error) {
 	files := map[string][]Range{}
 	cur := ""
+	// inHeader は、ファイルの見出し(diff --git から最初の @@ まで)の中にいることを表します。
+	// 追加した行の中身が「++ 」で始まると「+++ 」の行になるので、見出しの中でだけパスとして読む。
+	inHeader := false
 	sc := bufio.NewScanner(strings.NewReader(out))
 	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
 	for sc.Scan() {
 		line := strings.TrimRight(sc.Text(), "\r")
 		switch {
 		case strings.HasPrefix(line, "diff --git "):
-			cur = ""
-		case strings.HasPrefix(line, "+++ "):
+			cur, inHeader = "", true
+		case inHeader && strings.HasPrefix(line, "+++ "):
 			name := strings.TrimPrefix(line, "+++ ")
 			if strings.HasPrefix(name, `"`) {
 				u, err := strconv.Unquote(name)
@@ -135,6 +138,7 @@ func ParseDiff(out string) (map[string][]Range, error) {
 			}
 			cur = strings.TrimPrefix(name, "b/")
 		case strings.HasPrefix(line, "@@ ") && cur != "":
+			inHeader = false
 			m := hunkRE.FindStringSubmatch(line)
 			if m == nil {
 				return nil, fmt.Errorf("diff の hunk の見出しを読めません: %s", line)

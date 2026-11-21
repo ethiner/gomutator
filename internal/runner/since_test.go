@@ -124,6 +124,13 @@ func TestRunSinceCache(t *testing.T) {
 	if len(rep.Results) != 5 || rep.TestRuns != 5 {
 		t.Fatalf("--since: 結果 %d 個、実行 %d 回, want 5 と 5", len(rep.Results), rep.TestRuns)
 	}
+	// --since をもう一度: 一部しか判定していないパッケージは 1 段目に入らないので、カバレッジは
+	// 測り直すが、5 個とも使い回して実行はしない。
+	rep = run("HEAD")
+	if len(rep.Results) != 5 || rep.Reused != 5 || rep.TestRuns != 0 || rep.CoverBuilds != 1 || rep.Builds != 0 {
+		t.Errorf("--since の 2 回目: 結果 %d 個、使い回し %d、実行 %d 回、ビルド %d 回(カバレッジ用 %d 回); want 5、5、0、0、1",
+			len(rep.Results), rep.Reused, rep.TestRuns, rep.Builds, rep.CoverBuilds)
+	}
 	// 全体の実行: --since で判定した 5 個は使い回し、残りの 15 個を判定する。
 	rep = run("")
 	if len(rep.Results) != 20 || rep.Reused != 5 || rep.TestRuns != 15 {

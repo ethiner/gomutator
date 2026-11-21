@@ -28,6 +28,11 @@ index 9405325..6dcb1d1 100644
 @@ -5,0 +5,2 @@ e
 +f
 +g
+@@ -8,0 +10 @@
++++ 中身が ++ で始まる追加行(見出しではない)
+@@ -9 +12 @@
+-old
++new
 diff --git a/gone.go b/gone.go
 deleted file mode 100644
 --- a/gone.go
@@ -57,9 +62,9 @@ func TestParseDiff(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]Range{
-		"sub/日本語.go": {{4, 4}},                 // 件数の省略は 1 行
-		"x.go":       {{2, 2}, {3, 4}, {5, 6}}, // 削除だけ(+3,0)は前後の行
-		"a\tb.go":    {{1, 1}},                 // 引用されたパス
+		"sub/日本語.go": {{4, 4}},                                     // 件数の省略は 1 行
+		"x.go":       {{2, 2}, {3, 4}, {5, 6}, {10, 10}, {12, 12}}, // 削除だけ(+3,0)は前後の行
+		"a\tb.go":    {{1, 1}},                                     // 引用されたパス
 		"new.go":     {{1, 3}},
 	}
 	if !reflect.DeepEqual(got, want) {
