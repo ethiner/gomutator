@@ -1,13 +1,19 @@
 // Command gomutator は Go 向けの差分駆動ミューテーションテストツールです。
 //
-// まだ雛形の段階で、どのサブコマンドも
-// ミューテーションテストは実行しません。
+// いまはプロトタイプの段階で、
+// 比較演算子の変異だけを扱います。
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+
+	"github.com/ethiner/gomutator/internal/runner"
 )
 
 // version はリリース時に -ldflags で上書きする想定です。
@@ -31,8 +37,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		usage(stdout)
 		return 0
 	case "run":
-		fmt.Fprintln(stderr, "gomutator run はまだ実装されていません")
-		return 1
+		return runCmd(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "不明なサブコマンドです: %s\n\n", args[0])
 		usage(stderr)
@@ -44,8 +49,55 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `使い方: gomutator <サブコマンド> [引数]
 
 サブコマンド:
-  run [パッケージ...]   ミューテーションテストを実行する(未実装)
+  run [パッケージ...]   ミューテーションテストを実行する(省略時は ./...)
   version              バージョンを表示する
   help                 この説明を表示する
 `)
+}
+
+// runCmd は run サブコマンドです。カレントディレクトリを基準にパッケージを解釈します。
+func runCmd(args []string, stdout, stderr io.Writer) int {
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
+			fmt.Fprintf(stderr, "不明なフラグです: %s\n", a)
+			return 1
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	dir, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	rep, err := runner.Run(ctx, runner.Config{Dir: dir, Patterns: args})
+	if err != nil {
+		fmt.Fprintf(stderr, "gomutator: %v\n", err)
+		return 1
+	}
+	printReport(stdout, dir, rep)
+	return 0
+}
+
+// printReport は結果をテキストで書き出します。
+func printReport(w io.Writer, dir string, rep *runner.Report) {
+	for _, p := range rep.Skipped {
+		fmt.Fprintf(w, "テストファイルがないので飛ばしました: %s\n", p)
+	}
+	for _, r := range rep.Results {
+		name := r.Pos.Filename
+		if rel, err := filepath.Rel(dir, name); err == nil {
+			name = rel
+		}
+		fmt.Fprintf(w, "%-8s %s:%d:%d %s %s → %s\n",
+			r.Status, filepath.ToSlash(name), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement)
+	}
+	killed, survived, timeout := rep.Count(runner.Killed), rep.Count(runner.Survived), rep.Count(runner.Timeout)
+	total := killed + survived + timeout
+	score := 0.0
+	if total > 0 {
+		score = float64(killed+timeout) / float64(total) * 100
+	}
+	fmt.Fprintf(w, "\nミュータント %d 個(ビルド %d 回): Killed %d、Survived %d、Timeout %d、スコア %.1f%%\n",
+		total, rep.Builds, killed, survived, timeout, score)
 }

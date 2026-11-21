@@ -17,7 +17,7 @@ func TestRun(t *testing.T) {
 		{name: "引数なし", args: nil, wantCode: 1, wantStderr: "使い方"},
 		{name: "version", args: []string{"version"}, wantCode: 0, wantStdout: version},
 		{name: "help", args: []string{"help"}, wantCode: 0, wantStdout: "使い方"},
-		{name: "run は未実装", args: []string{"run"}, wantCode: 1, wantStderr: "まだ実装されていません"},
+		{name: "run に不明なフラグ", args: []string{"run", "-x"}, wantCode: 1, wantStderr: "不明なフラグです: -x"},
 		{name: "不明なサブコマンド", args: []string{"nope"}, wantCode: 1, wantStderr: "不明なサブコマンドです: nope"},
 	}
 	for _, tt := range tests {
