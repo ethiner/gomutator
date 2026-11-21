@@ -39,10 +39,12 @@ const (
 	identCond    = "_gomutator_cond"
 	identOn      = "_gomutator_on"
 	identZero    = "_gomutator_zero"
+	identIAssign = "_gomutator_iassign"
+	identFAssign = "_gomutator_fassign"
 )
 
 var runtimeIdents = []string{identActive, identOrdered, identCmp, identTable, identInt, identFloat,
-	identAOR, identIArith, identFArith, identCond, identOn, identZero}
+	identAOR, identIArith, identFArith, identCond, identOn, identZero, identIAssign, identFAssign}
 
 // minGoVersion は、ランタイムファイルがジェネリクスを使うために必要な言語のバージョンです。
 const minGoVersion = "go1.18"
@@ -420,6 +422,12 @@ func planScope(p *Package, tf *token.File, src []byte, sc identity.Scope, nextID
 			pl.stmts(n.Body)
 		case *ast.IfStmt:
 			pl.cond(n.Cond)
+		case *ast.ForStmt:
+			if n.Cond != nil {
+				pl.cond(n.Cond)
+			}
+		case *ast.AssignStmt:
+			pl.assign(n)
 		case *ast.ReturnStmt:
 			pl.zero(n)
 		case *ast.BinaryExpr:
@@ -497,7 +505,31 @@ func (pl *planner) binary(e *ast.BinaryExpr) {
 	}
 }
 
-// cond は if の条件を true と false にする場所(COND)を調べます。
+// assign は代入演算子の文(x += y など)の演算子を置き換える場所(AOR)を調べます。
+// x += y を _gomutator_iassign(id, op, &x , y) にします。左辺のアドレスを渡すので、左辺の添字や
+// ポインターの参照は 1 回しか評価しません。文の位置にも、for の後処理や if の初期化の位置にも置けます。
+func (pl *planner) assign(s *ast.AssignStmt) {
+	if !pl.opts.use(mutators.AORName) {
+		return
+	}
+	m, kind, ok := mutators.AORAssign(s, pl.p.Info)
+	if !ok {
+		return
+	}
+	helper := identIAssign
+	if kind == mutators.ArithFloat {
+		helper = identFAssign
+	}
+	op, _ := mutators.AssignOp(s.Tok)
+	opOff := pl.off(s.TokPos)
+	id := *pl.nextID
+	pl.add(s, s.TokPos, s.Pos(), s.End(), mutators.AORName, [][2]string{{m.Original.String(), m.Replacement.String()}}, []wrap{{
+		start: pl.off(s.Pos()), end: pl.off(s.End()), hasOp: true, opOff: opOff, opEnd: opOff + len(s.Tok.String()), rank: rankArith,
+		open: fmt.Sprintf("%s(%d, %d, &", helper, id, mutators.ArithIndex(op)), close: ")",
+	}})
+}
+
+// cond は if と for の条件を true と false にする場所(COND)を調べます。
 func (pl *planner) cond(c ast.Expr) {
 	if !pl.opts.use(mutators.CondName) || !mutators.CondTarget(c, pl.p.Info) {
 		return

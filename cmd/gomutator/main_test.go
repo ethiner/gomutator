@@ -133,3 +133,20 @@ func TestPrintReportSince(t *testing.T) {
 		t.Errorf("出力 = %q", buf.String())
 	}
 }
+
+func TestParseRunArgsMutators(t *testing.T) {
+	for _, args := range [][]string{{"--mutators", "cond,ror", "./..."}, {"--mutators=ROR,COND", "./..."}, {"./...", "-mutators", "ROR,COND,ror"}} {
+		o, err := parseRunArgs(args)
+		if err != nil || strings.Join(o.mutators, ",") != "ROR,COND" || len(o.patterns) != 1 {
+			t.Errorf("parseRunArgs(%q) = %+v, %v", args, o, err)
+		}
+	}
+	if o, err := parseRunArgs(nil); err != nil || o.mutators != nil {
+		t.Errorf("--mutators なし = %+v, %v; nil のはず", o, err)
+	}
+	for _, args := range [][]string{{"--mutators"}, {"--mutators="}, {"--mutators", "ROR,XYZ"}, {"--mutators", "ROR,"}} {
+		if _, err := parseRunArgs(args); err == nil {
+			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
+		}
+	}
+}

@@ -1,10 +1,13 @@
 package mutators
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
+	"strings"
 )
 
 // mutator の名前です。
@@ -17,6 +20,29 @@ const (
 
 // All は扱うすべての mutator の名前です。
 var All = []string{RORName, AORName, CondName, StmtName, ZeroName}
+
+// Select は、利用者が指定した mutator の名前を確かめ、All の順に並べて重複を除いたものを返します。
+// 大文字と小文字は区別しません。空のときと、知らない名前があるときはエラーです。
+func Select(names []string) ([]string, error) {
+	if len(names) == 0 {
+		return nil, fmt.Errorf("mutator を 1 つ以上指定してください(%s)", strings.Join(All, ", "))
+	}
+	want := map[string]bool{}
+	for _, n := range names {
+		u := strings.ToUpper(strings.TrimSpace(n))
+		if !slices.Contains(All, u) {
+			return nil, fmt.Errorf("不明な mutator です: %q(%s から選んでください)", n, strings.Join(All, ", "))
+		}
+		want[u] = true
+	}
+	var out []string
+	for _, n := range All {
+		if want[n] {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
 
 // Arith は AOR が扱う算術演算子です。並び順はランタイムの演算子番号と対応します。
 var Arith = []token.Token{token.ADD, token.SUB, token.MUL, token.QUO, token.REM}
@@ -64,7 +90,7 @@ const (
 //
 // 対象は、両辺が整数か浮動小数点数(とそれを基にした名前付き型)の + - * / % だけです。
 // 文字列の +、複素数、定数式、型パラメータ、シフトとビット演算は扱いません。
-// += や ++ は文なので、ここでは扱いません。
+// += などの代入演算子は AORAssign で扱います。++ と -- は扱いません。
 func AOR(e *ast.BinaryExpr, info *types.Info) (m Mutation, kind ArithKind, ok bool) {
 	repl, ok := AORReplacement(e.Op)
 	if !ok {
@@ -78,6 +104,76 @@ func AOR(e *ast.BinaryExpr, info *types.Info) (m Mutation, kind ArithKind, ok bo
 		return Mutation{}, ArithNone, false
 	}
 	return Mutation{Mutator: AORName, Original: e.Op, Replacement: repl}, kx, true
+}
+
+// assignOps は代入演算子と、それに対応する算術演算子です。
+var assignOps = map[token.Token]token.Token{
+	token.ADD_ASSIGN: token.ADD,
+	token.SUB_ASSIGN: token.SUB,
+	token.MUL_ASSIGN: token.MUL,
+	token.QUO_ASSIGN: token.QUO,
+	token.REM_ASSIGN: token.REM,
+}
+
+// AssignOp は代入演算子 tok に対応する算術演算子を返します(+= なら +)。
+func AssignOp(tok token.Token) (token.Token, bool) {
+	op, ok := assignOps[tok]
+	return op, ok
+}
+
+// assignTok は算術演算子 op に対応する代入演算子を返します(+ なら +=)。
+func assignTok(op token.Token) token.Token {
+	for tok, o := range assignOps {
+		if o == op {
+			return tok
+		}
+	}
+	return token.ILLEGAL
+}
+
+// AORAssign は代入演算子の文 s(x += y など)に対する変異の候補と、左辺の種類を返します。
+// 対象にならなければ ok は false です。置き換え先は AOR と同じで、+= → -= のように 1 か所 1 個です。
+//
+// 埋め込む側は、左辺のアドレスを取ってヘルパーに渡します(左辺を 1 回しか評価しないため)。
+// そのため、アドレスを取れない map の要素(m[k] += 1)は外します。左辺の型の条件は AOR と同じで、
+// 文字列の +=、シフトとビット演算の代入演算子も扱いません。
+func AORAssign(s *ast.AssignStmt, info *types.Info) (m Mutation, kind ArithKind, ok bool) {
+	op, ok := AssignOp(s.Tok)
+	if !ok || len(s.Lhs) != 1 || len(s.Rhs) != 1 {
+		return Mutation{}, ArithNone, false
+	}
+	repl, _ := AORReplacement(op)
+	if !addressable(s.Lhs[0], info) {
+		return Mutation{}, ArithNone, false
+	}
+	kx, ky := arithKind(info.TypeOf(s.Lhs[0])), arithKind(info.TypeOf(s.Rhs[0]))
+	if kx == ArithNone || kx != ky {
+		return Mutation{}, ArithNone, false
+	}
+	return Mutation{Mutator: AORName, Original: s.Tok, Replacement: assignTok(repl)}, kx, true
+}
+
+// addressable は、代入の左辺 e のアドレスを取れるかを返します。変数、ポインターの参照先、
+// 構造体のフィールド、スライスと配列の要素は取れます。map の要素は取れません。
+// 添字の対象の型が型パラメータのときは、map かもしれないので外します。
+func addressable(e ast.Expr, info *types.Info) bool {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident, *ast.StarExpr, *ast.SelectorExpr:
+		return true
+	case *ast.IndexExpr:
+		t := info.TypeOf(e.X)
+		if _, ok := t.(*types.TypeParam); ok {
+			return false
+		}
+		switch u := t.Underlying().(type) {
+		case *types.Slice, *types.Array:
+			return true
+		case *types.Pointer:
+			_, ok := u.Elem().Underlying().(*types.Array)
+			return ok
+		}
+	}
+	return false
 }
 
 func arithKind(t types.Type) ArithKind {
@@ -100,8 +196,9 @@ func arithKind(t types.Type) ArithKind {
 	return ArithNone
 }
 
-// CondTarget は、if の条件 cond を true と false に置き換える対象かを返します。
-// 定数の条件(if true など)は外します。for の条件は、true にすると止まらないことが多いので扱いません。
+// CondTarget は、if と for の条件 cond を true と false に置き換える対象かを返します。
+// 定数の条件(if true など)は外します。for の条件を true にすると止まらないことが多く、
+// そのときは Timeout になります(時間切れまで待つので、1 個あたり数秒かかります)。
 func CondTarget(cond ast.Expr, info *types.Info) bool {
 	tv, ok := info.Types[cond]
 	if !ok || tv.Value != nil {

@@ -21,6 +21,8 @@ import (
 //     if _gomutator_on(id) {} else { 元の文 } の形で包みます。
 //   - _gomutator_zero[T](id, v): id が有効なら T のゼロ値を、そうでなければ v を返します(ZERO)。
 //     T は関数の結果の型を明示します。
+//   - _gomutator_iassign と _gomutator_fassign(id, op, p, v): *p op= v を計算します。ミュータント id が
+//     有効なら置き換え先の演算子を使います(代入演算子の AOR)。p は左辺のアドレスです。
 func RuntimeSource(pkgName string) []byte {
 	var table strings.Builder
 	for _, op := range mutators.Comparisons {
@@ -137,8 +139,16 @@ func %[21]s[T any](id int, v T) T {
 	}
 	return v
 }
+
+func %[22]s[T %[11]s](id, op int, p *T, v T) {
+	*p = %[15]s(id, op, *p, v)
+}
+
+func %[23]s[T %[12]s](id, op int, p *T, v T) {
+	*p = %[17]s(id, op, *p, v)
+}
 `, pkgName, identActive, identOrdered, identCmp, identTable, EnvActive,
 		len(mutators.Comparisons), len(mutators.Comparisons)-1, table.String(), cases.String(),
 		identInt, identFloat, identAOR, aor.String(), identIArith, arithCases(true), identFArith, arithCases(false),
-		identCond, identOn, identZero)
+		identCond, identOn, identZero, identIAssign, identFAssign)
 }

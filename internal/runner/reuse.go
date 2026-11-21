@@ -20,13 +20,11 @@ import (
 	"github.com/ethiner/gomutator/internal/mutators"
 )
 
-// mutatorsDesc は、使う mutator の種類と置換の表を文字列にしたものです。変わったらキャッシュを捨てます。
-func mutatorsDesc(names []string) string {
-	if names == nil {
-		names = mutators.All
-	}
+// mutatorsDesc は、mutator の置換の表を文字列にしたものです。変わったらキャッシュを捨てます。
+// どの mutator を使うか(Config.Mutators)は入れません。一部の mutator だけを使う実行は、--since と
+// 同じく一部のミュータントだけを判定する実行として、前回の記録にキーごとに併合します。
+func mutatorsDesc() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%v", names)
 	for _, op := range mutators.Comparisons {
 		fmt.Fprintf(&b, " %s>%v", op, mutators.RORReplacements(op))
 	}

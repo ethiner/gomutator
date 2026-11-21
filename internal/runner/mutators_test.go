@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -236,29 +237,36 @@ func TestRunAllMutatorsTraps(t *testing.T) {
 		scope, mutator, original, replacement string
 		want                                  Status
 		n                                     int // 当てはまる結果の数
+		line                                  int // 0 でなければ、この行のものだけ
 	}{
-		{"Flag", "COND", "", "true", Killed, 1},
-		{"Flag", "COND", "", "false", Killed, 1},
-		{"Count", "COND", "", "false", Survived, 1}, // i == 100 にはならない
-		{"Count", "COND", "", "true", Killed, 1},
-		{"Half", "ZERO", "", "ゼロ値", Killed, 2},
-		{"Half", "AOR", "/", "*", Killed, 1},
-		{"Find", "ZERO", "", "ゼロ値", Killed, 1}, // return nil はゼロ値なので対象外
-		{"Pair", "ZERO", "", "ゼロ値", Killed, 2},
-		{"Pair", "AOR", "%", "*", Killed, 1},
-		{"MustPos", "ZERO", "", "ゼロ値", Killed, 1},
-		{"MustPos", "STMT", "", "削除", Killed, 0}, // panic は消さない
-		{"Count", "STMT", "", "削除", Killed, 1},   // k += 2
-		{"Join", "AOR", "", "-", Killed, 0},      // 文字列の + は対象外
-		{"Join", "ZERO", "", "ゼロ値", Killed, 1},
-		{"Adder", "ZERO", "", "ゼロ値", Killed, 2}, // 外側と、関数リテラルの中
-		{"Adder", "AOR", "+", "-", Killed, 1},
-		{"Scale", "AOR", "*", "/", Survived, 1},
-		{"Log", "STMT", "", "削除", Survived, 1},
-		{"Log", "ZERO", "", "ゼロ値", Survived, 1}, // テストは Log(0) だけ
+		{"Flag", "COND", "", "true", Killed, 1, 0},
+		{"Flag", "COND", "", "false", Killed, 1, 0},
+		{"Count", "COND", "", "false", Survived, 1, 58}, // i == 100 にはならない
+		{"Count", "COND", "", "true", Killed, 1, 58},
+		{"Count", "COND", "", "false", Killed, 1, 57}, // for の条件: 1 回も回らず 0
+		{"Count", "COND", "", "true", Killed, 1, 57},  // for の条件: i == 100 で抜けて 200
+		{"Count", "AOR", "+=", "-=", Killed, 1, 61},   // k -= 2 で -6
+		{"Half", "ZERO", "", "ゼロ値", Killed, 2, 0},
+		{"Half", "AOR", "/", "*", Killed, 1, 0},
+		{"Find", "ZERO", "", "ゼロ値", Killed, 1, 0}, // return nil はゼロ値なので対象外
+		{"Pair", "ZERO", "", "ゼロ値", Killed, 2, 0},
+		{"Pair", "AOR", "%", "*", Killed, 1, 0},
+		{"MustPos", "ZERO", "", "ゼロ値", Killed, 1, 0},
+		{"MustPos", "STMT", "", "削除", Killed, 0, 0}, // panic は消さない
+		{"Count", "STMT", "", "削除", Killed, 1, 0},   // k += 2
+		{"Join", "AOR", "", "-", Killed, 0, 0},      // 文字列の + は対象外
+		{"Join", "ZERO", "", "ゼロ値", Killed, 1, 0},
+		{"Adder", "ZERO", "", "ゼロ値", Killed, 2, 0}, // 外側と、関数リテラルの中
+		{"Adder", "AOR", "+", "-", Killed, 1, 0},
+		{"Scale", "AOR", "*", "/", Survived, 1, 0},
+		{"Log", "STMT", "", "削除", Survived, 1, 0},
+		{"Log", "ZERO", "", "ゼロ値", Survived, 1, 0}, // テストは Log(0) だけ
 	}
 	for _, c := range checks {
 		got := find(rep.Results, c.scope, c.mutator, c.original, c.replacement)
+		if c.line != 0 {
+			got = slices.DeleteFunc(got, func(r MutantResult) bool { return r.Pos.Line != c.line })
+		}
 		if len(got) != c.n {
 			t.Errorf("%s %s %s→%s: %d 個, want %d", c.scope, c.mutator, c.original, c.replacement, len(got), c.n)
 			continue
@@ -343,5 +351,203 @@ func TestAll(t *testing.T) {
 	}
 	if got := find(rep.Results, "Double", "AOR", "*", "/"); len(got) != 1 || got[0].Status != Killed {
 		t.Errorf("Double の AOR = %+v, 1 個で Killed のはず", got)
+	}
+}
+
+// loopsModule は、for の条件と代入演算子を集めたモジュールです。
+var loopsModule = map[string]string{
+	"go.mod": "module example.com/loops\n\ngo 1.22\n",
+	"a.go": `package loops
+
+var counts = map[string]int{}
+
+type Meter float64
+
+var calls int
+
+func next() int { calls++; return 0 }
+
+// Sum は for の後処理に += がある。
+func Sum(xs []int) int {
+	s := 0
+	for i := 0; i < len(xs); i += 1 {
+		s += xs[i]
+	}
+	return s
+}
+
+// Halve は for の条件を true にすると止まらない。
+func Halve(n int) int {
+	steps := 0
+	for n > 1 {
+		n /= 2
+		steps++
+	}
+	return steps
+}
+
+// Bump の左辺の添字は 1 回だけ評価する。
+func Bump(a []int) int {
+	a[next()] += 5
+	return a[0]
+}
+
+// Grow は浮動小数点数の *=。
+func Grow(m Meter) Meter {
+	m *= 1.5
+	return m
+}
+
+// Inc は if の初期化に += がある。
+func Inc(x int) bool {
+	if x += 1; x > 0 {
+		return true
+	}
+	return false
+}
+
+// Record の map の要素は、代入演算子を置き換えない(文の削除だけ)。
+func Record(k string) {
+	counts[k] += 1
+}
+
+// Tag の文字列の += は対象外。
+func Tag(s string) string {
+	s += "!"
+	return s
+}
+`,
+	"a_test.go": `package loops
+
+import "testing"
+
+func TestLoops(t *testing.T) {
+	if Sum([]int{1, 2, 3}) != 6 {
+		t.Error("Sum")
+	}
+	if Halve(8) != 3 || Halve(1) != 0 {
+		t.Error("Halve")
+	}
+	calls = 0
+	if Bump([]int{1}) != 6 || calls != 1 {
+		t.Error("Bump")
+	}
+	if Grow(2) != 3 {
+		t.Error("Grow")
+	}
+	if !Inc(0) || Inc(-1) {
+		t.Error("Inc")
+	}
+	Record("a")
+	if counts["a"] != 1 {
+		t.Error("Record")
+	}
+	if Tag("a") != "a!" {
+		t.Error("Tag")
+	}
+}
+`,
+}
+
+// TestRunLoopsAndAssign は、for の条件と代入演算子の置き換えを、手で導いた判定と比べます。
+// for の条件を true にして止まらなくなるものは Timeout になります。
+func TestRunLoopsAndAssign(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go test -c を実行するので -short では飛ばす")
+	}
+	dir := t.TempDir()
+	writeModule(t, dir, loopsModule)
+	rep, err := Run(context.Background(), Config{Dir: dir, Timeout: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Builds != 1 {
+		t.Errorf("ビルドの回数 = %d, want 1", rep.Builds)
+	}
+	// 代入演算子の AOR は Sum の 2 つ、Halve、Bump、Grow、Inc の 6 か所。map の要素と文字列は対象外。
+	aor := map[string]int{}
+	for _, r := range rep.Results {
+		if r.Mutator == "AOR" {
+			aor[r.Scope[strings.LastIndex(r.Scope, " ")+1:]+" "+r.Original+"→"+r.Replacement]++
+		}
+	}
+	wantAOR := map[string]int{"Sum +=→-=": 2, "Halve /=→*=": 1, "Bump +=→-=": 1, "Grow *=→/=": 1, "Inc +=→-=": 1}
+	if len(aor) != len(wantAOR) {
+		t.Errorf("AOR = %v, want %v", aor, wantAOR)
+	}
+	for k, n := range wantAOR {
+		if aor[k] != n {
+			t.Errorf("AOR %s = %d, want %d(全体 %v)", k, aor[k], n, aor)
+		}
+	}
+	// Timeout は、Halve の for の条件を true にしたものと、n /= 2 を消したものの 2 つ。
+	// Survived は、Sum、Halve、Inc の比較を != にしたもの(テストの入力では結果が同じ)。
+	want := map[string]Status{
+		"Halve COND 23:条件→true": Timeout,
+		"Halve STMT 24:文→削除":    Timeout,
+		"Sum ROR 14:<→!=":       Survived,
+		"Halve ROR 23:>→!=":     Survived,
+		"Inc ROR 44:>→!=":       Survived,
+	}
+	seen := map[string]bool{}
+	for _, r := range rep.Results {
+		name := r.Scope[strings.LastIndex(r.Scope, " ")+1:] + " " + r.Mutator + " " + key(r)
+		w, ok := want[name]
+		if !ok {
+			w = Killed
+		}
+		seen[name] = true
+		if r.Status != w {
+			t.Errorf("%s: %s, want %s", name, r.Status, w)
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("%s がありません", name)
+		}
+	}
+}
+
+// TestRunMutatorsSubsetCache は、一部の mutator だけの実行と全体の実行を交互にしても、
+// 判定済みのミュータントの記録が消えないことを確かめます(一部だけの実行は、前回の記録に併合する)。
+// ROR だけ → 全体 → ROR だけ → 全体で、2 回目は ROR 以外の 14 個だけを実行し、3 回目と 4 回目は
+// ビルドもテストもしません。
+func TestRunMutatorsSubsetCache(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go test -c を実行するので -short では飛ばす")
+	}
+	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "sample"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := t.TempDir()
+	run := func(use []string) *Report {
+		t.Helper()
+		rep, err := Run(context.Background(), Config{Mutators: use, Dir: dir, CacheDir: cacheDir, ToolVersion: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	// 小文字と重複も受け付ける。
+	if rep := run([]string{"ror", "ROR"}); len(rep.Results) != 20 || rep.TestRuns != 20 {
+		t.Fatalf("1 回目(ROR だけ): 結果 %d 個、実行 %d 回, want 20 と 20", len(rep.Results), rep.TestRuns)
+	}
+	if rep := run(nil); len(rep.Results) != 34 || rep.Reused != 20 || rep.TestRuns != 14 {
+		t.Errorf("2 回目(全体): 結果 %d 個、使い回し %d、実行 %d 回; want 34、20、14", len(rep.Results), rep.Reused, rep.TestRuns)
+	}
+	for i, use := range [][]string{rorOnly, nil} {
+		rep := run(use)
+		want := 34
+		if use != nil {
+			want = 20
+		}
+		if len(rep.Results) != want || rep.Reused != want || rep.Builds != 0 || rep.CoverBuilds != 0 || rep.TestRuns != 0 {
+			t.Errorf("%d 回目: 結果 %d 個、使い回し %d、ビルド %d 回(カバレッジ用 %d 回)、実行 %d 回; want %d、%d、0、0、0",
+				i+3, len(rep.Results), rep.Reused, rep.Builds, rep.CoverBuilds, rep.TestRuns, want, want)
+		}
+	}
+	if _, err := Run(context.Background(), Config{Mutators: []string{}, Dir: dir}); err == nil {
+		t.Error("空の Mutators がエラーになりません")
 	}
 }

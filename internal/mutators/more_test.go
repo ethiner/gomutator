@@ -182,3 +182,81 @@ func TestAll(t *testing.T) {
 		}
 	}
 }
+
+func TestAORAssign(t *testing.T) {
+	f, info := check(t, `package p
+
+type Meter float64
+
+type S struct{ n int }
+
+func g[E ~[]int](i int, u uint8, x float64, m Meter, s string, mp map[string]int, sl []int, arr *[3]int, p *S, e E) {
+	i += 1        // 対象: 右辺が型の決まっていない定数
+	u %= 3        // 対象: 整数の %=
+	x /= 2        // 対象: 浮動小数点数
+	m *= 1.5      // 対象: 名前付き型
+	sl[i] -= 2    // 対象: スライスの要素
+	arr[0] += i   // 対象: 配列へのポインターの要素
+	p.n += 1      // 対象: フィールド
+	*(&i) += 1    // 対象: ポインターの参照先
+	s += "x"      // 対象外: 文字列
+	mp["a"] += 1  // 対象外: map の要素はアドレスを取れない
+	e[0] += 1     // 対象外: 型パラメータの添字
+	i <<= 1       // 対象外: シフト
+	i &= 1        // 対象外: ビット演算
+	i++           // 対象外: ++
+	i = i + 1     // 代入の文としては対象外(右辺の + は AOR の対象)
+}
+`)
+	var got []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		if s, ok := n.(*ast.AssignStmt); ok {
+			if m, _, ok := AORAssign(s, info); ok {
+				got = append(got, types.ExprString(s.Lhs[0])+" "+m.Original.String()+" → "+m.Replacement.String())
+			}
+		}
+		return true
+	})
+	want := []string{"i += → -=", "u %= → *=", "x /= → *=", "m *= → /=", "sl[i] -= → +=", "arr[0] += → -=", "p.n += → -=", "*(&i) += → -="}
+	if !slices.Equal(got, want) {
+		t.Errorf("代入演算子の AOR の対象 = %q, want %q", got, want)
+	}
+}
+
+func TestCondTargetFor(t *testing.T) {
+	f, info := check(t, `package p
+
+func g(n int) {
+	for i := 0; i < n; i++ { // 対象
+	}
+	for {                    // 条件なし
+		break
+	}
+	for true {               // 対象外: 定数
+		break
+	}
+}
+`)
+	var got []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		if s, ok := n.(*ast.ForStmt); ok && s.Cond != nil && CondTarget(s.Cond, info) {
+			got = append(got, types.ExprString(s.Cond))
+		}
+		return true
+	})
+	if want := []string{"i < n"}; !slices.Equal(got, want) {
+		t.Errorf("for の COND の対象 = %q, want %q", got, want)
+	}
+}
+
+func TestSelect(t *testing.T) {
+	got, err := Select([]string{"zero", "ROR", " cond ", "ror"})
+	if want := []string{"ROR", "COND", "ZERO"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("Select = %q, %v; want %q", got, err, want)
+	}
+	for _, bad := range [][]string{nil, {}, {"ROR", "XYZ"}, {""}} {
+		if _, err := Select(bad); err == nil {
+			t.Errorf("Select(%q) がエラーになりません", bad)
+		}
+	}
+}

@@ -423,3 +423,72 @@ func G(m MyBool, x float64) (float64, error) {
 func TestRuntimeSource(t *testing.T) {
 	typeCheck(t, map[string][]byte{RuntimeFileName: RuntimeSource("p")})
 }
+
+// TestInstrumentLoopAndAssign は、for の条件と代入演算子を包んだソースが型検査を通り、
+// 包み方が期待どおりであることを確かめます。代入演算子は、文の位置(文の削除が外側)、
+// for の後処理、if の初期化の位置に置きます。
+func TestInstrumentLoopAndAssign(t *testing.T) {
+	const src = `package p
+
+func Sum(xs []int) int {
+	s := 0
+	for i := 0; i < len(xs); i += 1 {
+		s += xs[i]
+	}
+	return s
+}
+
+func Inc(x float64, m map[string]int) bool {
+	m["a"] += 1
+	if x += 1; x > 0 {
+		return true
+	}
+	return false
+}
+`
+	dir := t.TempDir()
+	p := checkPkg(t, dir, src)
+	in, err := New([]*Package{p}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := in.Write(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out.Overlay[filepath.Join(dir, "p.go")])
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := os.ReadFile(out.Overlay[filepath.Join(dir, RuntimeFileName)])
+	if err != nil {
+		t.Fatal(err)
+	}
+	typeCheck(t, map[string][]byte{"p.go": got, RuntimeFileName: rt})
+	if strings.Count(string(got), "\n") != strings.Count(src, "\n") {
+		t.Errorf("行の数が変わりました:\n%s", got)
+	}
+	for _, want := range []string{
+		// for の条件が外側、比較が内側。後処理の += はアドレスを渡すヘルパーにする。
+		"for i := 0; _gomutator_cond(0, _gomutator_cmp(2, 0, i , len(xs))); _gomutator_iassign(7, 0, &i , 1) {",
+		// 文の削除が外側、代入演算子が内側。
+		"if _gomutator_on(8) {} else { _gomutator_iassign(9, 0, &s , xs[i]) }",
+		// if の初期化の位置。浮動小数点数のヘルパーを使う。
+		"if _gomutator_fassign(",
+		// map の要素は文の削除だけ。
+		"} else { m[\"a\"] += 1 }",
+	} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("変換後のソースに %q がありません:\n%s", want, got)
+		}
+	}
+	count := map[string]int{}
+	for _, m := range in.Mutants {
+		count[m.Mutator+" "+m.Original+"→"+m.Replacement]++
+	}
+	for k, n := range map[string]int{"AOR +=→-=": 3, "COND 条件→true": 2, "COND 条件→false": 2} {
+		if count[k] != n {
+			t.Errorf("%s = %d, want %d(全体 %v)", k, count[k], n, count)
+		}
+	}
+}

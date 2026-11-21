@@ -1,7 +1,7 @@
 // Command gomutator は Go 向けの差分駆動ミューテーションテストツールです。
 //
-// いまはプロトタイプの段階で、
-// 比較演算子の変異だけを扱います。
+// いまはプロトタイプの段階です。
+// 扱う変異の種類は internal/mutators の doc.go にあります。
 package main
 
 import (
@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ethiner/gomutator/internal/mutators"
 	"github.com/ethiner/gomutator/internal/runner"
 )
 
@@ -54,9 +55,12 @@ func usage(w io.Writer) {
   help                          この説明を表示する
 
 run のフラグ:
-  --no-cache     前回の結果(.gomutator/)を使わずに全部やり直す。今回の結果は保存し直す
-  --since <ref>  ref と HEAD の共通の祖先から作業ツリーまでの変更(コミットしていない変更と
-                 未追跡のファイルを含む)と交差するミュータントだけを判定する
+  --no-cache           前回の結果(.gomutator/)を使わずに全部やり直す。今回の結果は保存し直す
+  --since <ref>        ref と HEAD の共通の祖先から作業ツリーまでの変更(コミットしていない変更と
+                       未追跡のファイルを含む)と交差するミュータントだけを判定する
+  --mutators <名前,…>  使う mutator をカンマ区切りで選ぶ(省略時はすべて)。大文字と小文字は区別しない
+                       ROR(比較演算子)、AOR(算術演算子と代入演算子)、COND(if と for の条件)、
+                       STMT(文の削除)、ZERO(戻り値のゼロ値)
 `)
 }
 
@@ -65,6 +69,7 @@ type runOptions struct {
 	patterns []string
 	noCache  bool
 	since    string
+	mutators []string // nil ならすべて
 }
 
 // parseRunArgs は run の引数を読みます。flag パッケージのエラーは英語なので、自分で読みます。
@@ -96,6 +101,19 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, fmt.Errorf("--since の値が正しくありません: %q", value)
 			}
 			o.since = value
+		case "mutators":
+			if !hasValue {
+				if i+1 >= len(args) {
+					return o, fmt.Errorf("--mutators には mutator の名前を指定してください(例: --mutators ROR,AOR)")
+				}
+				i++
+				value = args[i]
+			}
+			names, err := mutators.Select(strings.Split(value, ","))
+			if err != nil {
+				return o, fmt.Errorf("--mutators: %w", err)
+			}
+			o.mutators = names
 		default:
 			return o, fmt.Errorf("不明なフラグです: %s", a)
 		}
@@ -123,6 +141,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		CacheDir:    filepath.Join(dir, ".gomutator"),
 		NoReuse:     opts.noCache,
 		Since:       opts.since,
+		Mutators:    opts.mutators,
 		ToolVersion: version,
 	})
 	if err != nil {

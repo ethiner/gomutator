@@ -116,7 +116,7 @@ func (s *Snapshot) Save(path string) error {
 
 // EnvKey は、変わったらすべての結果を無効にするもののハッシュを返します。
 // Go のバージョン(対象のディレクトリで go env を実行して得る)、GOOS などのビルドの設定、
-// go.mod と go.sum、gomutator のバージョン、mutator の種類、スナップショットの形式の版です。
+// go.mod と go.sum、gomutator のバージョン、mutator の置換の表、スナップショットの形式の版です。
 func EnvKey(ctx context.Context, dir string, goMods []string, toolVersion, mutators string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", "env", "GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED", "GOEXPERIMENT")
 	cmd.Dir = dir
