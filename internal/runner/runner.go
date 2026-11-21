@@ -69,6 +69,14 @@ type Report struct {
 	Builds      int // ミュータントを埋め込んだテストバイナリをビルドした回数
 	CoverBuilds int // カバレッジ用のテストバイナリをビルドした回数
 	TestRuns    int // ミュータントを判定するためにテストバイナリを起動した回数
+	// Warnings は、止めずに続けたが利用者に知らせたいことです(先頭に「警告: 」は付けません)。
+	Warnings []string
+}
+
+// isolatedFailureWarning は、単独で実行すると失敗するテストがあったときの警告です。
+func isolatedFailureWarning(pkgPath string, tests []string) string {
+	return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのミュータントはすべて全テストで判定します",
+		pkgPath, strings.Join(tests, "、"))
 }
 
 // Count は status の判定になったミュータントの数を返します。
@@ -151,6 +159,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p.PkgPath, err)
 		}
+		if len(cov.Failed) > 0 {
+			rep.Warnings = append(rep.Warnings, isolatedFailureWarning(p.PkgPath, cov.Failed))
+		}
 		timeout := cfg.Timeout
 		if timeout == 0 {
 			timeout = 3*took + 5*time.Second
@@ -217,6 +228,11 @@ func selectTests(m instrument.Mutant, cov *coverage.Map) MutantResult {
 	r := MutantResult{Mutant: m}
 	if len(cov.Tests) == 0 {
 		r.Status = NoCoverage
+		return r
+	}
+	if len(cov.Failed) > 0 {
+		// カバレッジを信用できないので、NoCoverage にもせず、全テストで判定する。
+		r.Tests, r.AllTests = cov.Tests, true
 		return r
 	}
 	tests, known := cov.TestsFor(m.File, m.Pos.Line, m.Pos.Column)

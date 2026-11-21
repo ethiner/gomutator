@@ -266,6 +266,87 @@ func BenchmarkSteps(b *testing.B) {
 	}
 }
 
+// writeModule は files を dir に書き出します。名前の区切りは / です。
+func writeModule(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, src := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestRunIsolatedFailure は、単独で実行すると失敗するテストがあるとき、止めずに警告を出し、
+// そのパッケージのミュータントをすべて全テストで判定することを確かめます。
+func TestRunIsolatedFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go test -c を実行するので -short では飛ばす")
+	}
+	dir := t.TempDir()
+	writeModule(t, dir, map[string]string{
+		"go.mod": "module example.com/dep\n\ngo 1.22\n",
+		"a.go": `package dep
+
+var state int
+
+func Less(a, b int) bool { return a < b }
+
+// Unused はどのテストからも呼ばれない。カバレッジを使えば NoCoverage になる。
+func Unused(a, b int) bool { return a > b }
+`,
+		"a_test.go": `package dep
+
+import "testing"
+
+func TestSet(t *testing.T) { state = 1 }
+
+// TestNeedsSet は TestSet が先に動いていないと失敗する。
+func TestNeedsSet(t *testing.T) {
+	if state != 1 {
+		t.Fatal("TestSet が先に動いていない")
+	}
+	if !Less(1, 2) || Less(2, 1) {
+		t.Error("Less")
+	}
+}
+`,
+	})
+	rep, err := Run(context.Background(), Config{Dir: dir})
+	if err != nil {
+		t.Fatalf("止まらずに続けるはず: %v", err)
+	}
+	want := "example.com/dep のテスト TestNeedsSet は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのミュータントはすべて全テストで判定します"
+	if len(rep.Warnings) != 1 || rep.Warnings[0] != want {
+		t.Errorf("警告 = %q, want [%q]", rep.Warnings, want)
+	}
+	if len(rep.Results) != 10 {
+		t.Fatalf("ミュータントの数 = %d, want 10", len(rep.Results))
+	}
+	for _, r := range rep.Results {
+		if !r.AllTests || r.Status == NoCoverage {
+			t.Errorf("%s: %s (全テスト=%v), 全テストで判定するはず", key(r), r.Status, r.AllTests)
+		}
+	}
+	if rep.TestRuns != 10 {
+		t.Errorf("ミュータントの実行 = %d 回, want 10", rep.TestRuns)
+	}
+	got := map[string]Status{}
+	for _, r := range rep.Results {
+		got[key(r)] = r.Status
+	}
+	// 全テストを順に実行するので TestSet が先に動き、Less の変異は検出される。
+	if got["5:<→>="] != Killed {
+		t.Errorf("5:<→>=: %s, want Killed", got["5:<→>="])
+	}
+	if got["8:>→<"] != Survived {
+		t.Errorf("8:>→<: %s, want Survived", got["8:>→<"])
+	}
+}
+
 func TestRunBaselineFails(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")

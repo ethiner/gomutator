@@ -75,8 +75,16 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gomutator: %v\n", err)
 		return 1
 	}
+	printWarnings(stderr, rep)
 	printReport(stdout, dir, rep)
 	return 0
+}
+
+// printWarnings は警告を 1 行ずつ書き出します。
+func printWarnings(w io.Writer, rep *runner.Report) {
+	for _, m := range rep.Warnings {
+		fmt.Fprintf(w, "警告: %s\n", m)
+	}
 }
 
 // printReport は結果をテキストで書き出します。

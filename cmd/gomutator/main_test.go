@@ -76,3 +76,11 @@ func TestPrintReport(t *testing.T) {
 		}
 	}
 }
+
+func TestPrintWarnings(t *testing.T) {
+	var buf bytes.Buffer
+	printWarnings(&buf, &runner.Report{Warnings: []string{"一つ目", "二つ目"}})
+	if got, want := buf.String(), "警告: 一つ目\n警告: 二つ目\n"; got != want {
+		t.Errorf("出力 = %q, want %q", got, want)
+	}
+}

@@ -87,7 +87,10 @@ func parseLine(line string) (Block, error) {
 type Map struct {
 	PkgPath string
 	Tests   []string // パッケージのトップレベルのテスト(Test、Example、Fuzz)
-	blocks  []Block  // 全ブロック(どのテストにも通られなかったものも含む)
+	// Failed は単独で実行すると失敗したテストです。空でなければ、テストどうしが依存している
+	// かもしれず、カバレッジから選んだテストだけで判定すると結果を誤るおそれがあります。
+	Failed  []string
+	blocks  []Block // 全ブロック(どのテストにも通られなかったものも含む)
 	covered map[int][]string
 }
 
@@ -209,6 +212,7 @@ func Measure(ctx context.Context, bin, pkgDir, pkgPath, workDir string, env []st
 		parallel = runtime.NumCPU()
 	}
 	profiles := make([][]Block, len(tests))
+	failed := make([]bool, len(tests))
 	errs := make([]error, len(tests))
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
@@ -218,7 +222,7 @@ func Measure(ctx context.Context, bin, pkgDir, pkgPath, workDir string, env []st
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			profiles[i], errs[i] = measureOne(ctx, bin, pkgDir, filepath.Join(workDir, strconv.Itoa(i)), t, env)
+			profiles[i], failed[i], errs[i] = measureOne(ctx, bin, pkgDir, filepath.Join(workDir, strconv.Itoa(i)), t, env)
 		}()
 	}
 	wg.Wait()
@@ -226,31 +230,47 @@ func Measure(ctx context.Context, bin, pkgDir, pkgPath, workDir string, env []st
 		return nil, err
 	}
 	byTest := map[string][]Block{}
+	var failedTests []string
 	for i, t := range tests {
 		byTest[t] = profiles[i]
+		if failed[i] {
+			failedTests = append(failedTests, t)
+		}
 	}
-	return NewMap(pkgPath, tests, byTest), nil
+	m := NewMap(pkgPath, tests, byTest)
+	m.Failed = failedTests
+	return m, nil
 }
 
-func measureOne(ctx context.Context, bin, pkgDir, work, test string, env []string) ([]Block, error) {
+// measureOne はテスト test を単独で実行してカバレッジを測ります。テストが失敗したら failed を
+// true にして返します(エラーにはしません)。そのときのカバレッジは使いません。
+func measureOne(ctx context.Context, bin, pkgDir, work, test string, env []string) (blocks []Block, failed bool, err error) {
 	covDir := filepath.Join(work, "covdata")
 	if err := os.MkdirAll(covDir, 0o755); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	prof := filepath.Join(work, "cover.out")
 	cmd := exec.CommandContext(ctx, bin, "-test.run=^"+test+"$", "-test.coverprofile="+prof, "-test.gocoverdir="+covDir)
 	cmd.Dir = pkgDir
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return nil, true, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("%s を単独で実行すると失敗します。テストどうしが依存していないか確かめてください: %w\n%s", test, err, out)
+		return nil, false, fmt.Errorf("%s を実行できませんでした: %w\n%s", test, err, out)
 	}
 	f, err := os.Open(prof)
 	if err != nil {
-		return nil, fmt.Errorf("%s のカバレッジを読めません: %w", test, err)
+		return nil, false, fmt.Errorf("%s のカバレッジを読めません: %w", test, err)
 	}
 	defer f.Close()
-	return ParseProfile(f)
+	blocks, err = ParseProfile(f)
+	return blocks, false, err
 }
 
 // RunPattern は、tests だけを実行する -test.run の正規表現を返します。
