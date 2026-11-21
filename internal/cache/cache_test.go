@@ -99,6 +99,27 @@ func TestTestHashes(t *testing.T) {
 	}
 	os.Remove(filepath.Join(dir, "q_test.go"))
 
+	// TestMain や、Fuzz で始まるヘルパーはテストではない。変えると、全部のテストが変わる。
+	for name, src := range map[string]string{
+		"TestMain":        "package p\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { m.Run() }\n",
+		"TestMain の変更":    "package p\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { println(1); m.Run() }\n",
+		"Fuzz で始まるヘルパー":   "package p\n\nfunc FuzzyMatch(a string) bool { return a == \"\" }\n",
+		"Test で始まる小文字の名前": "package p\n\nfunc Testing() int { return 1 }\n",
+	} {
+		writeFile(t, filepath.Join(dir, "q_test.go"), src)
+		h, _ := hashes()
+		if h["TestA"] == h0["TestA"] {
+			t.Errorf("%s: TestA のハッシュが変わるはず", name)
+		}
+		if len(h) != 3 {
+			t.Errorf("%s: テストの数 = %d, want 3(テストとして数えないはず): %v", name, len(h), h)
+		}
+	}
+	os.Remove(filepath.Join(dir, "q_test.go"))
+	if h, _ := hashes(); h["TestA"] != h0["TestA"] {
+		t.Error("q_test.go を消したら元に戻るはず")
+	}
+
 	// testdata を変えると、全部のテストが変わる。
 	writeFile(t, filepath.Join(dir, "testdata", "in.txt"), "x")
 	if h, _ := hashes(); h["TestA"] == h0["TestA"] {

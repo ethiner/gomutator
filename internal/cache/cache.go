@@ -16,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/ethiner/gomutator/internal/identity"
 )
@@ -164,7 +165,7 @@ func TestHashes(dir string) (tests map[string]string, all string, err error) {
 		}
 		support = append(support, "package "+f.Name.Name)
 		for _, d := range f.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && isTestName(fd.Name.Name) {
+			if fd, ok := d.(*ast.FuncDecl); ok && isTestFunc(fd) {
 				h := identity.HashNode(fd)
 				if strings.HasPrefix(fd.Name.Name, "Example") {
 					// 出力の比較は // Output: のコメントにあるので、ソースの文字列も入れる。
@@ -191,13 +192,50 @@ func TestHashes(dir string) (tests map[string]string, all string, err error) {
 	return tests, identity.Hash(allParts...), nil
 }
 
-func isTestName(name string) bool {
-	for _, p := range []string{"Test", "Example", "Fuzz"} {
-		if strings.HasPrefix(name, p) {
-			return true
-		}
+// isTestFunc は、fd が go test の実行するトップレベルのテストかを返します。
+// 名前の接頭辞だけでなく引数の形も見ます。TestMain(*testing.M を取る)や、Fuzz で始まる
+// ヘルパーなどはテストではなく、ほかのテストのハッシュに入る共通部分として扱います。
+func isTestFunc(fd *ast.FuncDecl) bool {
+	if fd.Recv != nil || fd.Type.TypeParams != nil {
+		return false
+	}
+	name, params, results := fd.Name.Name, fd.Type.Params.List, fd.Type.Results
+	switch {
+	case hasTestPrefix(name, "Test"):
+		return results == nil && oneParam(params, "T")
+	case hasTestPrefix(name, "Fuzz"):
+		return results == nil && oneParam(params, "F")
+	case hasTestPrefix(name, "Example"):
+		return len(params) == 0 && results == nil
 	}
 	return false
+}
+
+// hasTestPrefix は go test と同じく、接頭辞のすぐ後ろが小文字でないかも確かめます
+// (Testing や Fuzzy はテストではない)。
+func hasTestPrefix(name, prefix string) bool {
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	rest := name[len(prefix):]
+	if rest == "" {
+		return true
+	}
+	r := []rune(rest)[0]
+	return !unicode.IsLower(r)
+}
+
+// oneParam は、引数が *pkg.typ の 1 つだけかを返します(pkg は testing の別名でもよい)。
+func oneParam(params []*ast.Field, typ string) bool {
+	if len(params) != 1 || len(params[0].Names) > 1 {
+		return false
+	}
+	star, ok := params[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := star.X.(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == typ
 }
 
 // hashDir はディレクトリの中のファイルの名前と中身のハッシュを返します。なければ空文字列です。
