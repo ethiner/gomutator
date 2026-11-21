@@ -1,0 +1,4 @@
+# 改行を LF に固定する。core.autocrlf が有効な Windows でも、gofmt が CRLF のファイルを挙げないようにする。
+* text=auto eol=lf
+
+*.exe binary
