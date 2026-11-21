@@ -1,0 +1,22 @@
+# ビルド成果物
+/gomutator
+/gomutator.exe
+/bin/
+/dist/
+*.test
+*.test.exe
+
+# カバレッジ
+*.out
+*.cov
+coverage.html
+
+# gomutator のキャッシュとレポート
+.gomutator/
+
+# エディタと OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
