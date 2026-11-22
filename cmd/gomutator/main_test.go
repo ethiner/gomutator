@@ -3,11 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/ethiner/gomutator/internal/instrument"
 	"github.com/ethiner/gomutator/internal/runner"
 )
 
@@ -128,5 +132,54 @@ func TestWriteReportOutput(t *testing.T) {
 	}
 	if err := writeReport(context.Background(), &stdout, t.TempDir(), runOptions{format: "text", output: filepath.Join(path, "x")}, rep); err == nil {
 		t.Error("書けないパスでエラーになりません")
+	}
+}
+
+// TestWriteReportGitHubLink は、リポジトリへのリンク(Windows では junction)越しのディレクトリで
+// 実行しても、github の file= がリポジトリのルートからの相対パスになることを確かめます。
+func TestWriteReportGitHubLink(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git がありません")
+	}
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	src := "package p\n\nfunc F(a, b int) bool { return a < b }\n"
+	if err := os.WriteFile(filepath.Join(repo, "sub", "a.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, repo).CombinedOutput(); err != nil {
+			t.Fatalf("mklink: %v\n%s", err, out)
+		}
+	} else if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
+
+	// ルートではなく sub で実行する。ルートからの位置(sub/)を付けない実装を通さないため。
+	dir := filepath.Join(link, "sub")
+	path := filepath.Join(dir, "a.go")
+	op := strings.Index(src, "<")
+	col := op - strings.LastIndex(src[:op], "\n")
+	rep := &runner.Report{Results: []runner.MutantResult{{
+		Mutant: instrument.Mutant{
+			Pos:     token.Position{Filename: path, Offset: op, Line: 3, Column: col},
+			End:     token.Position{Filename: path, Offset: op + 1, Line: 3, Column: col + 1},
+			Mutator: "ROR", Original: "<", Replacement: "<=",
+		},
+		Status: runner.Survived, Tests: []string{"TestF"},
+	}}}
+	var stdout bytes.Buffer
+	if err := writeReport(context.Background(), &stdout, dir, runOptions{format: "github"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	if want := "::warning file=sub/a.go,"; !strings.Contains(stdout.String(), want) {
+		t.Errorf("出力に %q がありません:\n%s", want, stdout.String())
 	}
 }
