@@ -2,8 +2,10 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"testing"
 )
 
@@ -177,9 +179,9 @@ func TestSaveLoad(t *testing.T) {
 
 // TestEnvKeyTool は、gomutator の実行ファイルが変わったらスナップショットを捨てることを確かめます。
 func TestEnvKeyTool(t *testing.T) {
-	tool, err := ToolHash()
+	tool, err := ToolID()
 	if err != nil || tool == "" {
-		t.Fatalf("ToolHash = %q, %v", tool, err)
+		t.Fatalf("ToolID = %q, %v", tool, err)
 	}
 	dir := t.TempDir()
 	env := func(tool string) string {
@@ -201,5 +203,51 @@ func TestEnvKeyTool(t *testing.T) {
 	}
 	if got := Load(path, env(tool+"x")); len(got.Packages) != 0 {
 		t.Error("実行ファイルが変わったのに、前回の結果が残っています")
+	}
+}
+
+// TestToolID は、gomutator を表す値の決め方を確かめます。版と sum のわかるリリース版(go install …@版)は、
+// 実行ファイルを読まずに版と sum から決めるので、入れた場所やマシンが違っても同じ値になります。
+// sum のない開発中のビルド(手元の go build。タグがあると版は付く)は、実行ファイルのハッシュで決めます。
+func TestToolID(t *testing.T) {
+	exeA := func() (string, error) { return "aaaa", nil }
+	exeB := func() (string, error) { return "bbbb", nil }
+	broken := func() (string, error) { return "", errors.New("読めない") }
+	release := func(version, sum string) *debug.BuildInfo {
+		return &debug.BuildInfo{GoVersion: "go1.27.1", Main: debug.Module{Path: "github.com/ethiner/gomutator", Version: version, Sum: sum}}
+	}
+	id := func(bi *debug.BuildInfo, exe func() (string, error)) string {
+		t.Helper()
+		v, err := toolID(bi, exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	r1 := release("v1.2.0", "h1:abc=")
+	if id(r1, exeA) != id(r1, exeB) {
+		t.Error("リリース版なのに、実行ファイルによって値が変わりました")
+	}
+	if _, err := toolID(r1, broken); err != nil {
+		t.Errorf("リリース版なのに、実行ファイルを読もうとしました: %v", err)
+	}
+	if id(r1, exeA) == id(release("v1.2.1", "h1:def="), exeA) {
+		t.Error("版が違うのに同じ値になりました")
+	}
+	if id(r1, exeA) == id(&debug.BuildInfo{GoVersion: "go1.28.0", Main: r1.Main}, exeA) {
+		t.Error("gomutator をビルドした Go が違うのに同じ値になりました")
+	}
+	for name, bi := range map[string]*debug.BuildInfo{
+		"ビルド情報なし":        nil,
+		"(devel)":        release("(devel)", ""),
+		"タグからの版で sum なし": release("v0.9.0+dirty", ""),
+	} {
+		if id(bi, exeA) == id(bi, exeB) {
+			t.Errorf("%s: 実行ファイルが違うのに同じ値になりました", name)
+		}
+		if _, err := toolID(bi, broken); err == nil {
+			t.Errorf("%s: 実行ファイルを読めないのにエラーになりません", name)
+		}
 	}
 }

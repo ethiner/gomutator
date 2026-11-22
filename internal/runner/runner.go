@@ -192,7 +192,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	var fps map[string]string
 	var testHashes map[string]map[string]string
 	if cfg.CacheDir != "" {
-		tool, err := cache.ToolHash()
+		tool, err := cache.ToolID()
 		if err != nil {
 			// gomutator が変わったかどうかわからないので、前回の結果を使わず、保存もしない。
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("gomutator の実行ファイルを読めないので、前回の結果を使わず、今回の結果も保存しません: %v", err))

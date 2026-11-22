@@ -489,9 +489,9 @@ func TestRunCacheToolUnreadable(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
-	orig := cache.ToolHash
-	cache.ToolHash = func() (string, error) { return "", errors.New("読めない") }
-	t.Cleanup(func() { cache.ToolHash = orig })
+	orig := cache.ToolID
+	cache.ToolID = func() (string, error) { return "", errors.New("読めない") }
+	t.Cleanup(func() { cache.ToolID = orig })
 
 	c := &cacheEnv{t: t, dir: t.TempDir(), cacheDir: filepath.Join(t.TempDir(), ".gomutator")}
 	writeModule(t, c.dir, map[string]string{

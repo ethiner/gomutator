@@ -35,6 +35,8 @@ CI で失敗にしたいときは `--min-score <数>`(0 から 100)を付けま�
 
 フラグの一覧は `gomutator help` で見られます。
 
+gomutator 自身が変わったら、前回の結果はすべて捨てます。`go install github.com/ethiner/gomutator/cmd/gomutator@版` で入れたものは版で比べるので、入れた場所やマシンが違っても `.gomutator/` を引き継げます(CI でキャッシュを引き継ぐときに使えます)。checkout からビルドしたものは実行ファイルのハッシュで比べるので、ビルドし直すたびに捨てます。別のディレクトリでビルドしたものとも比べるなら、`go build -trimpath` を付けてください。
+
 ## 目指すもの
 
 Go の既存ツールは、次の機能をそれぞれ一部しか持っていません。gomutator はこれを 1 つにまとめます。

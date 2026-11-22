@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -25,7 +26,7 @@ import (
 )
 
 // FormatVersion はスナップショットの形式の版です。形式や再利用の条件を変えたら上げます。
-// gomutator のコードの変更は、実行ファイルのハッシュ(ToolHash)で捨てます。
+// gomutator のコードの変更は、ToolID(リリース版は版と sum、開発中のビルドは実行ファイルのハッシュ)で捨てます。
 const FormatVersion = 3
 
 // FileName はスナップショットのファイル名です。
@@ -117,10 +118,34 @@ func (s *Snapshot) Save(path string) error {
 	return nil
 }
 
-// ToolHash は、実行中のプログラム(gomutator。テストではテストバイナリ)の実行ファイルのハッシュを返します。
-// mutator の置換の表、対象の選び方、埋め込み方、判定の仕方のどれを変えても実行ファイルが変わるので、
-// これを EnvKey に入れて、gomutator を作り直したら前回の結果をすべて捨てます。読むのはプロセスで 1 回です。
-var ToolHash = sync.OnceValues(func() (string, error) {
+// ToolID は、実行中の gomutator を表す値です。EnvKey に入れて、gomutator が変わったら前回の結果を
+// すべて捨てます。求めるのはプロセスで 1 回です。テストで差し替えられるよう変数にしています。
+var ToolID = sync.OnceValues(func() (string, error) {
+	bi, _ := debug.ReadBuildInfo()
+	return toolID(bi, exeHash)
+})
+
+// toolID は、ビルド情報 bi から gomutator を表す値を決めます(リリース版と開発中のビルドの二本立て)。
+//
+//   - リリース版: モジュールの sum があるビルド(go install …@版 で、モジュールのキャッシュから作ったもの)は、
+//     モジュールのパス、版、sum と、ビルドに使った Go の版で決めます。実行ファイルを読まないので、
+//     入れた場所やマシンが違っても同じ値になります。依存の版は、その版の go.mod で決まります。
+//   - 開発中のビルド: それ以外(手元の checkout からの go build など)は、実行ファイルのハッシュで決めます。
+//     手元のビルドにはタグから版が付くこと(v0.9.0+dirty など)がありますが、sum は付かないので、
+//     コミットしていない変更も見落としません。
+func toolID(bi *debug.BuildInfo, exe func() (string, error)) (string, error) {
+	if bi != nil && bi.Main.Sum != "" {
+		return "release " + identity.Hash(bi.Main.Path, bi.Main.Version, bi.Main.Sum, bi.GoVersion), nil
+	}
+	h, err := exe()
+	if err != nil {
+		return "", err
+	}
+	return "exe " + h, nil
+}
+
+// exeHash は、実行中のプログラム(gomutator。テストではテストバイナリ)の実行ファイルのハッシュを返します。
+func exeHash() (string, error) {
 	path, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -135,11 +160,11 @@ var ToolHash = sync.OnceValues(func() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)[:16]), nil
-})
+}
 
 // EnvKey は、変わったらすべての結果を無効にするもののハッシュを返します。
 // Go のバージョン(対象のディレクトリで go env を実行して得る)、GOOS などのビルドの設定、
-// go.mod と go.sum、gomutator のバージョン、gomutator の実行ファイルのハッシュ(tool。ToolHash)、
+// go.mod と go.sum、gomutator のバージョン、gomutator を表す値(tool。ToolID)、
 // スナップショットの形式の版です。
 func EnvKey(ctx context.Context, dir string, goMods []string, toolVersion, tool string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", "env", "GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED", "GOEXPERIMENT")
