@@ -30,8 +30,13 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 		if r.Reused {
 			tests += " [前回の結果]"
 		}
+		// json や github と違い、dir の外のファイルも ../ を付けて相対パスにする。
+		name := r.Pos.Filename
+		if rel, err := filepath.Rel(dir, name); err == nil {
+			name = rel
+		}
 		fmt.Fprintf(w, "%-12s %s:%d:%d %s %s → %s%s\n",
-			r.Status, relPath(dir, r.Pos.Filename), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, tests)
+			r.Status, filepath.ToSlash(name), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, tests)
 	}
 	fmt.Fprintf(w, "\n%s\n%s\n", scoreLine(rep), statsLine(rep))
 }
