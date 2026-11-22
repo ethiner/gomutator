@@ -180,3 +180,112 @@ func TestWriteReportGitHubLink(t *testing.T) {
 		t.Errorf("出力に %q がありません:\n%s", want, stdout.String())
 	}
 }
+
+func TestParseRunArgsMinScore(t *testing.T) {
+	if o, err := parseRunArgs(nil); err != nil || o.minScore != 0 {
+		t.Errorf("既定 = %+v, %v; 0 のはず", o, err)
+	}
+	for _, tt := range []struct {
+		args []string
+		want float64
+	}{
+		{[]string{"--min-score", "80"}, 80},
+		{[]string{"--min-score=75.5", "./..."}, 75.5},
+		{[]string{"-min-score", "0"}, 0},
+		{[]string{"--min-score", "100"}, 100},
+	} {
+		if o, err := parseRunArgs(tt.args); err != nil || o.minScore != tt.want {
+			t.Errorf("parseRunArgs(%q) = %+v, %v; minScore %v のはず", tt.args, o, err, tt.want)
+		}
+	}
+	for _, args := range [][]string{{"--min-score"}, {"--min-score="}, {"--min-score", "abc"}, {"--min-score", "NaN"},
+		{"--min-score", "Inf"}, {"--min-score", "101"}, {"--min-score", "-1"}, {"--min-score", "80%"}} {
+		if _, err := parseRunArgs(args); err == nil {
+			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
+		}
+	}
+}
+
+// reportOf は、判定が statuses のミュータントを並べた Report を作ります。
+func reportOf(counts map[runner.Status]int) *runner.Report {
+	rep := &runner.Report{}
+	for s, n := range counts {
+		for range n {
+			rep.Results = append(rep.Results, runner.MutantResult{Status: s})
+		}
+	}
+	return rep
+}
+
+func TestBelowMinScore(t *testing.T) {
+	tests := []struct {
+		name     string
+		counts   map[runner.Status]int
+		minScore float64
+		want     string // 空なら下回らない
+	}{
+		{"ちょうど同じなら通る", map[runner.Status]int{runner.Killed: 4, runner.Survived: 1}, 80, ""},
+		{"割り算の誤差で下回らない", map[runner.Status]int{runner.Killed: 29, runner.Survived: 71}, 29, ""},
+		{"少しでも下回れば失敗", map[runner.Status]int{runner.Killed: 4, runner.Survived: 1}, 80.1,
+			"スコア 80.0%(5 個のうち検出 4 個)が --min-score 80.1 を下回りました"},
+		{"Timeout は検出、NoCoverage は未検出", map[runner.Status]int{runner.Timeout: 1, runner.NoCoverage: 3}, 50,
+			"スコア 25.0%(4 個のうち検出 1 個)が --min-score 50 を下回りました"},
+		{"CompileError は数えない", map[runner.Status]int{runner.Killed: 1, runner.CompileError: 9}, 100, ""},
+		{"フラグなしはすべて Survived でも通る", map[runner.Status]int{runner.Survived: 3}, 0, ""},
+		{"判定するミュータントがなければ比べない", map[runner.Status]int{runner.CompileError: 2}, 100, ""},
+		{"ミュータントがなければ比べない", nil, 100, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := belowMinScore(reportOf(tt.counts), tt.minScore); got != tt.want {
+				t.Errorf("belowMinScore = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRunMinScore は、run サブコマンドが --min-score を下回ったときだけ終了コード 1 を返し、
+// そのときも結果を書き出すことを確かめます。IsAdult の境界(18)を試さないので、>= → > が Survived になります。
+func TestRunMinScore(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go test -c を実行するので -short では飛ばす")
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":    "module example.com/ms\n\ngo 1.22\n",
+		"a.go":      "package ms\n\nfunc IsAdult(age int) bool { return age >= 18 }\n",
+		"a_test.go": "package ms\n\nimport \"testing\"\n\nfunc TestIsAdult(t *testing.T) {\n\tif !IsAdult(30) || IsAdult(5) {\n\t\tt.Fatal(\"IsAdult\")\n\t}\n}\n",
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+
+	tests := []struct {
+		name       string
+		flags      []string
+		wantCode   int
+		wantStderr string
+	}{
+		{name: "フラグなし", flags: nil, wantCode: 0},
+		{name: "下回る", flags: []string{"--min-score", "100"}, wantCode: 1, wantStderr: "を下回りました"},
+		{name: "上回る", flags: []string{"--min-score", "1"}, wantCode: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := append([]string{"run", "--mutators", "ROR"}, tt.flags...)
+			if got := run(args, &stdout, &stderr); got != tt.wantCode {
+				t.Errorf("終了コード = %d, want %d\nstdout:\n%s\nstderr:\n%s", got, tt.wantCode, stdout.String(), stderr.String())
+			}
+			if !strings.Contains(stdout.String(), "Survived") || !strings.Contains(stdout.String(), "スコア") {
+				t.Errorf("結果が書き出されていません:\n%s", stdout.String())
+			}
+			if tt.wantStderr == "" && stderr.Len() != 0 || !strings.Contains(stderr.String(), tt.wantStderr) {
+				t.Errorf("stderr = %q, want %q", stderr.String(), tt.wantStderr)
+			}
+		})
+	}
+}

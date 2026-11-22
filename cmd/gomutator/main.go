@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ethiner/gomutator/internal/mutators"
@@ -70,6 +71,9 @@ run のフラグ:
                        json   mutation-testing-elements の JSON(HTML のビューアで読める)
                        github GitHub Actions のアノテーション(検出できなかったミュータントに警告を付ける)
   --output <パス>      結果を標準出力ではなくファイルに UTF-8 で書く(PowerShell 5.1 の > は UTF-16 になるため)
+  --min-score <数>     スコア(0 から 100)がこの値を下回ったら、結果を書いたあとに終了コード 1 で終わる
+                       (省略時は 0 で、スコアによらず 0 で終わる)。--since や --mutators を付けたときは、
+                       その回に判定したミュータントのスコアで比べる。判定するミュータントがなければ比べない
 `)
 }
 
@@ -84,6 +88,7 @@ type runOptions struct {
 	mutators []string // nil ならすべて
 	format   string   // formats のどれか
 	output   string   // 空なら標準出力
+	minScore float64  // 0 から 100。スコアがこれを下回ったら終了コードを 1 にする(0 なら下回らない)
 }
 
 // parseRunArgs は run の引数を読みます。flag パッケージのエラーは英語なので、自分で読みます。
@@ -145,6 +150,16 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, err
 			}
 			o.output = value
+		case "min-score":
+			if err := takeValue("80"); err != nil {
+				return o, err
+			}
+			v, err := strconv.ParseFloat(value, 64)
+			// ParseFloat は NaN と Inf も受け付けるので、範囲の比較で弾く。
+			if err != nil || !(v >= 0 && v <= 100) {
+				return o, fmt.Errorf("--min-score には 0 から 100 までの数を指定してください: %q", value)
+			}
+			o.minScore = v
 		default:
 			return o, fmt.Errorf("不明なフラグです: %s", a)
 		}
@@ -184,7 +199,22 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "gomutator: %v\n", err)
 		return 1
 	}
+	if msg := belowMinScore(rep, opts.minScore); msg != "" {
+		fmt.Fprintf(stderr, "gomutator: %s\n", msg)
+		return 1
+	}
 	return 0
+}
+
+// belowMinScore は、スコアが minScore を下回ったときに、そのことを伝える 1 行を返します。
+// 下回らないときと、判定するミュータントがないとき(--since で 0 個、すべて CompileError など)は空です。
+func belowMinScore(rep *runner.Report, minScore float64) string {
+	score, detected, scored := rep.Score()
+	if scored == 0 || score >= minScore {
+		return ""
+	}
+	return fmt.Sprintf("スコア %.1f%%(%d 個のうち検出 %d 個)が --min-score %s を下回りました",
+		score, scored, detected, strconv.FormatFloat(minScore, 'f', -1, 64))
 }
 
 // printWarnings は警告を 1 行ずつ書き出します。

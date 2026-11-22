@@ -51,11 +51,7 @@ func scoreLine(rep *runner.Report) string {
 	killed, survived := rep.Count(runner.Killed), rep.Count(runner.Survived)
 	timeout, noCov := rep.Count(runner.Timeout), rep.Count(runner.NoCoverage)
 	compileErr := rep.Count(runner.CompileError)
-	scored := killed + survived + timeout + noCov
-	score := 0.0
-	if scored > 0 {
-		score = float64(killed+timeout) / float64(scored) * 100
-	}
+	score, _, scored := rep.Score()
 	return fmt.Sprintf("ミュータント %d 個: Killed %d、Survived %d、Timeout %d、NoCoverage %d、CompileError %d、スコア %.1f%%(CompileError を除く %d 個に対して)",
 		scored+compileErr, killed, survived, timeout, noCov, compileErr, score, scored)
 }

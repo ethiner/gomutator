@@ -21,6 +21,12 @@ cd testdata/sample
 ../../gomutator.exe run --format github ./...
 ```
 
+CI で失敗にしたいときは `--min-score <数>`(0 から 100)を付けます。スコアがその値を下回ると、結果を書き出したあとに終了コード 1 で終わります。付けなければ、Survived があっても終了コードは 0 です。
+
+```bash
+../../gomutator.exe run --min-score 80 ./...
+```
+
 フラグの一覧は `gomutator help` で見られます。
 
 ## 目指すもの

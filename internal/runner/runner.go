@@ -128,6 +128,18 @@ func (r *Report) Count(status Status) int {
 	return n
 }
 
+// Score は、検出できたミュータント(Killed と Timeout)の割合を百分率で返します。分母の scored は
+// Killed、Survived、Timeout、NoCoverage の数で、CompileError は含めません。scored が 0 なら score は 0 です。
+func (r *Report) Score() (score float64, detected, scored int) {
+	detected = r.Count(Killed) + r.Count(Timeout)
+	scored = detected + r.Count(Survived) + r.Count(NoCoverage)
+	if scored > 0 {
+		// 先に 100 を掛けてから割る。割ってから掛けると、29/100 が 28.999… のようにずれる。
+		score = float64(detected*100) / float64(scored)
+	}
+	return score, detected, scored
+}
+
 // Run は対象パッケージの全ミュータントを埋め込み、パッケージごとにテストバイナリを 1 回だけ
 // ビルドして、ミュータントごとに実行します。
 func Run(ctx context.Context, cfg Config) (*Report, error) {
