@@ -58,8 +58,10 @@ type Mutant struct {
 	Scope     string // ミュータントを含むトップレベルの宣言の名前
 	ScopeHash string // そのスコープの正規化した AST のハッシュ
 	PkgPath   string
-	File      string         // 元ファイルの絶対パス
-	Pos       token.Position // 演算子の位置(条件、文、return では、その先頭)
+	File      string // 元ファイルの絶対パス
+	// Pos は演算子の位置(条件、文、return では、その先頭)です。Pos と End は //line を無視した
+	// 元ファイルの位置で、Filename は File と同じです。
+	Pos token.Position
 	// End は、置き換えた範囲(演算子、条件、文、return)の直後の位置です。レポートに使います。
 	End token.Position
 	// StartLine と EndLine は、比較式が占める行の範囲です(--since の交差の判定に使う)。
@@ -445,7 +447,7 @@ func planScope(p *Package, tf *token.File, src []byte, sc identity.Scope, nextID
 // 示す範囲(演算子、条件、文、return)、[from, to] は --since に使う範囲です。
 func (pl *planner) add(node ast.Node, pos, end token.Pos, from, to token.Pos, mutator string, pairs [][2]string, wraps []wrap) *Site {
 	s := &Site{ID: *pl.nextID, PkgPath: pl.p.PkgPath, File: pl.tf.Name(), wraps: wraps}
-	position, endPosition := pl.p.Fset.Position(pos), pl.p.Fset.Position(end)
+	position, endPosition := pl.tf.PositionFor(pos, false), pl.tf.PositionFor(end, false)
 	for _, pr := range pairs {
 		s.Mutants = append(s.Mutants, Mutant{
 			ID:          *pl.nextID,
