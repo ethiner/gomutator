@@ -13,24 +13,24 @@ import (
 )
 
 // maxBuilds は 1 回の Run で切り替え用のバイナリをビルドする回数の上限です。
-// 原因の比較を探すのが終わらないときに、いつまでも続けないためのものです。
+// 原因の変異の場所を探すのが終わらないときに、いつまでも続けないためのものです。
 const maxBuilds = 200
 
-// reasonBisect は、二分探索で見つけた比較を外すときの理由です。
-const reasonBisect = "エラーの位置から特定できなかったので、二分探索で、ビルドを失敗させる比較と特定しました"
+// reasonBisect は、二分探索で見つけた変異の場所を外すときの理由です。
+const reasonBisect = "エラーの位置から特定できなかったので、二分探索で、ビルドを失敗させる変異の場所と特定しました"
 
-// builder は、切り替え用のテストバイナリをビルドし、失敗したら原因の比較を外してやり直します。
+// builder は、切り替え用のテストバイナリをビルドし、失敗したら原因の変異の場所(Site)を外してやり直します。
 //
-//  1. エラーの位置(変換後のファイルの行と列)を含む比較を外す
-//  2. 位置で特定できなければ、比較を半分ずつ埋め込んでビルドし、原因を絞り込む(二分探索)
+//  1. エラーの位置(変換後のファイルの行と列)を含む変異の場所を外す
+//  2. 位置で特定できなければ、変異の場所を半分ずつ埋め込んでビルドし、原因を絞り込む(二分探索)
 //
-// どの比較も埋め込まず、ランタイムファイルだけを足したビルドも失敗するなら、
-// 比較のせいではないので、探さずにエラーで止めます。
+// どの変異の場所も埋め込まず、ランタイムファイルだけを足したビルドも失敗するなら、
+// ミュータントのせいではないので、探さずにエラーで止めます。
 type builder struct {
 	dir         string // go コマンドを実行するディレクトリ
 	tmp         string
 	in          *instrument.Instrumenter
-	excluded    map[int]string // 外した比較の Site.ID → 理由
+	excluded    map[int]string // 外した変異の場所の Site.ID → 理由
 	noAttribute bool
 
 	out     *instrument.Output // いまの overlay の中身
@@ -39,7 +39,7 @@ type builder struct {
 	builds  int
 }
 
-// regenerate は、外していない比較をすべて埋め込んだ overlay を作り直します。
+// regenerate は、外していない変異の場所をすべて埋め込んだ overlay を作り直します。
 func (b *builder) regenerate() error {
 	out, path, err := b.write(func(s *instrument.Site) bool {
 		_, ex := b.excluded[s.ID]
@@ -52,7 +52,7 @@ func (b *builder) regenerate() error {
 	return nil
 }
 
-// write は include が選んだ比較だけを埋め込んだ overlay を、新しいディレクトリに書き出します。
+// write は include が選んだ変異の場所だけを埋め込んだ overlay を、新しいディレクトリに書き出します。
 func (b *builder) write(include func(*instrument.Site) bool) (*instrument.Output, string, error) {
 	b.gen++
 	out, err := b.in.Write(filepath.Join(b.tmp, "src", strconv.Itoa(b.gen)), include)
@@ -80,7 +80,7 @@ func (b *builder) tryBuild(ctx context.Context, pkgPath, overlay, bin string) (o
 }
 
 // build はパッケージ pkgPath の切り替え用のテストバイナリを bin に作ります。
-// ビルドが失敗したら原因の比較を外し、通るまでやり直します。
+// ビルドが失敗したら原因の変異の場所を外し、通るまでやり直します。
 func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 	for {
 		ok, output, err := b.tryBuild(ctx, pkgPath, b.overlay, bin)
@@ -102,7 +102,7 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 			}
 		}
 
-		// 位置で特定できなかった。まず、比較のせいかどうかを確かめる。
+		// 位置で特定できなかった。まず、ミュータントのせいかどうかを確かめる。
 		trial := bin + ".trial" + filepath.Ext(bin)
 		test := func(sites []*instrument.Site) (bool, error) {
 			set := map[*instrument.Site]bool{}
@@ -137,7 +137,7 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 		}
 		if len(bad) == 0 {
 			// 全部を埋め込むと失敗したのに、もう一度試すと通った。
-			return fmt.Errorf("%s のテストバイナリのビルドが失敗しましたが、原因の比較を特定できませんでした\n%s", pkgPath, output)
+			return fmt.Errorf("%s のテストバイナリのビルドが失敗しましたが、原因の変異の場所を特定できませんでした\n%s", pkgPath, output)
 		}
 		for _, s := range bad {
 			b.excluded[s.ID] = reasonBisect
@@ -152,7 +152,7 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 // Windows の絶対パスにはコロンが含まれるので、.go: までをパスとみなします。
 var errorLineRE = regexp.MustCompile(`^(.+?\.go):(\d+):(\d+): (.+)$`)
 
-// attribute はビルドの出力からエラーの位置を読み、その位置を含む比較(まだ外していないもの)と、
+// attribute はビルドの出力からエラーの位置を読み、その位置を含む変異の場所(まだ外していないもの)と、
 // 最初のエラーメッセージを返します。
 func (b *builder) attribute(output string) map[int]string {
 	found := map[int]string{}

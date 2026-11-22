@@ -92,14 +92,14 @@ type Config struct {
 
 	// 以下はビルドが失敗したときの処理をテストするためのものです。
 	noResultTypeCheck bool // 結果の型が bool でない比較も埋め込む(ビルドが失敗する)
-	noAttribute       bool // エラーの位置から比較を特定せず、二分探索だけで探す
+	noAttribute       bool // エラーの位置から変異の場所を特定せず、二分探索だけで探す
 }
 
 // Report は Run の結果です。
 type Report struct {
 	Results []MutantResult
 	// Builds はミュータントを埋め込んだテストバイナリをビルドした回数です。
-	// ビルドが失敗して原因の比較を探したときの、やり直しや二分探索のビルドも含みます。
+	// ビルドが失敗して原因の変異の場所を探したときの、やり直しや二分探索のビルドも含みます。
 	Builds      int
 	CoverBuilds int // カバレッジ用のテストバイナリをビルドした回数
 	TestRuns    int // ミュータントを判定するためにテストバイナリを起動した回数
@@ -234,8 +234,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	for _, m := range selected {
 		byPkg[m.PkgPath] = append(byPkg[m.PkgPath], m)
 	}
-	// 一部のミュータントしか判定しないパッケージ。キャッシュには、パッケージのハッシュを付けずに
-	// 併合して保存する(付けると、次の全体の実行で、判定していないものまで 1 段目で使い回すため)。
+	// 一部のミュータントしか判定しないパッケージ。キャッシュには前回の記録にキーごとに併合して保存し、
+	// 判定しなかった記録には今回のパッケージのハッシュを付けない(付けると、次の全体の実行で、
+	// 判定していないものまで 1 段目で使い回すため)。
 	partial := map[string]bool{}
 	if use != nil {
 		// 使わなかった mutator のミュータントは、作っていないだけで、判定していない。
@@ -287,8 +288,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		rep.Warnings = append(rep.Warnings, warnings...)
 		pkgWarnings[p.PkgPath] = warnings
 	}
-	// 外した比較のミュータントは、実行したかどうかによらず CompileError にする。
-	// (テストのないパッケージの比較が、それを import するパッケージのビルドで外れることがある)
+	// 外した変異の場所のミュータントは、実行したかどうかによらず CompileError にする。
+	// (テストのないパッケージの場所が、それを import するパッケージのビルドで外れることがある)
 	for i := range rep.Results {
 		if reason, ok := b.excluded[rep.Results[i].Site]; ok {
 			r := &rep.Results[i]

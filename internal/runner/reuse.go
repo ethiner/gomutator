@@ -202,7 +202,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	if err := pr.b.build(ctx, p.PkgPath, bin); err != nil {
 		return nil, nil, err
 	}
-	// ビルドで外れた比較のミュータントは実行しない(最後に CompileError にする)。
+	// ビルドで外れた変異の場所のミュータントは実行しない(最後に CompileError にする)。
 	toRun = slices.DeleteFunc(toRun, func(i int) bool {
 		_, ex := pr.b.excluded[results[i].Site]
 		return ex

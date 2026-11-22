@@ -52,7 +52,7 @@ const minGoVersion = "go1.18"
 // Mutant は埋め込んだ 1 つのミュータントです。
 type Mutant struct {
 	ID   int // この実行の中での番号。GOMUTATOR_ACTIVE に渡す
-	Site int // ミュータントを埋め込む比較の ID(Site.ID)
+	Site int // ミュータントを埋め込む変異の場所の ID(Site.ID)
 	// Key は行と列を含まない ID で、実行をまたいで同じミュータントを指します(internal/identity)。
 	Key       string
 	Scope     string // ミュータントを含むトップレベルの宣言の名前
@@ -62,7 +62,8 @@ type Mutant struct {
 	Pos       token.Position // 演算子の位置(条件、文、return では、その先頭)
 	// End は、置き換えた範囲(演算子、条件、文、return)の直後の位置です。レポートに使います。
 	End token.Position
-	// StartLine と EndLine は、比較式が占める行の範囲です(--since の交差の判定に使う)。
+	// StartLine と EndLine は、変異の場所が占める行の範囲です(--since の交差の判定に使う)。
+	// 比較と算術は二項式全体、代入演算子は代入文、COND は条件、STMT は文、ZERO は return 文です。
 	StartLine, EndLine int
 	Mutator            string
 	Original           string
@@ -129,7 +130,7 @@ func (o Options) use(name string) bool {
 	return o.Mutators == nil || slices.Contains(o.Mutators, name)
 }
 
-// Instrumenter は、ミュータントの ID を決めたあと、選んだ比較だけを埋め込んだファイルを
+// Instrumenter は、ミュータントの ID を決めたあと、選んだ変異の場所だけを埋め込んだファイルを
 // 何度でも書き出せるようにします。ID は書き出し方によらず変わりません。
 type Instrumenter struct {
 	Sites   []*Site
@@ -146,7 +147,7 @@ type srcFile struct {
 	sites []*Site
 }
 
-// New は pkgs のすべての比較を調べて、ミュータントの ID を 0 から順に振ります。
+// New は pkgs のすべての変異の場所を調べて、ミュータントの ID を 0 から順に振ります。
 // 元ファイルは読むだけです。
 func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 	in := &Instrumenter{pkgs: pkgs}
@@ -211,9 +212,9 @@ func (s *span) inner(b *span) bool {
 	return ws < wb || (ws == wb && s.rank > b.rank)
 }
 
-// Write は、include が true を返す比較だけを埋め込んだファイルを outDir に書き出します。
-// Unwrappable の比較は、include によらず埋め込みません。
-// 比較のあるパッケージには、埋め込む比較が 1 つもなくてもランタイムファイルを足します。
+// Write は、include が true を返す変異の場所だけを埋め込んだファイルを outDir に書き出します。
+// Unwrappable の場所は、include によらず埋め込みません。
+// 変異の場所のあるパッケージには、埋め込む場所が 1 つもなくてもランタイムファイルを足します。
 // outDir は空のディレクトリにしてください(前の書き出しのファイルを残さないため)。
 func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output, error) {
 	out := &Output{Overlay: map[string]string{}, files: map[string]*outFile{}}
@@ -252,7 +253,7 @@ func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output,
 	return out, nil
 }
 
-// SiteAt は、変換後のファイル file の line 行 col 列(1 から数える、バイト単位)を含む比較のうち、
+// SiteAt は、変換後のファイル file の line 行 col 列(1 から数える、バイト単位)を含む変異の場所のうち、
 // 一番内側のものを返します。file は変換後のファイルのパスでも、元ファイルのパスでも構いません。
 // 見つからなければ nil を返します。
 func (o *Output) SiteAt(file string, line, col int) *Site {
