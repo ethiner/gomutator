@@ -115,6 +115,38 @@ func TestInstrumentCRLFAndMultiline(t *testing.T) {
 	}
 }
 
+// TestInstrumentLineDirective は、//line があっても、ミュータントの位置が元ファイルの実体の
+// パス、行、列になることを確かめます。
+func TestInstrumentLineDirective(t *testing.T) {
+	for _, directive := range []string{"//line other.go:10:7", "//line other.go:10"} {
+		t.Run(directive, func(t *testing.T) {
+			src := "package p\n\n" + directive + "\nfunc F(a, b int) bool { return a < b }\n"
+			dir := t.TempDir()
+			p := checkPkg(t, dir, src)
+			res, err := Instrument([]*Package{p}, t.TempDir(), Options{Mutators: rorOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Mutants) == 0 {
+				t.Fatal("ミュータントがありません")
+			}
+			// < は 4 行目にある。列はその行の先頭からのバイト数 + 1。
+			op := strings.Index(src, "<")
+			line := strings.Count(src[:op], "\n") + 1
+			col := op - strings.LastIndex(src[:op], "\n")
+			path := filepath.Join(dir, "p.go")
+			for _, m := range res.Mutants {
+				if m.Pos.Filename != path || m.Pos.Line != line || m.Pos.Column != col {
+					t.Errorf("Pos = %s:%d:%d, want %s:%d:%d", m.Pos.Filename, m.Pos.Line, m.Pos.Column, path, line, col)
+				}
+				if m.End.Filename != path || m.End.Line != line || m.End.Column != col+1 {
+					t.Errorf("End = %s:%d:%d, want %s:%d:%d", m.End.Filename, m.End.Line, m.End.Column, path, line, col+1)
+				}
+			}
+		})
+	}
+}
+
 func TestInstrumentNoMutants(t *testing.T) {
 	dir := t.TempDir()
 	p := checkPkg(t, dir, "package p\n\nfunc F(a, b int) int { return a + b }\n")
