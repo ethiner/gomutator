@@ -59,6 +59,23 @@ func TestText(t *testing.T) {
 	}
 }
 
+// TestTextOutsideDir は、dir の外のファイルも、text では ../ を付けた相対パスにすることを確かめます。
+func TestTextOutsideDir(t *testing.T) {
+	root := t.TempDir()
+	rep := &runner.Report{Results: []runner.MutantResult{{
+		Mutant: instrument.Mutant{
+			Pos:     token.Position{Filename: filepath.Join(root, "a.go"), Line: 2, Column: 3},
+			Mutator: "ROR", Original: "<", Replacement: "<=",
+		},
+		Status: runner.Survived, Tests: []string{"TestA"},
+	}}}
+	var buf bytes.Buffer
+	Text(&buf, filepath.Join(root, "sub"), rep)
+	if want := "Survived     ../a.go:2:3 ROR < → <= (テスト 1 個)\n"; !strings.Contains(buf.String(), want) {
+		t.Errorf("出力に %q がありません:\n%s", want, buf.String())
+	}
+}
+
 func TestTextSince(t *testing.T) {
 	var buf bytes.Buffer
 	Text(&buf, "dir", &runner.Report{Since: "main", Total: 20})
