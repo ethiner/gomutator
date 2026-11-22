@@ -115,8 +115,6 @@ func TestInstrumentCRLFAndMultiline(t *testing.T) {
 	}
 }
 
-// TestInstrumentLineDirective は、//line があっても、ミュータントの位置が元ファイルの実体の
-// パス、行、列になることを確かめます。
 func TestInstrumentLineDirective(t *testing.T) {
 	for _, directive := range []string{"//line other.go:10:7", "//line other.go:10"} {
 		t.Run(directive, func(t *testing.T) {
@@ -130,7 +128,6 @@ func TestInstrumentLineDirective(t *testing.T) {
 			if len(res.Mutants) == 0 {
 				t.Fatal("ミュータントがありません")
 			}
-			// < は 4 行目にある。列はその行の先頭からのバイト数 + 1。
 			op := strings.Index(src, "<")
 			line := strings.Count(src[:op], "\n") + 1
 			col := op - strings.LastIndex(src[:op], "\n")

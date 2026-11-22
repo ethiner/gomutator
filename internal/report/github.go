@@ -14,12 +14,10 @@ import (
 //
 // 検出できなかったミュータント(Survived と NoCoverage)を ::warning として、その位置に付けます。
 // 最後にスコアの行を ::notice で出します。GitHub はアノテーションの表示数に上限があるので、
-// 全体の数はこの行で見ます。file= はリポジトリのルートからの相対パスで、dir からの相対パスの
-// 前に prefix(ルートから見た dir の位置。"sub/" など)を付けて求めます。ルートの外になるときは
-// 絶対パスです。範囲が複数の行にわたるときは、列を付けません(GitHub は開始行と終了行が違うと
-// 列を受け付けない)。--since で 0 個のときは、その旨の 1 行だけを出します(変更のたびに 0% の
-// 通知を付けないため)。
-func GitHub(w io.Writer, dir, prefix string, rep *runner.Report) error {
+// 全体の数はこの行で見ます。
+// 範囲が複数の行にわたるときは、列を付けません(GitHub は開始行と終了行が違うと列を受け付けない)。
+// --since で 0 個のときは、その旨の 1 行だけを出します(変更のたびに 0% の通知を付けないため)。
+func GitHub(w io.Writer, dir, dirFromRoot string, rep *runner.Report) error {
 	if rep.Since != "" {
 		if len(rep.Results) == 0 {
 			fmt.Fprintln(w, noneLine(rep))
@@ -52,7 +50,7 @@ func GitHub(w io.Writer, dir, prefix string, rep *runner.Report) error {
 		}
 		file := filepath.ToSlash(r.Pos.Filename)
 		if rel, err := filepath.Rel(dir, r.Pos.Filename); err == nil {
-			if p := path.Join(prefix, filepath.ToSlash(rel)); filepath.IsLocal(p) {
+			if p := path.Join(dirFromRoot, filepath.ToSlash(rel)); filepath.IsLocal(p) {
 				file = p
 			}
 		}

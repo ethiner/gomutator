@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
 	"sort"
 
 	"github.com/ethiner/gomutator/internal/runner"
@@ -101,7 +102,7 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 		if err != nil {
 			return fmt.Errorf("レポートのためにソースを読めませんでした: %w", err)
 		}
-		name := relPath(dir, r.Pos.Filename)
+		name := relPathInside(dir, r.Pos.Filename)
 		f := out.Files[name]
 		if f == nil {
 			f = &mteFile{Language: "go", Source: string(b), Mutants: []mteMutant{}}
@@ -142,4 +143,12 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	return enc.Encode(out)
+}
+
+// relPathInside は、name を dir からの相対パスにして、区切りを / にします。dir の外なら絶対パスのままです。
+func relPathInside(dir, name string) string {
+	if rel, err := filepath.Rel(dir, name); err == nil && filepath.IsLocal(rel) {
+		name = rel
+	}
+	return filepath.ToSlash(name)
 }

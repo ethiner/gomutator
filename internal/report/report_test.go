@@ -59,7 +59,6 @@ func TestText(t *testing.T) {
 	}
 }
 
-// TestTextOutsideDir は、dir の外のファイルも、text では ../ を付けた相対パスにすることを確かめます。
 func TestTextOutsideDir(t *testing.T) {
 	root := t.TempDir()
 	rep := &runner.Report{Results: []runner.MutantResult{{
@@ -290,7 +289,7 @@ func TestGitHub(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
 	want := []string{
-		// file= はリポジトリのルートからの相対パス(dir からの相対パスに prefix を付ける)。列は UTF-16 で数える。
+		// file= はリポジトリのルートからの相対パス。列は UTF-16 で数える。
 		"::warning file=sub/a.go,line=3,col=" + strconv.Itoa(wantCol) + ",endLine=3,endColumn=" + strconv.Itoa(wantCol+1) +
 			",title=gomutator Survived::ROR < → > が生き残りました(テスト 1 個がすべて通りました)",
 		"::warning file=sub/a.go,line=3,col=" + strconv.Itoa(wantCol) + ",endLine=3,endColumn=" + strconv.Itoa(wantCol+1) +

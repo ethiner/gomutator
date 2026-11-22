@@ -58,10 +58,8 @@ type Mutant struct {
 	Scope     string // ミュータントを含むトップレベルの宣言の名前
 	ScopeHash string // そのスコープの正規化した AST のハッシュ
 	PkgPath   string
-	File      string // 元ファイルの絶対パス
-	// Pos は演算子の位置(条件、文、return では、その先頭)です。Pos と End は //line を無視した
-	// 元ファイルの位置で、Filename は File と同じです。
-	Pos token.Position
+	File      string         // 元ファイルの絶対パス
+	Pos       token.Position // 演算子の位置(条件、文、return では、その先頭)
 	// End は、置き換えた範囲(演算子、条件、文、return)の直後の位置です。レポートに使います。
 	End token.Position
 	// StartLine と EndLine は、比較式が占める行の範囲です(--since の交差の判定に使う)。

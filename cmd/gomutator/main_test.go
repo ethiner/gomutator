@@ -135,8 +135,6 @@ func TestWriteReportOutput(t *testing.T) {
 	}
 }
 
-// TestWriteReportGitHubLink は、リポジトリへのリンク(Windows では junction)越しのディレクトリで
-// 実行しても、github の file= がリポジトリのルートからの相対パスになることを確かめます。
 func TestWriteReportGitHubLink(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git がありません")
@@ -162,7 +160,6 @@ func TestWriteReportGitHubLink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// ルートではなく sub で実行する。ルートからの位置(sub/)を付けない実装を通さないため。
 	dir := filepath.Join(link, "sub")
 	path := filepath.Join(dir, "a.go")
 	op := strings.Index(src, "<")

@@ -30,13 +30,8 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 		if r.Reused {
 			tests += " [前回の結果]"
 		}
-		// json や github と違い、dir の外のファイルも ../ を付けて相対パスにする。
-		name := r.Pos.Filename
-		if rel, err := filepath.Rel(dir, name); err == nil {
-			name = rel
-		}
 		fmt.Fprintf(w, "%-12s %s:%d:%d %s %s → %s%s\n",
-			r.Status, filepath.ToSlash(name), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, tests)
+			r.Status, textPath(dir, r.Pos.Filename), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, tests)
 	}
 	fmt.Fprintf(w, "\n%s\n%s\n", scoreLine(rep), statsLine(rep))
 }
@@ -71,9 +66,9 @@ func statsLine(rep *runner.Report) string {
 		rep.Builds, rep.CoverBuilds, rep.TestRuns, rep.Reused)
 }
 
-// relPath は、name を dir からの相対パスにして、区切りを / にします。dir の外なら絶対パスのままです。
-func relPath(dir, name string) string {
-	if rel, err := filepath.Rel(dir, name); err == nil && filepath.IsLocal(rel) {
+// textPath は、name を dir からの相対パスにして、区切りを / にします。dir の外なら ../ が付きます。
+func textPath(dir, name string) string {
+	if rel, err := filepath.Rel(dir, name); err == nil {
 		name = rel
 	}
 	return filepath.ToSlash(name)
