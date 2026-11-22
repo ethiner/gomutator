@@ -206,7 +206,7 @@ func TestParseRunArgsMinScore(t *testing.T) {
 	}
 }
 
-// reportOf は、判定が statuses のミュータントを並べた Report を作ります。
+// reportOf は、判定ごとに counts の数だけミュータントを並べた Report を作ります。
 func reportOf(counts map[runner.Status]int) *runner.Report {
 	rep := &runner.Report{}
 	for s, n := range counts {
