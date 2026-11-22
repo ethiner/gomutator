@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethiner/gomutator/internal/instrument"
 	"github.com/ethiner/gomutator/internal/runner"
@@ -287,5 +288,57 @@ func TestRunMinScore(t *testing.T) {
 				t.Errorf("stderr = %q, want %q", stderr.String(), tt.wantStderr)
 			}
 		})
+	}
+}
+
+func TestParseRunArgsTimeoutParallel(t *testing.T) {
+	if o, err := parseRunArgs(nil); err != nil || o.timeout != 0 || o.parallel != 0 {
+		t.Errorf("既定 = %+v, %v; どちらも 0(今までどおり自動で決める)のはず", o, err)
+	}
+	for _, tt := range []struct {
+		args     []string
+		timeout  time.Duration
+		parallel int
+	}{
+		{[]string{"--timeout", "30s", "--parallel", "2"}, 30 * time.Second, 2},
+		{[]string{"--timeout=1m30s", "-parallel=1", "./..."}, 90 * time.Second, 1},
+		{[]string{"-timeout", "500ms"}, 500 * time.Millisecond, 0},
+	} {
+		if o, err := parseRunArgs(tt.args); err != nil || o.timeout != tt.timeout || o.parallel != tt.parallel {
+			t.Errorf("parseRunArgs(%q) = %+v, %v; timeout %v、parallel %d のはず", tt.args, o, err, tt.timeout, tt.parallel)
+		}
+	}
+	for _, args := range [][]string{{"--timeout"}, {"--timeout", "30"}, {"--timeout", "0s"}, {"--timeout", "-1s"}, {"--timeout", "abc"},
+		{"--parallel"}, {"--parallel", "0"}, {"--parallel", "-2"}, {"--parallel", "1.5"}, {"--parallel", "x"}} {
+		if _, err := parseRunArgs(args); err == nil {
+			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
+		}
+	}
+}
+
+// TestRunTimeoutFlag は、--timeout と --parallel が実行に届くことを確かめます。上限を 1ns にすると、
+// テストバイナリを起動する前に時間切れになるので、実行したミュータントはすべて Timeout になります。
+func TestRunTimeoutFlag(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go test -c を実行するので -short では飛ばす")
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":    "module example.com/to\n\ngo 1.22\n",
+		"a.go":      "package to\n\nfunc IsAdult(age int) bool { return age >= 18 }\n",
+		"a_test.go": "package to\n\nimport \"testing\"\n\nfunc TestIsAdult(t *testing.T) {\n\tif !IsAdult(30) || IsAdult(5) {\n\t\tt.Fatal(\"IsAdult\")\n\t}\n}\n",
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+	var stdout, stderr bytes.Buffer
+	if got := run([]string{"run", "--mutators", "ROR", "--timeout", "1ns", "--parallel", "1"}, &stdout, &stderr); got != 0 {
+		t.Fatalf("終了コード = %d\nstderr:\n%s", got, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Timeout 5、") {
+		t.Errorf("5 個とも Timeout になるはず:\n%s", stdout.String())
 	}
 }

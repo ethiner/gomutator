@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ethiner/gomutator/internal/mutators"
 	"github.com/ethiner/gomutator/internal/report"
@@ -74,6 +75,10 @@ run のフラグ:
   --min-score <数>     スコア(0 から 100)がこの値を下回ったら、結果を書いたあとに終了コード 1 で終わる
                        (省略時は 0。このときはスコアによらず終了コード 0 で終わる)。--since や --mutators を付けたときは、
                        その回に判定したミュータントのスコアで比べる。判定するミュータントがなければ比べない
+  --timeout <時間>     ミュータント 1 個の実行の上限(30s、2m など)。これを超えたら Timeout(検出した側)にする
+                       (省略時は、パッケージごとに、変異なしで全テストを実行した時間の 3 倍に 5 秒を足した値)
+  --parallel <数>      同時に実行するテストバイナリの数。ミュータントの実行とカバレッジの測定の両方に効く
+                       (省略時は CPU の数)。パッケージは 1 つずつ順に処理する
 `)
 }
 
@@ -85,10 +90,12 @@ type runOptions struct {
 	patterns []string
 	noCache  bool
 	since    string
-	mutators []string // nil ならすべて
-	format   string   // formats のどれか
-	output   string   // 空なら標準出力
-	minScore float64  // 0 から 100。スコアがこれを下回ったら終了コードを 1 にする(0 なら下回らない)
+	mutators []string      // nil ならすべて
+	format   string        // formats のどれか
+	output   string        // 空なら標準出力
+	minScore float64       // 0 から 100。スコアがこれを下回ったら終了コードを 1 にする(0 なら下回らない)
+	timeout  time.Duration // ミュータント 1 個の実行の上限。0 なら変異なしの実行時間から決める
+	parallel int           // 同時に実行する数。0 なら CPU の数
 }
 
 // parseRunArgs は run の引数を読みます。flag パッケージのエラーは英語なので、自分で読みます。
@@ -160,6 +167,24 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, fmt.Errorf("--min-score には 0 から 100 までの数を指定してください: %q", value)
 			}
 			o.minScore = v
+		case "timeout":
+			if err := takeValue("30s"); err != nil {
+				return o, err
+			}
+			d, err := time.ParseDuration(value)
+			if err != nil || d <= 0 {
+				return o, fmt.Errorf("--timeout には 30s や 2m のような、単位の付いた正の時間を指定してください: %q", value)
+			}
+			o.timeout = d
+		case "parallel":
+			if err := takeValue("4"); err != nil {
+				return o, err
+			}
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 1 {
+				return o, fmt.Errorf("--parallel には 1 以上の整数を指定してください: %q", value)
+			}
+			o.parallel = n
 		default:
 			return o, fmt.Errorf("不明なフラグです: %s", a)
 		}
@@ -188,6 +213,8 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		NoReuse:     opts.noCache,
 		Since:       opts.since,
 		Mutators:    opts.mutators,
+		Timeout:     opts.timeout,
+		Parallel:    opts.parallel,
 		ToolVersion: version,
 	})
 	if err != nil {
