@@ -185,31 +185,38 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		return nil, err
 	}
 
+	rep := &Report{Total: len(in.Mutants), Since: cfg.Since}
+
 	// キャッシュ。保存先が空なら使わない。
 	var snap *cache.Snapshot
 	var fps map[string]string
 	var testHashes map[string]map[string]string
 	if cfg.CacheDir != "" {
-		var goMods []string
-		for _, p := range pkgs {
-			if p.GoMod != "" {
-				goMods = append(goMods, p.GoMod)
-			}
-		}
-		env, err := cache.EnvKey(ctx, dir, goMods, cfg.ToolVersion, mutatorsDesc())
+		tool, err := cache.ToolHash()
 		if err != nil {
-			return nil, err
-		}
-		// NoReuse のときも読んでおく。判定には使わないが、今回対象にしないパッケージの記録を
-		// 保存のときに消さないため。
-		snap = cache.Load(filepath.Join(cfg.CacheDir, cache.FileName), env)
-		if fps, testHashes, err = fingerprints(ctx, dir, patterns, pkgs, env); err != nil {
-			return nil, err
+			// gomutator が変わったかどうかわからないので、前回の結果を使わず、保存もしない。
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("gomutator の実行ファイルを読めないので、前回の結果を使わず、今回の結果も保存しません: %v", err))
+		} else {
+			var goMods []string
+			for _, p := range pkgs {
+				if p.GoMod != "" {
+					goMods = append(goMods, p.GoMod)
+				}
+			}
+			env, err := cache.EnvKey(ctx, dir, goMods, cfg.ToolVersion, tool)
+			if err != nil {
+				return nil, err
+			}
+			// NoReuse のときも読んでおく。判定には使わないが、今回対象にしないパッケージの記録を
+			// 保存のときに消さないため。
+			snap = cache.Load(filepath.Join(cfg.CacheDir, cache.FileName), env)
+			if fps, testHashes, err = fingerprints(ctx, dir, patterns, pkgs, env); err != nil {
+				return nil, err
+			}
 		}
 	}
 
 	// --since: 変更範囲と交差するミュータントだけを判定する。
-	rep := &Report{Total: len(in.Mutants), Since: cfg.Since}
 	selected := in.Mutants
 	if cfg.Since != "" {
 		changes, err := diff.Changed(ctx, dir, cfg.Since)

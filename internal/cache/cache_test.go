@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -171,5 +172,34 @@ func TestSaveLoad(t *testing.T) {
 		if e.Name() != FileName && e.Name() != ".gitignore" {
 			t.Errorf("余分なファイルがあります: %s", e.Name())
 		}
+	}
+}
+
+// TestEnvKeyTool は、gomutator の実行ファイルが変わったらスナップショットを捨てることを確かめます。
+func TestEnvKeyTool(t *testing.T) {
+	tool, err := ToolHash()
+	if err != nil || tool == "" {
+		t.Fatalf("ToolHash = %q, %v", tool, err)
+	}
+	dir := t.TempDir()
+	env := func(tool string) string {
+		t.Helper()
+		k, err := EnvKey(context.Background(), dir, nil, "test", tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	path := filepath.Join(dir, ".gomutator", FileName)
+	s := New(env(tool))
+	s.Packages["p"] = &Package{Mutants: map[string]Entry{"k": {ScopeHash: "s", Status: "Survived"}}}
+	if err := s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load(path, env(tool)); got.Packages["p"] == nil {
+		t.Error("同じ実行ファイルなのに、前回の結果が消えました")
+	}
+	if got := Load(path, env(tool+"x")); len(got.Packages) != 0 {
+		t.Error("実行ファイルが変わったのに、前回の結果が残っています")
 	}
 }

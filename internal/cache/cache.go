@@ -3,6 +3,8 @@ package cache
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -16,13 +18,14 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/ethiner/gomutator/internal/identity"
 )
 
 // FormatVersion はスナップショットの形式の版です。形式や再利用の条件を変えたら上げます。
-// gomutator のバージョンは開発中ずっと同じなので、これで古いスナップショットを捨てます。
+// gomutator のコードの変更は、実行ファイルのハッシュ(ToolHash)で捨てます。
 const FormatVersion = 3
 
 // FileName はスナップショットのファイル名です。
@@ -114,17 +117,38 @@ func (s *Snapshot) Save(path string) error {
 	return nil
 }
 
+// ToolHash は、実行中のプログラム(gomutator。テストではテストバイナリ)の実行ファイルのハッシュを返します。
+// mutator の置換の表、対象の選び方、埋め込み方、判定の仕方のどれを変えても実行ファイルが変わるので、
+// これを EnvKey に入れて、gomutator を作り直したら前回の結果をすべて捨てます。読むのはプロセスで 1 回です。
+var ToolHash = sync.OnceValues(func() (string, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16]), nil
+})
+
 // EnvKey は、変わったらすべての結果を無効にするもののハッシュを返します。
 // Go のバージョン(対象のディレクトリで go env を実行して得る)、GOOS などのビルドの設定、
-// go.mod と go.sum、gomutator のバージョン、mutator の置換の表、スナップショットの形式の版です。
-func EnvKey(ctx context.Context, dir string, goMods []string, toolVersion, mutators string) (string, error) {
+// go.mod と go.sum、gomutator のバージョン、gomutator の実行ファイルのハッシュ(tool。ToolHash)、
+// スナップショットの形式の版です。
+func EnvKey(ctx context.Context, dir string, goMods []string, toolVersion, tool string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", "env", "GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED", "GOEXPERIMENT")
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("go env を実行できませんでした: %w", err)
 	}
-	parts := []string{fmt.Sprint(FormatVersion), toolVersion, mutators, strings.ReplaceAll(string(out), "\r\n", "\n")}
+	parts := []string{fmt.Sprint(FormatVersion), toolVersion, tool, strings.ReplaceAll(string(out), "\r\n", "\n")}
 	mods := slices.Clone(goMods)
 	sort.Strings(mods)
 	for _, m := range slices.Compact(mods) {

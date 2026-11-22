@@ -10,30 +10,13 @@ import (
 	"slices"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/coverage"
 	"github.com/ethiner/gomutator/internal/identity"
 	"github.com/ethiner/gomutator/internal/instrument"
-	"github.com/ethiner/gomutator/internal/mutators"
 )
-
-// mutatorsDesc は、mutator の置換の表を文字列にしたものです。変わったらキャッシュを捨てます。
-// どの mutator を使うか(Config.Mutators)は入れません。一部の mutator だけを使う実行は、--since と
-// 同じく一部のミュータントだけを判定する実行として、前回の記録にキーごとに併合します。
-func mutatorsDesc() string {
-	var b strings.Builder
-	for _, op := range mutators.Comparisons {
-		fmt.Fprintf(&b, " %s>%v", op, mutators.RORReplacements(op))
-	}
-	for _, op := range mutators.Arith {
-		r, _ := mutators.AORReplacement(op)
-		fmt.Fprintf(&b, " %s>%s", op, r)
-	}
-	return b.String()
-}
 
 func statusFromString(s string) (Status, bool) {
 	for _, st := range []Status{Killed, Survived, Timeout, NoCoverage, CompileError} {
