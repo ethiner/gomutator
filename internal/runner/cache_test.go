@@ -295,6 +295,69 @@ func TestRunCacheBroken(t *testing.T) {
 	}
 }
 
+// TestRunCachePosOnlyEdit は、違いが AST の位置のフィールドがあるかないかにしか出ない書き換え
+// (f(xs...) と f(xs)、type T int と type T = int)で、前回の結果を使い回さないことを確かめます。
+// どちらの書き換えでもテストが失敗するようになるので、2 回目は変異なしの実行で止まるはずです。
+func TestRunCachePosOnlyEdit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go test -c を実行するので -short では飛ばす")
+	}
+	module := map[string]string{
+		"go.mod": "module example.com/po\n\ngo 1.22\n",
+		"a.go": `package po
+
+import "fmt"
+
+type T int
+
+func count(xs ...any) int { return len(xs) }
+
+func Count(xs ...any) int {
+	if len(xs) == 0 {
+		return -1
+	}
+	return count(xs...)
+}
+
+func Name() string { return fmt.Sprintf("%T", T(0)) }
+`,
+		"a_test.go": `package po
+
+import "testing"
+
+func TestCount(t *testing.T) {
+	if Count() != -1 || Count(1, 2) != 2 {
+		t.Error(Count(1, 2))
+	}
+}
+
+func TestName(t *testing.T) {
+	if Name() != "po.T" {
+		t.Error(Name())
+	}
+}
+`,
+	}
+	for name, edit := range map[string][2]string{
+		"可変長の引数の展開": {"count(xs...)", "count(xs)"},
+		"定義と別名":     {"type T int", "type T = int"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &cacheEnv{t: t, dir: t.TempDir(), cacheDir: t.TempDir()}
+			writeModule(t, c.dir, module)
+			c.run()
+			c.edit("a.go", edit[0], edit[1])
+			rep, err := Run(context.Background(), Config{Mutators: rorOnly, Dir: c.dir, CacheDir: c.cacheDir, ToolVersion: "test"})
+			if err == nil {
+				t.Fatalf("書き換えたあとの実行が成功しました(使い回し %d 個、ビルド %d 回)。変異なしでテストが失敗するはず", rep.Reused, rep.Builds)
+			}
+			if !strings.Contains(err.Error(), "変異なしでテストが失敗しました") {
+				t.Errorf("err = %v, want 変異なしの失敗", err)
+			}
+		})
+	}
+}
+
 // depsModule は、go:embed のファイルと、テストだけが import するパッケージ(testutil)を使うモジュールです。
 var depsModule = map[string]string{
 	"go.mod":    "module example.com/dl\n\ngo 1.22\n",

@@ -13,11 +13,16 @@ import (
 	"strings"
 )
 
-// HashNode は、ノード n を位置とコメントを除いて直列化したもののハッシュを返します。
+// HashNode は、ノード n を位置の値とコメントを除いて直列化したもののハッシュを返します。
 // 空白、改行、コメント、ファイル内の位置が違っても、同じ構文なら同じ値になります。
 //
 // ast.Inspect は nil の子を飛ばすので、x[a:] と x[:a] を区別できません。そこで reflect で
 // すべてのフィールドを、nil も含めて名前つきで書き出します。
+//
+// 位置(token.Pos)は、値ではなく、あるかないか(NoPos か)だけを書き出します。go/ast には、
+// 位置のあるなしだけで意味が変わるフィールドがあるためです(f(xs...) の CallExpr.Ellipsis、
+// type T = int の TypeSpec.Assign)。そのため、func() (int) と func() int、var (x = 1) と
+// var x = 1 のように括弧だけが違うものも、別の値になります。
 func HashNode(n ast.Node) string {
 	h := sha256.New()
 	writeValue(h, reflect.ValueOf(n))
@@ -47,8 +52,15 @@ var (
 
 func writeValue(w io.Writer, v reflect.Value) {
 	switch v.Type() {
-	case posType, commentType, commentsTyp, objectType, scopeType:
-		// 位置、コメント、識別子の解決結果(循環する)は入れない。
+	case posType:
+		if token.Pos(v.Int()).IsValid() {
+			io.WriteString(w, "p")
+		} else {
+			io.WriteString(w, "_")
+		}
+		return
+	case commentType, commentsTyp, objectType, scopeType:
+		// コメントと、識別子の解決結果(循環する)は入れない。
 		io.WriteString(w, "_")
 		return
 	}

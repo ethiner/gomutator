@@ -43,6 +43,9 @@ func TestScopeHashDifferent(t *testing.T) {
 		"名前":          {"func F(a int) int { return a }", "func G(a int) int { return a }"},
 		"var と const": {"var X = 1", "const X = 1"},
 		"文字列":         {`func F() string { return "a" }`, "func F() string { return `a` }"},
+		// 違いが位置のフィールド(CallExpr.Ellipsis、TypeSpec.Assign)があるかないかにしか出ないもの。
+		"可変長の引数の展開": {"func F(xs ...any) string { return fmt.Sprint(xs...) }", "func F(xs ...any) string { return fmt.Sprint(xs) }"},
+		"定義と別名":     {"type T int", "type T = int"},
 	}
 	for name, p := range pairs {
 		if scopeHash(t, p[0]) == scopeHash(t, p[1]) {

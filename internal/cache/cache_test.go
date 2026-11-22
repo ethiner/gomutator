@@ -91,6 +91,28 @@ func TestTestHashes(t *testing.T) {
 		t.Error("Output のコメントの変更で、Example_x だけが変わるはず")
 	}
 
+	// 違いが位置のフィールドのあるなしにしか出ない書き換えでも変わる(f(xs...) と f(xs))。
+	variadic := func(arg string) string {
+		return "package p\n\nimport \"testing\"\n\nfunc sum(xs ...int) int { return len(xs) }\n\n" +
+			"func TestV(t *testing.T) { _ = sum(" + arg + ") }\n"
+	}
+	write(variadic("[]any{1}..."))
+	hv, _ := hashes()
+	write(variadic("[]any{1}"))
+	if h, _ := hashes(); h["TestV"] == hv["TestV"] {
+		t.Error("テストの中の f(xs...) を f(xs) にしても、TestV のハッシュが変わりませんでした")
+	}
+	helper := func(dots string) string {
+		return "package p\n\nimport \"testing\"\n\nfunc sum(xs ...any) int { return len(xs) }\n\n" +
+			"func wrap(xs ...any) int { return sum(xs" + dots + ") }\n\nfunc TestW(t *testing.T) { _ = wrap(1) }\n"
+	}
+	write(helper("..."))
+	hw, _ := hashes()
+	write(helper(""))
+	if h, _ := hashes(); h["TestW"] == hw["TestW"] {
+		t.Error("ヘルパーの中の f(xs...) を f(xs) にしても、TestW のハッシュが変わりませんでした")
+	}
+
 	// ヘルパーを変えると、全部のテストが変わる。
 	write(base)
 	writeFile(t, filepath.Join(dir, "q_test.go"), "package p\n\nfunc other() {}\n")
