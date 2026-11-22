@@ -512,3 +512,41 @@ func TestRunCacheToolUnreadable(t *testing.T) {
 		t.Errorf("キャッシュのディレクトリが作られました: %v", err)
 	}
 }
+
+// TestRunCacheTimeoutLimit は、Timeout の結果を、今回の上限のほうが長ければ使い回さないことを確かめます。
+// 上限を 1ns にするとテストバイナリを起動する前に時間切れになるので、実行したものはすべて Timeout になります。
+func TestRunCacheTimeoutLimit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go test -c を実行するので -short では飛ばす")
+	}
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	writeModule(t, dir, map[string]string{
+		"go.mod":    "module example.com/tl\n\ngo 1.22\n",
+		"a.go":      "package tl\n\nfunc Less(a, b int) bool { return a < b }\n",
+		"a_test.go": "package tl\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {\n\tif !Less(1, 2) || Less(2, 1) {\n\t\tt.Fatal()\n\t}\n}\n",
+	})
+	run := func(step string, timeout time.Duration) *Report {
+		t.Helper()
+		rep, err := Run(context.Background(), Config{Mutators: rorOnly, Dir: dir, CacheDir: cacheDir, ToolVersion: "test", Timeout: timeout})
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		return rep
+	}
+	if rep := run("1 回目(1ns)", time.Nanosecond); rep.Count(Timeout) != 5 {
+		t.Fatalf("1 回目: Timeout %d 個, want 5", rep.Count(Timeout))
+	}
+	// 同じ上限なら、使い回す。3 回目は、2 回目に使い回して保存し直した記録にも上限が残っていることを確かめる。
+	for _, step := range []string{"2 回目(1ns)", "3 回目(1ns)"} {
+		rep := run(step, time.Nanosecond)
+		expectRuns(t, step, rep, 0, 0, 0)
+		if rep.Reused != 5 {
+			t.Errorf("%s: 使い回し %d, want 5", step, rep.Reused)
+		}
+	}
+	// 既定の上限(変異なしの実行時間の 3 倍 + 5 秒)は 1ns より長いので、使い回さずに実行し直す。
+	rep := run("4 回目(既定)", 0)
+	if rep.TestRuns != 5 || rep.Count(Timeout) != 0 {
+		t.Errorf("4 回目: 実行 %d 回、Timeout %d 個, want 5 と 0", rep.TestRuns, rep.Count(Timeout))
+	}
+}

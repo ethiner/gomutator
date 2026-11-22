@@ -65,6 +65,8 @@ type MutantResult struct {
 	Reused bool
 
 	testHashes map[string]string // 判定したときの Tests の各テストのハッシュ(キャッシュに保存する)
+	// limit と defaultLimit は、判定したときの上限と既定の上限です(Timeout のときにキャッシュに保存する)。
+	limit, defaultLimit time.Duration
 }
 
 // Config は Run の設定です。
@@ -271,7 +273,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		// 1 段目: 判定するミュータントがすべて、今回と同じパッケージのハッシュで判定済みなら、
 		// 何も実行せずに全部使い回す。--since で一部だけを判定したあとでも使える。
 		if prev != nil {
-			if results, ok := reuseAll(mutants, prev, b.excluded, fps[p.PkgPath]); ok {
+			if results, ok := reuseAll(mutants, prev, b.excluded, fps[p.PkgPath], cfg.Timeout); ok {
 				rep.Results = append(rep.Results, results...)
 				rep.Warnings = append(rep.Warnings, prev.Warnings...)
 				pkgWarnings[p.PkgPath] = prev.Warnings

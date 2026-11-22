@@ -11,7 +11,8 @@
 // 2 段目の再利用の条件:
 //   - Killed: ScopeHash が同じで、前回 kill したテストが残っていて変わっておらず、今もその位置を通る
 //     (kill したテストがわからないときは Survived と同じ条件)
-//   - Survived、Timeout: ScopeHash と、通るテストの集合とその内容が同じ
+//   - Survived、Timeout: ScopeHash と、通るテストの集合とその内容が同じ。Timeout は、さらに今回の上限が
+//     記録の上限より長くない(Entry.WithinLimit。1 段目でも確かめる)
 //   - NoCoverage、CompileError: 実行せずに求め直せるので使わない
 //
 // テストの内容には、テストファイルのほかの宣言(ヘルパー、TestMain など)、testdata の中身、

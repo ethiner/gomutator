@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/ethiner/gomutator/internal/identity"
@@ -27,7 +28,7 @@ import (
 
 // FormatVersion はスナップショットの形式の版です。形式や再利用の条件を変えたら上げます。
 // gomutator のコードの変更は、ToolID(リリース版は版と sum、開発中のビルドは実行ファイルのハッシュ)で捨てます。
-const FormatVersion = 3
+const FormatVersion = 4
 
 // FileName はスナップショットのファイル名です。
 const FileName = "snapshot.json"
@@ -46,6 +47,10 @@ type Entry struct {
 	// TestHashes は Tests の各テストの、判定したときのハッシュです。
 	TestHashes map[string]string `json:",omitempty"`
 	Reason     string            `json:",omitempty"` // CompileError の理由
+	// Limit と DefaultLimit は Timeout のときだけ記録します。Limit はその回に使ったミュータント 1 個の上限、
+	// DefaultLimit はその回の既定の上限(変異なしの実行時間の 3 倍に 5 秒を足した値)です。
+	Limit        time.Duration `json:",omitempty"`
+	DefaultLimit time.Duration `json:",omitempty"`
 }
 
 // Package は 1 つのパッケージの前回の結果です。
@@ -320,6 +325,23 @@ func hashDir(dir string) (string, error) {
 	return identity.Hash(parts...), nil
 }
 
+// WithinLimit は、前回の結果 e を、今回のミュータント 1 個の上限 timeout(0 なら既定の上限)で
+// 使い回せるかを返します。Timeout でなければ、上限によらず true です。
+//
+// Timeout は「その上限では終わらなかった」という結果なので、今回の上限のほうが長ければ
+// 使い回しません。既定の上限は変異なしの実行のあとでしか決まらないので、今回が既定なら、
+// 前回の回の既定の上限(DefaultLimit)を今回の値とみなします。そのため、既定どうしでは、実行のたびの
+// 揺れを比べずに使い回します。
+func (e Entry) WithinLimit(timeout time.Duration) bool {
+	if e.Status != "Timeout" {
+		return true
+	}
+	if timeout == 0 {
+		timeout = e.DefaultLimit
+	}
+	return e.Limit > 0 && timeout <= e.Limit
+}
+
 // Reusable は、カバレッジを測り直したあとで、前回の結果 e をそのまま使えるかを返します。
 //
 //   - ScopeHash が変わっていたら使えません。
@@ -327,11 +349,12 @@ func hashDir(dir string) (string, error) {
 //   - Killed で失敗したテストがわかっているなら、そのテストが今もこの位置を通り、
 //     内容が変わっていなければ使えます。
 //   - それ以外(Survived、Timeout、失敗したテストがわからない Killed)は、通るテストの集合が
-//     同じで、どのテストの内容も変わっていなければ使えます。
+//     同じで、どのテストの内容も変わっていなければ使えます。Timeout は、さらに WithinLimit が要ります。
 //
-// tests と allTests は今回の判定で使うテスト、testHashes は今回のテストのハッシュです。
-func (e Entry) Reusable(scopeHash string, tests []string, allTests bool, testHashes map[string]string) bool {
-	if e.ScopeHash != scopeHash {
+// tests と allTests は今回の判定で使うテスト、testHashes は今回のテストのハッシュ、
+// timeout は今回のミュータント 1 個の上限(0 なら既定)です。
+func (e Entry) Reusable(scopeHash string, tests []string, allTests bool, testHashes map[string]string, timeout time.Duration) bool {
+	if e.ScopeHash != scopeHash || !e.WithinLimit(timeout) {
 		return false
 	}
 	switch e.Status {

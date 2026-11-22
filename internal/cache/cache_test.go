@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"testing"
+	"time"
 )
 
 func TestReusable(t *testing.T) {
@@ -38,7 +39,7 @@ func TestReusable(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.e.Reusable(tt.scope, tt.tests, tt.allTests, tt.hashes); got != tt.want {
+			if got := tt.e.Reusable(tt.scope, tt.tests, tt.allTests, tt.hashes, 0); got != tt.want {
 				t.Errorf("Reusable = %v, want %v", got, tt.want)
 			}
 		})
@@ -249,5 +250,42 @@ func TestToolID(t *testing.T) {
 		if _, err := toolID(bi, broken); err == nil {
 			t.Errorf("%s: 実行ファイルを読めないのにエラーになりません", name)
 		}
+	}
+}
+
+func TestWithinLimit(t *testing.T) {
+	// 既定の上限が 8 秒だった回の Timeout。
+	byDefault := Entry{Status: "Timeout", Limit: 8 * time.Second, DefaultLimit: 8 * time.Second}
+	// --timeout 1s で出た Timeout(その回の既定の上限は 8 秒)。
+	short := Entry{Status: "Timeout", Limit: time.Second, DefaultLimit: 8 * time.Second}
+	// --timeout 1m で出た Timeout。
+	long := Entry{Status: "Timeout", Limit: time.Minute, DefaultLimit: 8 * time.Second}
+	tests := []struct {
+		name    string
+		e       Entry
+		timeout time.Duration
+		want    bool
+	}{
+		{"既定 → 既定は使い回す(揺れは比べない)", byDefault, 0, true},
+		{"既定 → 短い指定は使い回す", byDefault, time.Second, true},
+		{"既定 → 長い指定はやり直す", byDefault, time.Minute, false},
+		{"短い指定 → 同じ指定は使い回す", short, time.Second, true},
+		{"短い指定 → 既定はやり直す", short, 0, false},
+		{"短い指定 → 長い指定はやり直す", short, 2 * time.Second, false},
+		{"長い指定 → 既定は使い回す", long, 0, true},
+		{"上限の記録のない Timeout はやり直す", Entry{Status: "Timeout"}, 0, false},
+		{"Timeout でなければ上限を見ない", Entry{Status: "Survived"}, time.Hour, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.e.WithinLimit(tt.timeout); got != tt.want {
+				t.Errorf("WithinLimit(%v) = %v, want %v", tt.timeout, got, tt.want)
+			}
+		})
+	}
+	e := Entry{ScopeHash: "s", Status: "Timeout", Tests: []string{"TestA"}, TestHashes: map[string]string{"TestA": "a1"}, Limit: time.Second, DefaultLimit: 8 * time.Second}
+	hashes := map[string]string{"TestA": "a1"}
+	if !e.Reusable("s", []string{"TestA"}, false, hashes, time.Second) || e.Reusable("s", []string{"TestA"}, false, hashes, 0) {
+		t.Error("Reusable が上限を見ていません")
 	}
 }

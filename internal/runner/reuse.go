@@ -102,9 +102,10 @@ func fingerprints(ctx context.Context, dir string, patterns []string, pkgs []*in
 }
 
 // reuseAll は、mutants の結果を前回の記録から作ります(1 段目)。どれか 1 つでも、記録がないか、
-// 記録のパッケージのハッシュが今回の fp と違えば、ok は false です。
+// 記録のパッケージのハッシュが今回の fp と違うか、今回の上限 timeout が Timeout の記録の上限より長ければ、
+// ok は false です。
 // 型検査で包めないとわかった比較(excluded)は、毎回 CompileError として求め直します。
-func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int]string, fp string) ([]MutantResult, bool) {
+func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int]string, fp string, timeout time.Duration) ([]MutantResult, bool) {
 	results := make([]MutantResult, len(mutants))
 	for i, m := range mutants {
 		if reason, ok := excluded[m.Site]; ok {
@@ -112,7 +113,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 			continue
 		}
 		e, ok := prev.Mutants[m.Key]
-		if !ok || e.Fingerprint != fp || e.ScopeHash != m.ScopeHash {
+		if !ok || e.Fingerprint != fp || e.ScopeHash != m.ScopeHash || !e.WithinLimit(timeout) {
 			return nil, false
 		}
 		st, ok := statusFromString(e.Status)
@@ -121,7 +122,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 		}
 		results[i] = MutantResult{
 			Mutant: m, Status: st, Tests: e.Tests, AllTests: e.AllTests, KilledBy: e.KilledBy,
-			Reason: e.Reason, Reused: true, testHashes: e.TestHashes,
+			Reason: e.Reason, Reused: true, testHashes: e.TestHashes, limit: e.Limit, defaultLimit: e.DefaultLimit,
 		}
 	}
 	return results, true
@@ -184,9 +185,10 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 		r.testHashes = subset(pr.testHashes, r.Tests)
 		if pr.prev != nil {
-			if e, ok := pr.prev.Mutants[m.Key]; ok && e.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes) {
+			if e, ok := pr.prev.Mutants[m.Key]; ok && e.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, pr.cfg.Timeout) {
 				if st, ok := statusFromString(e.Status); ok {
 					r.Status, r.KilledBy, r.Reused = st, e.KilledBy, true
+					r.limit, r.defaultLimit = e.Limit, e.DefaultLimit
 					results[i] = r
 					continue
 				}
@@ -211,12 +213,16 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", p.PkgPath, err)
 	}
+	defaultLimit := 3*took + 5*time.Second
 	timeout := pr.cfg.Timeout
 	if timeout == 0 {
-		timeout = 3*took + 5*time.Second
+		timeout = defaultLimit
 	}
 	if err := runMutants(ctx, bin, p.Dir, results, toRun, timeout, pr.cfg.Parallel); err != nil {
 		return nil, nil, err
+	}
+	for _, i := range toRun {
+		results[i].limit, results[i].defaultLimit = timeout, defaultLimit
 	}
 	pr.rep.TestRuns += len(toRun)
 	return results, warnings, nil
@@ -247,7 +253,7 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 		if byPkg[r.PkgPath] == nil {
 			byPkg[r.PkgPath] = map[string]cache.Entry{}
 		}
-		byPkg[r.PkgPath][r.Key] = cache.Entry{
+		e := cache.Entry{
 			// 今回判定した結果も、今回確かめ直して使い回した結果も、今回のハッシュで判定済みとする。
 			Fingerprint: fps[r.PkgPath],
 			ScopeHash:   r.ScopeHash,
@@ -258,6 +264,11 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 			TestHashes:  r.testHashes,
 			Reason:      r.Reason,
 		}
+		if r.Status == Timeout {
+			// 使い回した Timeout も、前の記録の上限を引き継ぐ(0 にすると、次の実行で上限を比べられない)。
+			e.Limit, e.DefaultLimit = r.limit, r.defaultLimit
+		}
+		byPkg[r.PkgPath][r.Key] = e
 	}
 	for pkg, entries := range byPkg {
 		if partial[pkg] {
