@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -479,5 +480,35 @@ func TestRunCacheDepsVariant(t *testing.T) {
 	expectRuns(t, "NoReuse で vr だけのあと", rep, 0, 0, 0)
 	if rep.Reused != 10 {
 		t.Errorf("NoReuse で vr だけのあと: 使い回し = %d, want 10(vr と testutil の 5 個ずつ)", rep.Reused)
+	}
+}
+
+// TestRunCacheToolUnreadable は、gomutator の実行ファイルを読めないときに、警告を出して、
+// 前回の結果を使わず保存もせずに、判定は最後まで続けることを確かめます。
+func TestRunCacheToolUnreadable(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go test -c を実行するので -short では飛ばす")
+	}
+	orig := cache.ToolHash
+	cache.ToolHash = func() (string, error) { return "", errors.New("読めない") }
+	t.Cleanup(func() { cache.ToolHash = orig })
+
+	c := &cacheEnv{t: t, dir: t.TempDir(), cacheDir: filepath.Join(t.TempDir(), ".gomutator")}
+	writeModule(t, c.dir, map[string]string{
+		"go.mod":    "module example.com/tu\n\ngo 1.22\n",
+		"a.go":      "package tu\n\nfunc Less(a, b int) bool { return a < b }\n",
+		"a_test.go": "package tu\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {\n\tif !Less(1, 2) {\n\t\tt.Fatal()\n\t}\n}\n",
+	})
+	for i := range 2 {
+		rep, _ := c.run()
+		if rep.TestRuns != 5 || rep.Reused != 0 {
+			t.Errorf("%d 回目: 実行 %d 回、使い回し %d, want 5 と 0", i+1, rep.TestRuns, rep.Reused)
+		}
+		if len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "実行ファイルを読めない") {
+			t.Errorf("%d 回目: 警告 = %q", i+1, rep.Warnings)
+		}
+	}
+	if _, err := os.Stat(c.cacheDir); !os.IsNotExist(err) {
+		t.Errorf("キャッシュのディレクトリが作られました: %v", err)
 	}
 }

@@ -316,7 +316,7 @@ func TestParseRunArgsTimeoutParallel(t *testing.T) {
 	}
 }
 
-// TestRunTimeoutFlag は、--timeout と --parallel が実行に届くことを確かめます。上限を 1ns にすると、
+// TestRunTimeoutFlag は、--timeout が実行に届くことを確かめます。上限を 1ns にすると、
 // テストバイナリを起動する前に時間切れになるので、実行したミュータントはすべて Timeout になります。
 func TestRunTimeoutFlag(t *testing.T) {
 	if testing.Short() {

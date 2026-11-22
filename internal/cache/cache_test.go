@@ -94,7 +94,7 @@ func TestTestHashes(t *testing.T) {
 
 	// 違いが位置のフィールドのあるなしにしか出ない書き換えでも変わる(f(xs...) と f(xs))。
 	variadic := func(arg string) string {
-		return "package p\n\nimport \"testing\"\n\nfunc sum(xs ...int) int { return len(xs) }\n\n" +
+		return "package p\n\nimport \"testing\"\n\nfunc sum(xs ...any) int { return len(xs) }\n\n" +
 			"func TestV(t *testing.T) { _ = sum(" + arg + ") }\n"
 	}
 	write(variadic("[]any{1}..."))
