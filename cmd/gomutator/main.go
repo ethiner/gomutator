@@ -204,7 +204,7 @@ func writeReport(ctx context.Context, stdout io.Writer, dir string, opts runOpti
 			return err
 		}
 	case "github":
-		if err := report.GitHub(&buf, repoRoot(ctx, dir), rep); err != nil {
+		if err := report.GitHub(&buf, dir, repoPrefix(ctx, dir), rep); err != nil {
 			return err
 		}
 	default:
@@ -220,14 +220,16 @@ func writeReport(ctx context.Context, stdout io.Writer, dir string, opts runOpti
 	return nil
 }
 
-// repoRoot は dir を含む git リポジトリのルートを返します。GitHub のアノテーションのパスは
-// ルートからの相対パスにするためです。git の外なら dir を返します。
-func repoRoot(ctx context.Context, dir string) string {
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel")
+// repoPrefix は、git リポジトリのルートから見た dir の位置("sub/" など)を返します。git の外なら
+// 空です。GitHub のアノテーションのパスをルートからの相対パスにするためです。ルートのパス
+// (--show-toplevel)はリンクを解決した実体のパスなので、junction や symlink 越しの dir と
+// 比べられません。--show-prefix はリンクの位置によらず、ルートからの位置を返します。
+func repoPrefix(ctx context.Context, dir string) string {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-prefix")
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
-		return dir
+		return ""
 	}
-	return filepath.FromSlash(strings.TrimSpace(string(out)))
+	return strings.TrimRight(string(out), "\r\n")
 }

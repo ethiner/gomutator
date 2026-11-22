@@ -3,6 +3,8 @@ package report
 import (
 	"fmt"
 	"io"
+	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/ethiner/gomutator/internal/runner"
@@ -12,10 +14,12 @@ import (
 //
 // 検出できなかったミュータント(Survived と NoCoverage)を ::warning として、その位置に付けます。
 // 最後にスコアの行を ::notice で出します。GitHub はアノテーションの表示数に上限があるので、
-// 全体の数はこの行で見ます。root はリポジトリのルートで、file= はそこからの相対パスにします。
-// 範囲が複数の行にわたるときは、列を付けません(GitHub は開始行と終了行が違うと列を受け付けない)。
-// --since で 0 個のときは、その旨の 1 行だけを出します(変更のたびに 0% の通知を付けないため)。
-func GitHub(w io.Writer, root string, rep *runner.Report) error {
+// 全体の数はこの行で見ます。file= はリポジトリのルートからの相対パスで、dir からの相対パスの
+// 前に prefix(ルートから見た dir の位置。"sub/" など)を付けて求めます。ルートの外になるときは
+// 絶対パスです。範囲が複数の行にわたるときは、列を付けません(GitHub は開始行と終了行が違うと
+// 列を受け付けない)。--since で 0 個のときは、その旨の 1 行だけを出します(変更のたびに 0% の
+// 通知を付けないため)。
+func GitHub(w io.Writer, dir, prefix string, rep *runner.Report) error {
 	if rep.Since != "" {
 		if len(rep.Results) == 0 {
 			fmt.Fprintln(w, noneLine(rep))
@@ -46,8 +50,14 @@ func GitHub(w io.Writer, root string, rep *runner.Report) error {
 		if r.Pos.Line == r.End.Line {
 			loc = fmt.Sprintf("line=%d,col=%d,endLine=%d,endColumn=%d", r.Pos.Line, column(b, r.Pos), r.End.Line, column(b, r.End))
 		}
+		file := filepath.ToSlash(r.Pos.Filename)
+		if rel, err := filepath.Rel(dir, r.Pos.Filename); err == nil {
+			if p := path.Join(prefix, filepath.ToSlash(rel)); filepath.IsLocal(p) {
+				file = p
+			}
+		}
 		fmt.Fprintf(w, "::warning file=%s,%s,title=%s::%s\n",
-			escapeProperty(relPath(root, r.Pos.Filename)), loc, escapeProperty("gomutator "+r.Status.String()), escapeData(msg))
+			escapeProperty(file), loc, escapeProperty("gomutator "+r.Status.String()), escapeData(msg))
 	}
 	fmt.Fprintf(w, "::notice title=gomutator::%s\n", escapeData(scoreLine(rep)))
 	fmt.Fprintln(w, statsLine(rep))

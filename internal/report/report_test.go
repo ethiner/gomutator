@@ -282,19 +282,15 @@ func TestJSONEmpty(t *testing.T) {
 }
 
 func TestGitHub(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "sub")
-	if err := os.Mkdir(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	dir := t.TempDir()
 	rep := &runner.Report{Results: wideResults(t, dir), Builds: 1, CoverBuilds: 1, TestRuns: 2}
 	var buf bytes.Buffer
-	if err := GitHub(&buf, root, rep); err != nil {
+	if err := GitHub(&buf, dir, "sub/", rep); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
 	want := []string{
-		// file= はリポジトリのルートからの相対パス。列は UTF-16 で数える。
+		// file= はリポジトリのルートからの相対パス(dir からの相対パスに prefix を付ける)。列は UTF-16 で数える。
 		"::warning file=sub/a.go,line=3,col=" + strconv.Itoa(wantCol) + ",endLine=3,endColumn=" + strconv.Itoa(wantCol+1) +
 			",title=gomutator Survived::ROR < → > が生き残りました(テスト 1 個がすべて通りました)",
 		"::warning file=sub/a.go,line=3,col=" + strconv.Itoa(wantCol) + ",endLine=3,endColumn=" + strconv.Itoa(wantCol+1) +
@@ -325,7 +321,7 @@ func TestGitHubMultiline(t *testing.T) {
 		Status: runner.Survived, Tests: []string{"TestF"},
 	}
 	var buf bytes.Buffer
-	if err := GitHub(&buf, dir, &runner.Report{Results: []runner.MutantResult{r}}); err != nil {
+	if err := GitHub(&buf, dir, "", &runner.Report{Results: []runner.MutantResult{r}}); err != nil {
 		t.Fatal(err)
 	}
 	want := "::warning file=a.go,line=4,endLine=5,title=gomutator Survived::STMT 文 → 削除 が生き残りました(テスト 1 個がすべて通りました)\n"
@@ -337,7 +333,7 @@ func TestGitHubMultiline(t *testing.T) {
 // TestGitHubSinceNone は、--since で 0 個のときは、その旨の 1 行だけを出すことを確かめます。
 func TestGitHubSinceNone(t *testing.T) {
 	var buf bytes.Buffer
-	if err := GitHub(&buf, t.TempDir(), &runner.Report{Since: "main", Total: 20}); err != nil {
+	if err := GitHub(&buf, t.TempDir(), "", &runner.Report{Since: "main", Total: 20}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n"; got != want {
