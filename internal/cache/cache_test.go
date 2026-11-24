@@ -194,16 +194,21 @@ func TestEnvKeyTool(t *testing.T) {
 		return k
 	}
 	path := filepath.Join(dir, ".gomutator", FileName)
-	s := New(env(tool))
-	s.Packages["p"] = &Package{Mutants: map[string]Entry{"k": {ScopeHash: "s", Status: "Survived"}}}
-	if err := s.Save(path); err != nil {
-		t.Fatal(err)
-	}
-	if got := Load(path, env(tool)); got.Packages["p"] == nil {
-		t.Error("同じ実行ファイルなのに、前回の結果が消えました")
-	}
-	if got := Load(path, env(tool+"x")); len(got.Packages) != 0 {
-		t.Error("実行ファイルが変わったのに、前回の結果が残っています")
+	// 環境のキーはハッシュなので、どちらが大きいかは実行ファイルで変わる。保存と読み込みの
+	// 向きを両方試し、キーの大小によらず、違えば捨てることを確かめる。
+	a, b := env(tool), env(tool+"x")
+	for _, c := range [][2]string{{a, b}, {b, a}} {
+		s := New(c[0])
+		s.Packages["p"] = &Package{Mutants: map[string]Entry{"k": {ScopeHash: "s", Status: "Survived"}}}
+		if err := s.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		if got := Load(path, c[0]); got.Packages["p"] == nil {
+			t.Error("同じ実行ファイルなのに、前回の結果が消えました")
+		}
+		if got := Load(path, c[1]); len(got.Packages) != 0 {
+			t.Error("実行ファイルが変わったのに、前回の結果が残っています")
+		}
 	}
 }
 
