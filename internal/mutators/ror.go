@@ -65,7 +65,8 @@ const (
 // どちらでも対象にしません。
 //
 // 比較の結果の型は調べません。ROROrdered の場所は、結果が bool 以外の型(type MyBool bool など)として
-// 使われているとヘルパーで包めないので、埋め込む側が ResultIsBool で分けます。
+// 使われているとヘルパーで包めないので、埋め込む側が ResultIsBool で分けます。そのうち == と != は、
+// 埋め込む側が EqualitySwap の 1 個に切り替えます。
 func ROR(e *ast.BinaryExpr, info *types.Info) ([]Mutation, RORKind) {
 	if OpIndex(e.Op) < 0 {
 		return nil, RORNone
@@ -81,17 +82,27 @@ func ROR(e *ast.BinaryExpr, info *types.Info) ([]Mutation, RORKind) {
 		}
 		return out, ROROrdered
 	}
-	switch e.Op {
-	case token.EQL:
-		return []Mutation{{Mutator: RORName, Original: token.EQL, Replacement: token.NEQ}}, ROREquality
-	case token.NEQ:
-		return []Mutation{{Mutator: RORName, Original: token.NEQ, Replacement: token.EQL}}, ROREquality
+	if ms := EqualitySwap(e.Op); ms != nil {
+		return ms, ROREquality
 	}
 	return nil, RORNone
 }
 
+// EqualitySwap は、== を != に、!= を == に入れ替える 1 個の候補を返します。
+// op が == でも != でもなければ nil を返します。
+func EqualitySwap(op token.Token) []Mutation {
+	switch op {
+	case token.EQL:
+		return []Mutation{{Mutator: RORName, Original: token.EQL, Replacement: token.NEQ}}
+	case token.NEQ:
+		return []Mutation{{Mutator: RORName, Original: token.NEQ, Replacement: token.EQL}}
+	}
+	return nil
+}
+
 // ResultIsBool は、比較の結果の型 t が bool か、型の決まっていない bool かを返します。
-// そうでない ROROrdered の比較は、bool を返すヘルパーで包むとビルドできません。
+// そうでない ROROrdered の比較は、bool を返すヘルパーで包むとビルドできません
+// (== と != は入れ替えの 1 個にし、< <= > >= は CompileError にします)。
 // go/types は、型の決まっていない bool の式に、使われた場所で決まった型を記録します。
 func ResultIsBool(t types.Type) bool {
 	b, ok := t.(*types.Basic)

@@ -121,7 +121,8 @@ const (
 type Options struct {
 	// Mutators は使う mutator の名前です(mutators.All の中から)。nil ならすべてを使います。
 	Mutators []string
-	// NoResultTypeCheck は、比較の結果の型が bool でない場所も、包めないとみなさずに埋め込みます。
+	// NoResultTypeCheck は、比較の結果の型が bool でない場所も、包めないとみなさずに埋め込みます
+	// (順序のある型の == と != も、入れ替えの 1 個にせず _gomutator_cmp で包む)。
 	// ビルドが失敗したときの処理をテストするためのものです。
 	NoResultTypeCheck bool
 }
@@ -477,13 +478,23 @@ func opEndPos(pos token.Pos, op token.Token) token.Pos { return pos + token.Pos(
 
 // binary は比較(ROR)と算術(AOR)の式を調べます。
 // 順序のある型の比較は _gomutator_cmp(id, op, a , b) で包み、それ以外の == と != は
-// ((a == b) != _gomutator_on(id)) にします。
+// ((a == b) != _gomutator_on(id)) にします。順序のある型の == と != でも、結果が名前付きの bool 型として
+// 使われる場所は、後者の形の 1 個にします。
 func (pl *planner) binary(e *ast.BinaryExpr) {
 	start, end := pl.off(e.X.Pos()), pl.off(e.Y.End())
 	opOff := pl.off(e.OpPos)
 	opEnd := opOff + len(e.Op.String())
 	if pl.opts.use(mutators.RORName) {
 		if ms, kind := mutators.ROR(e, pl.p.Info); len(ms) > 0 {
+			t := pl.p.Info.TypeOf(e)
+			notBool := !pl.opts.NoResultTypeCheck && !mutators.ResultIsBool(t)
+			if kind == mutators.ROROrdered && notBool {
+				// 結果が名前付きの bool 型として使われる場所の == と != は、_gomutator_cmp で包めないので、
+				// 入れ替えの 1 個にする(< <= > >= は下で CompileError にする)。
+				if sw := mutators.EqualitySwap(e.Op); sw != nil {
+					ms, kind = sw, mutators.ROREquality
+				}
+			}
 			pairs := make([][2]string, len(ms))
 			for i, m := range ms {
 				pairs[i] = [2]string{m.Original.String(), m.Replacement.String()}
@@ -499,7 +510,7 @@ func (pl *planner) binary(e *ast.BinaryExpr) {
 				w = wrap{start: start, end: end, rank: rankCmp, open: "((", close: fmt.Sprintf(") != %s(%d))", identOn, id)}
 			}
 			s := pl.add(e, e.OpPos, opEndPos(e.OpPos, e.Op), e.X.Pos(), e.Y.End(), mutators.RORName, pairs, []wrap{w})
-			if t := pl.p.Info.TypeOf(e); kind == mutators.ROROrdered && !pl.opts.NoResultTypeCheck && !mutators.ResultIsBool(t) {
+			if kind == mutators.ROROrdered && notBool {
 				s.Unwrappable = fmt.Sprintf("比較の結果が %s 型として使われているので、bool を返すヘルパーで包むとビルドできません",
 					types.TypeString(t, types.RelativeTo(pl.p.Types)))
 			}

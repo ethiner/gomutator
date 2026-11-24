@@ -307,22 +307,26 @@ func TestNewOldGoVersion(t *testing.T) {
 	}
 }
 
-// TestUnwrappable は、名前付きの bool 型として使われる比較が、ミュータントは作られるが
-// 埋め込まれないことを確かめます。
+// TestUnwrappable は、名前付きの bool 型として使われる順序のある型の < などは、ミュータントは作られるが
+// 埋め込まれず、== と != は入れ替えの 1 個として埋め込まれることを確かめます。
 func TestUnwrappable(t *testing.T) {
-	const src = "package p\n\ntype MyBool bool\n\nfunc F(a, b int) MyBool { return a < b }\n\nfunc G(a, b int) bool { return a > b }\n"
+	const src = "package p\n\ntype MyBool bool\n\nfunc F(a, b int) MyBool { return a < b }\n\nfunc G(a, b int) bool { return a > b }\n\nfunc H(a, b int) MyBool { return a == b }\n"
 	dir := t.TempDir()
 	p := checkPkg(t, dir, src)
 	in, err := New([]*Package{p}, Options{Mutators: rorOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(in.Sites) != 2 || len(in.Mutants) != 10 {
-		t.Fatalf("比較 %d 個、ミュータント %d 個, want 2 個と 10 個", len(in.Sites), len(in.Mutants))
+	// F と G は 5 個ずつ、H は入れ替えの 1 個(ID 10)。
+	if len(in.Sites) != 3 || len(in.Mutants) != 11 {
+		t.Fatalf("比較 %d 個、ミュータント %d 個, want 3 個と 11 個", len(in.Sites), len(in.Mutants))
 	}
 	want := "比較の結果が MyBool 型として使われているので、bool を返すヘルパーで包むとビルドできません"
-	if in.Sites[0].Unwrappable != want || in.Sites[1].Unwrappable != "" {
-		t.Errorf("Unwrappable = %q, %q; want %q, 空", in.Sites[0].Unwrappable, in.Sites[1].Unwrappable, want)
+	if in.Sites[0].Unwrappable != want || in.Sites[1].Unwrappable != "" || in.Sites[2].Unwrappable != "" {
+		t.Errorf("Unwrappable = %q, %q, %q; want %q, 空, 空", in.Sites[0].Unwrappable, in.Sites[1].Unwrappable, in.Sites[2].Unwrappable, want)
+	}
+	if m := in.Sites[2].Mutants; len(m) != 1 || m[0].Original != "==" || m[0].Replacement != "!=" {
+		t.Errorf("H のミュータント = %+v, == → != の 1 個のはず", m)
 	}
 	out, err := in.Write(t.TempDir(), nil)
 	if err != nil {
@@ -332,8 +336,9 @@ func TestUnwrappable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(got), "return a < b }") || !strings.Contains(string(got), "_gomutator_cmp(5, 2, a , b)") {
-		t.Errorf("F は包まず、G だけ包むはず:\n%s", got)
+	if !strings.Contains(string(got), "return a < b }") || !strings.Contains(string(got), "_gomutator_cmp(5, 2, a , b)") ||
+		!strings.Contains(string(got), "return ((a == b) != _gomutator_on(10)) }") {
+		t.Errorf("F は包まず、G は _gomutator_cmp で、H は反転の形で包むはず:\n%s", got)
 	}
 	rtSrc, err := os.ReadFile(out.Overlay[filepath.Join(dir, RuntimeFileName)])
 	if err != nil {
