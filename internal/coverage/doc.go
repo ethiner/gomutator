@@ -4,7 +4,7 @@
 // そこで go test -c -cover -covermode=set -coverpkg=... でバイナリを 1 回だけ作り、
 // -test.list で取ったテストごとに -test.run=^Name$ -test.coverprofile を実行します。
 //
-// カバレッジ用のバイナリは、変換していない元のソースから作ります。overlay で変換した
-// ソースのカバレッジ位置が元のソースと対応するかは、
-// まだ確かめていないためです。
+// カバレッジ用のバイナリは、変換していない元のソースから作り、切り替え用のバイナリと分けます。
+// go test -cover は、計測するパッケージのファイルに
+// overlay を当てないためです。
 package coverage
