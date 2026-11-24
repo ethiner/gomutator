@@ -12,8 +12,9 @@ import (
 	"github.com/ethiner/gomutator/internal/cache"
 )
 
-// cacheModule は、Killed、Survived、Timeout、NoCoverage、CompileError がそろうモジュールです。
-// sub は cm を import します。
+// cacheModule は、Killed、Survived、Timeout、NoCoverage がそろうモジュールです。sub は cm を import します。
+// F は結果を名前付きの bool 型として使う比較です。2026-11-25 までは型検査で CompileError にしていましたが、
+// いまは == true で包んで判定し、どのテストも呼ばないので NoCoverage になります。
 var cacheModule = map[string]string{
 	"go.mod": "module example.com/cm\n\ngo 1.22\n",
 	"a.go": `package cm
@@ -178,7 +179,7 @@ func TestRunCache(t *testing.T) {
 	if len(first) != 30 {
 		t.Fatalf("ミュータントの数 = %d, want 30(cm 5 か所、sub 1 か所)", len(first))
 	}
-	for _, st := range []Status{Killed, Survived, Timeout, NoCoverage, CompileError} {
+	for _, st := range []Status{Killed, Survived, Timeout, NoCoverage} {
 		if rep1.Count(st) == 0 {
 			t.Errorf("1 回目: %s が 1 つもありません", st)
 		}
@@ -197,8 +198,8 @@ func TestRunCache(t *testing.T) {
 	rep, got := c.run()
 	expectRuns(t, "2 回目", rep, 0, 0, 0)
 	sameStatus(t, "2 回目", first, got)
-	if want := len(first) - rep1.Count(CompileError); rep.Reused != want {
-		t.Errorf("2 回目: 使い回し = %d, want %d(型検査で決まる CompileError は毎回求める)", rep.Reused, want)
+	if rep1.Count(CompileError) != 0 || rep.Reused != len(first) {
+		t.Errorf("2 回目: 使い回し = %d、1 回目の CompileError = %d, want %d と 0", rep.Reused, rep1.Count(CompileError), len(first))
 	}
 
 	// コメントと空行を足し、IsAdult を別のファイルへ移しても、何も実行しない。行番号は新しくなる。
@@ -267,7 +268,8 @@ func TestRunCache(t *testing.T) {
 	if rep.Reused != 0 {
 		t.Errorf("go.mod の変更: 使い回し = %d, want 0", rep.Reused)
 	}
-	if want := len(afterAdd) - rep.Count(CompileError); rep.TestRuns != want {
+	// 実行しないのは、どのテストも通らない F の 5 個(NoCoverage)だけ。
+	if want := len(afterAdd) - rep.Count(NoCoverage); rep.Count(NoCoverage) != 5 || rep.TestRuns != want {
 		t.Errorf("go.mod の変更: 実行 %d 回, want %d", rep.TestRuns, want)
 	}
 }
