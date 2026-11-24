@@ -476,22 +476,30 @@ func (pl *planner) off(pos token.Pos) int { return pl.tf.Offset(pos) }
 func opEndPos(pos token.Pos, op token.Token) token.Pos { return pos + token.Pos(len(op.String())) }
 
 // binary は比較(ROR)と算術(AOR)の式を調べます。
+// 順序のある型の比較は _gomutator_cmp(id, op, a , b) で包み、それ以外の == と != は
+// ((a == b) != _gomutator_on(id)) にします。
 func (pl *planner) binary(e *ast.BinaryExpr) {
 	start, end := pl.off(e.X.Pos()), pl.off(e.Y.End())
 	opOff := pl.off(e.OpPos)
 	opEnd := opOff + len(e.Op.String())
 	if pl.opts.use(mutators.RORName) {
-		if ms := mutators.RORAnyResult(e, pl.p.Info); len(ms) > 0 {
+		if ms, kind := mutators.ROR(e, pl.p.Info); len(ms) > 0 {
 			pairs := make([][2]string, len(ms))
 			for i, m := range ms {
 				pairs[i] = [2]string{m.Original.String(), m.Replacement.String()}
 			}
 			id := *pl.nextID
-			s := pl.add(e, e.OpPos, opEndPos(e.OpPos, e.Op), e.X.Pos(), e.Y.End(), mutators.RORName, pairs, []wrap{{
+			w := wrap{
 				start: start, end: end, hasOp: true, opOff: opOff, opEnd: opEnd, rank: rankCmp,
 				open: fmt.Sprintf("%s(%d, %d, ", identCmp, id, mutators.OpIndex(e.Op)), close: ")",
-			}})
-			if t := pl.p.Info.TypeOf(e); !pl.opts.NoResultTypeCheck && !mutators.ResultIsBool(t) {
+			}
+			if kind == mutators.ROREquality {
+				// 元の比較をその場で実行し、有効なら結果を反転する。両辺の型と評価の順は元のままで、
+				// 結果は型の決まっていない bool なので、名前付きの bool 型の場所でもビルドできる。
+				w = wrap{start: start, end: end, rank: rankCmp, open: "((", close: fmt.Sprintf(") != %s(%d))", identOn, id)}
+			}
+			s := pl.add(e, e.OpPos, opEndPos(e.OpPos, e.Op), e.X.Pos(), e.Y.End(), mutators.RORName, pairs, []wrap{w})
+			if t := pl.p.Info.TypeOf(e); kind == mutators.ROROrdered && !pl.opts.NoResultTypeCheck && !mutators.ResultIsBool(t) {
 				s.Unwrappable = fmt.Sprintf("比較の結果が %s 型として使われているので、bool を返すヘルパーで包むとビルドできません",
 					types.TypeString(t, types.RelativeTo(pl.p.Types)))
 			}

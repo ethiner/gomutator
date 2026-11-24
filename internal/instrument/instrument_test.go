@@ -342,6 +342,97 @@ func TestUnwrappable(t *testing.T) {
 	typeCheck(t, map[string][]byte{"p.go": got, RuntimeFileName: rtSrc})
 }
 
+// TestInstrumentEquality は、順序のある型でない == と != を、元の比較を残して結果を反転する形で包み、
+// 結果が名前付きの bool 型として使われる場所でも Unwrappable にしないことを確かめます。
+// 全種類の mutator で、条件や return と同じ範囲を包んでも型検査を通ることも確かめます。
+func TestInstrumentEquality(t *testing.T) {
+	const src = `package p
+
+type MyBool bool
+
+type S struct{ A int }
+
+func h(b MyBool) MyBool { return b }
+
+func F(p, q *int, err error, a, b int, c bool, s1, s2 S, sl []int) MyBool {
+	if err != nil {
+		return h(p == q)
+	}
+	_ = a < b == c
+	var m MyBool = s1 != s2
+	return m || sl == nil
+}
+`
+	dir := t.TempDir()
+	p := checkPkg(t, dir, src)
+	in, err := New([]*Package{p}, Options{Mutators: rorOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// err != nil、p == q、a < b == c、a < b、s1 != s2、sl == nil。順序のある a < b だけが 5 個。
+	if len(in.Sites) != 6 || len(in.Mutants) != 10 {
+		t.Fatalf("場所 %d 個、ミュータント %d 個, want 6 個と 10 個", len(in.Sites), len(in.Mutants))
+	}
+	for _, s := range in.Sites {
+		if s.Unwrappable != "" {
+			t.Errorf("場所 %d が Unwrappable: %s", s.ID, s.Unwrappable)
+		}
+	}
+	out, err := in.Write(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out.Overlay[filepath.Join(dir, "p.go")])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"\tif ((err != nil) != _gomutator_on(0)) {\n",
+		"\t\treturn h(((p == q) != _gomutator_on(1)))\n",
+		// a < b == c は (a < b) == c。外側の入れ替えが ID 2、内側の順序の比較が ID 3 から 7。
+		"\t_ = ((_gomutator_cmp(3, 0, a , b) == c) != _gomutator_on(2))\n",
+		"\tvar m MyBool = ((s1 != s2) != _gomutator_on(8))\n",
+		"\treturn m || ((sl == nil) != _gomutator_on(9))\n",
+	} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("変換後のソースに %q がありません:\n%s", want, got)
+		}
+	}
+	for _, m := range in.Mutants {
+		if m.Site != 3 && !(m.Original == "==" && m.Replacement == "!=" || m.Original == "!=" && m.Replacement == "==") {
+			t.Errorf("ミュータント %d: %s → %s, == と != の入れ替えのはず", m.ID, m.Original, m.Replacement)
+		}
+	}
+	rt, err := os.ReadFile(out.Overlay[filepath.Join(dir, RuntimeFileName)])
+	if err != nil {
+		t.Fatal(err)
+	}
+	typeCheck(t, map[string][]byte{"p.go": got, RuntimeFileName: rt})
+
+	// 全種類の mutator(if の条件、return の結果と同じ範囲を包む)。
+	all, err := New([]*Package{p}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err = all.Write(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = os.ReadFile(out.Overlay[filepath.Join(dir, "p.go")])
+	if err != nil {
+		t.Fatal(err)
+	}
+	typeCheck(t, map[string][]byte{"p.go": got, RuntimeFileName: rt})
+	if strings.Count(string(got), "\n") != strings.Count(src, "\n") {
+		t.Errorf("行の数が変わりました:\n%s", got)
+	}
+	for _, want := range []string{"if _gomutator_cond(", ", ((err != nil) != _gomutator_on(", "return _gomutator_zero[MyBool]("} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("変換後のソースに %q がありません:\n%s", want, got)
+		}
+	}
+}
+
 // TestInstrumentAllMutators は、全種類の mutator で埋め込んだソースが型検査を通り、行の数が変わらず、
 // 同じ範囲の入れ子(if の条件と比較、return の結果と比較)が正しい順で包まれることを確かめます。
 func TestInstrumentAllMutators(t *testing.T) {

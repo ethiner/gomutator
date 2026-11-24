@@ -11,14 +11,16 @@ import (
 //
 // どのヘルパーも、引数は呼び出しのときに 1 回だけ、左から順に評価されます。
 //
-//   - _gomutator_cmp(id, op, a, b): ID が id から始まる 5 つのミュータントのどれかが有効なら
-//     置き換え先の比較演算子で、そうでなければ元の演算子 op で a と b を比べます(ROR)。
+//   - _gomutator_cmp(id, op, a, b): 順序のある型の比較に使います。ID が id から始まる 5 つの
+//     ミュータントのどれかが有効なら置き換え先の比較演算子で、そうでなければ元の演算子 op で
+//     a と b を比べます(ROR)。
 //   - _gomutator_iarith と _gomutator_farith(id, op, a, b): ミュータント id が有効なら置き換え先の
 //     算術演算子で計算します(AOR)。% は整数だけなので、整数用と浮動小数点数用に分けます。
 //   - _gomutator_cond(id, c): id が有効なら true、id+1 が有効なら false、それ以外は c を返します(COND)。
 //     名前付きの bool 型の条件でも使えるよう、~bool のジェネリックにします。
-//   - _gomutator_on(id): id が有効かを返します。文の削除に使います(STMT)。
-//     if _gomutator_on(id) {} else { 元の文 } の形で包みます。
+//   - _gomutator_on(id): id が有効かを返します。文の削除(STMT)では
+//     if _gomutator_on(id) {} else { 元の文 } の形で包みます。順序のある型でない == と != の
+//     入れ替え(ROR)では、((a == b) != _gomutator_on(id)) の形で、有効なら比較の結果を反転します。
 //   - _gomutator_zero[T](id, v): id が有効なら T のゼロ値を、そうでなければ v を返します(ZERO)。
 //     T は関数の結果の型を明示します。
 //   - _gomutator_iassign と _gomutator_fassign(id, op, p, v): *p op= v を計算します。ミュータント id が

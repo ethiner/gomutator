@@ -25,28 +25,48 @@ func TestRORReplacements(t *testing.T) {
 	}
 }
 
-// TestROR は、どの比較式が変異の対象になるかを確かめます。
+// TestROR は、どの比較式が変異の対象になるかと、その種類を確かめます。
 func TestROR(t *testing.T) {
 	const src = `package p
 
 type Age int
 
-type S struct{}
+type S struct{ A int }
+
+type E struct{}
+
+func (*E) Error() string { return "" }
 
 const C = 3
 
 func f[T int | string](x, y T) bool { return x < y }
 
-func g(i, j int, f float64, s string, a Age, p, q *S, e, k any, u uint8) {
-	_ = i < j    // 対象: int
-	_ = f >= 1.5 // 対象: float64 と型の決まっていない定数
-	_ = s == "x" // 対象: string
-	_ = 18 <= a  // 対象: 名前付きの型
-	_ = u != 0   // 対象: uint8
+func eq[T comparable](x, y T) bool { return x == y }
+
+func g(i, j int, f float64, s string, a Age, p, q *S, e, k any, u uint8, err error, pe *E,
+	c chan int, s1, s2 S, a1, a2 [2]int, b1, b2 bool, z complex128, sl []int, m map[int]int, fn func()) {
+	_ = i < j    // 順序: int
+	_ = f >= 1.5 // 順序: float64 と型の決まっていない定数
+	_ = s == "x" // 順序: string
+	_ = 18 <= a  // 順序: 名前付きの型
+	_ = u != 0   // 順序: uint8
 	_ = C < 4    // 対象外: 定数式
-	_ = p == q   // 対象外: ポインター
-	_ = e != k   // 対象外: インターフェース
-	_ = i + j    // 対象外: 比較でない
+	_ = p == q   // 入れ替え: ポインター
+	_ = e != k   // 入れ替え: インターフェース
+	_ = err != nil
+	_ = nil == err
+	_ = err == pe // 入れ替え: インターフェースと具体型
+	_ = e == 1    // 入れ替え: インターフェースと定数
+	_ = c != nil
+	_ = s1 == s2
+	_ = a1 != a2
+	_ = b1 == b2
+	_ = z == 1i
+	_ = sl == nil
+	_ = m != nil
+	_ = fn == nil
+	_ = (i < j) == b1 // 入れ替え: 比較の結果の bool(内側の i < j は順序)
+	_ = i + j         // 対象外: 比較でない
 }
 `
 	fset := token.NewFileSet()
@@ -58,21 +78,48 @@ func g(i, j int, f float64, s string, a Age, p, q *S, e, k any, u uint8) {
 	if _, err := (&types.Config{}).Check("p", fset, []*ast.File{f}, info); err != nil {
 		t.Fatal(err)
 	}
-	var got []string
+	var ordered, equality []string
 	ast.Inspect(f, func(n ast.Node) bool {
-		if e, ok := n.(*ast.BinaryExpr); ok && len(ROR(e, info)) > 0 {
-			got = append(got, types.ExprString(e))
+		e, ok := n.(*ast.BinaryExpr)
+		if !ok {
+			return true
+		}
+		ms, kind := ROR(e, info)
+		switch kind {
+		case ROROrdered:
+			if len(ms) != 5 {
+				t.Errorf("%s: ミュータントの数 = %d, want 5", types.ExprString(e), len(ms))
+			}
+			ordered = append(ordered, types.ExprString(e))
+		case ROREquality:
+			want := token.NEQ
+			if e.Op == token.NEQ {
+				want = token.EQL
+			}
+			if len(ms) != 1 || ms[0].Original != e.Op || ms[0].Replacement != want {
+				t.Errorf("%s: ミュータント = %v, want %s → %s の 1 個", types.ExprString(e), ms, e.Op, want)
+			}
+			equality = append(equality, types.ExprString(e))
+		default:
+			if ms != nil {
+				t.Errorf("%s: RORNone なのにミュータントがあります: %v", types.ExprString(e), ms)
+			}
 		}
 		return true
 	})
-	want := []string{"i < j", "f >= 1.5", `s == "x"`, "18 <= a", "u != 0"}
-	if !slices.Equal(got, want) {
-		t.Errorf("対象の式 = %q, want %q", got, want)
+	// 型パラメータの x < y は対象外。最後の i < j は (i < j) == b1 の内側。
+	if want := []string{"i < j", "f >= 1.5", `s == "x"`, "18 <= a", "u != 0", "i < j"}; !slices.Equal(ordered, want) {
+		t.Errorf("順序のある比較 = %q, want %q", ordered, want)
+	}
+	wantEq := []string{"x == y", "p == q", "e != k", "err != nil", "nil == err", "err == pe", "e == 1", "c != nil",
+		"s1 == s2", "a1 != a2", "b1 == b2", "z == 1i", "sl == nil", "m != nil", "fn == nil", "(i < j) == b1"}
+	if !slices.Equal(equality, wantEq) {
+		t.Errorf("入れ替えの比較 = %q, want %q", equality, wantEq)
 	}
 }
 
-// TestRORResultType は、比較の結果が bool 以外の型として使われる場所を ROR が外し、
-// RORAnyResult は外さないことを確かめます。
+// TestRORResultType は、ROR が比較の結果の型によらず候補を返し、ResultIsBool が
+// bool として使われない場所を見分けることを確かめます。
 func TestRORResultType(t *testing.T) {
 	const src = `package p
 
@@ -80,14 +127,15 @@ type MyBool bool
 
 func h(m MyBool) {}
 
-func g(i, j int) MyBool {
-	var b bool = i < j // 対象: bool
-	if i > j {         // 対象: 型の決まっていない bool のまま
+func g(i, j int, p, q *int) MyBool {
+	var b bool = i < j // bool
+	if i > j {         // 型の決まっていない bool のまま
 	}
-	h(i == j)          // 対象外: MyBool の引数
-	var m MyBool = i != j // 対象外: MyBool の変数
+	h(i == j)             // MyBool の引数
+	var m MyBool = i != j // MyBool の変数
+	h(p == q)             // MyBool の引数(入れ替え)
 	_, _ = b, m
-	return i <= j // 対象外: MyBool の戻り値
+	return i <= j // MyBool の戻り値
 }
 `
 	fset := token.NewFileSet()
@@ -99,22 +147,22 @@ func g(i, j int) MyBool {
 	if _, err := (&types.Config{}).Check("p", fset, []*ast.File{f}, info); err != nil {
 		t.Fatal(err)
 	}
-	var got, gotAny []string
+	var all, isBool []string
 	ast.Inspect(f, func(n ast.Node) bool {
 		if e, ok := n.(*ast.BinaryExpr); ok {
-			if len(ROR(e, info)) > 0 {
-				got = append(got, types.ExprString(e))
-			}
-			if len(RORAnyResult(e, info)) > 0 {
-				gotAny = append(gotAny, types.ExprString(e))
+			if ms, _ := ROR(e, info); len(ms) > 0 {
+				all = append(all, types.ExprString(e))
+				if ResultIsBool(info.TypeOf(e)) {
+					isBool = append(isBool, types.ExprString(e))
+				}
 			}
 		}
 		return true
 	})
-	if want := []string{"i < j", "i > j"}; !slices.Equal(got, want) {
-		t.Errorf("ROR の対象 = %q, want %q", got, want)
+	if want := []string{"i < j", "i > j", "i == j", "i != j", "p == q", "i <= j"}; !slices.Equal(all, want) {
+		t.Errorf("ROR の対象 = %q, want %q", all, want)
 	}
-	if want := []string{"i < j", "i > j", "i == j", "i != j", "i <= j"}; !slices.Equal(gotAny, want) {
-		t.Errorf("RORAnyResult の対象 = %q, want %q", gotAny, want)
+	if want := []string{"i < j", "i > j"}; !slices.Equal(isBool, want) {
+		t.Errorf("結果が bool の比較 = %q, want %q", isBool, want)
 	}
 }

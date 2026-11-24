@@ -44,48 +44,58 @@ func OpIndex(op token.Token) int {
 	return -1
 }
 
-// ROR は比較式 e に対する変異の候補を返します。対象にならない式では nil を返します。
+// RORKind は比較の種類で、埋め込み方を決めます。
+type RORKind int
+
+const (
+	RORNone RORKind = iota
+	// ROROrdered は、両辺が順序のある基本型の比較です。残りの 5 つの比較演算子に置き換えます。
+	ROROrdered
+	// ROREquality は、ROROrdered でない == と != です。== と != を入れ替えます(1 個)。
+	ROREquality
+)
+
+// ROR は比較式 e に対する変異の候補と、その比較の種類を返します。対象にならない式では
+// nil と RORNone を返します。
 //
-// 対象は、両辺が順序のある基本型(整数、浮動小数点数、文字列とそれを基にした名前付き型)の
-// 比較だけです。定数式、型パラメータ、インターフェースやポインターなどの
-// 比較は扱いません。
+// 両辺が順序のある基本型(整数、浮動小数点数、文字列とそれを基にした名前付き型)の比較は
+// ROROrdered で、残りの 5 つの比較演算子に置き換えます。それ以外の == と != は ROREquality で、
+// == と != を入れ替えるだけです(ポインター、インターフェース、チャネル、構造体、配列、bool、
+// 複素数、nil との比較、型パラメータなど)。定数式は、
+// どちらでも対象にしません。
 //
-// 比較の結果が bool 以外の型(type MyBool bool など)として使われている場所も外します。
-// 埋め込むヘルパーの戻り値は bool なので、そこで包むとコンパイルできないためです。
-// go/types は、型の決まっていない bool の式に、使われた場所で決まった型を記録します。
-func ROR(e *ast.BinaryExpr, info *types.Info) []Mutation {
-	if !ResultIsBool(info.TypeOf(e)) {
-		return nil
+// 比較の結果の型は調べません。ROROrdered の場所は、結果が bool 以外の型(type MyBool bool など)として
+// 使われているとヘルパーで包めないので、埋め込む側が ResultIsBool で分けます。
+func ROR(e *ast.BinaryExpr, info *types.Info) ([]Mutation, RORKind) {
+	if OpIndex(e.Op) < 0 {
+		return nil, RORNone
 	}
-	return RORAnyResult(e, info)
+	if tv, ok := info.Types[e]; ok && tv.Value != nil {
+		return nil, RORNone // 定数式
+	}
+	if isOrdered(info.TypeOf(e.X)) && isOrdered(info.TypeOf(e.Y)) {
+		reps := RORReplacements(e.Op)
+		out := make([]Mutation, 0, len(reps))
+		for _, r := range reps {
+			out = append(out, Mutation{Mutator: RORName, Original: e.Op, Replacement: r})
+		}
+		return out, ROROrdered
+	}
+	switch e.Op {
+	case token.EQL:
+		return []Mutation{{Mutator: RORName, Original: token.EQL, Replacement: token.NEQ}}, ROREquality
+	case token.NEQ:
+		return []Mutation{{Mutator: RORName, Original: token.NEQ, Replacement: token.EQL}}, ROREquality
+	}
+	return nil, RORNone
 }
 
 // ResultIsBool は、比較の結果の型 t が bool か、型の決まっていない bool かを返します。
-// そうでない比較は、bool を返すヘルパーで包むとビルドできません。
+// そうでない ROROrdered の比較は、bool を返すヘルパーで包むとビルドできません。
+// go/types は、型の決まっていない bool の式に、使われた場所で決まった型を記録します。
 func ResultIsBool(t types.Type) bool {
 	b, ok := t.(*types.Basic)
 	return ok && (b.Kind() == types.Bool || b.Kind() == types.UntypedBool)
-}
-
-// RORAnyResult は ROR と同じですが、比較の結果の型を調べません。
-// 埋め込む側は、これで候補を集めてから ResultIsBool で包めるかを分け、包めないものを
-// CompileError として報告します。
-func RORAnyResult(e *ast.BinaryExpr, info *types.Info) []Mutation {
-	reps := RORReplacements(e.Op)
-	if reps == nil {
-		return nil
-	}
-	if tv, ok := info.Types[e]; ok && tv.Value != nil {
-		return nil // 定数式
-	}
-	if !isOrdered(info.TypeOf(e.X)) || !isOrdered(info.TypeOf(e.Y)) {
-		return nil
-	}
-	out := make([]Mutation, 0, len(reps))
-	for _, r := range reps {
-		out = append(out, Mutation{Mutator: RORName, Original: e.Op, Replacement: r})
-	}
-	return out
 }
 
 func isOrdered(t types.Type) bool {
