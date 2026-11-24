@@ -5,6 +5,6 @@
 // -test.list で取ったテストごとに -test.run=^Name$ -test.coverprofile を実行します。
 //
 // カバレッジ用のバイナリは、変換していない元のソースから作り、切り替え用のバイナリと分けます。
-// go test -cover は、計測するパッケージのファイルに
+// go test -cover は、計測するパッケージのテスト以外のファイルに
 // overlay を当てないためです。
 package coverage

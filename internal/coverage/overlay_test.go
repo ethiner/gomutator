@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// go test -cover は、計測するパッケージのファイルに overlay を当てず、ディスクの中身を
+// go test -cover は、計測するパッケージのテスト以外のファイルに overlay を当てず、ディスクの中身を
 // cover ツールに渡します(go1.27.1 の cmd/go/internal/work/exec.go の runCover)。
 // コンパイルできない中身に差し替えても、ビルドは黙って通ります。
 func TestCoverIgnoresOverlay(t *testing.T) {
@@ -37,6 +37,13 @@ func TestCoverIgnoresOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	overlay := write("overlay.json", string(b))
+
+	// -cover なしで失敗しなければ、overlay のキーが a.go に合っていない。
+	plain := exec.Command("go", "test", "-c", "-overlay="+overlay, "-o", filepath.Join(dir, "plain.test.exe"), ".")
+	plain.Dir = filepath.Join(dir, "m")
+	if out, err := plain.CombinedOutput(); err == nil {
+		t.Fatalf("-cover なしのビルドが通りました。overlay が a.go に当たっていません\n%s", out)
+	}
 
 	bin := filepath.Join(dir, "m.test.exe")
 	build := exec.Command("go", "test", "-c", "-cover", "-covermode=set", "-coverpkg=example.com/m",
