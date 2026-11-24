@@ -104,7 +104,7 @@ func fingerprints(ctx context.Context, dir string, patterns []string, pkgs []*in
 // reuseAll は、mutants の結果を前回の記録から作ります(1 段目)。どれか 1 つでも、記録がないか、
 // 記録のパッケージのハッシュが今回の fp と違うか、今回の上限 timeout が Timeout の記録の上限より長ければ、
 // ok は false です。
-// 型検査で包めないとわかった比較(excluded)は、毎回 CompileError として求め直します。
+// すでに外した変異の場所(excluded。前のパッケージのビルドで外したもの)は、記録を見ずに CompileError にします。
 func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int]string, fp string, timeout time.Duration) ([]MutantResult, bool) {
 	results := make([]MutantResult, len(mutants))
 	for i, m := range mutants {

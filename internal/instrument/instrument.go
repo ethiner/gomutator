@@ -90,9 +90,6 @@ type Site struct {
 	PkgPath string
 	File    string // 元ファイルの絶対パス
 	Mutants []Mutant
-	// Unwrappable は、型検査で、包むとビルドできないとわかった理由です(名前付きの bool 型として
-	// 使われている比較など)。空でなければ、この場所は埋め込まず、CompileError として報告します。
-	Unwrappable string
 
 	wraps []wrap // 包む範囲。return の結果が複数あるときは複数になる
 }
@@ -121,8 +118,8 @@ const (
 type Options struct {
 	// Mutators は使う mutator の名前です(mutators.All の中から)。nil ならすべてを使います。
 	Mutators []string
-	// NoResultTypeCheck は、比較の結果の型が bool でない場所も、包めないとみなさずに埋め込みます
-	// (順序のある型の == と != も、入れ替えの 1 個にせず _gomutator_cmp で包む)。
+	// NoResultTypeCheck は、比較の結果の型を見ずに、順序のある型の比較をいつも _gomutator_cmp だけで
+	// 包みます(結果が名前付きの bool 型として使われる場所では、ビルドが失敗する)。
 	// ビルドが失敗したときの処理をテストするためのものです。
 	NoResultTypeCheck bool
 }
@@ -214,7 +211,6 @@ func (s *span) inner(b *span) bool {
 }
 
 // Write は、include が true を返す変異の場所だけを埋め込んだファイルを outDir に書き出します。
-// Unwrappable の場所は、include によらず埋め込みません。
 // 変異の場所のあるパッケージには、埋め込む場所が 1 つもなくてもランタイムファイルを足します。
 // outDir は空のディレクトリにしてください(前の書き出しのファイルを残さないため)。
 func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output, error) {
@@ -236,7 +232,7 @@ func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output,
 		}
 		var sites []*Site
 		for _, s := range f.sites {
-			if s.Unwrappable == "" && (include == nil || include(s)) {
+			if include == nil || include(s) {
 				sites = append(sites, s)
 			}
 		}
@@ -478,23 +474,14 @@ func opEndPos(pos token.Pos, op token.Token) token.Pos { return pos + token.Pos(
 
 // binary は比較(ROR)と算術(AOR)の式を調べます。
 // 順序のある型の比較は _gomutator_cmp(id, op, a , b) で包み、それ以外の == と != は
-// ((a == b) != _gomutator_on(id)) にします。順序のある型の == と != でも、結果が名前付きの bool 型として
-// 使われる場所は、後者の形の 1 個にします。
+// ((a == b) != _gomutator_on(id)) にします。順序のある型の比較の結果が名前付きの bool 型として使われる
+// 場所は、(_gomutator_cmp(id, op, a , b) == true) にして、結果を型の決まっていない bool に戻します。
 func (pl *planner) binary(e *ast.BinaryExpr) {
 	start, end := pl.off(e.X.Pos()), pl.off(e.Y.End())
 	opOff := pl.off(e.OpPos)
 	opEnd := opOff + len(e.Op.String())
 	if pl.opts.use(mutators.RORName) {
 		if ms, kind := mutators.ROR(e, pl.p.Info); len(ms) > 0 {
-			t := pl.p.Info.TypeOf(e)
-			notBool := !pl.opts.NoResultTypeCheck && !mutators.ResultIsBool(t)
-			if kind == mutators.ROROrdered && notBool {
-				// 結果が名前付きの bool 型として使われる場所の == と != は、_gomutator_cmp で包めないので、
-				// 入れ替えの 1 個にする(< <= > >= は下で CompileError にする)。
-				if sw := mutators.EqualitySwap(e.Op); sw != nil {
-					ms, kind = sw, mutators.ROREquality
-				}
-			}
 			pairs := make([][2]string, len(ms))
 			for i, m := range ms {
 				pairs[i] = [2]string{m.Original.String(), m.Replacement.String()}
@@ -504,16 +491,18 @@ func (pl *planner) binary(e *ast.BinaryExpr) {
 				start: start, end: end, hasOp: true, opOff: opOff, opEnd: opEnd, rank: rankCmp,
 				open: fmt.Sprintf("%s(%d, %d, ", identCmp, id, mutators.OpIndex(e.Op)), close: ")",
 			}
-			if kind == mutators.ROREquality {
+			switch {
+			case kind == mutators.ROREquality:
 				// 元の比較をその場で実行し、有効なら結果を反転する。両辺の型と評価の順は元のままで、
 				// 結果は型の決まっていない bool なので、名前付きの bool 型の場所でもビルドできる。
 				w = wrap{start: start, end: end, rank: rankCmp, open: "((", close: fmt.Sprintf(") != %s(%d))", identOn, id)}
+			case !pl.opts.NoResultTypeCheck && !mutators.ResultIsBool(pl.p.Info.TypeOf(e)):
+				// 結果が名前付きの bool 型(type MyBool bool)として使われている。bool を返すヘルパーの
+				// 結果を true と比べ、型の決まっていない bool に戻す(比較の結果は型の決まっていない bool)。
+				w.open = "(" + w.open
+				w.close = ") == true)"
 			}
-			s := pl.add(e, e.OpPos, opEndPos(e.OpPos, e.Op), e.X.Pos(), e.Y.End(), mutators.RORName, pairs, []wrap{w})
-			if kind == mutators.ROROrdered && notBool {
-				s.Unwrappable = fmt.Sprintf("比較の結果が %s 型として使われているので、bool を返すヘルパーで包むとビルドできません",
-					types.TypeString(t, types.RelativeTo(pl.p.Types)))
-			}
+			pl.add(e, e.OpPos, opEndPos(e.OpPos, e.Op), e.X.Pos(), e.Y.End(), mutators.RORName, pairs, []wrap{w})
 			return
 		}
 	}

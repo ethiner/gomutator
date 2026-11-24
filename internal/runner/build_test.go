@@ -85,7 +85,7 @@ func TestErrorLineRE(t *testing.T) {
 }
 
 // namedBoolModule は、比較の結果を名前付きの bool 型として使う場所を含むモジュールです。
-// 11 行目には、_gomutator_cmp で包むとビルドできない比較(a == b)と、包める比較(a < b)が並んでいます。
+// 11 行目には、_gomutator_cmp だけで包むとビルドできない比較(a == b)と、包める比較(a < b)が並んでいます。
 var namedBoolModule = map[string]string{
 	"go.mod": "module example.com/nb\n\ngo 1.22\n",
 	"a.go": `package nb
@@ -138,50 +138,55 @@ func runNamedBool(t *testing.T, cfg Config) (*Report, map[string]MutantResult) {
 	return rep, got
 }
 
-// TestRunNamedBoolDefault は、1 段目の型検査で包めないとわかった比較(F の a < b)を、埋め込まずに
-// CompileError として報告し、ビルドは 1 回で済むことを確かめます。K の a == b は、結果が MyBool として
-// 使われるが == なので、入れ替えの 1 個にして判定します。
+// TestRunNamedBoolDefault は、結果を名前付きの bool 型として使う比較(F の a < b と K の a == b)も、
+// (_gomutator_cmp(…) == true) で包んで 5 個ずつ判定し、CompileError がなく、ビルドが 1 回で済むことを
+// 確かめます(2026-11-25 までは 2 か所の 10 個が CompileError でした)。
 func TestRunNamedBoolDefault(t *testing.T) {
 	rep, got := runNamedBool(t, Config{Mutators: rorOnly})
-	checkCompileErrors(t, rep, got, "比較の結果が MyBool 型として使われているので", true)
+	if len(rep.Results) != 20 || rep.Count(CompileError) != 0 {
+		t.Errorf("ミュータント %d 個、CompileError %d 個, want 20 個と 0 個", len(rep.Results), rep.Count(CompileError))
+	}
 	if rep.Builds != 1 {
-		t.Errorf("ビルドの回数 = %d, want 1(型検査で外すので、ビルドは失敗しない)", rep.Builds)
+		t.Errorf("ビルドの回数 = %d, want 1", rep.Builds)
 	}
-	if rep.TestRuns != 11 {
-		t.Errorf("ミュータントの実行 = %d 回, want 11(CompileError は実行しない)", rep.TestRuns)
+	if rep.TestRuns != 20 {
+		t.Errorf("ミュータントの実行 = %d 回, want 20", rep.TestRuns)
 	}
-	// G の 5 個と K の a == b → != は Killed。K の a < b → <= だけは、テストの入力では同じ結果になる。
-	if k, s := rep.Count(Killed), rep.Count(Survived); k != 10 || s != 1 {
-		t.Errorf("Killed %d、Survived %d, want 10 と 1", k, s)
+	// テストは F(1, 2) だけ、K は (1, 2)、(2, 1)、(2, 2)。手で導いた Survived は次の 4 個で、ほかは Killed。
+	survived := map[string]bool{
+		"5:<→<=": true, "5:<→!=": true, // F(1, 2) では結果が同じ
+		"11:==→<=": true, // K の H(a == b): (2, 2) でも true のまま
+		"11:<→<=":  true, // K の a < b: (2, 2) は H(a == b) が true にする
 	}
-	if r := got["11:<→<="]; r.Status != Survived {
-		t.Errorf("11:<→<=: %s, want Survived", r.Status)
+	for k, r := range got {
+		want := Killed
+		if survived[k] {
+			want = Survived
+		}
+		if r.Status != want {
+			t.Errorf("%s: %s, want %s", k, r.Status, want)
+		}
+	}
+	if k, s := rep.Count(Killed), rep.Count(Survived); k != 16 || s != 4 {
+		t.Errorf("Killed %d、Survived %d, want 16 と 4(スコア 80.0%%)", k, s)
 	}
 }
 
-// checkCompileErrors は、F の a < b(swapped が false なら K の a == b も)だけが CompileError に
-// なったことを確かめます。swapped なら、K の a == b は入れ替えの 1 個だけで、Killed になります。
+// checkCompileErrors は、ビルドの失敗の処理で、F の a < b と K の a == b の比較だけが CompileError に
+// なったことを確かめます(noResultTypeCheck で、== true を付けずに包んだとき)。
 // ビルドの回数は呼び出し側で確かめます。
-func checkCompileErrors(t *testing.T, rep *Report, got map[string]MutantResult, reason string, swapped bool) {
+func checkCompileErrors(t *testing.T, rep *Report, got map[string]MutantResult, reason string) {
 	t.Helper()
-	wantAll, wantBad := 20, 10 // 4 か所 × 5、そのうち 2 か所が CompileError
-	if swapped {
-		wantAll, wantBad = 16, 5 // K の a == b が 1 個になり、CompileError は F の 1 か所
+	if len(rep.Results) != 20 {
+		t.Errorf("ミュータントの数 = %d, want 20(4 か所)", len(rep.Results))
 	}
-	if len(rep.Results) != wantAll {
-		t.Errorf("ミュータントの数 = %d, want %d", len(rep.Results), wantAll)
-	}
-	if n := rep.Count(CompileError); n != wantBad {
-		t.Errorf("CompileError = %d, want %d", n, wantBad)
+	if n := rep.Count(CompileError); n != 10 {
+		t.Errorf("CompileError = %d, want 10(2 か所 × 5)", n)
 	}
 	for _, r := range rep.Results {
-		kEq := r.Pos.Line == 11 && r.Original == "=="
-		bad := r.Pos.Line == 5 || (kEq && !swapped)
+		bad := r.Pos.Line == 5 || (r.Pos.Line == 11 && r.Original == "==")
 		if bad != (r.Status == CompileError) {
-			t.Errorf("%s: %s, CompileError になるのは F の a < b と(swapped でなければ)K の a == b だけのはず", key(r), r.Status)
-		}
-		if kEq && swapped && (r.Replacement != "!=" || r.Status != Killed) {
-			t.Errorf("%s: %s, K の a == b は != への入れ替えの 1 個だけで、Killed のはず", key(r), r.Status)
+			t.Errorf("%s: %s, CompileError になるのは F と K の a == b だけのはず", key(r), r.Status)
 		}
 		if bad && !strings.Contains(r.Reason, reason) {
 			t.Errorf("%s: 理由 = %q, %q を含むはず", key(r), r.Reason, reason)
@@ -200,7 +205,7 @@ func checkCompileErrors(t *testing.T, rep *Report, got map[string]MutantResult, 
 // ビルドし直すことを確かめます。
 func TestRunCompileErrorAttribute(t *testing.T) {
 	rep, got := runNamedBool(t, Config{Mutators: rorOnly, noResultTypeCheck: true})
-	checkCompileErrors(t, rep, got, "MyBool", false)
+	checkCompileErrors(t, rep, got, "MyBool")
 	// 2 か所とも 1 回目のエラーで見つかるので、ビルドは 2 回。
 	if rep.Builds != 2 {
 		t.Errorf("ビルドの回数 = %d, want 2", rep.Builds)
@@ -210,7 +215,7 @@ func TestRunCompileErrorAttribute(t *testing.T) {
 // TestRunCompileErrorBisect は、位置で特定できないときに、二分探索で原因の比較を見つけることを確かめます。
 func TestRunCompileErrorBisect(t *testing.T) {
 	rep, got := runNamedBool(t, Config{Mutators: rorOnly, noResultTypeCheck: true, noAttribute: true})
-	checkCompileErrors(t, rep, got, "二分探索", false)
+	checkCompileErrors(t, rep, got, "二分探索")
 	if rep.Builds < 3 {
 		t.Errorf("ビルドの回数 = %d, 二分探索で 3 回以上のはず", rep.Builds)
 	}

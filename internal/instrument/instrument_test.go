@@ -307,26 +307,31 @@ func TestNewOldGoVersion(t *testing.T) {
 	}
 }
 
-// TestUnwrappable は、名前付きの bool 型として使われる順序のある型の < などは、ミュータントは作られるが
-// 埋め込まれず、== と != は入れ替えの 1 個として埋め込まれることを確かめます。
-func TestUnwrappable(t *testing.T) {
-	const src = "package p\n\ntype MyBool bool\n\nfunc F(a, b int) MyBool { return a < b }\n\nfunc G(a, b int) bool { return a > b }\n\nfunc H(a, b int) MyBool { return a == b }\n"
+// TestNamedBoolResult は、結果が名前付きの bool 型として使われる順序のある型の比較を、5 個のまま
+// (_gomutator_cmp(…) == true) で包み、結果を型の決まっていない bool に戻すことを確かめます。
+// 結果が bool の比較(G)は、これまでどおり _gomutator_cmp だけで包みます。
+func TestNamedBoolResult(t *testing.T) {
+	const src = `package p
+
+type MyBool bool
+
+func F(a, b int) MyBool { return a < b }
+
+func G(a, b int) bool { return a > b }
+
+func H(a, b int) MyBool { return a == b }
+
+func J(a, b float64) bool { return bool(MyBool(a >= b)) }
+`
 	dir := t.TempDir()
 	p := checkPkg(t, dir, src)
 	in, err := New([]*Package{p}, Options{Mutators: rorOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// F と G は 5 個ずつ、H は入れ替えの 1 個(ID 10)。
-	if len(in.Sites) != 3 || len(in.Mutants) != 11 {
-		t.Fatalf("比較 %d 個、ミュータント %d 個, want 3 個と 11 個", len(in.Sites), len(in.Mutants))
-	}
-	want := "比較の結果が MyBool 型として使われているので、bool を返すヘルパーで包むとビルドできません"
-	if in.Sites[0].Unwrappable != want || in.Sites[1].Unwrappable != "" || in.Sites[2].Unwrappable != "" {
-		t.Errorf("Unwrappable = %q, %q, %q; want %q, 空, 空", in.Sites[0].Unwrappable, in.Sites[1].Unwrappable, in.Sites[2].Unwrappable, want)
-	}
-	if m := in.Sites[2].Mutants; len(m) != 1 || m[0].Original != "==" || m[0].Replacement != "!=" {
-		t.Errorf("H のミュータント = %+v, == → != の 1 個のはず", m)
+	// F、G、H、J が 5 個ずつ(ID 0、5、10、15 から)。
+	if len(in.Sites) != 4 || len(in.Mutants) != 20 {
+		t.Fatalf("比較 %d 個、ミュータント %d 個, want 4 個と 20 個", len(in.Sites), len(in.Mutants))
 	}
 	out, err := in.Write(t.TempDir(), nil)
 	if err != nil {
@@ -336,9 +341,15 @@ func TestUnwrappable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(got), "return a < b }") || !strings.Contains(string(got), "_gomutator_cmp(5, 2, a , b)") ||
-		!strings.Contains(string(got), "return ((a == b) != _gomutator_on(10)) }") {
-		t.Errorf("F は包まず、G は _gomutator_cmp で、H は反転の形で包むはず:\n%s", got)
+	for _, want := range []string{
+		"return (_gomutator_cmp(0, 0, a , b) == true) }",
+		"return _gomutator_cmp(5, 2, a , b) }",
+		"return (_gomutator_cmp(10, 4, a , b) == true) }",
+		"return bool(MyBool((_gomutator_cmp(15, 3, a , b) == true))) }",
+	} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("変換後のソースに %q がありません:\n%s", want, got)
+		}
 	}
 	rtSrc, err := os.ReadFile(out.Overlay[filepath.Join(dir, RuntimeFileName)])
 	if err != nil {
@@ -348,7 +359,7 @@ func TestUnwrappable(t *testing.T) {
 }
 
 // TestInstrumentEquality は、順序のある型でない == と != を、元の比較を残して結果を反転する形で包み、
-// 結果が名前付きの bool 型として使われる場所でも Unwrappable にしないことを確かめます。
+// 結果が名前付きの bool 型として使われる場所でも同じ形で包むことを確かめます(型検査で確かめる)。
 // 全種類の mutator で、条件や return と同じ範囲を包んでも型検査を通ることも確かめます。
 func TestInstrumentEquality(t *testing.T) {
 	const src = `package p
@@ -377,11 +388,6 @@ func F(p, q *int, err error, a, b int, c bool, s1, s2 S, sl []int) MyBool {
 	// err != nil、p == q、a < b == c、a < b、s1 != s2、sl == nil。順序のある a < b だけが 5 個。
 	if len(in.Sites) != 6 || len(in.Mutants) != 10 {
 		t.Fatalf("場所 %d 個、ミュータント %d 個, want 6 個と 10 個", len(in.Sites), len(in.Mutants))
-	}
-	for _, s := range in.Sites {
-		if s.Unwrappable != "" {
-			t.Errorf("場所 %d が Unwrappable: %s", s.ID, s.Unwrappable)
-		}
 	}
 	out, err := in.Write(t.TempDir(), nil)
 	if err != nil {

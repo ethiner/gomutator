@@ -93,7 +93,7 @@ type Config struct {
 	ToolVersion string
 
 	// 以下はビルドが失敗したときの処理をテストするためのものです。
-	noResultTypeCheck bool // 結果の型が bool でない比較も埋め込む(ビルドが失敗する)
+	noResultTypeCheck bool // 結果の型を見ずに比較を包む(名前付きの bool 型の場所でビルドが失敗する)
 	noAttribute       bool // エラーの位置から変異の場所を特定せず、二分探索だけで探す
 }
 
@@ -177,12 +177,6 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		return nil, err
 	}
 	b := &builder{dir: dir, tmp: tmp, in: in, excluded: map[int]string{}, noAttribute: cfg.noAttribute}
-	// 型検査で包めないとわかった比較は、最初から外して CompileError にする。
-	for _, s := range in.Sites {
-		if s.Unwrappable != "" {
-			b.excluded[s.ID] = s.Unwrappable
-		}
-	}
 	if err := b.regenerate(); err != nil {
 		return nil, err
 	}
