@@ -43,7 +43,7 @@ func TestCoverIgnoresOverlay(t *testing.T) {
 		"-overlay="+overlay, "-o", bin, ".")
 	build.Dir = filepath.Join(dir, "m")
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("-cover でのビルドが失敗しました。overlay が cover ツールに通るようになったかもしれません: %v\n%s", err, out)
+		t.Fatalf("-cover でのビルドが失敗しました。overlay が cover ツールに通るようになったかもしれません。カバレッジ用のバイナリを分けている理由(internal/coverage のパッケージのコメント)を見直してください: %v\n%s", err, out)
 	}
 	run := exec.Command(bin, "-test.v")
 	run.Dir = filepath.Join(dir, "m")
@@ -52,6 +52,6 @@ func TestCoverIgnoresOverlay(t *testing.T) {
 		t.Fatalf("テストが失敗しました: %v\n%s", err, out)
 	}
 	if !strings.Contains(string(out), "F=disk") {
-		t.Errorf("ディスクの中身で動いていません。overlay の扱いが変わったかもしれません\n%s", out)
+		t.Errorf("ディスクの中身で動いていません。overlay の扱いが変わったかもしれません。カバレッジ用のバイナリを分けている理由(internal/coverage のパッケージのコメント)を見直してください\n%s", out)
 	}
 }
