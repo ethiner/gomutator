@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"go/token"
 	"os"
 	"os/exec"
@@ -15,6 +16,15 @@ import (
 	"github.com/ethiner/gomutator/internal/instrument"
 	"github.com/ethiner/gomutator/internal/runner"
 )
+
+// noRun は、呼ばれたらテストを失敗させる mutationRunner です。引数の解釈を壊す変異が入っても、
+// 本物の runner.Run を走らせない(カレントディレクトリに .gomutator/ を書かない、重い実行をしない)ために使います。
+func noRun(t *testing.T) mutationRunner {
+	return func(context.Context, runner.Config) (*runner.Report, error) {
+		t.Error("ミューテーションテストを実行しようとしました")
+		return nil, errors.New("実行しないはず")
+	}
+}
 
 func TestRun(t *testing.T) {
 	tests := []struct {
@@ -33,7 +43,7 @@ func TestRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			if got := run(tt.args, &stdout, &stderr); got != tt.wantCode {
+			if got := run(tt.args, &stdout, &stderr, noRun(t)); got != tt.wantCode {
 				t.Errorf("終了コード = %d, want %d", got, tt.wantCode)
 			}
 			if !strings.Contains(stdout.String(), tt.wantStdout) {
@@ -278,7 +288,7 @@ func TestRunMinScore(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			args := append([]string{"run", "--mutators", "ROR"}, tt.flags...)
-			if got := run(args, &stdout, &stderr); got != tt.wantCode {
+			if got := run(args, &stdout, &stderr, runner.Run); got != tt.wantCode {
 				t.Errorf("終了コード = %d, want %d\nstdout:\n%s\nstderr:\n%s", got, tt.wantCode, stdout.String(), stderr.String())
 			}
 			if !strings.Contains(stdout.String(), "Survived") || !strings.Contains(stdout.String(), "スコア") {
@@ -335,10 +345,35 @@ func TestRunTimeoutFlag(t *testing.T) {
 	}
 	t.Chdir(dir)
 	var stdout, stderr bytes.Buffer
-	if got := run([]string{"run", "--mutators", "ROR", "--timeout", "1ns", "--parallel", "1"}, &stdout, &stderr); got != 0 {
+	if got := run([]string{"run", "--mutators", "ROR", "--timeout", "1ns", "--parallel", "1"}, &stdout, &stderr, runner.Run); got != 0 {
 		t.Fatalf("終了コード = %d\nstderr:\n%s", got, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "Timeout 5、") {
 		t.Errorf("5 個とも Timeout になるはず:\n%s", stdout.String())
+	}
+}
+
+// TestRunConfig は、run サブコマンドがフラグを runner.Config に渡し、前回の結果をカレントディレクトリの
+// .gomutator/ に置くことを確かめます。本物の実行はしません。
+func TestRunConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	var got runner.Config
+	fake := func(_ context.Context, cfg runner.Config) (*runner.Report, error) {
+		got = cfg
+		return &runner.Report{}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	args := []string{"run", "--no-cache", "--since", "main", "--mutators", "ror", "--timeout", "30s", "--parallel", "3", "./a", "./b"}
+	if code := run(args, &stdout, &stderr, fake); code != 0 {
+		t.Fatalf("終了コード = %d\nstderr:\n%s", code, stderr.String())
+	}
+	if got.Dir != dir || got.CacheDir != filepath.Join(dir, ".gomutator") || !got.NoReuse || got.Since != "main" ||
+		strings.Join(got.Mutators, ",") != "ROR" || got.Timeout != 30*time.Second || got.Parallel != 3 ||
+		strings.Join(got.Patterns, " ") != "./a ./b" || got.ToolVersion != version {
+		t.Errorf("Config = %+v", got)
+	}
+	if code := run([]string{"run"}, &stdout, &stderr, fake); code != 0 || got.Parallel != 0 || got.Timeout != 0 || got.NoReuse {
+		t.Errorf("フラグなし: 終了コード %d、Config = %+v; Parallel と Timeout は 0(runner が決める)のはず", code, got)
 	}
 }

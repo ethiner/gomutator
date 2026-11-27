@@ -29,11 +29,15 @@ import (
 var version = "0.0.0-dev"
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, runner.Run))
 }
 
+// mutationRunner は、ミューテーションテストを実行する関数です。本物は runner.Run です。
+type mutationRunner func(context.Context, runner.Config) (*runner.Report, error)
+
 // run は引数を解釈して終了コードを返します。テストから呼べるよう main から分けています。
-func run(args []string, stdout, stderr io.Writer) int {
+// run サブコマンドの実行は runMutation に任せます。テストでは、本物の重い実行を走らせないよう差し替えます。
+func run(args []string, stdout, stderr io.Writer, runMutation mutationRunner) int {
 	if len(args) == 0 {
 		usage(stderr)
 		return 1
@@ -46,7 +50,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		usage(stdout)
 		return 0
 	case "run":
-		return runCmd(args[1:], stdout, stderr)
+		return runCmd(args[1:], stdout, stderr, runMutation)
 	default:
 		fmt.Fprintf(stderr, "不明なサブコマンドです: %s\n\n", args[0])
 		usage(stderr)
@@ -198,7 +202,7 @@ func parseRunArgs(args []string) (runOptions, error) {
 }
 
 // runCmd は run サブコマンドです。カレントディレクトリを基準にパッケージを解釈します。
-func runCmd(args []string, stdout, stderr io.Writer) int {
+func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner) int {
 	opts, err := parseRunArgs(args)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -219,7 +223,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	rep, err := runner.Run(ctx, runner.Config{
+	rep, err := runMutation(ctx, runner.Config{
 		Dir: dir, Patterns: opts.patterns,
 		// 前回の結果は、カレントディレクトリの .gomutator/ に置く。
 		CacheDir:    filepath.Join(dir, ".gomutator"),
