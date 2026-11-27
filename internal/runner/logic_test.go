@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -744,4 +745,23 @@ func byLine(results map[string]MutantResult) map[string]MutantResult {
 		out[key(r)] = r
 	}
 	return out
+}
+
+// TestRunParallelDefault は、Config.Parallel が 0 なら DefaultParallel を、指定すればその数を、カバレッジの
+// 測定に渡すことを確かめます(ミュータントの実行にも同じ値が渡る)。0 のまま渡ると、どちらも 1 本も起動できずに止まります。
+func TestRunParallelDefault(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, map[string]string{
+		"go.mod":    "module example.com/pd\n\ngo 1.22\n",
+		"a.go":      "package pd\n\nfunc Less(a, b int) bool { return a < b }\n",
+		"a_test.go": "package pd\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {\n\tif !Less(1, 2) {\n\t\tt.Fatal()\n\t}\n}\n",
+	}, map[string][]*fakeTest{"example.com/pd": {{name: "TestLess", covers: []string{"Less"}}}})
+	c.cacheDir = ""
+	c.runConfig(c.config())
+	cfg := c.config()
+	cfg.Parallel = 3
+	c.runConfig(cfg)
+	if got, want := c.f.measureParallel, []int{DefaultParallel(runtime.NumCPU()), 3}; !slices.Equal(got, want) {
+		t.Errorf("測定に渡した数 = %v, want %v", got, want)
+	}
 }

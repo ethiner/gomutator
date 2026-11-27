@@ -47,6 +47,7 @@ type fakeToolchain struct {
 	// 記録
 	coverBuilds, switchBuilds []string // ビルドしたパッケージ
 	runs                      []fakeRun
+	measureParallel           []int // カバレッジの測定に渡された同時に実行する数
 }
 
 type fakePkg struct {
@@ -177,9 +178,14 @@ func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out 
 	return "# " + pkgPath + "\n" + strings.Join(errs, "\n") + "\n", fmt.Errorf("%s: %w", pkgPath, errBuildFailed)
 }
 
-func (f *fakeToolchain) measure(_ context.Context, _, pkgDir, pkgPath, _ string, _ int) (*coverage.Map, error) {
+func (f *fakeToolchain) measure(_ context.Context, _, pkgDir, pkgPath, _ string, parallel int) (*coverage.Map, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.measureParallel = append(f.measureParallel, parallel)
+	if parallel < 1 {
+		// 本物は 1 本も起動できずに止まるので、ここで失敗させる。
+		return nil, fmt.Errorf("同時に実行する数が %d です", parallel)
+	}
 	p := f.pkgs[pkgPath]
 	if p == nil {
 		return nil, fmt.Errorf("偽のパッケージがありません: %s", pkgPath)
