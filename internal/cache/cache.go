@@ -2,7 +2,6 @@ package cache
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,7 +12,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
@@ -168,17 +166,11 @@ func exeHash() (string, error) {
 }
 
 // EnvKey は、変わったらすべての結果を無効にするもののハッシュを返します。
-// Go のバージョン(対象のディレクトリで go env を実行して得る)、GOOS などのビルドの設定、
+// Go のバージョンと GOOS などのビルドの設定(goEnv。対象のディレクトリで実行した go env の出力)、
 // go.mod と go.sum、gomutator のバージョン、gomutator を表す値(tool。ToolID)、
 // スナップショットの形式の版です。
-func EnvKey(ctx context.Context, dir string, goMods []string, toolVersion, tool string) (string, error) {
-	cmd := exec.CommandContext(ctx, "go", "env", "GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED", "GOEXPERIMENT")
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("go env を実行できませんでした: %w", err)
-	}
-	parts := []string{fmt.Sprint(FormatVersion), toolVersion, tool, strings.ReplaceAll(string(out), "\r\n", "\n")}
+func EnvKey(goEnv string, goMods []string, toolVersion, tool string) (string, error) {
+	parts := []string{fmt.Sprint(FormatVersion), toolVersion, tool, strings.ReplaceAll(goEnv, "\r\n", "\n")}
 	mods := slices.Clone(goMods)
 	sort.Strings(mods)
 	for _, m := range slices.Compact(mods) {

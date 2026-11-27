@@ -95,6 +95,8 @@ type Config struct {
 	// 以下はビルドが失敗したときの処理をテストするためのものです。
 	noResultTypeCheck bool // 結果の型を見ずに比較を包む(名前付きの bool 型の場所でビルドが失敗する)
 	noAttribute       bool // エラーの位置から変異の場所を特定せず、二分探索だけで探す
+	// tools は go コマンドとテストバイナリの代わりです。nil なら本物を使います(toolchain.go)。
+	tools toolchain
 }
 
 // Report は Run の結果です。
@@ -176,7 +178,11 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &builder{dir: dir, tmp: tmp, in: in, excluded: map[int]string{}, noAttribute: cfg.noAttribute}
+	tc := cfg.tools
+	if tc == nil {
+		tc = realToolchain{}
+	}
+	b := &builder{dir: dir, tmp: tmp, in: in, excluded: map[int]string{}, noAttribute: cfg.noAttribute, tc: tc}
 	if err := b.regenerate(); err != nil {
 		return nil, err
 	}
@@ -199,14 +205,18 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 					goMods = append(goMods, p.GoMod)
 				}
 			}
-			env, err := cache.EnvKey(ctx, dir, goMods, cfg.ToolVersion, tool)
+			goEnv, err := tc.goEnv(ctx, dir)
+			if err != nil {
+				return nil, err
+			}
+			env, err := cache.EnvKey(goEnv, goMods, cfg.ToolVersion, tool)
 			if err != nil {
 				return nil, err
 			}
 			// NoReuse のときも読んでおく。判定には使わないが、今回対象にしないパッケージの記録を
 			// 保存のときに消さないため。
 			snap = cache.Load(filepath.Join(cfg.CacheDir, cache.FileName), env)
-			if fps, testHashes, err = fingerprints(ctx, dir, patterns, pkgs, env); err != nil {
+			if fps, testHashes, err = fingerprints(ctx, tc, dir, patterns, pkgs, env); err != nil {
 				return nil, err
 			}
 		}
@@ -275,7 +285,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			}
 		}
 
-		pr := pkgRun{rep: rep, b: b, cfg: cfg, dir: dir, tmp: tmp, index: i, p: p, mutants: mutants, prev: prev, testHashes: testHashes[p.PkgPath]}
+		pr := pkgRun{rep: rep, b: b, tc: tc, cfg: cfg, dir: dir, tmp: tmp, index: i, p: p, mutants: mutants, prev: prev, testHashes: testHashes[p.PkgPath]}
 		results, warnings, err := pr.run(ctx)
 		if err != nil {
 			return nil, err
@@ -347,6 +357,9 @@ func Build(ctx context.Context, dir, pkgPath, overlay, out string) (string, erro
 	return buf.String(), nil
 }
 
+// errBaselineFailed は、変異なしの実行でテストが失敗したことを表します。
+var errBaselineFailed = errors.New("変異なしでテストが失敗しました。先にテストを直してください")
+
 // Baseline は、どのミュータントも有効にせずにテストを実行し、通ることを確かめます。
 // かかった時間を返します。
 func Baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error) {
@@ -356,7 +369,7 @@ func Baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error) {
 	cmd.Env = environ(-1)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return 0, fmt.Errorf("変異なしでテストが失敗しました。先にテストを直してください: %w\n%s", err, out)
+		return 0, fmt.Errorf("%w: %v\n%s", errBaselineFailed, err, out)
 	}
 	return time.Since(start), nil
 }
@@ -391,7 +404,7 @@ func selectTests(m instrument.Mutant, cov *coverage.Map) MutantResult {
 
 // runMutants は、results のうち添字が toRun にあるものを実行し、Status と KilledBy を埋めます。
 // results[i].Tests と AllTests は、selectTests で決めておきます。
-func runMutants(ctx context.Context, bin, pkgDir string, results []MutantResult, toRun []int, timeout time.Duration, parallel int) error {
+func runMutants(ctx context.Context, tc toolchain, bin, pkgDir string, results []MutantResult, toRun []int, timeout time.Duration, parallel int) error {
 	if parallel <= 0 {
 		parallel = runtime.NumCPU()
 	}
@@ -409,7 +422,7 @@ func runMutants(ctx context.Context, bin, pkgDir string, results []MutantResult,
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			r.Status, r.KilledBy, errs[j] = execTest(ctx, bin, pkgDir, args, environ(r.ID), timeout)
+			r.Status, r.KilledBy, errs[j] = tc.runMutant(ctx, bin, pkgDir, r.Mutant, args, timeout)
 		}()
 	}
 	wg.Wait()

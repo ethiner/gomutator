@@ -1,7 +1,6 @@
 package cache
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -187,7 +186,7 @@ func TestEnvKeyTool(t *testing.T) {
 	dir := t.TempDir()
 	env := func(tool string) string {
 		t.Helper()
-		k, err := EnvKey(context.Background(), dir, nil, "test", tool)
+		k, err := EnvKey("go1.0\n", nil, "test", tool)
 		if err != nil {
 			t.Fatal(err)
 		}

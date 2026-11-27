@@ -1,0 +1,82 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os/exec"
+	"time"
+
+	"github.com/ethiner/gomutator/internal/coverage"
+	"github.com/ethiner/gomutator/internal/instrument"
+)
+
+// toolchain は、runner が外のプロセス(go コマンドとテストバイナリ)に頼む処理です。
+// 判断は持たず、プロセスを起こして結果を返すだけです。テストでは Config.tools で偽の実装に
+// 差し替えます。
+type toolchain interface {
+	// goEnv は、キャッシュの環境のキーに入れる go env の出力を返します。
+	goEnv(ctx context.Context, dir string) (string, error)
+	// listDeps は go list -deps -test -json の出力を返します(depHashes が読む)。
+	listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error)
+	// buildCover は、パッケージ pkgPath のカバレッジ用のテストバイナリを out に作ります。
+	buildCover(ctx context.Context, dir, pkgPath, out string) error
+	// buildSwitch は、overlay で pkgPath の切り替え用のテストバイナリを out に作り、go コマンドの出力を返します。
+	// コンパイルエラーなどで失敗したときのエラーは errBuildFailed を包みます。
+	buildSwitch(ctx context.Context, dir, pkgPath, overlay, out string) (string, error)
+	// measure は、カバレッジ用のバイナリ bin でテストを 1 つずつ実行し、テストごとのカバレッジを返します。
+	measure(ctx context.Context, bin, pkgDir, pkgPath, workDir string, parallel int) (*coverage.Map, error)
+	// baseline は、どのミュータントも有効にせずに全テストを 1 回実行し、かかった時間を返します。
+	// テストが失敗したときのエラーは errBaselineFailed を包みます。
+	baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error)
+	// runMutant は、ミュータント m だけを有効にして、テストバイナリを引数 args で 1 回実行し、判定と、
+	// Killed のときは最初に失敗したトップレベルのテストの名前を返します。上限 timeout を過ぎたら Timeout です。
+	runMutant(ctx context.Context, bin, pkgDir string, m instrument.Mutant, args []string, timeout time.Duration) (Status, string, error)
+}
+
+// realToolchain は、本物の go コマンドとテストバイナリを起動します。
+type realToolchain struct{}
+
+func (realToolchain) goEnv(ctx context.Context, dir string) (string, error) {
+	cmd := exec.CommandContext(ctx, "go", "env", "GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED", "GOEXPERIMENT")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("go env を実行できませんでした: %w", err)
+	}
+	return string(out), nil
+}
+
+func (realToolchain) listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error) {
+	args := append([]string{"list", "-deps", "-test",
+		"-json=ImportPath,Dir,Standard,Module,GoFiles,CgoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,Deps"}, patterns...)
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("go list で依存を調べられませんでした: %w\n%s", err, stderr.String())
+	}
+	return out, nil
+}
+
+func (realToolchain) buildCover(ctx context.Context, dir, pkgPath, out string) error {
+	return coverage.Build(ctx, dir, pkgPath, out, environ(-1))
+}
+
+func (realToolchain) buildSwitch(ctx context.Context, dir, pkgPath, overlay, out string) (string, error) {
+	return Build(ctx, dir, pkgPath, overlay, out)
+}
+
+func (realToolchain) measure(ctx context.Context, bin, pkgDir, pkgPath, workDir string, parallel int) (*coverage.Map, error) {
+	return coverage.Measure(ctx, bin, pkgDir, pkgPath, workDir, environ(-1), parallel)
+}
+
+func (realToolchain) baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error) {
+	return Baseline(ctx, bin, pkgDir)
+}
+
+func (realToolchain) runMutant(ctx context.Context, bin, pkgDir string, m instrument.Mutant, args []string, timeout time.Duration) (Status, string, error) {
+	return execTest(ctx, bin, pkgDir, args, environ(m.ID), timeout)
+}

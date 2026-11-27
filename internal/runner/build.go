@@ -32,6 +32,7 @@ type builder struct {
 	in          *instrument.Instrumenter
 	excluded    map[int]string // 外した変異の場所の Site.ID → 理由
 	noAttribute bool
+	tc          toolchain
 
 	out     *instrument.Output // いまの overlay の中身
 	overlay string             // いまの overlay.json のパス
@@ -72,7 +73,7 @@ func (b *builder) tryBuild(ctx context.Context, pkgPath, overlay, bin string) (o
 		return false, "", fmt.Errorf("ビルドの回数が上限(%d 回)に達したので止めます", maxBuilds)
 	}
 	b.builds++
-	output, err = Build(ctx, b.dir, pkgPath, overlay, bin)
+	output, err = b.tc.buildSwitch(ctx, b.dir, pkgPath, overlay, bin)
 	if errors.Is(err, errBuildFailed) {
 		return false, output, nil
 	}

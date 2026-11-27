@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
-	"github.com/ethiner/gomutator/internal/coverage"
 	"github.com/ethiner/gomutator/internal/identity"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
@@ -38,8 +37,8 @@ func statusFromString(s string) (Status, bool) {
 //
 // ソースの AST だけでは追えないもの(go:embed のファイルと、テストだけが import するメインモジュールの
 // パッケージ)は depHashes で求めて足します。
-func fingerprints(ctx context.Context, dir string, patterns []string, pkgs []*instrument.Package, env string) (map[string]string, map[string]map[string]string, error) {
-	codeDeps, testDeps, err := depHashes(ctx, dir, patterns)
+func fingerprints(ctx context.Context, tc toolchain, dir string, patterns []string, pkgs []*instrument.Package, env string) (map[string]string, map[string]map[string]string, error) {
+	codeDeps, testDeps, err := depHashes(ctx, tc, dir, patterns)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -132,6 +131,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 type pkgRun struct {
 	rep        *Report
 	b          *builder
+	tc         toolchain
 	cfg        Config
 	dir, tmp   string
 	index      int
@@ -160,10 +160,10 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		covBin += ".exe"
 	}
 	pr.rep.CoverBuilds++
-	if err := coverage.Build(ctx, pr.dir, p.PkgPath, covBin, environ(-1)); err != nil {
+	if err := pr.tc.buildCover(ctx, pr.dir, p.PkgPath, covBin); err != nil {
 		return nil, nil, err
 	}
-	cov, err := coverage.Measure(ctx, covBin, p.Dir, p.PkgPath, filepath.Join(pr.tmp, "cover", strconv.Itoa(pr.index)), environ(-1), pr.cfg.Parallel)
+	cov, err := pr.tc.measure(ctx, covBin, p.Dir, p.PkgPath, filepath.Join(pr.tmp, "cover", strconv.Itoa(pr.index)), pr.cfg.Parallel)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", p.PkgPath, err)
 	}
@@ -209,7 +209,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		_, ex := pr.b.excluded[results[i].Site]
 		return ex
 	})
-	took, err := Baseline(ctx, bin, p.Dir)
+	took, err := pr.tc.baseline(ctx, bin, p.Dir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", p.PkgPath, err)
 	}
@@ -218,7 +218,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	if timeout == 0 {
 		timeout = defaultLimit
 	}
-	if err := runMutants(ctx, bin, p.Dir, results, toRun, timeout, pr.cfg.Parallel); err != nil {
+	if err := runMutants(ctx, pr.tc, bin, p.Dir, results, toRun, timeout, pr.cfg.Parallel); err != nil {
 		return nil, nil, err
 	}
 	for _, i := range toRun {

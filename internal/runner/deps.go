@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -39,16 +38,10 @@ type listedPkg struct {
 //     変わったら、そのパッケージのテストはすべて変わったとみなす。
 //
 // 標準ライブラリと外部モジュールは含めません(外部モジュールは go.mod と go.sum で追います)。
-func depHashes(ctx context.Context, dir string, patterns []string) (code, tests map[string]string, err error) {
-	args := append([]string{"list", "-deps", "-test",
-		"-json=ImportPath,Dir,Standard,Module,GoFiles,CgoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,Deps"}, patterns...)
-	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Dir = dir
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string) (code, tests map[string]string, err error) {
+	out, err := tc.listDeps(ctx, dir, patterns)
 	if err != nil {
-		return nil, nil, fmt.Errorf("go list で依存を調べられませんでした: %w\n%s", err, stderr.String())
+		return nil, nil, err
 	}
 	byPath := map[string]*listedPkg{}
 	dec := json.NewDecoder(bytes.NewReader(out))
