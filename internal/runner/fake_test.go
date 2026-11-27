@@ -183,7 +183,7 @@ func (f *fakeToolchain) measure(_ context.Context, _, pkgDir, pkgPath, _ string,
 	defer f.mu.Unlock()
 	f.measureParallel = append(f.measureParallel, parallel)
 	if parallel < 1 {
-		// 本物は 1 本も起動できずに止まるので、ここで失敗させる。
+		// 本物は容量 0 のセマフォで待ち、1 本も起動できないので、ここでわかるように失敗させる。
 		return nil, fmt.Errorf("同時に実行する数が %d です", parallel)
 	}
 	p := f.pkgs[pkgPath]

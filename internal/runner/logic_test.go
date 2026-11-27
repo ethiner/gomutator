@@ -748,7 +748,7 @@ func byLine(results map[string]MutantResult) map[string]MutantResult {
 }
 
 // TestRunParallelDefault は、Config.Parallel が 0 なら DefaultParallel を、指定すればその数を、カバレッジの
-// 測定に渡すことを確かめます(ミュータントの実行にも同じ値が渡る)。0 のまま渡ると、どちらも 1 本も起動できずに止まります。
+// 測定に渡すことを確かめます(ミュータントの実行にも同じ値が渡る)。0 のまま渡ると、どちらも 1 本も起動できません。
 func TestRunParallelDefault(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
