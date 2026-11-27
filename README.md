@@ -58,6 +58,12 @@ go test ./...
 
 `go test ./...` は十数秒で終わります。`internal/runner` の判断のロジック(キャッシュ、`--since`、Timeout、ビルドの失敗の扱い)のテストは、go コマンドとテストバイナリの代わりに偽の実装を使い、本物の `go test -c` を通すテストは数本だけです(どれを残したかは `internal/runner/doc.go`)。Windows でウイルス対策ソフトのスキャンが遅いときは、テストを走らせるときだけ `TMP` を除外の中のディレクトリに向けると速くなります。
 
+gomutator を gomutator 自身に当てるときは、`GOMUTATOR_TEST_SLOTS=1` を付けます。`internal/runner` のテストを 1 つずつ動かすので、Timeout の上限(変異なしの実行時間から決まる)が、同時に動かしたときの時間に見合うようになります。付けないと、`internal/runner` のミュータントの多くが Timeout になります。
+
+```bash
+GOMUTATOR_TEST_SLOTS=1 ./gomutator.exe run --since main ./...
+```
+
 動作確認用の対象モジュールが `testdata/sample` にあります(別モジュールなので、上の `./...` には含まれません)。
 
 ```bash
