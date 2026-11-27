@@ -2,6 +2,8 @@ package runner
 
 import (
 	"flag"
+	"os"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
@@ -18,7 +20,20 @@ var rorOnly = []string{mutators.RORName}
 // gomutator を自分に当てると、このパッケージのテストバイナリが CPU の数だけ同時に動きます。
 // 上限がないと、1 本の中で数百のプロセスを起こし、2026-11-27 に 20 本同時でページングファイルが
 // 足りなくなって、ほとんどのテストが失敗しました。
-var runSlots = make(chan struct{}, 4)
+//
+// 枠の数は、環境変数 GOMUTATOR_TEST_SLOTS(1 以上の整数)で変えられます。既定は 4 です。
+// gomutator を自分に当てるときは 1 にします。Timeout の上限は、変異なしの実行を 1 本だけで測った時間から
+// 決まるので、テストを並べて速くするほど上限が縮み、同時に動かしたときに上限を
+// 超えるためです。gomutator は親の環境変数をテストバイナリに渡すので、
+// 変異なしの実行とミュータントの実行の両方に効きます。
+var runSlots = make(chan struct{}, slotCount())
+
+func slotCount() int {
+	if n, err := strconv.Atoi(os.Getenv("GOMUTATOR_TEST_SLOTS")); err == nil && n > 0 {
+		return n
+	}
+	return 4
+}
 
 const testParallel = 4
 
