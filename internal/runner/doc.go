@@ -22,4 +22,20 @@
 //
 // Windows ではテストバイナリが pkg.test.exe になり、Unix のプロセスグループが使えません。
 // いまはテストバイナリだけを終了させます。孫プロセスまで確実に終了させる方法は、OS ごとに後で用意します。
+//
+// go コマンドとテストバイナリの起動は、toolchain の継ぎ目(toolchain.go)を通します。既定は本物の実装です。
+// テストでは、判断のロジック(キャッシュの使い回し、--since の選び方、上限と Timeout の記録、単独で失敗する
+// テスト、変異なしの失敗、ビルドの失敗から変異の場所を外すこと)を、偽の実装(fake_test.go)で確かめます
+// (logic_test.go)。偽の実装は、テストが決めた「テストの世界」から結果を返し、プロセスを起こしません。
+//
+// 本物の go を通すテストは、偽の実装では確かめられない、go コマンドとテストバイナリの事実に頼るものだけです。
+//   - TestRunSample と TestRunSampleAllMutators: testdata/sample の全体。README の表どおりに判定し、元のファイルを書き換えない
+//   - TestRunTricky: カバレッジがどの位置を測るか(パッケージ変数の初期化と case の式は測らない)と、テストのない
+//     パッケージをビルドしないこと
+//   - TestRunNamedBoolDefault、TestRunEquality、TestRunAllMutatorsTraps: 埋め込んだコードがビルドでき、変異が
+//     手で導いたとおりに効くこと
+//   - TestRunZeroShadowedType: 本物のコンパイラのエラーの位置から、原因の変異の場所を特定して外すこと
+//   - TestRunLoopsAndAssign: 止まらない変異を、本物のテストバイナリで上限まで待って打ち切ること(Timeout)
+//   - TestRunSince: 本物の git と go で --since を通すこと(偽の実装のテストでも、git は本物)
+//   - TestExecTest: テストバイナリの判定と、時間切れのプロセスの終了
 package runner
