@@ -76,7 +76,8 @@ type Config struct {
 	Patterns []string // 対象パッケージのパターン。空なら ./...
 	// Timeout はミュータント 1 つの実行の上限です。0 なら、変異なしの実行時間から決めます。
 	Timeout time.Duration
-	// Parallel は同時に実行するミュータントの数です。0 なら CPU の数です。
+	// Parallel は同時に実行するテストバイナリの数です。ミュータントの実行とカバレッジの測定の両方に効きます。
+	// 0 なら DefaultParallel です。
 	Parallel int
 	// CacheDir は前回の結果(スナップショット)を置くディレクトリです。空ならキャッシュを使いません。
 	CacheDir string
@@ -143,6 +144,18 @@ func (r *Report) Score() (score float64, detected, scored int) {
 	return score, detected, scored
 }
 
+// MaxDefaultParallel は、並列の既定(DefaultParallel)の上限です。
+const MaxDefaultParallel = 4
+
+// DefaultParallel は、Config.Parallel が 0 のときに同時に実行するテストバイナリの数です。
+// CPU の数 numCPU の半分で、MaxDefaultParallel を超えず、1 を下回りません。
+//
+// 時間切れの上限は、変異なしの実行を 1 本だけで測った時間から決まります。同時に動かす数が多いと、
+// 1 本が上限を超えるほど遅くなり、終わるはずのミュータントが Timeout になります。
+func DefaultParallel(numCPU int) int {
+	return max(1, min(numCPU/2, MaxDefaultParallel))
+}
+
 // Run は対象パッケージの全ミュータントを埋め込み、パッケージごとにテストバイナリを 1 回だけ
 // ビルドして、ミュータントごとに実行します。
 func Run(ctx context.Context, cfg Config) (*Report, error) {
@@ -153,6 +166,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	dir, err := filepath.Abs(cfg.Dir)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Parallel <= 0 {
+		cfg.Parallel = DefaultParallel(runtime.NumCPU())
 	}
 	pkgs, err := instrument.Load(dir, patterns)
 	if err != nil {
@@ -404,9 +420,6 @@ func selectTests(m instrument.Mutant, cov *coverage.Map) MutantResult {
 // runMutants は、results のうち添字が toRun にあるものを実行し、Status と KilledBy を埋めます。
 // results[i].Tests と AllTests は、selectTests で決めておきます。
 func runMutants(ctx context.Context, tc toolchain, bin, pkgDir string, results []MutantResult, toRun []int, timeout time.Duration, parallel int) error {
-	if parallel <= 0 {
-		parallel = runtime.NumCPU()
-	}
 	errs := make([]error, len(toRun))
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup

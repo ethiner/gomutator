@@ -18,7 +18,9 @@
 //
 // 時間切れの上限は、パッケージごとに、変異なしの実行時間の 3 倍に 5 秒を足した値です。
 // Config.Timeout(CLI の --timeout)で、全パッケージに同じ値を指定できます。
-// 同時に実行する数は CPU の数で、Config.Parallel(CLI の --parallel)で変えられます。
+// 同時に実行する数は CPU の数の半分で、4 までです(DefaultParallel)。Config.Parallel(CLI の --parallel)で
+// 変えられます。上限は変異なしの実行を 1 本だけで測った時間から決まるので、同時に動かす数が多すぎると、
+// 終わるはずのミュータントが Timeout になります。
 //
 // テストバイナリは internal/proctree で起動し、時間切れのときも普通に終わったときも、テストが起こした
 // 子孫のプロセスまで止めます(Windows は Job Object、Unix はプロセスグループ)。

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,7 +55,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, `使い方: gomutator <サブコマンド> [引数]
+	fmt.Fprintf(w, `使い方: gomutator <サブコマンド> [引数]
 
 サブコマンド:
   run [フラグ] [パッケージ...]   ミューテーションテストを実行する(省略時は ./...)
@@ -81,8 +82,9 @@ run のフラグ:
                        (省略時は、パッケージごとに、変異なしで全テストを実行した時間の 3 倍に 5 秒を足した値)。
                        前回 Timeout だったものは、今回の上限のほうが長ければ、前回の結果を使わずにやり直す
   --parallel <数>      同時に実行するテストバイナリの数。ミュータントの実行とカバレッジの測定の両方に効く
-                       (省略時は CPU の数)。パッケージは 1 つずつ順に処理する
-`)
+                       (省略時は CPU の数の半分で、%d まで。この機械では %d)。パッケージは 1 つずつ順に処理する。
+                       多くすると、テストが遅くなって上限を超え、終わるはずのミュータントが Timeout になりやすい
+`, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()))
 }
 
 // formats は --format で選べる形式です。
@@ -98,7 +100,7 @@ type runOptions struct {
 	output   string        // 空なら標準出力
 	minScore float64       // 0 から 100。スコアがこれを下回ったら終了コードを 1 にする(0 なら下回らない)
 	timeout  time.Duration // ミュータント 1 個の実行の上限。0 なら変異なしの実行時間から決める
-	parallel int           // 同時に実行する数。0 なら CPU の数
+	parallel int           // 同時に実行する数。0 なら runner.DefaultParallel
 }
 
 // parseRunArgs は run の引数を読みます。flag パッケージのエラーは英語なので、自分で読みます。

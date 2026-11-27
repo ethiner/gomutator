@@ -408,3 +408,15 @@ func TestFailWatcher(t *testing.T) {
 		t.Errorf("name = %q, want TestA", got)
 	}
 }
+
+// TestDefaultParallel は、並列の既定が CPU の数の半分で、MaxDefaultParallel を超えず、1 を下回らないことを
+// 確かめます。0 になると、テストバイナリを 1 本も起動できずに止まります。
+func TestDefaultParallel(t *testing.T) {
+	for _, tt := range []struct{ numCPU, want int }{
+		{1, 1}, {2, 1}, {3, 1}, {4, 2}, {6, 3}, {8, 4}, {9, 4}, {20, 4}, {128, 4},
+	} {
+		if got := DefaultParallel(tt.numCPU); got != tt.want {
+			t.Errorf("DefaultParallel(%d) = %d, want %d", tt.numCPU, got, tt.want)
+		}
+	}
+}

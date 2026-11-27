@@ -204,14 +204,11 @@ func ListTests(ctx context.Context, bin, pkgDir string, env []string) ([]string,
 }
 
 // Measure は、テストを 1 つずつ実行してカバレッジを測り、Map を返します。
-// プロファイルは workDir に書き出します。parallel が 0 以下なら CPU の数だけ同時に実行します。
+// プロファイルは workDir に書き出します。同時に parallel(1 以上)個まで実行します。
 func Measure(ctx context.Context, bin, pkgDir, pkgPath, workDir string, env []string, parallel int) (*Map, error) {
 	tests, err := ListTests(ctx, bin, pkgDir, env)
 	if err != nil {
 		return nil, err
-	}
-	if parallel <= 0 {
-		parallel = runtime.NumCPU()
 	}
 	profiles := make([][]Block, len(tests))
 	failed := make([]bool, len(tests))
