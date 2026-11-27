@@ -20,8 +20,8 @@
 // Config.Timeout(CLI の --timeout)で、全パッケージに同じ値を指定できます。
 // 同時に実行する数は CPU の数で、Config.Parallel(CLI の --parallel)で変えられます。
 //
-// Windows ではテストバイナリが pkg.test.exe になり、Unix のプロセスグループが使えません。
-// いまはテストバイナリだけを終了させます。孫プロセスまで確実に終了させる方法は、OS ごとに後で用意します。
+// テストバイナリは internal/proctree で起動し、時間切れのときも普通に終わったときも、テストが起こした
+// 子孫のプロセスまで止めます(Windows は Job Object、Unix はプロセスグループ)。
 //
 // go コマンドとテストバイナリの起動は、toolchain の継ぎ目(toolchain.go)を通します。既定は本物の実装です。
 // テストでは、判断のロジック(キャッシュの使い回し、--since の選び方、上限と Timeout の記録、単独で失敗する
@@ -39,5 +39,5 @@
 //   - TestRunZeroShadowedType: 本物のコンパイラのエラーの位置から、原因の変異の場所を特定して外すこと
 //   - TestRunLoopsAndAssign: 止まらない変異を、本物のテストバイナリで上限まで待って打ち切ること(Timeout)
 //   - TestRunSince: 本物の git と go で --since を通すこと(偽の実装のテストでも、git は本物)
-//   - TestExecTest: テストバイナリの判定と、時間切れのプロセスの終了
+//   - TestExecTest: テストバイナリの判定と、時間切れと普通の終了のあとに孫プロセスが残らないこと
 package runner

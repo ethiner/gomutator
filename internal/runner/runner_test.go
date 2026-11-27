@@ -310,6 +310,7 @@ func TestHelperProcess(t *testing.T) {
 }
 
 func TestExecTest(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		mode       string
 		spawn      bool // 孫を起こす。孫は出力のパイプを握ったまま止まらない
@@ -329,6 +330,7 @@ func TestExecTest(t *testing.T) {
 			name += "_spawn"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			env := append(os.Environ(), "GOMUTATOR_HELPER="+tt.mode)
 			pidFile := filepath.Join(t.TempDir(), "pid")
 			if tt.spawn {
