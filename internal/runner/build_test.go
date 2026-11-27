@@ -203,7 +203,7 @@ func checkCompileErrors(t *testing.T, rep *Report, got map[string]MutantResult, 
 
 // TestRunCompileErrorAttribute は、ビルドが失敗したら、エラーの位置から原因の比較を特定して外し、
 // ビルドし直すことを確かめます。
-func TestRunCompileErrorAttribute(t *testing.T) {
+func TestOldRunCompileErrorAttribute(t *testing.T) {
 	rep, got := runNamedBool(t, Config{Mutators: rorOnly, noResultTypeCheck: true})
 	checkCompileErrors(t, rep, got, "MyBool")
 	// 2 か所とも 1 回目のエラーで見つかるので、ビルドは 2 回。
@@ -213,7 +213,7 @@ func TestRunCompileErrorAttribute(t *testing.T) {
 }
 
 // TestRunCompileErrorBisect は、位置で特定できないときに、二分探索で原因の比較を見つけることを確かめます。
-func TestRunCompileErrorBisect(t *testing.T) {
+func TestOldRunCompileErrorBisect(t *testing.T) {
 	rep, got := runNamedBool(t, Config{Mutators: rorOnly, noResultTypeCheck: true, noAttribute: true})
 	checkCompileErrors(t, rep, got, "二分探索")
 	if rep.Builds < 3 {
@@ -222,7 +222,7 @@ func TestRunCompileErrorBisect(t *testing.T) {
 }
 
 // TestRunCompileErrorNotMutant は、比較を埋め込まなくてもビルドが失敗するなら、探さずにエラーで止めることを確かめます。
-func TestRunCompileErrorNotMutant(t *testing.T) {
+func TestOldRunCompileErrorNotMutant(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}

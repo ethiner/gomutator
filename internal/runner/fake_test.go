@@ -1,0 +1,343 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ethiner/gomutator/internal/coverage"
+	"github.com/ethiner/gomutator/internal/instrument"
+)
+
+// fakeToolchain は、go コマンドとテストバイナリの代わりに、テストが決めた「テストの世界」から結果を返します。
+// プロセスは起こしません。判断のロジック(キャッシュ、--since、上限、ビルドの失敗の扱い)を確かめるテストに使います。
+//
+// ミュータントの判定は、テストごとの規則から決めます。テストは covers の関数にあるミュータントを殺します。
+// ただし survive にあるものでは通り、hang にあるものでは止まりません。規則は「関数名 元→置換」で書きます
+// (例: "IsAdult >=→>")。行と列を入れないので、コードを動かしても同じ規則が当たります。
+type fakeToolchain struct {
+	mu   sync.Mutex
+	pkgs map[string]*fakePkg // パッケージのパス → テスト
+
+	// list が nil でなければ go list -deps -test の代わりに呼びます。nil なら空の出力を返します
+	// (go:embed のファイルも、テストだけが import するパッケージもない)。
+	list func(ctx context.Context, dir string, patterns []string) ([]byte, error)
+
+	// badSites は、埋め込むとビルドが失敗する変異の場所(Site.ID)と、そのときのメッセージです。
+	badSites map[int]string
+	// noPos なら、ビルドが失敗したときの出力に位置を出しません(二分探索の経路を通る)。
+	noPos bool
+	// brokenRuntime なら、変異の場所を 1 つも埋め込まなくてもビルドが失敗します。
+	brokenRuntime bool
+
+	bins map[string]string // 切り替え用のバイナリのパス → パッケージのパス
+
+	// 記録
+	coverBuilds, switchBuilds []string // ビルドしたパッケージ
+	runs                      []fakeRun
+}
+
+type fakePkg struct {
+	tests []*fakeTest
+}
+
+type fakeTest struct {
+	name    string
+	covers  []string // 通る関数の名前(メソッドはレシーバーを付けない)
+	alone   bool     // 単独で実行すると失敗する(全テストを順に実行すると通る)
+	broken  bool     // 変異がなくても失敗する(単独でも、変異なしの実行でも)
+	survive []string // このテストが殺さないミュータント(「関数名 元→置換」)
+	hang    []string // このテストが止まらなくなるミュータント
+}
+
+// fakeRun はミュータントの実行 1 回の記録です。
+type fakeRun struct {
+	key   string // MutantKey
+	name  string // 「関数名 行:元→置換」
+	tests string // 実行したテスト。全テストなら "*"
+}
+
+// fakeRunTime は、偽のテストバイナリの 1 回の実行にかかる時間です。上限がこれ以下なら Timeout にします。
+const fakeRunTime = time.Millisecond
+
+// fakeBaselineTime は、偽の変異なしの実行にかかる時間です(既定の上限は 3 倍に 5 秒を足した値)。
+const fakeBaselineTime = 100 * time.Millisecond
+
+func newFake(pkgs map[string][]*fakeTest) *fakeToolchain {
+	f := &fakeToolchain{pkgs: map[string]*fakePkg{}, bins: map[string]string{}}
+	for p, tests := range pkgs {
+		f.pkgs[p] = &fakePkg{tests: tests}
+	}
+	return f
+}
+
+// test は、パッケージ pkg のテスト name を返します(世界を書き換えるため)。
+func (f *fakeToolchain) test(pkg, name string) *fakeTest {
+	for _, t := range f.pkgs[pkg].tests {
+		if t.name == name {
+			return t
+		}
+	}
+	panic("偽のテストがありません: " + pkg + " " + name)
+}
+
+// takeRuns は、前回の呼び出しからあとに実行したミュータントを、「関数名 行:元→置換」の並べた形で返し、記録を消します。
+func (f *fakeToolchain) takeRuns() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, r := range f.runs {
+		out = append(out, r.name)
+	}
+	sort.Strings(out)
+	f.runs = nil
+	f.coverBuilds, f.switchBuilds = nil, nil
+	return out
+}
+
+func (f *fakeToolchain) goEnv(context.Context, string) (string, error) {
+	return "go1.fake windows amd64\n", nil
+}
+
+func (f *fakeToolchain) listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error) {
+	if f.list != nil {
+		return f.list(ctx, dir, patterns)
+	}
+	return nil, nil
+}
+
+func (f *fakeToolchain) buildCover(_ context.Context, _, pkgPath, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.coverBuilds = append(f.coverBuilds, pkgPath)
+	return nil
+}
+
+// siteRE は、変換後のファイルで変異の場所を包んだヘルパーの呼び出しです。最初の引数がその場所の ID です。
+var siteRE = regexp.MustCompile(`_gomutator_[a-z]+(?:\[[^\]]*\])?\((\d+)\b`)
+
+func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.switchBuilds = append(f.switchBuilds, pkgPath)
+	b, err := os.ReadFile(overlay)
+	if err != nil {
+		return "", err
+	}
+	var o struct{ Replace map[string]string }
+	if err := json.Unmarshal(b, &o); err != nil {
+		return "", err
+	}
+	// コンパイラと同じく、変換後のファイルのパスと行と列でエラーを出す。
+	var errs []string
+	dsts := make([]string, 0, len(o.Replace))
+	for _, dst := range o.Replace {
+		dsts = append(dsts, dst)
+	}
+	sort.Strings(dsts)
+	for _, dst := range dsts {
+		src, err := os.ReadFile(dst)
+		if err != nil {
+			return "", err
+		}
+		for _, m := range siteRE.FindAllSubmatchIndex(src, -1) {
+			var id int
+			fmt.Sscan(string(src[m[2]:m[3]]), &id)
+			msg, bad := f.badSites[id]
+			if !bad {
+				continue
+			}
+			line := 1 + strings.Count(string(src[:m[0]]), "\n")
+			col := m[0] - strings.LastIndex(string(src[:m[0]]), "\n")
+			errs = append(errs, fmt.Sprintf("%s:%d:%d: %s", dst, line, col, msg))
+		}
+	}
+	if f.brokenRuntime {
+		errs = append(errs, "ランタイムファイルとテストファイルの識別子が衝突しています")
+	}
+	if len(errs) == 0 {
+		f.bins[out] = pkgPath
+		return "", nil
+	}
+	if f.noPos {
+		errs = []string{"位置のないエラー"}
+	}
+	return "# " + pkgPath + "\n" + strings.Join(errs, "\n") + "\n", fmt.Errorf("%s: %w", pkgPath, errBuildFailed)
+}
+
+func (f *fakeToolchain) measure(_ context.Context, _, pkgDir, pkgPath, _ string, _ int) (*coverage.Map, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := f.pkgs[pkgPath]
+	if p == nil {
+		return nil, fmt.Errorf("偽のパッケージがありません: %s", pkgPath)
+	}
+	funcs, err := funcBodies(pkgDir, pkgPath)
+	if err != nil {
+		return nil, err
+	}
+	var names, failed []string
+	profiles := map[string][]coverage.Block{}
+	for _, t := range p.tests {
+		names = append(names, t.name)
+		if t.alone || t.broken {
+			failed = append(failed, t.name)
+			continue
+		}
+		for _, fn := range funcs {
+			b := fn.block
+			if slices.Contains(t.covers, fn.name) {
+				b.Count = 1
+			}
+			profiles[t.name] = append(profiles[t.name], b)
+		}
+	}
+	m := coverage.NewMap(pkgPath, names, profiles)
+	m.Failed = failed
+	return m, nil
+}
+
+type fakeFunc struct {
+	name  string
+	block coverage.Block
+}
+
+// funcBodies は、dir のテストでない Go ファイルの関数ごとに、本体を 1 つのブロックにして返します。
+func funcBodies(dir, pkgPath string) ([]fakeFunc, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		return nil, err
+	}
+	var out []fakeFunc
+	fset := token.NewFileSet()
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, file, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range f.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Body == nil {
+				continue
+			}
+			s, e := fset.Position(fd.Body.Lbrace), fset.Position(fd.Body.Rbrace)
+			out = append(out, fakeFunc{fd.Name.Name, coverage.Block{
+				File: path.Join(pkgPath, filepath.Base(file)), StartLine: s.Line, StartCol: s.Column,
+				EndLine: e.Line, EndCol: e.Column + 1, NumStmt: 1,
+			}})
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeToolchain) baseline(_ context.Context, bin, _ string) (time.Duration, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p := f.pkgs[f.bins[bin]]; p != nil {
+		for _, t := range p.tests {
+			if t.broken {
+				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)", errBaselineFailed, t.name)
+			}
+		}
+	}
+	return fakeBaselineTime, nil
+}
+
+// fakeVerdict は、テスト 1 つをミュータントを有効にして実行した結果です。
+type fakeVerdict int
+
+const (
+	fakePass fakeVerdict = iota
+	fakeFail
+	fakeHang
+)
+
+// mutantName は、規則に書く「関数名 元→置換」です。
+func mutantName(m instrument.Mutant) string {
+	return m.Scope[strings.LastIndex(m.Scope, " ")+1:] + " " + m.Original + "→" + m.Replacement
+}
+
+func (t *fakeTest) verdict(m instrument.Mutant) fakeVerdict {
+	fn := m.Scope[strings.LastIndex(m.Scope, " ")+1:]
+	name := mutantName(m)
+	switch {
+	case !slices.Contains(t.covers, fn):
+		return fakePass
+	case slices.Contains(t.hang, name):
+		return fakeHang
+	case slices.Contains(t.survive, name):
+		return fakePass
+	}
+	return fakeFail
+}
+
+func (f *fakeToolchain) runMutant(_ context.Context, _, _ string, m instrument.Mutant, args []string, timeout time.Duration) (Status, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := f.pkgs[m.PkgPath]
+	if p == nil {
+		return 0, "", fmt.Errorf("偽のパッケージがありません: %s", m.PkgPath)
+	}
+	var run *regexp.Regexp
+	failfast := false
+	for _, a := range args {
+		switch {
+		case a == "-test.failfast":
+			failfast = true
+		case strings.HasPrefix(a, "-test.run="):
+			run = regexp.MustCompile(strings.TrimPrefix(a, "-test.run="))
+		default:
+			return 0, "", fmt.Errorf("偽のテストバイナリが知らない引数です: %s", a)
+		}
+	}
+	var selected []*fakeTest
+	var names []string
+	for _, t := range p.tests {
+		if run == nil || run.MatchString(t.name) {
+			selected = append(selected, t)
+			names = append(names, t.name)
+		}
+	}
+	rec := fakeRun{key: m.Key, name: fmt.Sprintf("%s %d:%s→%s", m.Scope[strings.LastIndex(m.Scope, " ")+1:], m.Pos.Line, m.Original, m.Replacement), tests: "*"}
+	if run != nil {
+		rec.tests = strings.Join(names, ",")
+	}
+	f.runs = append(f.runs, rec)
+	if timeout <= fakeRunTime {
+		return Timeout, "", nil
+	}
+	// テストはテストの順に 1 つずつ動く。止まらないテストに来たら、そこから先には進まない。
+	killedBy := ""
+	for _, t := range selected {
+		switch t.verdict(m) {
+		case fakeHang:
+			return Timeout, "", nil
+		case fakeFail:
+			if killedBy == "" {
+				killedBy = t.name
+			}
+			if failfast {
+				return Killed, killedBy, nil
+			}
+		}
+	}
+	if killedBy != "" {
+		return Killed, killedBy, nil
+	}
+	return Survived, "", nil
+}

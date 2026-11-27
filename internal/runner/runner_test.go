@@ -282,7 +282,7 @@ func writeModule(t *testing.T, dir string, files map[string]string) {
 
 // TestRunIsolatedFailure は、単独で実行すると失敗するテストがあるとき、止めずに警告を出し、
 // そのパッケージのミュータントをすべて全テストで判定することを確かめます。
-func TestRunIsolatedFailure(t *testing.T) {
+func TestOldRunIsolatedFailure(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
@@ -347,7 +347,7 @@ func TestNeedsSet(t *testing.T) {
 	}
 }
 
-func TestRunBaselineFails(t *testing.T) {
+func TestOldRunBaselineFails(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}

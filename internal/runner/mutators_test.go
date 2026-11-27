@@ -512,7 +512,7 @@ func TestRunLoopsAndAssign(t *testing.T) {
 // 判定済みのミュータントの記録が消えないことを確かめます(一部だけの実行は、前回の記録に併合する)。
 // ROR だけ → 全体 → ROR だけ → 全体で、2 回目は ROR 以外の 14 個だけを実行し、3 回目と 4 回目は
 // ビルドもテストもしません。
-func TestRunMutatorsSubsetCache(t *testing.T) {
+func TestOldRunMutatorsSubsetCache(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}

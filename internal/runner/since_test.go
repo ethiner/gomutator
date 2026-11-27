@@ -15,6 +15,12 @@ func sinceRepo(t *testing.T) string {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
+	return gitRepo(t)
+}
+
+// gitRepo は testdata/sample の中身で git のリポジトリを作り、コミットします。
+func gitRepo(t *testing.T) string {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git がない")
 	}
@@ -101,7 +107,7 @@ func TestRunSince(t *testing.T) {
 
 // TestRunSinceCache は、--since のあとの全体の実行で、判定していなかったミュータントを判定し、
 // 判定したものは使い回すことを確かめます。
-func TestRunSinceCache(t *testing.T) {
+func TestOldRunSinceCache(t *testing.T) {
 	dir := sinceRepo(t)
 	cacheDir := t.TempDir()
 	run := func(since string) *Report {
@@ -148,7 +154,7 @@ func TestRunSinceCache(t *testing.T) {
 
 // TestRunSinceAfterFull は、全体の実行 → --since → --since → 全体の実行を、何も変えずに続けたとき、
 // 最初の 1 回のあとはビルドもテストもしないことを確かめます(README の記述どおり)。
-func TestRunSinceAfterFull(t *testing.T) {
+func TestOldRunSinceAfterFull(t *testing.T) {
 	dir := sinceRepo(t)
 	cacheDir := t.TempDir()
 	run := func(since string) *Report {

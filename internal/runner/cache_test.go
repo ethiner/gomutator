@@ -167,7 +167,7 @@ func countReused(results map[string]MutantResult, scope string) (reused, total i
 }
 
 // TestRunCache は、前回の結果をどこまで使い回すかを、編集を重ねながら確かめます。
-func TestRunCache(t *testing.T) {
+func TestOldRunCache(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
@@ -275,7 +275,7 @@ func TestRunCache(t *testing.T) {
 }
 
 // TestRunCacheBroken は、壊れたスナップショットを空として扱うことを確かめます。
-func TestRunCacheBroken(t *testing.T) {
+func TestOldRunCacheBroken(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
@@ -301,7 +301,7 @@ func TestRunCacheBroken(t *testing.T) {
 // TestRunCachePosOnlyEdit は、違いが AST の位置のフィールドがあるかないかにしか出ない書き換え
 // (f(xs...) と f(xs)、type T int と type T = int)で、前回の結果を使い回さないことを確かめます。
 // どちらの書き換えでもテストが失敗するようになるので、2 回目は変異なしの実行で止まるはずです。
-func TestRunCachePosOnlyEdit(t *testing.T) {
+func TestOldRunCachePosOnlyEdit(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
@@ -409,7 +409,7 @@ func Check(t *testing.T, ok bool) {
 
 // TestRunCacheDeps は、テストだけが import するパッケージや go:embed のファイルを変えたら、
 // 前回の結果を使わずに実行し直すこと、NoReuse で全部やり直すことを確かめます。
-func TestRunCacheDeps(t *testing.T) {
+func TestOldRunCacheDeps(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
@@ -453,7 +453,7 @@ func TestRunCacheDeps(t *testing.T) {
 // TestRunCacheDepsVariant は、testutil が対象のパッケージを import し、外部テストから使われる場合
 // (go list が「testutil [p.test]」という変種しか出さない場合)でも、testutil の変更を追うことを
 // 確かめます。testutil を含まないパターン(.)で実行します。
-func TestRunCacheDepsVariant(t *testing.T) {
+func TestOldRunCacheDepsVariant(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
@@ -487,7 +487,7 @@ func TestRunCacheDepsVariant(t *testing.T) {
 
 // TestRunCacheToolUnreadable は、gomutator の実行ファイルを読めないときに、警告を出して、
 // 前回の結果を使わず保存もせずに、判定は最後まで続けることを確かめます。
-func TestRunCacheToolUnreadable(t *testing.T) {
+func TestOldRunCacheToolUnreadable(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
@@ -517,7 +517,7 @@ func TestRunCacheToolUnreadable(t *testing.T) {
 
 // TestRunCacheTimeoutLimit は、Timeout の結果を、今回の上限のほうが長ければ使い回さないことを確かめます。
 // 上限を 1ns にするとテストバイナリを起動する前に時間切れになるので、実行したものはすべて Timeout になります。
-func TestRunCacheTimeoutLimit(t *testing.T) {
+func TestOldRunCacheTimeoutLimit(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
