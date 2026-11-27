@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ethiner/gomutator/internal/instrument"
+	"github.com/ethiner/gomutator/internal/proctree/proctreetest"
 )
 
 // key はミュータントを「行:元の演算子→置換」で表します。
@@ -295,6 +296,8 @@ func writeModule(t *testing.T, dir string, files map[string]string) {
 
 // TestHelperProcess は execTest のテストで子プロセスとして起動されます。
 func TestHelperProcess(t *testing.T) {
+	// proctreetest.Env が付いていれば、孫を起こしてから続ける。
+	proctreetest.Act()
 	switch os.Getenv("GOMUTATOR_HELPER") {
 	case "":
 		t.Skip("子プロセスとして起動されたときだけ動く")
@@ -309,17 +312,28 @@ func TestHelperProcess(t *testing.T) {
 func TestExecTest(t *testing.T) {
 	tests := []struct {
 		mode       string
+		spawn      bool // 孫を起こす。孫は出力のパイプを握ったまま止まらない
 		timeout    time.Duration
 		want       Status
 		wantKiller string
 	}{
-		{"pass", time.Minute, Survived, ""},
-		{"fail", time.Minute, Killed, "TestHelperProcess"},
-		{"sleep", 500 * time.Millisecond, Timeout, ""},
+		{"pass", false, time.Minute, Survived, ""},
+		{"fail", false, time.Minute, Killed, "TestHelperProcess"},
+		{"sleep", false, 500 * time.Millisecond, Timeout, ""},
+		{"pass", true, time.Minute, Survived, ""},
+		{"sleep", true, 5 * time.Second, Timeout, ""},
 	}
 	for _, tt := range tests {
-		t.Run(tt.mode, func(t *testing.T) {
+		name := tt.mode
+		if tt.spawn {
+			name += "_spawn"
+		}
+		t.Run(name, func(t *testing.T) {
 			env := append(os.Environ(), "GOMUTATOR_HELPER="+tt.mode)
+			pidFile := filepath.Join(t.TempDir(), "pid")
+			if tt.spawn {
+				env = append(env, proctreetest.Env(pidFile)...)
+			}
 			start := time.Now()
 			got, killer, err := execTest(context.Background(), os.Args[0], t.TempDir(), []string{"-test.run=^TestHelperProcess$"}, env, tt.timeout)
 			if err != nil {
@@ -330,6 +344,11 @@ func TestExecTest(t *testing.T) {
 			}
 			if d := time.Since(start); d > 30*time.Second {
 				t.Errorf("%v かかりました。時間切れでプロセスが終了していないかもしれません", d)
+			}
+			if tt.spawn {
+				if pid := proctreetest.PID(t, pidFile); !proctreetest.Gone(pid, 5*time.Second) {
+					t.Errorf("孫(PID %d)が残っています", pid)
+				}
 			}
 		})
 	}

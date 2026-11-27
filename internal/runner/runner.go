@@ -20,6 +20,7 @@ import (
 	"github.com/ethiner/gomutator/internal/diff"
 	"github.com/ethiner/gomutator/internal/instrument"
 	"github.com/ethiner/gomutator/internal/mutators"
+	"github.com/ethiner/gomutator/internal/proctree"
 )
 
 // Status はミュータントの判定です。
@@ -365,7 +366,7 @@ func Baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error) {
 	cmd := exec.CommandContext(ctx, bin)
 	cmd.Dir = pkgDir
 	cmd.Env = environ(-1)
-	out, err := cmd.CombinedOutput()
+	out, err := proctree.CombinedOutput(cmd)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %v\n%s", errBaselineFailed, err, out)
 	}
@@ -430,9 +431,7 @@ func runMutants(ctx context.Context, tc toolchain, bin, pkgDir string, results [
 // execTest はテストバイナリを 1 回実行して判定します。Killed のときは、出力の
 // 「--- FAIL: 名前」の行から、最初に失敗したトップレベルのテストの名前も返します。
 //
-// 時間切れのときは exec.CommandContext がプロセスを終了させます(Windows では TerminateProcess)。
-// テストが起動した孫プロセスまでは終了させません。WaitDelay を付けているので、
-// 孫プロセスが出力を握ったままでも待ち続けることはありません。
+// 時間切れのときも普通に終わったときも、テストが起動した孫プロセスまで止めます(proctree)。
 func execTest(ctx context.Context, bin, dir string, args, env []string, timeout time.Duration) (Status, string, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, "", err
@@ -442,12 +441,11 @@ func execTest(ctx context.Context, bin, dir string, args, env []string, timeout 
 	cmd := exec.CommandContext(tctx, bin, args...)
 	cmd.Dir = dir
 	cmd.Env = env
-	cmd.WaitDelay = time.Second
 	// 出力は貯めず、失敗したテストの名前だけを拾う。
 	fw := &failWatcher{}
 	cmd.Stdout = fw
 	cmd.Stderr = fw
-	err := cmd.Run()
+	err := proctree.Run(cmd)
 	switch {
 	case ctx.Err() != nil:
 		return 0, "", ctx.Err()

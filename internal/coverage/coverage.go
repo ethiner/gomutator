@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/ethiner/gomutator/internal/proctree"
 )
 
 // Block はカバレッジプロファイルの 1 行(1 つのブロック)です。行と列は 1 から数えます。
@@ -194,7 +196,7 @@ func ListTests(ctx context.Context, bin, pkgDir string, env []string) ([]string,
 	cmd := exec.CommandContext(ctx, bin, "-test.list", ".")
 	cmd.Dir = pkgDir
 	cmd.Env = env
-	out, err := cmd.CombinedOutput()
+	out, err := proctree.CombinedOutput(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("テストの一覧を取れませんでした: %w\n%s", err, out)
 	}
@@ -253,7 +255,7 @@ func measureOne(ctx context.Context, bin, pkgDir, work, test string, env []strin
 	cmd := exec.CommandContext(ctx, bin, "-test.run=^"+test+"$", "-test.coverprofile="+prof, "-test.gocoverdir="+covDir)
 	cmd.Dir = pkgDir
 	cmd.Env = env
-	out, err := cmd.CombinedOutput()
+	out, err := proctree.CombinedOutput(cmd)
 	if ctx.Err() != nil {
 		return nil, false, ctx.Err()
 	}
