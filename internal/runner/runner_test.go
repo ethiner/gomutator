@@ -52,12 +52,22 @@ func TestRunSample(t *testing.T) {
 	}
 	before := snapshot(t, dir)
 
-	rep, err := Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir})
+	cfg := Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir, CacheDir: t.TempDir(), ToolVersion: "test"}
+	rep, err := Run(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Builds != 1 || rep.CoverBuilds != 1 {
 		t.Errorf("ビルドの回数 = %d(カバレッジ用 %d), want どちらも 1(パッケージは 1 つ)", rep.Builds, rep.CoverBuilds)
+	}
+	// 本物の go env と go list でキャッシュの環境とハッシュを求めても、何も変えなければ何も実行しない。
+	again, err := Run(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Builds != 0 || again.CoverBuilds != 0 || again.TestRuns != 0 || again.Reused != len(rep.Results) {
+		t.Errorf("2 回目: ビルド %d 回(カバレッジ用 %d 回)、実行 %d 回、使い回し %d; want 0、0、0、%d",
+			again.Builds, again.CoverBuilds, again.TestRuns, again.Reused, len(rep.Results))
 	}
 	if len(rep.Results) != 20 {
 		t.Errorf("ミュータントの数 = %d, want 20(比較 4 か所 × 置換 5 種類)", len(rep.Results))

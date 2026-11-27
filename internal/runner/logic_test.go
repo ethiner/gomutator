@@ -96,9 +96,11 @@ func cacheWorld() map[string][]*fakeTest {
 }
 
 // TestRunCache は、前回の結果をどこまで使い回すかを、編集を重ねながら確かめます。
+// go list は本物です(sub は cm を import するので、cm がテストだけの依存でないことを、本物の出力で確かめる)。
 func TestRunCache(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, cacheModule, cacheWorld())
+	c.f.list = realToolchain{}.listDeps
 
 	// 1 回目: 全部を判定する。
 	rep1, first := c.run()
