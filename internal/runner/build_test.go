@@ -126,7 +126,7 @@ func runNamedBool(t *testing.T, cfg Config) (*Report, map[string]MutantResult) {
 	}
 	dir := t.TempDir()
 	writeModule(t, dir, namedBoolModule)
-	cfg.Dir = dir
+	cfg.Dir, cfg.Parallel = dir, testParallel
 	rep, err := Run(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +142,7 @@ func runNamedBool(t *testing.T, cfg Config) (*Report, map[string]MutantResult) {
 // (_gomutator_cmp(…) == true) で包んで 5 個ずつ判定し、CompileError がなく、ビルドが 1 回で済むことを
 // 確かめます(2026-11-25 までは 2 か所の 10 個が CompileError でした)。
 func TestRunNamedBoolDefault(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	rep, got := runNamedBool(t, Config{Mutators: rorOnly})
 	if len(rep.Results) != 20 || rep.Count(CompileError) != 0 {
 		t.Errorf("ミュータント %d 個、CompileError %d 個, want 20 個と 0 個", len(rep.Results), rep.Count(CompileError))

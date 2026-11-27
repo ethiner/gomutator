@@ -194,10 +194,10 @@ func TestRunEquality(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
-	t.Parallel()
+	parallelRun(t)
 	dir := t.TempDir()
 	writeModule(t, dir, equalityModule)
-	rep, err := Run(context.Background(), Config{Dir: dir, Timeout: 10 * time.Second})
+	rep, err := Run(context.Background(), Config{Parallel: testParallel, Dir: dir, Timeout: 10 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

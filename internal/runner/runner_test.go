@@ -45,14 +45,14 @@ func TestRunSample(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
-	t.Parallel()
+	parallelRun(t)
 	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "sample"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	before := snapshot(t, dir)
 
-	rep, err := Run(context.Background(), Config{Mutators: rorOnly, Dir: dir})
+	rep, err := Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestRunTricky(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
-	t.Parallel()
+	parallelRun(t)
 	dir := t.TempDir()
 	files := map[string]string{
 		"go.mod": "module example.com/tricky\n\ngo 1.22\n",
@@ -215,7 +215,7 @@ func BenchmarkSteps(b *testing.B) {
 			t.Fatal(err)
 		}
 	}
-	rep, err := Run(context.Background(), Config{Mutators: rorOnly, Dir: dir})
+	rep, err := Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -97,7 +97,7 @@ func cacheWorld() map[string][]*fakeTest {
 
 // TestRunCache は、前回の結果をどこまで使い回すかを、編集を重ねながら確かめます。
 func TestRunCache(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	c := newFakeEnv(t, cacheModule, cacheWorld())
 
 	// 1 回目: 全部を判定する。
@@ -211,7 +211,7 @@ func TestRunCache(t *testing.T) {
 
 // TestRunCacheBroken は、壊れたスナップショットを空として扱うことを確かめます。
 func TestRunCacheBroken(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
 		"go.mod":    "module example.com/br\n\ngo 1.22\n",
 		"a.go":      "package br\n\nfunc Less(a, b int) bool { return a < b }\n",
@@ -282,7 +282,7 @@ func TestName(t *testing.T) {
 		"定義と別名":     {"type T int", "type T = int", "TestName"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+			parallelRun(t)
 			c := newFakeEnv(t, module, map[string][]*fakeTest{"example.com/po": {
 				// len(xs) <= 0 は、Count() と Count(1, 2) では結果が同じ。Survived があるので、
 				// 実行するテストが変わると使い回さない(Killed は、殺したテストが同じなら使い回す)。
@@ -314,7 +314,7 @@ func depsWorld() map[string][]*fakeTest {
 // TestRunCacheDeps は、テストだけが import するパッケージや go:embed のファイルを変えたら、
 // 前回の結果を使わずに実行し直すこと、NoReuse で全部やり直すことを確かめます。go list は本物です。
 func TestRunCacheDeps(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	c := newFakeEnv(t, depsModule, depsWorld())
 	c.f.list = realToolchain{}.listDeps
 	const all = 10 // Over と Under の 2 か所 × 5
@@ -355,7 +355,7 @@ func TestRunCacheDeps(t *testing.T) {
 // (go list が「testutil [p.test]」という変種しか出さない場合)でも、testutil の変更を追うことを
 // 確かめます。testutil を含まないパターン(.)で実行します。go list は本物です。
 func TestRunCacheDepsVariant(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
 		"go.mod":        "module example.com/vr\n\ngo 1.22\n",
 		"a.go":          "package vr\n\nfunc Under(n int) bool { return n < 100 }\n",
@@ -414,7 +414,7 @@ func TestRunCacheToolUnreadable(t *testing.T) {
 // TestRunCacheTimeoutLimit は、Timeout の結果を、今回の上限のほうが長ければ使い回さないことを確かめます。
 // 上限を 1ns にすると、偽のテストバイナリはどれも上限までに終わらないので、実行したものはすべて Timeout になります。
 func TestRunCacheTimeoutLimit(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
 		"go.mod":    "module example.com/tl\n\ngo 1.22\n",
 		"a.go":      "package tl\n\nfunc Less(a, b int) bool { return a < b }\n",
@@ -459,7 +459,7 @@ func sampleWorld() map[string][]*fakeTest {
 // ROR だけ → 全体 → ROR だけ → 全体で、2 回目は ROR 以外の 14 個だけを実行し、3 回目と 4 回目は
 // ビルドもテストもしません。
 func TestRunMutatorsSubsetCache(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "sample"))
 	if err != nil {
 		t.Fatal(err)
@@ -521,7 +521,7 @@ func (c *fakeEnv) since(since string) *Report {
 // TestRunSinceCache は、--since のあとの全体の実行で、判定していなかったミュータントを判定し、
 // 判定したものは使い回すことを確かめます。git は本物です。
 func TestRunSinceCache(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	c := fakeSinceRepo(t)
 	rep := c.since("HEAD")
 	if len(rep.Results) != 5 || rep.TestRuns != 5 {
@@ -562,7 +562,7 @@ func TestRunSinceCache(t *testing.T) {
 // TestRunSinceAfterFull は、全体の実行 → --since → --since → 全体の実行を、何も変えずに続けたとき、
 // 最初の 1 回のあとはビルドもテストもしないことを確かめます(README の記述どおり)。git は本物です。
 func TestRunSinceAfterFull(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	c := fakeSinceRepo(t)
 	if rep := c.since(""); rep.TestRuns != 20 {
 		t.Fatalf("1 回目の全体: 実行 %d 回, want 20", rep.TestRuns)
@@ -583,7 +583,7 @@ func TestRunSinceAfterFull(t *testing.T) {
 // TestRunIsolatedFailure は、単独で実行すると失敗するテストがあるとき、止めずに警告を出し、
 // そのパッケージのミュータントをすべて全テストで判定することを確かめます。
 func TestRunIsolatedFailure(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
 		"go.mod": "module example.com/dep\n\ngo 1.22\n",
 		"a.go": `package dep
@@ -651,7 +651,7 @@ func TestNeedsSet(t *testing.T) {
 
 // TestRunBaselineFails は、変異なしの実行が失敗したら、ミュータントを実行せずにエラーで止めることを確かめます。
 func TestRunBaselineFails(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
 		"go.mod":    "module example.com/bad\n\ngo 1.22\n",
 		"a.go":      "package bad\n\nfunc Less(a, b int) bool { return a < b }\n",
@@ -695,7 +695,7 @@ func badNamedBool(t *testing.T) *fakeEnv {
 // TestRunCompileErrorAttribute は、ビルドが失敗したら、エラーの位置から原因の変異の場所を特定して外し、
 // ビルドし直すことを確かめます。
 func TestRunCompileErrorAttribute(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	c := badNamedBool(t)
 	rep, got := c.run()
 	checkCompileErrors(t, rep, byLine(got), "MyBool")
@@ -709,7 +709,7 @@ func TestRunCompileErrorAttribute(t *testing.T) {
 // TestRunCompileErrorBisect は、エラーの位置から特定できないときに、二分探索で原因の変異の場所を
 // 見つけることを確かめます。
 func TestRunCompileErrorBisect(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	c := badNamedBool(t)
 	c.f.noPos = true
 	rep, got := c.run()
@@ -722,7 +722,7 @@ func TestRunCompileErrorBisect(t *testing.T) {
 
 // TestRunCompileErrorNotMutant は、変異の場所を埋め込まなくてもビルドが失敗するなら、探さずにエラーで止めることを確かめます。
 func TestRunCompileErrorNotMutant(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	c := newFakeEnv(t, namedBoolModule, namedBoolWorld())
 	c.cacheDir = ""
 	c.f.brokenRuntime = true

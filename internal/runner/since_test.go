@@ -46,11 +46,11 @@ func gitRepo(t *testing.T) string {
 }
 
 func TestRunSince(t *testing.T) {
-	t.Parallel()
+	parallelRun(t)
 	dir := sinceRepo(t)
 
 	// 変更がなければ、何も判定せず、何もビルドしない。
-	rep, err := Run(context.Background(), Config{Mutators: rorOnly, Dir: dir, Since: "HEAD"})
+	rep, err := Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir, Since: "HEAD"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestRunSince(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "extra.go"), []byte("package sample\n\nfunc Big(n int) bool { return n > 1000 }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rep, err = Run(context.Background(), Config{Mutators: rorOnly, Dir: dir, Since: "HEAD"})
+	rep, err = Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir, Since: "HEAD"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestRunSince(t *testing.T) {
 		t.Errorf("実行 %d 回, want 5(Big はテストがない)", rep.TestRuns)
 	}
 
-	if _, err := Run(context.Background(), Config{Mutators: rorOnly, Dir: dir, Since: "no-such-ref"}); err == nil || !strings.Contains(err.Error(), "no-such-ref") {
+	if _, err := Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir, Since: "no-such-ref"}); err == nil || !strings.Contains(err.Error(), "no-such-ref") {
 		t.Errorf("不明な ref: err = %v", err)
 	}
 }

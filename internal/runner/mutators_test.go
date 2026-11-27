@@ -27,13 +27,13 @@ func TestRunSampleAllMutators(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
-	t.Parallel()
+	parallelRun(t)
 	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "sample"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	before := snapshot(t, dir)
-	rep, err := Run(context.Background(), Config{Dir: dir})
+	rep, err := Run(context.Background(), Config{Parallel: testParallel, Dir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,10 +213,10 @@ func TestRunAllMutatorsTraps(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
-	t.Parallel()
+	parallelRun(t)
 	dir := t.TempDir()
 	writeModule(t, dir, trapsModule)
-	rep, err := Run(context.Background(), Config{Dir: dir, Timeout: 10 * time.Second})
+	rep, err := Run(context.Background(), Config{Parallel: testParallel, Dir: dir, Timeout: 10 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestRunZeroShadowedType(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
-	t.Parallel()
+	parallelRun(t)
 	dir := t.TempDir()
 	writeModule(t, dir, map[string]string{
 		"go.mod": "module example.com/shadow\n\ngo 1.22\n",
@@ -333,7 +333,7 @@ func TestAll(t *testing.T) {
 }
 `,
 	})
-	rep, err := Run(context.Background(), Config{Dir: dir})
+	rep, err := Run(context.Background(), Config{Parallel: testParallel, Dir: dir})
 	if err != nil {
 		t.Fatalf("止まらずに続けるはず: %v", err)
 	}
@@ -458,10 +458,10 @@ func TestRunLoopsAndAssign(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
-	t.Parallel()
+	parallelRun(t)
 	dir := t.TempDir()
 	writeModule(t, dir, loopsModule)
-	rep, err := Run(context.Background(), Config{Dir: dir, Timeout: 3 * time.Second})
+	rep, err := Run(context.Background(), Config{Parallel: testParallel, Dir: dir, Timeout: 3 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
