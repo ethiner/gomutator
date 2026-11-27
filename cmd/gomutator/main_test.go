@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"go/token"
 	"os"
 	"os/exec"
@@ -37,6 +38,8 @@ func TestRun(t *testing.T) {
 		{name: "引数なし", args: nil, wantCode: 1, wantStderr: "使い方"},
 		{name: "version", args: []string{"version"}, wantCode: 0, wantStdout: version},
 		{name: "help", args: []string{"help"}, wantCode: 0, wantStdout: "使い方"},
+		{name: "help に並列の既定", args: []string{"help"}, wantCode: 0,
+			wantStdout: fmt.Sprintf("CPU の数の半分で、%d まで。この機械では %d)", runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()))},
 		{name: "run に不明なフラグ", args: []string{"run", "-x"}, wantCode: 1, wantStderr: "不明なフラグです: -x"},
 		{name: "不明なサブコマンド", args: []string{"nope"}, wantCode: 1, wantStderr: "不明なサブコマンドです: nope"},
 	}
