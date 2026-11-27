@@ -56,7 +56,7 @@ func (c *fakeEnv) run(patterns ...string) (*Report, map[string]MutantResult) {
 
 func (c *fakeEnv) edit(name, old, new string) {
 	c.t.Helper()
-	(&cacheEnv{t: c.t, dir: c.dir}).edit(name, old, new)
+	editFile(c.t, c.dir, name, old, new)
 }
 
 // expectRan は、前回からあとに実行したミュータントが、results のうち関数 funcs にあって

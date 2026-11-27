@@ -118,10 +118,6 @@ const (
 type Options struct {
 	// Mutators は使う mutator の名前です(mutators.All の中から)。nil ならすべてを使います。
 	Mutators []string
-	// NoResultTypeCheck は、比較の結果の型を見ずに、順序のある型の比較をいつも _gomutator_cmp だけで
-	// 包みます(結果が名前付きの bool 型として使われる場所では、ビルドが失敗する)。
-	// ビルドが失敗したときの処理をテストするためのものです。
-	NoResultTypeCheck bool
 }
 
 func (o Options) use(name string) bool {
@@ -496,7 +492,7 @@ func (pl *planner) binary(e *ast.BinaryExpr) {
 				// 元の比較をその場で実行し、有効なら結果を反転する。両辺の型と評価の順は元のままで、
 				// 結果は型の決まっていない bool なので、名前付きの bool 型の場所でもビルドできる。
 				w = wrap{start: start, end: end, rank: rankCmp, open: "((", close: fmt.Sprintf(") != %s(%d))", identOn, id)}
-			case !pl.opts.NoResultTypeCheck && !mutators.ResultIsBool(pl.p.Info.TypeOf(e)):
+			case !mutators.ResultIsBool(pl.p.Info.TypeOf(e)):
 				// 結果が名前付きの bool 型(type MyBool bool)として使われている。bool を返すヘルパーの
 				// 結果を true と比べ、型の決まっていない bool に戻す(比較の結果は型の決まっていない bool)。
 				w.open = "(" + w.open

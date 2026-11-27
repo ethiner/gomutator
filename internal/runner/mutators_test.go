@@ -27,6 +27,7 @@ func TestRunSampleAllMutators(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
+	t.Parallel()
 	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "sample"))
 	if err != nil {
 		t.Fatal(err)
@@ -212,6 +213,7 @@ func TestRunAllMutatorsTraps(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
+	t.Parallel()
 	dir := t.TempDir()
 	writeModule(t, dir, trapsModule)
 	rep, err := Run(context.Background(), Config{Dir: dir, Timeout: 10 * time.Second})
@@ -300,6 +302,7 @@ func TestRunZeroShadowedType(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
+	t.Parallel()
 	dir := t.TempDir()
 	writeModule(t, dir, map[string]string{
 		"go.mod": "module example.com/shadow\n\ngo 1.22\n",
@@ -455,6 +458,7 @@ func TestRunLoopsAndAssign(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
+	t.Parallel()
 	dir := t.TempDir()
 	writeModule(t, dir, loopsModule)
 	rep, err := Run(context.Background(), Config{Dir: dir, Timeout: 3 * time.Second})
@@ -505,49 +509,5 @@ func TestRunLoopsAndAssign(t *testing.T) {
 		if !seen[name] {
 			t.Errorf("%s がありません", name)
 		}
-	}
-}
-
-// TestRunMutatorsSubsetCache は、一部の mutator だけの実行と全体の実行を交互にしても、
-// 判定済みのミュータントの記録が消えないことを確かめます(一部だけの実行は、前回の記録に併合する)。
-// ROR だけ → 全体 → ROR だけ → 全体で、2 回目は ROR 以外の 14 個だけを実行し、3 回目と 4 回目は
-// ビルドもテストもしません。
-func TestOldRunMutatorsSubsetCache(t *testing.T) {
-	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
-	}
-	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "sample"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cacheDir := t.TempDir()
-	run := func(use []string) *Report {
-		t.Helper()
-		rep, err := Run(context.Background(), Config{Mutators: use, Dir: dir, CacheDir: cacheDir, ToolVersion: "test"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return rep
-	}
-	// 小文字と重複も受け付ける。
-	if rep := run([]string{"ror", "ROR"}); len(rep.Results) != 20 || rep.TestRuns != 20 {
-		t.Fatalf("1 回目(ROR だけ): 結果 %d 個、実行 %d 回, want 20 と 20", len(rep.Results), rep.TestRuns)
-	}
-	if rep := run(nil); len(rep.Results) != 34 || rep.Reused != 20 || rep.TestRuns != 14 {
-		t.Errorf("2 回目(全体): 結果 %d 個、使い回し %d、実行 %d 回; want 34、20、14", len(rep.Results), rep.Reused, rep.TestRuns)
-	}
-	for i, use := range [][]string{rorOnly, nil} {
-		rep := run(use)
-		want := 34
-		if use != nil {
-			want = 20
-		}
-		if len(rep.Results) != want || rep.Reused != want || rep.Builds != 0 || rep.CoverBuilds != 0 || rep.TestRuns != 0 {
-			t.Errorf("%d 回目: 結果 %d 個、使い回し %d、ビルド %d 回(カバレッジ用 %d 回)、実行 %d 回; want %d、%d、0、0、0",
-				i+3, len(rep.Results), rep.Reused, rep.Builds, rep.CoverBuilds, rep.TestRuns, want, want)
-		}
-	}
-	if _, err := Run(context.Background(), Config{Mutators: []string{}, Dir: dir}); err == nil {
-		t.Error("空の Mutators がエラーになりません")
 	}
 }

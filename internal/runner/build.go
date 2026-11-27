@@ -27,12 +27,11 @@ const reasonBisect = "エラーの位置から特定できなかったので、�
 // どの変異の場所も埋め込まず、ランタイムファイルだけを足したビルドも失敗するなら、
 // ミュータントのせいではないので、探さずにエラーで止めます。
 type builder struct {
-	dir         string // go コマンドを実行するディレクトリ
-	tmp         string
-	in          *instrument.Instrumenter
-	excluded    map[int]string // 外した変異の場所の Site.ID → 理由
-	noAttribute bool
-	tc          toolchain
+	dir      string // go コマンドを実行するディレクトリ
+	tmp      string
+	in       *instrument.Instrumenter
+	excluded map[int]string // 外した変異の場所の Site.ID → 理由
+	tc       toolchain
 
 	out     *instrument.Output // いまの overlay の中身
 	overlay string             // いまの overlay.json のパス
@@ -91,16 +90,14 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 		if ok {
 			return nil
 		}
-		if !b.noAttribute {
-			if found := b.attribute(output); len(found) > 0 {
-				for id, msg := range found {
-					b.excluded[id] = msg
-				}
-				if err := b.regenerate(); err != nil {
-					return err
-				}
-				continue
+		if found := b.attribute(output); len(found) > 0 {
+			for id, msg := range found {
+				b.excluded[id] = msg
 			}
+			if err := b.regenerate(); err != nil {
+				return err
+			}
+			continue
 		}
 
 		// 位置で特定できなかった。まず、ミュータントのせいかどうかを確かめる。

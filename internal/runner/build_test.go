@@ -142,6 +142,7 @@ func runNamedBool(t *testing.T, cfg Config) (*Report, map[string]MutantResult) {
 // (_gomutator_cmp(…) == true) で包んで 5 個ずつ判定し、CompileError がなく、ビルドが 1 回で済むことを
 // 確かめます(2026-11-25 までは 2 か所の 10 個が CompileError でした)。
 func TestRunNamedBoolDefault(t *testing.T) {
+	t.Parallel()
 	rep, got := runNamedBool(t, Config{Mutators: rorOnly})
 	if len(rep.Results) != 20 || rep.Count(CompileError) != 0 {
 		t.Errorf("ミュータント %d 個、CompileError %d 個, want 20 個と 0 個", len(rep.Results), rep.Count(CompileError))
@@ -173,7 +174,7 @@ func TestRunNamedBoolDefault(t *testing.T) {
 }
 
 // checkCompileErrors は、ビルドの失敗の処理で、F の a < b と K の a == b の比較だけが CompileError に
-// なったことを確かめます(noResultTypeCheck で、== true を付けずに包んだとき)。
+// なったことを確かめます(偽の toolchain で、この 2 か所をビルドを失敗させる場所にしたとき)。
 // ビルドの回数は呼び出し側で確かめます。
 func checkCompileErrors(t *testing.T, rep *Report, got map[string]MutantResult, reason string) {
 	t.Helper()
@@ -198,43 +199,5 @@ func checkCompileErrors(t *testing.T, rep *Report, got map[string]MutantResult, 
 	}
 	if r := got["7:<→<="]; r.Status != Killed {
 		t.Errorf("7:<→<=: %s, want Killed", r.Status)
-	}
-}
-
-// TestRunCompileErrorAttribute は、ビルドが失敗したら、エラーの位置から原因の比較を特定して外し、
-// ビルドし直すことを確かめます。
-func TestOldRunCompileErrorAttribute(t *testing.T) {
-	rep, got := runNamedBool(t, Config{Mutators: rorOnly, noResultTypeCheck: true})
-	checkCompileErrors(t, rep, got, "MyBool")
-	// 2 か所とも 1 回目のエラーで見つかるので、ビルドは 2 回。
-	if rep.Builds != 2 {
-		t.Errorf("ビルドの回数 = %d, want 2", rep.Builds)
-	}
-}
-
-// TestRunCompileErrorBisect は、位置で特定できないときに、二分探索で原因の比較を見つけることを確かめます。
-func TestOldRunCompileErrorBisect(t *testing.T) {
-	rep, got := runNamedBool(t, Config{Mutators: rorOnly, noResultTypeCheck: true, noAttribute: true})
-	checkCompileErrors(t, rep, got, "二分探索")
-	if rep.Builds < 3 {
-		t.Errorf("ビルドの回数 = %d, 二分探索で 3 回以上のはず", rep.Builds)
-	}
-}
-
-// TestRunCompileErrorNotMutant は、比較を埋め込まなくてもビルドが失敗するなら、探さずにエラーで止めることを確かめます。
-func TestOldRunCompileErrorNotMutant(t *testing.T) {
-	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
-	}
-	dir := t.TempDir()
-	writeModule(t, dir, map[string]string{
-		"go.mod": "module example.com/clash\n\ngo 1.22\n",
-		"a.go":   "package clash\n\nfunc Less(a, b int) bool { return a < b }\n",
-		// テストファイルの識別子がランタイムファイルと衝突する。
-		"a_test.go": "package clash\n\nimport \"testing\"\n\nvar _gomutator_active = 1\n\nfunc TestLess(t *testing.T) {\n\tif !Less(1, 2) {\n\t\tt.Fatal()\n\t}\n}\n",
-	})
-	_, err := Run(context.Background(), Config{Mutators: rorOnly, Dir: dir})
-	if err == nil || !strings.Contains(err.Error(), "ランタイムファイル") {
-		t.Fatalf("err = %v, 比較のせいでない失敗のエラーになるはず", err)
 	}
 }

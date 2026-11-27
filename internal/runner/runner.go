@@ -92,10 +92,8 @@ type Config struct {
 	// ToolVersion は gomutator のバージョンです。変わったらキャッシュをすべて無効にします。
 	ToolVersion string
 
-	// 以下はビルドが失敗したときの処理をテストするためのものです。
-	noResultTypeCheck bool // 結果の型を見ずに比較を包む(名前付きの bool 型の場所でビルドが失敗する)
-	noAttribute       bool // エラーの位置から変異の場所を特定せず、二分探索だけで探す
-	// tools は go コマンドとテストバイナリの代わりです。nil なら本物を使います(toolchain.go)。
+	// tools は go コマンドとテストバイナリの代わりです(テストで偽の実装に差し替える)。
+	// nil なら本物を使います(toolchain.go)。
 	tools toolchain
 }
 
@@ -174,7 +172,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			use = nil
 		}
 	}
-	in, err := instrument.New(pkgs, instrument.Options{Mutators: use, NoResultTypeCheck: cfg.noResultTypeCheck})
+	in, err := instrument.New(pkgs, instrument.Options{Mutators: use})
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +180,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if tc == nil {
 		tc = realToolchain{}
 	}
-	b := &builder{dir: dir, tmp: tmp, in: in, excluded: map[int]string{}, noAttribute: cfg.noAttribute, tc: tc}
+	b := &builder{dir: dir, tmp: tmp, in: in, excluded: map[int]string{}, tc: tc}
 	if err := b.regenerate(); err != nil {
 		return nil, err
 	}

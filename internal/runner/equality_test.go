@@ -194,6 +194,7 @@ func TestRunEquality(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
 	}
+	t.Parallel()
 	dir := t.TempDir()
 	writeModule(t, dir, equalityModule)
 	rep, err := Run(context.Background(), Config{Dir: dir, Timeout: 10 * time.Second})
