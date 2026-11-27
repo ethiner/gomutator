@@ -37,11 +37,14 @@ type jobExtendedLimit struct {
 	Affinity                uintptr
 	PriorityClass           uint32
 	SchedulingClass         uint32
-	IoInfo                  [6]uint64 // IO_COUNTERS
-	ProcessMemoryLimit      uintptr
-	JobMemoryLimit          uintptr
-	PeakProcessMemoryUsed   uintptr
-	PeakJobMemoryUsed       uintptr
+	// C では BASIC_LIMIT_INFORMATION が 8 バイト境界に揃うが、32 ビットの Go は int64 を 4 バイト境界に
+	// 置くので、その分を詰める(64 ビットでは 0 バイト)。
+	_                     [8 - unsafe.Sizeof(uintptr(0))]byte
+	IoInfo                [6]uint64 // IO_COUNTERS
+	ProcessMemoryLimit    uintptr
+	JobMemoryLimit        uintptr
+	PeakProcessMemoryUsed uintptr
+	PeakJobMemoryUsed     uintptr
 }
 
 // tree は、子とその子孫が入った Job Object です。

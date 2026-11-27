@@ -3,6 +3,7 @@
 package proctreetest
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"strconv"
@@ -52,21 +53,70 @@ func Act() bool {
 	return false
 }
 
-// PID は、pidFile に書かれた孫の PID を返します。テストの終わりに孫が残っていれば止めます。
-func PID(t testing.TB, pidFile string) int {
-	t.Helper()
-	b, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatalf("孫の PID が書かれていません: %v", err)
-	}
-	pid, err := strconv.Atoi(string(b))
-	if err != nil {
-		t.Fatal(err)
-	}
+// Grandchild は、孫の PID が書かれるのを見張り、書かれたらすぐ孫のハンドルを取ります。孫が生きているうちに
+// ハンドルを持つので、孫が終わって PID が使い回されても、別のプロセスを孫と取り違えません。
+type Grandchild struct {
+	ready chan struct{}
+	pid   int
+	proc  *proc // 取れなかったら nil
+	gone  bool  // ハンドルを取る前に、孫がもういなかった
+	err   error
+}
+
+// Watch は pidFile の見張りを始めます。テストの終わりに見張りをやめ、孫が残っていれば止めます。
+func Watch(t testing.TB, pidFile string) *Grandchild {
+	g := &Grandchild{ready: make(chan struct{})}
+	stop := make(chan struct{})
+	go func() {
+		defer close(g.ready)
+		for {
+			if b, err := os.ReadFile(pidFile); err == nil {
+				if g.pid, g.err = strconv.Atoi(string(b)); g.err == nil {
+					g.proc, g.gone, g.err = open(g.pid)
+				}
+				return
+			}
+			select {
+			case <-stop:
+				g.err = errors.New("孫の PID が書かれませんでした")
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
 	t.Cleanup(func() {
-		if p, err := os.FindProcess(pid); err == nil && !Gone(pid, 0) {
-			p.Kill()
+		close(stop)
+		<-g.ready
+		if g.proc != nil {
+			if !g.proc.wait(0) {
+				g.proc.kill()
+			}
+			g.proc.close()
 		}
 	})
-	return pid
+	return g
+}
+
+// Ready は、孫のハンドルを取ったら(取れなかったときも)閉じます。
+func (g *Grandchild) Ready() <-chan struct{} {
+	return g.ready
+}
+
+// Gone は、孫が wait までに終わったかを返します。孫の PID が書かれていなければ、テストを止めます。
+func (g *Grandchild) Gone(t testing.TB, wait time.Duration) bool {
+	t.Helper()
+	select {
+	case <-g.ready:
+	case <-time.After(max(wait, 5*time.Second)):
+		t.Fatal("孫の PID が書かれていません")
+	}
+	if g.err != nil {
+		t.Fatal(g.err)
+	}
+	return g.gone || g.proc.wait(wait)
+}
+
+// PID は孫の PID です。Ready のあとで使います。
+func (g *Grandchild) PID() int {
+	return g.pid
 }

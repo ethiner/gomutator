@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -313,29 +314,18 @@ func TestExecTest(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		mode       string
-		spawn      bool // 孫を起こす。孫は出力のパイプを握ったまま止まらない
 		timeout    time.Duration
 		want       Status
 		wantKiller string
 	}{
-		{"pass", false, time.Minute, Survived, ""},
-		{"fail", false, time.Minute, Killed, "TestHelperProcess"},
-		{"sleep", false, 500 * time.Millisecond, Timeout, ""},
-		{"pass", true, time.Minute, Survived, ""},
-		{"sleep", true, 5 * time.Second, Timeout, ""},
+		{"pass", time.Minute, Survived, ""},
+		{"fail", time.Minute, Killed, "TestHelperProcess"},
+		{"sleep", 500 * time.Millisecond, Timeout, ""},
 	}
 	for _, tt := range tests {
-		name := tt.mode
-		if tt.spawn {
-			name += "_spawn"
-		}
-		t.Run(name, func(t *testing.T) {
+		t.Run(tt.mode, func(t *testing.T) {
 			t.Parallel()
 			env := append(os.Environ(), "GOMUTATOR_HELPER="+tt.mode)
-			pidFile := filepath.Join(t.TempDir(), "pid")
-			if tt.spawn {
-				env = append(env, proctreetest.Env(pidFile)...)
-			}
 			start := time.Now()
 			got, killer, err := execTest(context.Background(), os.Args[0], t.TempDir(), []string{"-test.run=^TestHelperProcess$"}, env, tt.timeout)
 			if err != nil {
@@ -347,10 +337,43 @@ func TestExecTest(t *testing.T) {
 			if d := time.Since(start); d > 30*time.Second {
 				t.Errorf("%v かかりました。時間切れでプロセスが終了していないかもしれません", d)
 			}
-			if tt.spawn {
-				if pid := proctreetest.PID(t, pidFile); !proctreetest.Gone(pid, 5*time.Second) {
-					t.Errorf("孫(PID %d)が残っています", pid)
-				}
+		})
+	}
+}
+
+// テストが起こした孫(出力のパイプを握ったまま止まらない)を、テストが通ったときも、止めたときも残さない。
+// 止めるのは、孫が出たところで ctx を取り消して行う(時間切れと同じ cmd.Cancel の経路)。決まった時間で
+// 切らないので、負荷が高くて起動が遅くても、孫が出る前に止めてしまうことはない。
+func TestExecTestStopsGrandchild(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"pass", "sleep"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			pidFile := filepath.Join(t.TempDir(), "pid")
+			env := append(os.Environ(), "GOMUTATOR_HELPER="+mode)
+			env = append(env, proctreetest.Env(pidFile)...)
+			g := proctreetest.Watch(t, pidFile)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if mode == "sleep" {
+				go func() {
+					<-g.Ready()
+					cancel()
+				}()
+			}
+			start := time.Now()
+			got, _, err := execTest(ctx, os.Args[0], t.TempDir(), []string{"-test.run=^TestHelperProcess$"}, env, 2*time.Minute)
+			switch {
+			case mode == "pass" && (err != nil || got != Survived):
+				t.Errorf("判定 = %s, err = %v, want Survived", got, err)
+			case mode == "sleep" && !errors.Is(err, context.Canceled):
+				t.Errorf("err = %v, want context.Canceled", err)
+			}
+			if d := time.Since(start); d > time.Minute {
+				t.Errorf("%v かかりました。孫を止めずに出力を待っています", d)
+			}
+			if !g.Gone(t, 5*time.Second) {
+				t.Errorf("孫(PID %d)が残っています", g.PID())
 			}
 		})
 	}

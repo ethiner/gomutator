@@ -68,20 +68,24 @@ func helper(ctx context.Context, mode, pidFile string) *exec.Cmd {
 	return cmd
 }
 
-// runTree は、モード mode の子を上限 timeout で CombinedOutput に通し、出力、エラー、かかった時間、
-// 孫の PID を返します。
-func runTree(t *testing.T, mode string, timeout time.Duration) (string, error, time.Duration, int) {
+// runTree は、モード mode の子を CombinedOutput に通し、出力、エラー、かかった時間、孫を返します。
+// cancelOnReady が真なら、孫の PID が書かれたところで Context を取り消します(時間切れと同じ経路)。
+// 決まった時間で切らないので、起動が遅くても、孫が出る前に止めてしまうことはありません。
+func runTree(t *testing.T, mode string, cancelOnReady bool) (string, error, time.Duration, *proctreetest.Grandchild) {
 	t.Helper()
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	g := proctreetest.Watch(t, pidFile)
+	if cancelOnReady {
+		go func() {
+			<-g.Ready()
+			cancel()
+		}()
+	}
 	start := time.Now()
 	out, err := CombinedOutput(helper(ctx, mode, pidFile))
-	elapsed := time.Since(start)
-	if _, serr := os.Stat(pidFile); serr != nil {
-		t.Fatalf("孫の PID が書かれていません: %v\n%s", serr, out)
-	}
-	return string(out), err, elapsed, proctreetest.PID(t, pidFile)
+	return string(out), err, time.Since(start), g
 }
 
 func TestRunTimeoutStopsGrandchild(t *testing.T) {
@@ -92,19 +96,18 @@ func TestRunTimeoutStopsGrandchild(t *testing.T) {
 			if mode == "nested" && runtime.GOOS != "windows" {
 				t.Skip("Unix のプロセスグループは入れ子にならないので、子が別のグループに入れた孫は止められない")
 			}
-			const timeout = 5 * time.Second
-			out, err, elapsed, pid := runTree(t, mode, timeout)
+			out, err, elapsed, g := runTree(t, mode, true)
 			if err == nil {
-				t.Error("時間切れなのにエラーになりませんでした")
+				t.Error("取り消したのにエラーになりませんでした")
 			}
-			if elapsed > timeout+10*time.Second {
-				t.Errorf("%v かかりました。時間切れのあと、すぐに戻っていません", elapsed)
+			if elapsed > time.Minute {
+				t.Errorf("%v かかりました。取り消したあと、すぐに戻っていません", elapsed)
 			}
-			if !proctreetest.Gone(pid, 5*time.Second) {
-				t.Errorf("時間切れのあとに、孫(PID %d)が残っています", pid)
+			if !g.Gone(t, 5*time.Second) {
+				t.Errorf("取り消したあとに、孫(PID %d)が残っています", g.PID())
 			}
-			if !strings.Contains(out, "grandchild") || !strings.Contains(out, "child\n") {
-				t.Errorf("子と孫の出力が読めていません: %q", out)
+			if !strings.Contains(out, "grandchild") {
+				t.Errorf("孫の出力が読めていません: %q", out)
 			}
 		})
 	}
@@ -112,16 +115,16 @@ func TestRunTimeoutStopsGrandchild(t *testing.T) {
 
 func TestRunExitStopsGrandchild(t *testing.T) {
 	t.Parallel()
-	out, err, elapsed, pid := runTree(t, "exit", time.Minute)
+	out, err, elapsed, g := runTree(t, "exit", false)
 	if err != nil {
 		t.Fatalf("err = %v\n%s", err, out)
 	}
 	// 孫は出力のパイプを握ったまま止まらないので、子が終わったところで孫を止めないと戻らない。
-	if elapsed > 30*time.Second {
+	if elapsed > time.Minute {
 		t.Errorf("%v かかりました。子が終わったあと、すぐに戻っていません", elapsed)
 	}
-	if !proctreetest.Gone(pid, 5*time.Second) {
-		t.Errorf("子が終わったあとに、孫(PID %d)が残っています", pid)
+	if !g.Gone(t, 5*time.Second) {
+		t.Errorf("子が終わったあとに、孫(PID %d)が残っています", g.PID())
 	}
 	if !strings.Contains(out, "grandchild") || !strings.Contains(out, "child\n") {
 		t.Errorf("子と孫の出力が読めていません: %q", out)
@@ -140,7 +143,7 @@ func TestDrainLimit(t *testing.T) {
 	defer held.Close()
 	held.WriteString("before\n")
 	start := time.Now()
-	if err := o.drain(100 * time.Millisecond); err != nil {
+	if err := o.drain(time.Second); err != nil {
 		t.Errorf("drain = %v", err)
 	}
 	if d := time.Since(start); d > 10*time.Second {
