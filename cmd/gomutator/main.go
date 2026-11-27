@@ -202,9 +202,15 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	// Unix では、テストバイナリを別のプロセスグループで動かすので、端末やグループに送られたシグナルが
-	// テストバイナリに届かない。gomutator が受けて取り消し、グループごと止める。
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	// 止めるシグナルを受けたら取り消し、テストバイナリを子孫ごと止める。Unix ではテストバイナリが別の
+	// プロセスグループにいて、端末やグループに送られたシグナルが届かないため。Windows では、コンソールを
+	// 閉じたときやログオフが SIGTERM として届く。nohup などで SIGHUP を無視して起動されたときは、SIGHUP を
+	// 受けない(Notify を呼ぶと無視が外れるため)。
+	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		sigs = append(sigs, syscall.SIGHUP)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), sigs...)
 	defer stop()
 	dir, err := os.Getwd()
 	if err != nil {
