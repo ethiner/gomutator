@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"flag"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ethiner/gomutator/internal/mutators"
@@ -20,10 +22,25 @@ var runSlots = make(chan struct{}, 4)
 
 const testParallel = 4
 
+// failed は、parallelRun で動かしたテストのどれかが失敗したことを表します。
+var failed atomic.Bool
+
 // parallelRun は t を t.Parallel にし、Run を呼ぶテストの枠が空くまで待ちます。
+//
+// -test.failfast は、t.Parallel で止まっているテストを止めません。gomutator はミュータントを
+// -test.failfast で実行するので、ほかのテストが失敗したあとに枠が空いたテストは飛ばします
+// (飛ばさないと、Killed のミュータントでも全テストを待つ)。
 func parallelRun(t *testing.T) {
 	t.Helper()
 	t.Parallel()
 	runSlots <- struct{}{}
-	t.Cleanup(func() { <-runSlots })
+	t.Cleanup(func() {
+		if t.Failed() {
+			failed.Store(true)
+		}
+		<-runSlots
+	})
+	if f := flag.Lookup("test.failfast"); failed.Load() && f != nil && f.Value.String() == "true" {
+		t.Skip("-test.failfast: ほかのテストが失敗したので飛ばす")
+	}
 }
