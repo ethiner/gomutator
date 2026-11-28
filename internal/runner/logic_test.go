@@ -16,7 +16,7 @@ import (
 )
 
 // このファイルのテストは、判断のロジックを偽の toolchain(fake_test.go)で確かめます。
-// go コマンドもテストバイナリも起動しません(git と go/packages の読み込みは本物です)。
+// go コマンドもテストバイナリも起動しません(git は本物です。パッケージの読み込みは srcload_test.go)。
 
 // fakeEnv は、偽の toolchain でモジュールを判定する環境です。
 type fakeEnv struct {

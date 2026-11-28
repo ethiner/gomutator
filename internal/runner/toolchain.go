@@ -11,10 +11,13 @@ import (
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
-// toolchain は、runner が外のプロセス(go コマンドとテストバイナリ)に頼む処理です。
+// toolchain は、runner が外のプロセス(go コマンドとテストバイナリ)に頼む処理です。パッケージの読み込みも
+// go/packages が go list を起こすので、ここに入れます。
 // 判断は持たず、プロセスを起こして結果を返すだけです。テストでは Config.tools で偽の実装に
 // 差し替えます。
 type toolchain interface {
+	// load は、dir を基準に patterns のパッケージを読み込み、型検査します(instrument.Load)。
+	load(dir string, patterns []string) ([]*instrument.Package, error)
 	// goEnv は、キャッシュの環境のキーに入れる go env の出力を返します。
 	goEnv(ctx context.Context, dir string) (string, error)
 	// listDeps は go list -deps -test -json の出力を返します(depHashes が読む)。
@@ -36,6 +39,10 @@ type toolchain interface {
 
 // realToolchain は、本物の go コマンドとテストバイナリを起動します。
 type realToolchain struct{}
+
+func (realToolchain) load(dir string, patterns []string) ([]*instrument.Package, error) {
+	return instrument.Load(dir, patterns)
+}
 
 func (realToolchain) goEnv(ctx context.Context, dir string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", "env", "GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED", "GOEXPERIMENT")

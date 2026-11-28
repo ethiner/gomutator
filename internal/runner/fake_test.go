@@ -111,6 +111,19 @@ func (f *fakeToolchain) takeRuns() []string {
 	return out
 }
 
+// load は、go コマンドを起こさずに読み込みます(srcLoad)。環境変数 GOMUTATOR_TEST_LOAD で変えられます。
+//   - go: 本物の instrument.Load を使う(偽の読み込みのせいでテストの結果が変わらないかを比べるため)
+//   - check: 両方で読み、結果が食い違えばエラーにする(偽のテストが読むすべてのモジュールで確かめるため)
+func (f *fakeToolchain) load(dir string, patterns []string) ([]*instrument.Package, error) {
+	switch os.Getenv("GOMUTATOR_TEST_LOAD") {
+	case "go":
+		return instrument.Load(dir, patterns)
+	case "check":
+		return checkedLoad(dir, patterns)
+	}
+	return srcLoad(dir, patterns)
+}
+
 func (f *fakeToolchain) goEnv(context.Context, string) (string, error) {
 	return "go1.fake windows amd64\n", nil
 }

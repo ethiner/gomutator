@@ -181,7 +181,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		depJob = start(ctx, func(ctx context.Context) (depSums, error) { return depHashes(ctx, tc, dir, patterns) })
 		defer depJob.stop()
 	}
-	pkgs, err := instrument.Load(dir, patterns)
+	pkgs, err := tc.load(dir, patterns)
 	if err != nil {
 		return nil, err
 	}
