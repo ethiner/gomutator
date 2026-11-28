@@ -266,6 +266,38 @@ func TestJSON(t *testing.T) {
 	}
 }
 
+// TestJSONTestFilesSorted は、testFiles のテストを名前の順に並べることを確かめます。テストの名前は map で
+// 集めるので、名前が 2 つだけだと、並べなくても偶然その順になることがあります(変異の判定が揺れた)。
+// 名前を 30 個にして、全部の順を確かめます。
+func TestJSONTestFilesSorted(t *testing.T) {
+	dir := t.TempDir()
+	results := wideResults(t, dir)[:1] // Killed の 1 個だけ
+	var want []string
+	for i := range 30 {
+		want = append(want, "Test"+strconv.Itoa(10+i))
+	}
+	// 渡す順は、名前の順の逆にする。
+	results[0].Tests, results[0].KilledBy = slices.Clone(want), want[0]
+	slices.Reverse(results[0].Tests)
+	var buf bytes.Buffer
+	if err := JSON(&buf, dir, &runner.Report{Results: results}, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	var got mteReport
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	if tf := got.TestFiles["example.com/p"]; tf != nil {
+		for _, tt := range tf.Tests {
+			names = append(names, tt.Name)
+		}
+	}
+	if !slices.Equal(names, want) {
+		t.Errorf("testFiles のテスト = %q, want %q", names, want)
+	}
+}
+
 // TestJSONEmpty は、--since で 0 個のときも、スキーマに合う JSON を出すことを確かめます。
 func TestJSONEmpty(t *testing.T) {
 	var buf bytes.Buffer
