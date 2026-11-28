@@ -159,6 +159,8 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		bin += ".exe"
 		covBin += ".exe"
 	}
+	// 実行するミュータントは、先回りしないときと同じく、このビルドの前に外してあった場所で決める
+	// (このビルドが場所を外したあとで失敗したら、エラーにするため)。
 	excludedBeforeBuild := maps.Clone(pr.b.excluded)
 	var early *job[struct{}]
 	if pr.prev == nil {
