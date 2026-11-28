@@ -3,8 +3,9 @@ package runner
 import "context"
 
 // job は、別のゴルーチンで始めた仕事 1 つです。wait で結果を受け取り、stop で取り消して終わりを待ちます。
-// 戻る前に必ず stop を呼び、子のプロセス(go コマンド)を Run のあとに残さないようにします
-// (Windows では、残ったプロセスが一時ディレクトリの片付けを邪魔する)。
+// 戻る前に必ず stop を呼び、go コマンドが終わるのを待ってから戻ります(Windows では、動いているプロセスが
+// 一時ディレクトリの片付けを邪魔する)。取り消したときに待つのは go コマンド本体だけで、go が起こした
+// コンパイラなどは待ちません。
 type job[T any] struct {
 	cancel context.CancelFunc
 	done   chan struct{}

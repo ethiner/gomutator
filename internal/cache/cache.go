@@ -46,7 +46,7 @@ type Entry struct {
 	TestHashes map[string]string `json:",omitempty"`
 	Reason     string            `json:",omitempty"` // CompileError の理由
 	// Limit と DefaultLimit は Timeout のときだけ記録します。Limit はその回に使ったミュータント 1 個の上限、
-	// DefaultLimit はその回の既定の上限(変異なしの実行時間の 3 倍に 5 秒を足した値)です。
+	// DefaultLimit はその回のそのミュータントの既定の上限です。
 	Limit        time.Duration `json:",omitempty"`
 	DefaultLimit time.Duration `json:",omitempty"`
 }

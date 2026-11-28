@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -450,7 +451,8 @@ func TestRunCacheTimeoutLimit(t *testing.T) {
 
 // TestRunLimitFromTestTimes は、既定の上限が、カバレッジの測定で測ったテストごとの時間からも決まることを
 // 確かめます。並列の負荷で遅くなったテストは、変異なしの実行を 1 本だけで測った時間の 3 倍に 5 秒を
-// 足した上限を超えても、測定の時間の 3 倍に 5 秒を足した上限までは待ちます。--timeout は、それより優先します。
+// 足した上限を超えても、測定の時間の 3 倍に 5 秒を足した上限までは待ちます。上限はミュータントごとで、
+// 遅いテストを動かさないミュータントの上限は延びません。--timeout は、それより優先します。
 func TestRunLimitFromTestTimes(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -458,15 +460,14 @@ func TestRunLimitFromTestTimes(t *testing.T) {
 		"a.go":      "package lt\n\nfunc Less(a, b int) bool { return a < b }\n\nfunc More(a, b int) bool { return a > b }\n",
 		"a_test.go": "package lt\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {}\n\nfunc TestMore(t *testing.T) {}\n",
 	}, map[string][]*fakeTest{"example.com/lt": {
-		// 変異なしの実行(fakeBaselineTime)から決まる上限は 5.3 秒。TestLess は 6 秒かかる。
+		// 変異なしの実行(fakeBaselineTime)から決まる上限は 5.3 秒。TestLess は 6 秒かかる(上限は 23 秒)。
 		{name: "TestLess", covers: []string{"Less"}, survive: []string{"Less <→<="}, took: 6 * time.Second},
-		{name: "TestMore", covers: []string{"More"}, survive: []string{"More >→>="}},
+		{name: "TestMore", covers: []string{"More"}, survive: []string{"More >→>="}, hang: []string{"More >→<"}},
 	}})
-	c.cacheDir = ""
-	run := func(timeout time.Duration) map[string]Status {
+	run := func(step string, timeout time.Duration, noReuse bool) map[string]Status {
 		t.Helper()
 		cfg := c.config()
-		cfg.Timeout = timeout
+		cfg.Timeout, cfg.NoReuse = timeout, noReuse
 		rep, _ := c.runConfig(cfg)
 		got := map[string]Status{}
 		for _, r := range rep.Results {
@@ -474,17 +475,27 @@ func TestRunLimitFromTestTimes(t *testing.T) {
 		}
 		return got
 	}
-	def := run(0)
+	def := run("既定の上限", 0, false)
 	for name, st := range def {
 		want := Killed
-		if name == "Less <→<=" || name == "More >→>=" {
+		switch name {
+		case "Less <→<=", "More >→>=":
 			want = Survived
+		case "More >→<":
+			want = Timeout
 		}
 		if st != want {
 			t.Errorf("既定の上限: %s = %s, want %s", name, st, want)
 		}
 	}
-	for name, st := range run(5 * time.Second) {
+	c.f.takeRuns()
+	// More >→< の Timeout は、上限 5.3 秒で出た。10 秒の --timeout のほうが長いので、使い回さずに実行し直す
+	// (上限がパッケージで 1 つの 23 秒なら、使い回してしまう)。ほかは Timeout でないので使い回す。
+	run("--timeout 10s", 10*time.Second, false)
+	if runs := c.f.takeRuns(); len(runs) != 1 || !strings.HasPrefix(runs[0], "More ") || !strings.HasSuffix(runs[0], ">→<") {
+		t.Errorf("--timeout 10s で実行したミュータント = %q, More >→< だけのはず", runs)
+	}
+	for name, st := range run("--timeout 5s", 5*time.Second, true) {
 		want := def[name]
 		if strings.HasPrefix(name, "Less ") {
 			want = Timeout
@@ -492,6 +503,38 @@ func TestRunLimitFromTestTimes(t *testing.T) {
 		if st != want {
 			t.Errorf("--timeout 5s: %s = %s, want %s", name, st, want)
 		}
+	}
+}
+
+// TestRunLimitLongPattern は、-test.run の正規表現が長すぎて全テストを動かすミュータントの上限が、
+// 選んだテストではなく全テストの時間から決まることを確かめます。
+func TestRunLimitLongPattern(t *testing.T) {
+	parallelRun(t)
+	// Less を通るテストを、名前の合計が maxRunPattern を超えるだけ作る。どれも速い。
+	var tests []*fakeTest
+	for i := 0; len(tests)*100 <= maxRunPattern; i++ {
+		tests = append(tests, &fakeTest{name: fmt.Sprintf("TestLess%095d", i), covers: []string{"Less"}, survive: []string{"Less <→<="}})
+	}
+	// Less を通らない遅いテスト。全テストを動かすと、これも動く。
+	tests = append(tests, &fakeTest{name: "TestSlow", took: 6 * time.Second})
+	c := newFakeEnv(t, map[string]string{
+		"go.mod":    "module example.com/lp\n\ngo 1.22\n",
+		"a.go":      "package lp\n\nfunc Less(a, b int) bool { return a < b }\n",
+		"a_test.go": "package lp\n",
+	}, map[string][]*fakeTest{"example.com/lp": tests})
+	c.cacheDir = ""
+	_, got := c.run()
+	for _, r := range got {
+		want := Killed
+		if mutantName(r.Mutant) == "Less <→<=" {
+			want = Survived
+		}
+		if r.Status != want || r.AllTests {
+			t.Errorf("%s = %s(AllTests %v), want %s(AllTests false)", mutantName(r.Mutant), r.Status, r.AllTests, want)
+		}
+	}
+	if runs := c.f.takeRuns(); len(runs) == 0 {
+		t.Error("ミュータントを実行していません")
 	}
 }
 
@@ -801,6 +844,31 @@ func TestRunCompileErrorNothingToRun(t *testing.T) {
 	}
 	if runs := c.f.takeRuns(); len(runs) != 0 {
 		t.Errorf("ミュータントを実行しました: %q", runs)
+	}
+}
+
+// TestRunCompileErrorAfterExclude は、先回りのビルドが変異の場所を外したあとで、ミュータントのせいでない
+// 理由で失敗したら、その場所のミュータントしか実行するものがなくても、エラーで止めることを確かめます
+// (先回りしないときと同じく、実行するミュータントは、このビルドで外す前の場所で決める)。
+func TestRunCompileErrorAfterExclude(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, namedBoolModule, map[string][]*fakeTest{"example.com/nb": {{name: "TestF", covers: []string{"F"}}}})
+	c.cacheDir = ""
+	rep, _ := c.run()
+	c.f.badSites = map[int]string{}
+	for _, r := range rep.Results {
+		if r.Pos.Line == 5 {
+			c.f.badSites[r.Site] = "cannot use _gomutator_cmp(…) (value of type bool) as MyBool value"
+		}
+	}
+	if len(c.f.badSites) != 1 {
+		t.Fatalf("ビルドを失敗させる場所 = %d か所, want 1", len(c.f.badSites))
+	}
+	c.f.takeRuns()
+	c.f.brokenRuntime = true
+	_, err := Run(context.Background(), c.config())
+	if err == nil || !strings.Contains(err.Error(), "ランタイムファイル") {
+		t.Fatalf("err = %v, 変異の場所のせいでない失敗のエラーになるはず", err)
 	}
 }
 

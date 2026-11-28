@@ -150,8 +150,7 @@ const MaxDefaultParallel = 6
 // DefaultParallel は、Config.Parallel が 0 のときに同時に実行するテストバイナリの数です。
 // CPU の数 numCPU の半分で、MaxDefaultParallel を超えず、1 を下回りません。
 //
-// 時間切れの上限は、変異なしの実行を 1 本だけで測った時間から決まります。同時に動かす数が多いと、
-// 1 本が上限を超えるほど遅くなり、終わるはずのミュータントが Timeout になります。
+// 同時に動かす数を増やしても、CPU が詰まると速くならず、1 本が遅くなるだけです。
 func DefaultParallel(numCPU int) int {
 	return max(1, min(numCPU/2, MaxDefaultParallel))
 }

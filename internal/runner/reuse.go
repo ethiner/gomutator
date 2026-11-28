@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"maps"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -160,6 +161,9 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	}
 	// 前回の記録がなければ、実行するミュータントはほぼ必ずあるので、切り替え用のバイナリを
 	// カバレッジ用のビルドと計測と同時にビルドしておく。終わるまで builder にはこの仕事だけが触る。
+	// どのミュータントを実行するかは、このビルドの前に外した場所で決める(先回りしないときと同じ)。
+	// 決めたあとで、このビルドで外した場所のミュータントを除く。
+	excluded := maps.Clone(pr.b.excluded)
 	var early *job[struct{}]
 	if pr.prev == nil {
 		early = start(ctx, func(ctx context.Context) (struct{}, error) {
@@ -186,7 +190,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 
 	var toRun []int
 	for i, m := range pr.mutants {
-		if reason, ok := pr.b.excluded[m.Site]; ok {
+		if reason, ok := excluded[m.Site]; ok {
 			results[i] = MutantResult{Mutant: m, Status: CompileError, Reason: reason}
 			continue
 		}
@@ -210,7 +214,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		toRun = append(toRun, i)
 	}
 	if len(toRun) == 0 {
-		// 先回りのビルドが失敗していても、使わないので捨てる。
+		// 先回りのビルドは使わないので、失敗していても捨てる。
 		return results, warnings, nil
 	}
 
