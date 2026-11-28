@@ -132,6 +132,7 @@ func TestRunExitStopsGrandchild(t *testing.T) {
 }
 
 // 木の外のプロセスが出力のパイプを握っていても、上限で読み側を閉じて戻る。
+// 書き側が開いたままなので、上限より前には戻らない(読み終わりを待たずに戻ると、出力が欠けうる)。
 func TestDrainLimit(t *testing.T) {
 	var buf bytes.Buffer
 	o := &output{}
@@ -142,11 +143,17 @@ func TestDrainLimit(t *testing.T) {
 	held := w.(*os.File)
 	defer held.Close()
 	held.WriteString("before\n")
+	const limit = time.Second
 	start := time.Now()
-	if err := o.drain(time.Second); err != nil {
+	if err := o.drain(limit); err != nil {
 		t.Errorf("drain = %v", err)
 	}
-	if d := time.Since(start); d > 10*time.Second {
+	d := time.Since(start)
+	if d < limit {
+		// 読むゴルーチンがまだ buf に書いているかもしれないので、buf は見ない。
+		t.Fatalf("%v で戻りました。上限まで読み終わりを待っていません", d)
+	}
+	if d > 10*time.Second {
 		t.Errorf("%v かかりました。上限で読み側を閉じていません", d)
 	}
 	if buf.String() != "before\n" {
