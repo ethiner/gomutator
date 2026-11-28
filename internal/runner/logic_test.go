@@ -388,6 +388,32 @@ func TestRunCacheDepsVariant(t *testing.T) {
 	}
 }
 
+// TestRunStopsPrefetch は、Run がキャッシュの準備の前にエラーで戻るとき、読み込みと同時に走らせた
+// go list を取り消してから戻ることを確かめます(取り消さないと、終わらない go list を待ち続ける)。
+func TestRunStopsPrefetch(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, cacheModule, cacheWorld())
+	c.f.list = func(ctx context.Context, _ string, _ []string) ([]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	cfg := c.config()
+	cfg.Mutators = []string{"NOPE"}
+	done := make(chan error, 1)
+	go func() {
+		_, err := Run(context.Background(), cfg)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("不明な mutator でエラーにならなかった")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Run が戻らない。go list を取り消していない")
+	}
+}
+
 // TestRunCacheToolUnreadable は、gomutator の実行ファイルを読めないときに、警告を出して、
 // 前回の結果を使わず保存もせずに、判定は最後まで続けることを確かめます。
 // cache.ToolID を差し替えるので、t.Parallel にしません。
