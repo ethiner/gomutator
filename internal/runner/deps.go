@@ -38,10 +38,10 @@ type listedPkg struct {
 //     変わったら、そのパッケージのテストはすべて変わったとみなす。
 //
 // 標準ライブラリと外部モジュールは含めません(外部モジュールは go.mod と go.sum で追います)。
-func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string) (code, tests map[string]string, err error) {
+func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string) (depSums, error) {
 	out, err := tc.listDeps(ctx, dir, patterns)
 	if err != nil {
-		return nil, nil, err
+		return depSums{}, err
 	}
 	byPath := map[string]*listedPkg{}
 	dec := json.NewDecoder(bytes.NewReader(out))
@@ -50,7 +50,7 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		if err := dec.Decode(&p); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
-			return nil, nil, fmt.Errorf("go list の出力を読めません: %w", err)
+			return depSums{}, fmt.Errorf("go list の出力を読めません: %w", err)
 		}
 		byPath[p.ImportPath] = &p
 	}
@@ -65,18 +65,18 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		}
 	}
 
-	code, tests = map[string]string{}, map[string]string{}
+	code, tests := map[string]string{}, map[string]string{}
 	for path, p := range byPath {
 		if strings.Contains(path, " ") || strings.HasSuffix(path, ".test") || !isMainModule(p) {
 			continue // テスト用の変種、テストのメインパッケージ、標準ライブラリなど
 		}
 		codeEmbed, err := hashFiles(p.Dir, p.EmbedFiles)
 		if err != nil {
-			return nil, nil, err
+			return depSums{}, err
 		}
 		allEmbed, err := hashFiles(p.Dir, append(append(append([]string{}, p.EmbedFiles...), p.TestEmbedFiles...), p.XTestEmbedFiles...))
 		if err != nil {
-			return nil, nil, err
+			return depSums{}, err
 		}
 		code[path] = codeEmbed
 
@@ -100,16 +100,15 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 			q := plain[d]
 			h, err := hashFiles(q.Dir, append(append(append([]string{}, q.GoFiles...), q.CgoFiles...), q.EmbedFiles...))
 			if err != nil {
-				return nil, nil, err
+				return depSums{}, err
 			}
 			parts = append(parts, d, h)
 		}
 		tests[path] = identity.Hash(parts...)
 	}
-	return code, tests, nil
+	return depSums{code, tests}, nil
 }
 
-// depSums は depHashes の結果(コードの依存とテストだけの依存のハッシュ)です。
 type depSums struct{ code, tests map[string]string }
 
 func isMainModule(p *listedPkg) bool {

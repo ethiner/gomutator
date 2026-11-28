@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-// TestMeasureDurations は、Measure がテストごとの時間を返すことを確かめます。
 func TestMeasureDurations(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go コマンドでビルドする")

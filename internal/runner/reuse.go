@@ -141,8 +141,8 @@ type pkgRun struct {
 }
 
 // run はカバレッジを測り、前回の結果を使えないミュータントだけを実行します。
-// 切り替え用のバイナリは、前回の記録がなければカバレッジの測定と同時にビルドし、記録があれば
-// 実行するミュータントがあるときだけビルドします。
+// 切り替え用のバイナリは、前回の記録がなければ(実行するミュータントがほぼ必ずある)カバレッジの測定と
+// 同時にビルドし、記録があれば実行するミュータントがあるときだけビルドします。
 func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	p := pr.p
 	results := make([]MutantResult, len(pr.mutants))
@@ -159,16 +159,14 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		bin += ".exe"
 		covBin += ".exe"
 	}
-	// 前回の記録がなければ、実行するミュータントはほぼ必ずあるので、切り替え用のバイナリを
-	// カバレッジ用のビルドと計測と同時にビルドしておく。終わるまで builder にはこの仕事だけが触る。
-	// どのミュータントを実行するかは、このビルドの前に外した場所で決める(先回りしないときと同じ)。
-	// 決めたあとで、このビルドで外した場所のミュータントを除く。
-	excluded := maps.Clone(pr.b.excluded)
+	excludedBeforeBuild := maps.Clone(pr.b.excluded)
 	var early *job[struct{}]
 	if pr.prev == nil {
+		// 終わるまで builder にはこの仕事だけが触る。
 		early = start(ctx, func(ctx context.Context) (struct{}, error) {
 			return struct{}{}, pr.b.build(ctx, p.PkgPath, bin)
 		})
+		// Windows では、動いている go が一時ディレクトリの片付けを邪魔するので、終わるのを待ってから戻る。
 		defer early.stop()
 	}
 	pr.rep.CoverBuilds++
@@ -190,7 +188,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 
 	var toRun []int
 	for i, m := range pr.mutants {
-		if reason, ok := excluded[m.Site]; ok {
+		if reason, ok := excludedBeforeBuild[m.Site]; ok {
 			results[i] = MutantResult{Mutant: m, Status: CompileError, Reason: reason}
 			continue
 		}
@@ -245,10 +243,9 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	return results, warnings, nil
 }
 
-// defaultLimit は、ミュータント r の実行 1 回の既定の上限です。変異なしで全テストを 1 本だけ実行した時間
-// baseline と、r が動かすテストをカバレッジの測定で 1 つずつ動かした時間の合計の、長いほうの 3 倍に 5 秒を足します。
-// 測定はミュータントの実行と同じ数を同時に動かすので、
-// 合計には並列の負荷による遅れが入ります。
+// defaultLimit は、ミュータント r の実行 1 回の既定の上限です。baseline は変異なしで全テストを 1 本だけ
+// 実行した時間です。cov.Durations はミュータントの実行と同じ数を同時に動かして測るので、並列の負荷による
+// 遅れが入ります。
 func defaultLimit(baseline time.Duration, r *MutantResult, cov *coverage.Map) time.Duration {
 	tests := r.Tests
 	if runsAll(r) {

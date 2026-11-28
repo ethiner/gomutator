@@ -62,7 +62,7 @@ type fakeTest struct {
 	survive []string // このテストが殺さないミュータント(「関数名 元→置換」)
 	hang    []string // このテストが止まらなくなるミュータント
 	// took は、カバレッジの測定で測ったことにする時間と、ミュータントを有効にした実行で足す時間です
-	// (待たない)。0 なら、測定の時間は 0 で、実行は fakeRunTime だけかかります。
+	// (待たない)。
 	took time.Duration
 }
 

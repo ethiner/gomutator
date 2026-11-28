@@ -173,17 +173,12 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if tc == nil {
 		tc = realToolchain{}
 	}
-	// キャッシュに使う go env と go list -deps -test は、パッケージの読み込みの結果を使わないので、
-	// 読み込みと同時に走らせる。
 	var envJob *job[string]
 	var depJob *job[depSums]
 	if cfg.CacheDir != "" {
 		envJob = start(ctx, func(ctx context.Context) (string, error) { return tc.goEnv(ctx, dir) })
 		defer envJob.stop()
-		depJob = start(ctx, func(ctx context.Context) (depSums, error) {
-			code, tests, err := depHashes(ctx, tc, dir, patterns)
-			return depSums{code, tests}, err
-		})
+		depJob = start(ctx, func(ctx context.Context) (depSums, error) { return depHashes(ctx, tc, dir, patterns) })
 		defer depJob.stop()
 	}
 	pkgs, err := instrument.Load(dir, patterns)
@@ -433,8 +428,6 @@ func selectTests(m instrument.Mutant, cov *coverage.Map) MutantResult {
 	return r
 }
 
-// runsAll は、ミュータント r の実行で全テストを動かすかを返します。正規表現が maxRunPattern を
-// 超えるときも、全テストを動かします。
 func runsAll(r *MutantResult) bool {
 	return r.AllTests || len(coverage.RunPattern(r.Tests)) > maxRunPattern
 }
