@@ -448,6 +448,53 @@ func TestRunCacheTimeoutLimit(t *testing.T) {
 	}
 }
 
+// TestRunLimitFromTestTimes は、既定の上限が、カバレッジの測定で測ったテストごとの時間からも決まることを
+// 確かめます。並列の負荷で遅くなったテストは、変異なしの実行を 1 本だけで測った時間の 3 倍に 5 秒を
+// 足した上限を超えても、測定の時間の 3 倍に 5 秒を足した上限までは待ちます。--timeout は、それより優先します。
+func TestRunLimitFromTestTimes(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, map[string]string{
+		"go.mod":    "module example.com/lt\n\ngo 1.22\n",
+		"a.go":      "package lt\n\nfunc Less(a, b int) bool { return a < b }\n\nfunc More(a, b int) bool { return a > b }\n",
+		"a_test.go": "package lt\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {}\n\nfunc TestMore(t *testing.T) {}\n",
+	}, map[string][]*fakeTest{"example.com/lt": {
+		// 変異なしの実行(fakeBaselineTime)から決まる上限は 5.3 秒。TestLess は 6 秒かかる。
+		{name: "TestLess", covers: []string{"Less"}, survive: []string{"Less <→<="}, took: 6 * time.Second},
+		{name: "TestMore", covers: []string{"More"}, survive: []string{"More >→>="}},
+	}})
+	c.cacheDir = ""
+	run := func(timeout time.Duration) map[string]Status {
+		t.Helper()
+		cfg := c.config()
+		cfg.Timeout = timeout
+		rep, _ := c.runConfig(cfg)
+		got := map[string]Status{}
+		for _, r := range rep.Results {
+			got[mutantName(r.Mutant)] = r.Status
+		}
+		return got
+	}
+	def := run(0)
+	for name, st := range def {
+		want := Killed
+		if name == "Less <→<=" || name == "More >→>=" {
+			want = Survived
+		}
+		if st != want {
+			t.Errorf("既定の上限: %s = %s, want %s", name, st, want)
+		}
+	}
+	for name, st := range run(5 * time.Second) {
+		want := def[name]
+		if strings.HasPrefix(name, "Less ") {
+			want = Timeout
+		}
+		if st != want {
+			t.Errorf("--timeout 5s: %s = %s, want %s", name, st, want)
+		}
+	}
+}
+
 // sampleWorld は testdata/sample のテストの世界です(testdata/sample/README.md の表と同じ判定)。
 func sampleWorld() map[string][]*fakeTest {
 	return map[string][]*fakeTest{"example.com/sample": {
@@ -735,6 +782,25 @@ func TestRunCompileErrorNotMutant(t *testing.T) {
 	}
 	if n := len(c.f.switchBuilds); n != 2 {
 		t.Errorf("切り替え用のビルド = %d 回, want 2(全部を埋め込んだものと、1 つも埋め込まないもの)", n)
+	}
+}
+
+// TestRunCompileErrorNothingToRun は、実行するミュータントがないパッケージでは、切り替え用のビルドが
+// 失敗してもエラーにしないことを確かめます(前回の記録がないときは、カバレッジの測定と同時に先にビルドする)。
+func TestRunCompileErrorNothingToRun(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, namedBoolModule, map[string][]*fakeTest{"example.com/nb": {{name: "TestNone"}}})
+	c.cacheDir = ""
+	c.f.brokenRuntime = true
+	rep, err := Run(context.Background(), c.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := rep.Count(NoCoverage); n == 0 || n != len(rep.Results) {
+		t.Errorf("NoCoverage = %d 個(全 %d 個), 全部 NoCoverage のはず", n, len(rep.Results))
+	}
+	if runs := c.f.takeRuns(); len(runs) != 0 {
+		t.Errorf("ミュータントを実行しました: %q", runs)
 	}
 }
 

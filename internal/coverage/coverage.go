@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ethiner/gomutator/internal/proctree"
 )
@@ -91,9 +92,12 @@ type Map struct {
 	Tests   []string // パッケージのトップレベルのテスト(Test、Example、Fuzz)
 	// Failed は単独で実行すると失敗したテストです。空でなければ、テストどうしが依存している
 	// かもしれず、カバレッジから選んだテストだけで判定すると結果を誤るおそれがあります。
-	Failed  []string
-	blocks  []Block // 全ブロック(どのテストにも通られなかったものも含む)
-	covered map[int][]string
+	Failed []string
+	// Durations は、テストを 1 つずつ実行して測ったときの、テストごとの時間です。Measure は、同時に
+	// parallel 個まで動かした負荷の下で測ります(起動の時間と、カバレッジの計測の分も入る)。
+	Durations map[string]time.Duration
+	blocks    []Block // 全ブロック(どのテストにも通られなかったものも含む)
+	covered   map[int][]string
 }
 
 // NewMap は、テスト名からそのテストのプロファイルへの対応から Map を作ります。
@@ -212,6 +216,7 @@ func Measure(ctx context.Context, bin, pkgDir, pkgPath, workDir string, env []st
 	}
 	profiles := make([][]Block, len(tests))
 	failed := make([]bool, len(tests))
+	took := make([]time.Duration, len(tests))
 	errs := make([]error, len(tests))
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
@@ -221,7 +226,9 @@ func Measure(ctx context.Context, bin, pkgDir, pkgPath, workDir string, env []st
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
+			start := time.Now()
 			profiles[i], failed[i], errs[i] = measureOne(ctx, bin, pkgDir, filepath.Join(workDir, strconv.Itoa(i)), t, env)
+			took[i] = time.Since(start)
 		}()
 	}
 	wg.Wait()
@@ -229,15 +236,18 @@ func Measure(ctx context.Context, bin, pkgDir, pkgPath, workDir string, env []st
 		return nil, err
 	}
 	byTest := map[string][]Block{}
+	durations := make(map[string]time.Duration, len(tests))
 	var failedTests []string
 	for i, t := range tests {
 		byTest[t] = profiles[i]
+		durations[t] = took[i]
 		if failed[i] {
 			failedTests = append(failedTests, t)
 		}
 	}
 	m := NewMap(pkgPath, tests, byTest)
 	m.Failed = failedTests
+	m.Durations = durations
 	return m, nil
 }
 

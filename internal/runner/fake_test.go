@@ -61,6 +61,9 @@ type fakeTest struct {
 	broken  bool     // 変異がなくても失敗する(単独でも、変異なしの実行でも)
 	survive []string // このテストが殺さないミュータント(「関数名 元→置換」)
 	hang    []string // このテストが止まらなくなるミュータント
+	// took は、カバレッジの測定で測ったことにする時間と、ミュータントを有効にした実行で足す時間です
+	// (待たない)。0 なら、測定の時間は 0 で、実行は fakeRunTime だけかかります。
+	took time.Duration
 }
 
 // fakeRun はミュータントの実行 1 回の記録です。
@@ -196,8 +199,10 @@ func (f *fakeToolchain) measure(_ context.Context, _, pkgDir, pkgPath, _ string,
 	}
 	var names, failed []string
 	profiles := map[string][]coverage.Block{}
+	durations := map[string]time.Duration{}
 	for _, t := range p.tests {
 		names = append(names, t.name)
+		durations[t.name] = t.took
 		if t.alone || t.broken {
 			failed = append(failed, t.name)
 			continue
@@ -212,6 +217,7 @@ func (f *fakeToolchain) measure(_ context.Context, _, pkgDir, pkgPath, _ string,
 	}
 	m := coverage.NewMap(pkgPath, names, profiles)
 	m.Failed = failed
+	m.Durations = durations
 	return m, nil
 }
 
@@ -324,7 +330,11 @@ func (f *fakeToolchain) runMutant(_ context.Context, _, _ string, m instrument.M
 		rec.tests = strings.Join(names, ",")
 	}
 	f.runs = append(f.runs, rec)
-	if timeout <= fakeRunTime {
+	took := fakeRunTime
+	for _, t := range selected {
+		took += t.took
+	}
+	if timeout <= took {
 		return Timeout, "", nil
 	}
 	// テストはテストの順に 1 つずつ動く。止まらないテストに来たら、そこから先には進まない。

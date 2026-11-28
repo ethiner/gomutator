@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"go/ast"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
+	"github.com/ethiner/gomutator/internal/coverage"
 	"github.com/ethiner/gomutator/internal/identity"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
@@ -37,11 +39,7 @@ func statusFromString(s string) (Status, bool) {
 //
 // ソースの AST だけでは追えないもの(go:embed のファイルと、テストだけが import するメインモジュールの
 // パッケージ)は depHashes で求めて足します。
-func fingerprints(ctx context.Context, tc toolchain, dir string, patterns []string, pkgs []*instrument.Package, env string) (map[string]string, map[string]map[string]string, error) {
-	codeDeps, testDeps, err := depHashes(ctx, tc, dir, patterns)
-	if err != nil {
-		return nil, nil, err
-	}
+func fingerprints(codeDeps, testDeps map[string]string, pkgs []*instrument.Package, env string) (map[string]string, map[string]map[string]string, error) {
 	own := map[string]string{}      // テストでないソースだけ
 	testsAll := map[string]string{} // テストファイルと testdata
 	tests := map[string]map[string]string{}
@@ -142,7 +140,8 @@ type pkgRun struct {
 }
 
 // run はカバレッジを測り、前回の結果を使えないミュータントだけを実行します。
-// 切り替え用のバイナリは、実行するミュータントがあるときだけビルドします。
+// 切り替え用のバイナリは、前回の記録がなければカバレッジの測定と同時にビルドし、記録があれば
+// 実行するミュータントがあるときだけビルドします。
 func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	p := pr.p
 	results := make([]MutantResult, len(pr.mutants))
@@ -159,6 +158,15 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		bin += ".exe"
 		covBin += ".exe"
 	}
+	// 前回の記録がなければ、実行するミュータントはほぼ必ずあるので、切り替え用のバイナリを
+	// カバレッジ用のビルドと計測と同時にビルドしておく。終わるまで builder にはこの仕事だけが触る。
+	var early *job[struct{}]
+	if pr.prev == nil {
+		early = start(ctx, func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, pr.b.build(ctx, p.PkgPath, bin)
+		})
+		defer early.stop()
+	}
 	pr.rep.CoverBuilds++
 	if err := pr.tc.buildCover(ctx, pr.dir, p.PkgPath, covBin); err != nil {
 		return nil, nil, err
@@ -166,6 +174,10 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	cov, err := pr.tc.measure(ctx, covBin, p.Dir, p.PkgPath, filepath.Join(pr.tmp, "cover", strconv.Itoa(pr.index)), pr.cfg.Parallel)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", p.PkgPath, err)
+	}
+	var buildErr error
+	if early != nil {
+		_, buildErr = early.wait()
 	}
 	var warnings []string
 	if len(cov.Failed) > 0 {
@@ -198,11 +210,15 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		toRun = append(toRun, i)
 	}
 	if len(toRun) == 0 {
+		// 先回りのビルドが失敗していても、使わないので捨てる。
 		return results, warnings, nil
 	}
 
-	if err := pr.b.build(ctx, p.PkgPath, bin); err != nil {
-		return nil, nil, err
+	if early == nil {
+		buildErr = pr.b.build(ctx, p.PkgPath, bin)
+	}
+	if buildErr != nil {
+		return nil, nil, buildErr
 	}
 	// ビルドで外れた変異の場所のミュータントは実行しない(最後に CompileError にする)。
 	toRun = slices.DeleteFunc(toRun, func(i int) bool {
@@ -213,19 +229,32 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", p.PkgPath, err)
 	}
-	defaultLimit := 3*took + 5*time.Second
-	timeout := pr.cfg.Timeout
-	if timeout == 0 {
-		timeout = defaultLimit
-	}
-	if err := runMutants(ctx, pr.tc, bin, p.Dir, results, toRun, timeout, pr.cfg.Parallel); err != nil {
-		return nil, nil, err
-	}
 	for _, i := range toRun {
-		results[i].limit, results[i].defaultLimit = timeout, defaultLimit
+		r := &results[i]
+		r.defaultLimit = defaultLimit(took, r, cov)
+		r.limit = cmp.Or(pr.cfg.Timeout, r.defaultLimit)
+	}
+	if err := runMutants(ctx, pr.tc, bin, p.Dir, results, toRun, pr.cfg.Parallel); err != nil {
+		return nil, nil, err
 	}
 	pr.rep.TestRuns += len(toRun)
 	return results, warnings, nil
+}
+
+// defaultLimit は、ミュータント r の実行 1 回の既定の上限です。変異なしで全テストを 1 本だけ実行した時間
+// baseline と、r が動かすテストをカバレッジの測定で 1 つずつ動かした時間の合計の、長いほうの 3 倍に 5 秒を足します。
+// 測定はミュータントの実行と同じ数を同時に動かすので、
+// 合計には並列の負荷による遅れが入ります。
+func defaultLimit(baseline time.Duration, r *MutantResult, cov *coverage.Map) time.Duration {
+	tests := r.Tests
+	if runsAll(r) {
+		tests = cov.Tests
+	}
+	var sum time.Duration
+	for _, t := range tests {
+		sum += cov.Durations[t]
+	}
+	return 3*max(baseline, sum) + 5*time.Second
 }
 
 func subset(m map[string]string, keys []string) map[string]string {

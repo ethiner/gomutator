@@ -109,6 +109,9 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 	return code, tests, nil
 }
 
+// depSums は depHashes の結果(コードの依存とテストだけの依存のハッシュ)です。
+type depSums struct{ code, tests map[string]string }
+
 func isMainModule(p *listedPkg) bool {
 	return !p.Standard && p.Module != nil && p.Module.Main
 }

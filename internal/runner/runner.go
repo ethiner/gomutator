@@ -170,6 +170,23 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if cfg.Parallel <= 0 {
 		cfg.Parallel = DefaultParallel(runtime.NumCPU())
 	}
+	tc := cfg.tools
+	if tc == nil {
+		tc = realToolchain{}
+	}
+	// キャッシュに使う go env と go list -deps -test は、パッケージの読み込みの結果を使わないので、
+	// 読み込みと同時に走らせる。
+	var envJob *job[string]
+	var depJob *job[depSums]
+	if cfg.CacheDir != "" {
+		envJob = start(ctx, func(ctx context.Context) (string, error) { return tc.goEnv(ctx, dir) })
+		defer envJob.stop()
+		depJob = start(ctx, func(ctx context.Context) (depSums, error) {
+			code, tests, err := depHashes(ctx, tc, dir, patterns)
+			return depSums{code, tests}, err
+		})
+		defer depJob.stop()
+	}
 	pkgs, err := instrument.Load(dir, patterns)
 	if err != nil {
 		return nil, err
@@ -192,10 +209,6 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	in, err := instrument.New(pkgs, instrument.Options{Mutators: use})
 	if err != nil {
 		return nil, err
-	}
-	tc := cfg.tools
-	if tc == nil {
-		tc = realToolchain{}
 	}
 	b := &builder{dir: dir, tmp: tmp, in: in, excluded: map[int]string{}, tc: tc}
 	if err := b.regenerate(); err != nil {
@@ -220,7 +233,11 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 					goMods = append(goMods, p.GoMod)
 				}
 			}
-			goEnv, err := tc.goEnv(ctx, dir)
+			goEnv, err := envJob.wait()
+			if err != nil {
+				return nil, err
+			}
+			deps, err := depJob.wait()
 			if err != nil {
 				return nil, err
 			}
@@ -231,7 +248,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			// NoReuse のときも読んでおく。判定には使わないが、今回対象にしないパッケージの記録を
 			// 保存のときに消さないため。
 			snap = cache.Load(filepath.Join(cfg.CacheDir, cache.FileName), env)
-			if fps, testHashes, err = fingerprints(ctx, tc, dir, patterns, pkgs, env); err != nil {
+			if fps, testHashes, err = fingerprints(deps.code, deps.tests, pkgs, env); err != nil {
 				return nil, err
 			}
 		}
@@ -417,24 +434,30 @@ func selectTests(m instrument.Mutant, cov *coverage.Map) MutantResult {
 	return r
 }
 
+// runsAll は、ミュータント r の実行で全テストを動かすかを返します。正規表現が maxRunPattern を
+// 超えるときも、全テストを動かします。
+func runsAll(r *MutantResult) bool {
+	return r.AllTests || len(coverage.RunPattern(r.Tests)) > maxRunPattern
+}
+
 // runMutants は、results のうち添字が toRun にあるものを実行し、Status と KilledBy を埋めます。
-// results[i].Tests と AllTests は、selectTests で決めておきます。
-func runMutants(ctx context.Context, tc toolchain, bin, pkgDir string, results []MutantResult, toRun []int, timeout time.Duration, parallel int) error {
+// results[i].Tests と AllTests は selectTests で、上限の limit は前もって決めておきます。
+func runMutants(ctx context.Context, tc toolchain, bin, pkgDir string, results []MutantResult, toRun []int, parallel int) error {
 	errs := make([]error, len(toRun))
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	for j, i := range toRun {
 		r := &results[i]
 		args := []string{"-test.failfast"}
-		if p := coverage.RunPattern(r.Tests); !r.AllTests && len(p) <= maxRunPattern {
-			args = append(args, "-test.run="+p)
+		if !runsAll(r) {
+			args = append(args, "-test.run="+coverage.RunPattern(r.Tests))
 		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			r.Status, r.KilledBy, errs[j] = tc.runMutant(ctx, bin, pkgDir, r.Mutant, args, timeout)
+			r.Status, r.KilledBy, errs[j] = tc.runMutant(ctx, bin, pkgDir, r.Mutant, args, r.limit)
 		}()
 	}
 	wg.Wait()
