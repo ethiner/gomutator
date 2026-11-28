@@ -145,7 +145,7 @@ func (r *Report) Score() (score float64, detected, scored int) {
 }
 
 // MaxDefaultParallel は、並列の既定(DefaultParallel)の上限です。
-const MaxDefaultParallel = 4
+const MaxDefaultParallel = 6
 
 // DefaultParallel は、Config.Parallel が 0 のときに同時に実行するテストバイナリの数です。
 // CPU の数 numCPU の半分で、MaxDefaultParallel を超えず、1 を下回りません。

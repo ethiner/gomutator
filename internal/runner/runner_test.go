@@ -413,7 +413,7 @@ func TestFailWatcher(t *testing.T) {
 // 確かめます。0 になると、テストバイナリを 1 本も起動できません。
 func TestDefaultParallel(t *testing.T) {
 	for _, tt := range []struct{ numCPU, want int }{
-		{1, 1}, {2, 1}, {3, 1}, {4, 2}, {6, 3}, {8, 4}, {9, 4}, {20, 4}, {128, 4},
+		{1, 1}, {2, 1}, {3, 1}, {4, 2}, {8, 4}, {12, 6}, {13, 6}, {20, 6}, {128, 6},
 	} {
 		if got := DefaultParallel(tt.numCPU); got != tt.want {
 			t.Errorf("DefaultParallel(%d) = %d, want %d", tt.numCPU, got, tt.want)
