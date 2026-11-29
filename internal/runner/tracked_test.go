@@ -30,9 +30,9 @@ func expectRedo(t *testing.T, step string, rep *Report, runs int) {
 	}
 }
 
-// TestRunCacheWorkFile は、go.work の godebug の行と go.work.sum を変えたとき、前回の結果をそのまま
-// 使い回さないことを確かめます。どちらもモジュールの go.mod は変わりません。godebug はテストの
-// 実行時の既定の GODEBUG を変えます。
+// TestRunCacheWorkFile は、go.work の godebug の行を変えたとき、前回の結果をそのまま使い回さないことを
+// 確かめます。モジュールの go.mod は変わりません。godebug はテストの実行時の既定の GODEBUG を変えます。
+// go.work.sum は go list 自身が書き足すことがあるので、変えても使い回します(選ばれる版はパッケージごとに追う)。
 func TestRunCacheWorkFile(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, workspaceModule, map[string][]*fakeTest{
@@ -51,7 +51,7 @@ func TestRunCacheWorkFile(t *testing.T) {
 
 	writeModule(t, c.dir, map[string]string{"go.work.sum": "example.com/unused v1.0.0/go.mod h1:6zIE16KqH3CtlJyqhWAYSDWFutmJWl1SJX3ZyKSIbM0=\n"})
 	rep, _ = c.run()
-	expectRedo(t, "go.work.sum の追加", rep, 5)
+	expectRuns(t, "go.work.sum の追加", rep, 0, 0, 0)
 }
 
 // useProxy は、外部のモジュール x と y の v1.0.0 と v1.1.0 を置いたファイルのプロキシ(GOPROXY=file://)を作り、

@@ -221,24 +221,25 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			// gomutator が変わったかどうかわからないので、前回の結果を使わず、保存もしない。
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("gomutator の実行ファイルを読めないので、前回の結果を使わず、今回の結果も保存しません: %v", err))
 		} else {
-			var modFiles []string
+			var goMods []string
 			for _, p := range pkgs {
 				if p.GoMod != "" {
-					modFiles = append(modFiles, p.GoMod)
+					goMods = append(goMods, p.GoMod)
 				}
 			}
 			goEnv, err := envJob.wait()
 			if err != nil {
 				return nil, err
 			}
-			if w := goEnv["GOWORK"]; w != "" && w != "off" {
-				modFiles = append(modFiles, w)
+			goWork := goEnv["GOWORK"]
+			if goWork == "off" {
+				goWork = ""
 			}
 			deps, err := depJob.wait()
 			if err != nil {
 				return nil, err
 			}
-			env, err := cache.EnvKey(goEnv, modFiles, cfg.ToolVersion, tool)
+			env, err := cache.EnvKey(goEnv, goMods, goWork, cfg.ToolVersion, tool)
 			if err != nil {
 				return nil, err
 			}

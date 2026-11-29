@@ -168,24 +168,32 @@ func exeHash() (string, error) {
 
 // EnvKey は、変わったらすべての結果を無効にするもののハッシュを返します。
 // Go のバージョンと GOOS などのビルドの設定(goEnv。対象のディレクトリで実行した go env の値)、
-// modFiles(go.mod と go.work)とその sum のファイル(go.sum と go.work.sum)の中身、gomutator のバージョン、
+// goMods(go.mod)とその go.sum の中身、goWork(go.work。空なら使わない)の中身、gomutator のバージョン、
 // gomutator を表す値(tool。ToolID)、スナップショットの形式の版です。
-func EnvKey(goEnv map[string]string, modFiles []string, toolVersion, tool string) (string, error) {
+//
+// go.work.sum は入れません。go はワークスペースのモードで、go list のたびに、読み込むパッケージが要る sum を
+// go.work.sum に書き足すので、中身がパターンで変わります。選ばれる版は呼び出し側がパッケージごとに入れるので、
+// sum は版の中身を確かめるだけです。
+func EnvKey(goEnv map[string]string, goMods []string, goWork, toolVersion, tool string) (string, error) {
 	parts := []string{fmt.Sprint(FormatVersion), toolVersion, tool}
 	for _, k := range slices.Sorted(maps.Keys(goEnv)) {
 		parts = append(parts, k+"="+goEnv[k])
 	}
-	mods := slices.Clone(modFiles)
+	mods := slices.Clone(goMods)
 	sort.Strings(mods)
+	var files []string
 	for _, m := range slices.Compact(mods) {
-		// go と同じく、x.mod の sum は x.sum、go.work の sum は go.work.sum です。
-		for _, f := range []string{m, strings.TrimSuffix(m, ".mod") + ".sum"} {
-			b, err := os.ReadFile(f)
-			if err != nil && !os.IsNotExist(err) {
-				return "", err
-			}
-			parts = append(parts, f, string(b))
+		files = append(files, m, filepath.Join(filepath.Dir(m), "go.sum"))
+	}
+	if goWork != "" {
+		files = append(files, goWork)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil && !os.IsNotExist(err) {
+			return "", err
 		}
+		parts = append(parts, f, string(b))
 	}
 	return identity.Hash(parts...), nil
 }

@@ -40,10 +40,10 @@ func statusFromString(s string) (Status, bool) {
 // import をたどる連鎖は、今回読み込んだパッケージの中しか進めません。連鎖が届かないローカルの依存
 // (読み込んでいないパッケージと、その奥にしかない読み込んだパッケージ)は、go list の推移的な依存から選び、
 // ファイルの中身のハッシュを足します(unreached)。足すものがなければ、ハッシュは足さないときと同じです。
-// 標準ライブラリと外部モジュールは含めません。外部モジュールの変化は go.mod と go.sum で env に入ります。
+// 標準ライブラリと外部モジュールのファイルは含めません。外部モジュールは、go が選んだ版を depHashes が入れます。
 //
-// ソースの AST だけでは追えないもの(go:embed のファイルと、テストだけが import するローカルの
-// パッケージ)は depHashes で求めて足します。
+// ソースの AST だけでは追えないもの(cgo の Go ファイル、go:embed のファイル、Go 以外のソース、モジュールの版、
+// テストだけが import するローカルのパッケージ)は depHashes で求めて足します。
 func fingerprints(deps depSums, pkgs []*instrument.Package, env string) (map[string]string, map[string]map[string]string, error) {
 	own := map[string]string{}      // テストでないソースだけ
 	testsAll := map[string]string{} // テストファイルと testdata
