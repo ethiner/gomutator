@@ -43,25 +43,27 @@ func symlink(t *testing.T, link, target string) {
 
 // linkTree は root の下に次の形を作り、testdata のパスを返します。dangling なら、たどれないリンクも置きます。
 //
-//	root/out/o.txt                 testdata の外のファイル
+//	root/out/o.txt                 testdata の外のディレクトリのファイル
+//	root/file.txt                  testdata の外のファイル
 //	root/td/real/f.txt
 //	root/td/in    -> root/td/real  testdata の中のディレクトリ
 //	root/td/out   -> root/out      testdata の外のディレクトリ
 //	root/td/loop  -> root/td       祖先(ループ)
 //	root/td/real/back -> root/td   祖先(ループ。2 本あると、ループを切らなければ指数的に増える)
-//	root/td/f.txt -> root/out/o.txt  ファイル(作れる種類だけ)
+//	root/td/f.txt -> root/file.txt  ファイル(作れる種類だけ)
 //	root/td/dead  -> root/nowhere  たどれない(dangling のときだけ)
 func linkTree(t *testing.T, k linkKind, root string, dangling bool) string {
 	t.Helper()
 	td := filepath.Join(root, "td")
 	writeFile(t, filepath.Join(root, "out", "o.txt"), "1")
+	writeFile(t, filepath.Join(root, "file.txt"), "1")
 	writeFile(t, filepath.Join(td, "real", "f.txt"), "1")
 	k.dir(t, filepath.Join(td, "in"), filepath.Join(td, "real"))
 	k.dir(t, filepath.Join(td, "out"), filepath.Join(root, "out"))
 	k.dir(t, filepath.Join(td, "loop"), td)
 	k.dir(t, filepath.Join(td, "real", "back"), td)
 	if k.file != nil {
-		k.file(t, filepath.Join(td, "f.txt"), filepath.Join(root, "out", "o.txt"))
+		k.file(t, filepath.Join(td, "f.txt"), filepath.Join(root, "file.txt"))
 	}
 	if dangling {
 		k.dir(t, filepath.Join(td, "dead"), filepath.Join(root, "nowhere"))
@@ -82,13 +84,20 @@ func TestHashDirLinks(t *testing.T) {
 			if err != nil {
 				t.Fatalf("HashDir: %v", err)
 			}
-			writeFile(t, filepath.Join(root, "out", "o.txt"), "2")
-			after, err := HashDir(td)
-			if err != nil {
-				t.Fatalf("HashDir: %v", err)
+			changes := []string{filepath.Join("out", "o.txt")}
+			if k.file != nil {
+				changes = append(changes, "file.txt")
 			}
-			if after == before {
-				t.Error("testdata の外のリンク先を変えても、ハッシュが変わらない")
+			for _, f := range changes {
+				writeFile(t, filepath.Join(root, f), "2")
+				after, err := HashDir(td)
+				if err != nil {
+					t.Fatalf("HashDir: %v", err)
+				}
+				if after == before {
+					t.Errorf("testdata の外のリンク先 %s を変えても、ハッシュが変わらない", f)
+				}
+				before = after
 			}
 
 			// たどれないリンクの行き先は記録するので、置き場所によらないことは、それを除いた木で比べる。
