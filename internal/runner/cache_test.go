@@ -141,6 +141,7 @@ func countReused(results map[string]MutantResult, scope string) (reused, total i
 
 // chainModule は、import が何段もつながるモジュールです。コードは dd → b → c → d、テストだけの依存は
 // dd のテスト → helper → helper/base です。dd が直接 import するのは b と helper だけです。
+// d は unit.txt を go:embed で埋め込みます。
 // ミュータントがあるのは dd だけです(ほかのパッケージには比較がない)。
 var chainModule = map[string]string{
 	"go.mod": "module example.com/dd\n\ngo 1.22\n",
@@ -187,8 +188,16 @@ func Cap() int { return 2 * d.Limit() }
 `,
 	"d/d.go": `package d
 
+import _ "embed"
+
+//go:embed unit.txt
+var unit string
+
 func Limit() int { return 10 }
+
+func Unit() string { return unit }
 `,
+	"d/unit.txt": "個",
 	"d/d_test.go": `package d
 
 import "testing"

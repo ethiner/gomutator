@@ -394,8 +394,11 @@ func TestRunCacheDepsVariant(t *testing.T) {
 //     (直接 import する先を変えたときと同じ)。d をテストだけの依存に数えないので、ほかは使い回す。
 //   - 奥のテストだけの依存(helper/base)を変えると、dd のテストがすべて変わったとみなし、全部実行し直す。
 //   - 奥のテスト(d_test.go)だけを変えても、dd は何もしない。
+//   - 奥のコードが go:embed で埋め込むファイル(d/unit.txt)を変えると、奥のコードを変えたときと同じく、
+//     dd はカバレッジを測り直す。
 //
-// go list は本物です(テストだけの依存を、go list -deps の推移的な Deps から見つけるため)。
+// go list は本物です(テストだけの依存を go list -deps の推移的な Deps から、go:embed のファイルを
+// EmbedFiles から見つけるため)。
 func TestRunCacheChain(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, chainModule, map[string][]*fakeTest{
@@ -426,12 +429,62 @@ func TestRunCacheChain(t *testing.T) {
 	expectRuns(t, "d の変更", rep, 1, 1, 5)
 	c.expectRan("d の変更", got, "Other")
 
+	// 埋め込むファイルを変えると、TestFit が Other まで進まなくなる。dd はカバレッジを測り直し、Other は
+	// NoCoverage に戻る(実行はしない)。
+	c.edit("d/unit.txt", "個", "本")
+	c.f.test("example.com/dd", "TestFit").covers = []string{"Fit"}
+	rep, got = c.run()
+	expectRuns(t, "d/unit.txt の変更", rep, 0, 1, 0)
+	for _, r := range got {
+		if strings.HasSuffix(r.Scope, " Other") && r.Status != NoCoverage {
+			t.Errorf("d/unit.txt の変更: Other %s: %s, want NoCoverage", key(r), r.Status)
+		}
+	}
+
 	c.edit("helper/base/base.go", `t.Fatal("失敗")`, `t.Fatal("失敗しました")`)
 	rep, got = c.run()
 	c.expectRan("helper/base の変更", got, "Fit", "Other")
 	if rep.Reused != 0 {
 		t.Errorf("helper/base の変更: 使い回し = %d, want 0", rep.Reused)
 	}
+}
+
+// TestRunCacheImportPath は、import のパスだけを変えたとき(宣言の AST は同じ)、前回の結果を
+// 使い回さないことを確かめます。math/rand と math/rand/v2 はどちらもパッケージ名が rand で、Float64 を持ちます。
+// 標準ライブラリは import 先のハッシュに入らないので、import の行のハッシュだけが変化を拾います。
+func TestRunCacheImportPath(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, map[string]string{
+		"go.mod": "module example.com/ip\n\ngo 1.22\n",
+		"a.go": `package ip
+
+import "math/rand"
+
+func Draw(n int) int {
+	if rand.Float64() < 0.5 {
+		return n
+	}
+	return Flip(n)
+}
+
+func Flip(n int) int {
+	if n > 0 {
+		return -n
+	}
+	return n
+}
+`,
+		"a_test.go": "package ip\n\nimport \"testing\"\n\nfunc TestDraw(t *testing.T) { _ = Draw(1) }\n",
+	}, map[string][]*fakeTest{"example.com/ip": {{name: "TestDraw", covers: []string{"Draw"}}}})
+
+	c.run()
+	c.f.takeRuns()
+	// v2 に替えると乱数の列が変わり、TestDraw が Flip まで進む(テストの世界でそう決める)。
+	c.edit("a.go", `import "math/rand"`, `import "math/rand/v2"`)
+	c.f.test("example.com/ip", "TestDraw").covers = []string{"Draw", "Flip"}
+	rep, got := c.run()
+	expectRuns(t, "import の変更", rep, 1, 1, 5)
+	c.expectRan("import の変更", got, "Flip")
 }
 
 // TestRunStopsPrefetch は、Run がキャッシュの準備の前にエラーで戻るとき、読み込みと同時に走らせた
