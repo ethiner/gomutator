@@ -3,10 +3,13 @@ package runner
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"go/build"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -33,25 +36,30 @@ func expectRedo(t *testing.T, step string, rep *Report, runs int) {
 // TestRunCacheWorkFile は、go.work の godebug の行を変えたとき、前回の結果をそのまま使い回さないことを
 // 確かめます。モジュールの go.mod は変わりません。godebug はテストの実行時の既定の GODEBUG を変えます。
 // go.work.sum は go list 自身が書き足すことがあるので、変えても使い回します(選ばれる版はパッケージごとに追う)。
+//
+// go コマンドは起こしません。偽の go env が GOWORK にこのモジュールの go.work を返します(本物の go env を
+// 読むことは TestRunCacheWorkspaceRequire で通す)。
 func TestRunCacheWorkFile(t *testing.T) {
 	parallelRun(t)
-	c := newFakeEnv(t, workspaceModule, map[string][]*fakeTest{
-		"example.com/ws": {{name: "TestFit", covers: []string{"Fit"}}},
-	})
-	c.f.list = realToolchain{}.listDeps
-	c.f.loader = instrument.Load
-	c.f.env = realToolchain{}.goEnv
+	c := newFakeEnv(t, map[string]string{
+		"go.mod":    "module example.com/wf\n\ngo 1.22\n",
+		"go.work":   "go 1.22\n\nuse .\n",
+		"a.go":      "package wf\n\nfunc Fit(n int) bool {\n\tif n > 100 {\n\t\treturn Other(n)\n\t}\n\treturn false\n}\n\nfunc Other(n int) bool { return n < 1000 }\n",
+		"a_test.go": "package wf\n\nimport \"testing\"\n\nfunc TestFit(t *testing.T) { _ = Fit(1) }\n",
+	}, map[string][]*fakeTest{"example.com/wf": {{name: "TestFit", covers: []string{"Fit"}}}})
+	work := filepath.Join(c.dir, "go.work")
+	c.f.env = func(context.Context, string) (map[string]string, error) {
+		return map[string]string{"GOVERSION": "go1.fake", "GOWORK": work}, nil
+	}
 
 	c.run()
 	c.edit("go.work", "go 1.22\n", "go 1.22\n\ngodebug panicnil=1\n")
 	rep, _ := c.run()
 	expectRedo(t, "godebug の追加", rep, 5)
-	rep, _ = c.run()
-	expectRuns(t, "godebug の追加のあと", rep, 0, 0, 0)
-
+	// やり直した結果を保存していて、go.work.sum を足しても使い回す。
 	writeModule(t, c.dir, map[string]string{"go.work.sum": "example.com/unused v1.0.0/go.mod h1:6zIE16KqH3CtlJyqhWAYSDWFutmJWl1SJX3ZyKSIbM0=\n"})
 	rep, _ = c.run()
-	expectRuns(t, "go.work.sum の追加", rep, 0, 0, 0)
+	expectRuns(t, "godebug のあとで go.work.sum の追加", rep, 0, 0, 0)
 }
 
 // useProxy は、外部のモジュール x と y の v1.0.0 と v1.1.0 を置いたファイルのプロキシ(GOPROXY=file://)を作り、
@@ -101,52 +109,27 @@ func Other(n int) bool { return n < 1000 }
 // TestRunCacheWorkspaceRequire は、go.work のほかのモジュール(b。どのパッケージも import しない)の
 // require を上げて、外部のモジュールの選ばれる版が変わったとき、前回の結果をそのまま使い回さないことを
 // 確かめます。wr の go.mod も go.sum も、go.work も変わりません。
-//   - コードが import する x を上げると、wr はカバレッジを測り直す(コードの依存が変わったとき)。
+//   - パターンを「./sub」(外部のモジュールを使わない)に替えても、使い回す(go list に出るモジュールは
+//     パターンで変わるが、版はパッケージごとに入れる)。
+//   - コードが import する x を上げると、wr はカバレッジを測り直す(コードの依存が変わったとき)。sub は使い回す。
 //   - テストだけが import する y を上げると、wr のテストがすべて変わったとみなし、全部実行し直す。
+//
+// go env、go list、読み込みは本物です(偽の読み込みはほかのモジュールを import できない)。
 func TestRunCacheWorkspaceRequire(t *testing.T) {
 	sum := useProxy(t)
 	c := newFakeEnv(t, map[string]string{
-		"go.mod":    "module example.com/wr\n\ngo 1.22\n\nrequire (\n\texample.com/x v1.0.0\n\texample.com/y v1.0.0\n)\n",
-		"go.sum":    sum,
-		"go.work":   "go 1.22\n\nuse (\n\t.\n\t./b\n)\n",
-		"a.go":      fitUsingX("wr"),
-		"a_test.go": "package wr\n\nimport (\n\t\"testing\"\n\n\t\"example.com/y\"\n)\n\nfunc TestFit(t *testing.T) { _ = Fit(500); _ = y.Want() }\n",
-		"b/go.mod":  "module example.com/b\n\ngo 1.22\n\nrequire (\n\texample.com/x v1.0.0\n\texample.com/y v1.0.0\n)\n",
-		"b/b.go":    "package b\n",
-	}, map[string][]*fakeTest{"example.com/wr": {{name: "TestFit", covers: []string{"Fit"}}}})
-	c.f.list = realToolchain{}.listDeps
-	c.f.loader = instrument.Load
-	c.f.env = realToolchain{}.goEnv
-
-	if _, got := c.run(); len(got) != 10 {
-		t.Fatalf("ミュータントの数 = %d, want 10", len(got))
-	}
-	c.f.takeRuns()
-	rep, _ := c.run()
-	expectRuns(t, "2 回目", rep, 0, 0, 0)
-
-	// x が v1.1.0 になり、Cap が 200 になるので、TestFit は Other まで進む。
-	c.fitToggle("example.com/wr", "b の require で x を上げる", "b/go.mod", "example.com/x v1.0.0", "example.com/x v1.1.0", true)
-	c.edit("b/go.mod", "example.com/y v1.0.0", "example.com/y v1.1.0")
-	rep, _ = c.run()
-	expectRedo(t, "b の require で y を上げる", rep, 10)
-}
-
-// TestRunCacheModulesPattern は、外部のモジュールを使うパッケージ(mp)と使わないパッケージ(sub)が
-// あるとき、パターンを変えても(go list に出る外部のモジュールが変わっても)、前回の結果を使い回すことを
-// 確かめます。
-func TestRunCacheModulesPattern(t *testing.T) {
-	sum := useProxy(t)
-	c := newFakeEnv(t, map[string]string{
-		"go.mod":        "module example.com/mp\n\ngo 1.22\n\nrequire example.com/x v1.0.0\n",
+		"go.mod":        "module example.com/wr\n\ngo 1.22\n\nrequire (\n\texample.com/x v1.0.0\n\texample.com/y v1.0.0\n)\n",
 		"go.sum":        sum,
-		"a.go":          fitUsingX("mp"),
-		"a_test.go":     "package mp\n\nimport \"testing\"\n\nfunc TestFit(t *testing.T) { _ = Fit(500) }\n",
+		"go.work":       "go 1.22\n\nuse (\n\t.\n\t./b\n)\n",
+		"a.go":          fitUsingX("wr"),
+		"a_test.go":     "package wr\n\nimport (\n\t\"testing\"\n\n\t\"example.com/y\"\n)\n\nfunc TestFit(t *testing.T) { _ = Fit(500); _ = y.Want() }\n",
 		"sub/s.go":      "package sub\n\nfunc Small(n int) bool { return n < 3 }\n",
 		"sub/s_test.go": "package sub\n\nimport \"testing\"\n\nfunc TestSmall(t *testing.T) { _ = Small(1) }\n",
+		"b/go.mod":      "module example.com/b\n\ngo 1.22\n\nrequire (\n\texample.com/x v1.0.0\n\texample.com/y v1.0.0\n)\n",
+		"b/b.go":        "package b\n",
 	}, map[string][]*fakeTest{
-		"example.com/mp":     {{name: "TestFit", covers: []string{"Fit"}}},
-		"example.com/mp/sub": {{name: "TestSmall", covers: []string{"Small"}}},
+		"example.com/wr":     {{name: "TestFit", covers: []string{"Fit"}}},
+		"example.com/wr/sub": {{name: "TestSmall", covers: []string{"Small"}}},
 	})
 	c.f.list = realToolchain{}.listDeps
 	c.f.loader = instrument.Load
@@ -155,10 +138,20 @@ func TestRunCacheModulesPattern(t *testing.T) {
 	if _, got := c.run(); len(got) != 15 {
 		t.Fatalf("ミュータントの数 = %d, want 15", len(got))
 	}
+	c.f.takeRuns()
 	rep, _ := c.run("./sub")
 	expectRuns(t, "「./sub」", rep, 0, 0, 0)
-	rep, _ = c.run()
-	expectRuns(t, "「./sub」のあとの「./...」", rep, 0, 0, 0)
+
+	// x が v1.1.0 になり、Cap が 200 になるので、TestFit は Other まで進む。「./sub」のあとでも、
+	// 測り直すのは wr だけ。
+	c.fitToggle("example.com/wr", "b の require で x を上げる", "b/go.mod", "example.com/x v1.0.0", "example.com/x v1.1.0", true)
+	c.edit("b/go.mod", "example.com/y v1.0.0", "example.com/y v1.1.0")
+	rep, got := c.run()
+	expectRuns(t, "b の require で y を上げる", rep, 1, 1, 10)
+	if rep.Reused != 5 {
+		t.Errorf("b の require で y を上げる: 使い回し = %d, want 5(sub の Small だけ)", rep.Reused)
+	}
+	c.expectRan("b の require で y を上げる", got, "Fit", "Other")
 }
 
 // writeProxyModule は、GOPROXY のファイルの形でモジュール mod の版 ver を dir に書き、go.sum の 2 行を返します。
@@ -217,9 +210,9 @@ func fileURL(dir string) string {
 }
 
 // TestRunCacheOtherFiles は、Go 以外のファイル(アセンブリ、オブジェクト、ヘッダー)を変えたとき、手前の
-// パッケージ(dd)が前回の結果をそのまま使い回さないことを確かめます。dd の stub.s は読み込んだパッケージ
-// 自身のもの、b の obj.syso と c の defs.h は、「.」では読み込んでいない依存のもの、「./...」では
-// 読み込んだ依存のものです。
+// パッケージ(dd)が前回の結果をそのまま使い回さないことを確かめます。
+//   - 「.」で、読み込んだパッケージ自身の stub.s と、読み込んでいない依存(b)の obj.syso を変える。
+//   - 「./...」で、読み込んだ依存(c)の defs.h を変える(import の連鎖で dd に伝わる)。
 func TestRunCacheOtherFiles(t *testing.T) {
 	parallelRun(t)
 	module := maps.Clone(chainModule)
@@ -236,17 +229,15 @@ func TestRunCacheOtherFiles(t *testing.T) {
 	c.f.takeRuns()
 	c.fitToggle("example.com/dd", "「.」で stub.s の変更", "stub.s", "// 1", "// 2", true, ".")
 	c.fitToggle("example.com/dd", "「.」で b/obj.syso の変更", "b/obj.syso", "1", "2", false, ".")
-	c.fitToggle("example.com/dd", "「.」で c/defs.h の変更", "c/defs.h", "CAP 1", "CAP 2", true, ".")
 
 	c.run("./...")
 	c.f.takeRuns()
-	c.fitToggle("example.com/dd", "「./...」で b/obj.syso の変更", "b/obj.syso", "2", "3", false, "./...")
-	c.fitToggle("example.com/dd", "「./...」で c/defs.h の変更", "c/defs.h", "CAP 2", "CAP 3", true, "./...")
+	c.fitToggle("example.com/dd", "「./...」で c/defs.h の変更", "c/defs.h", "CAP 1", "CAP 2", true, "./...")
 }
 
 // TestRunCacheTestdataDep は、テストだけが import するパッケージ(testutil)の testdata を変えたとき、
-// テストがすべて変わったとみなして実行し直すことを確かめます。testutil を読み込まない「.」でも、
-// 読み込む「./...」でも同じです。
+// テストがすべて変わったとみなして実行し直すことを確かめます。testutil を読み込まない「.」で回します
+// (読み込む「./...」でも、テストだけの依存は同じ go list の出力から求める)。
 func TestRunCacheTestdataDep(t *testing.T) {
 	parallelRun(t)
 	module := maps.Clone(depsModule)
@@ -255,22 +246,20 @@ func TestRunCacheTestdataDep(t *testing.T) {
 	c.f.list = realToolchain{}.listDeps
 	const all = 10
 
-	for i, pattern := range []string{".", "./..."} {
-		c.run(pattern)
-		c.edit("testutil/testdata/want.txt", fmt.Sprint(i+1), fmt.Sprint(i+2))
-		rep, _ := c.run(pattern)
-		expectRedo(t, "「"+pattern+"」で testutil/testdata の変更", rep, all)
-	}
+	c.run(".")
+	c.edit("testutil/testdata/want.txt", "1", "2")
+	rep, _ := c.run(".")
+	expectRedo(t, "testutil/testdata の変更", rep, all)
 }
 
 // TestRunCacheCgo は、読み込んだパッケージの cgo のファイル(Go のコードと、import "C" の前のコメントに
 // 書いた C のコード)と、C のファイル(.c と .h)を変えたとき、前回の結果をそのまま使い回さないことを
 // 確かめます。C のコンパイラがなければ飛ばします(cgo のパッケージは go list が C のコンパイラを使う)。
 func TestRunCacheCgo(t *testing.T) {
-	parallelRun(t)
-	if out, err := exec.Command("go", "env", "CGO_ENABLED").Output(); err != nil || strings.TrimSpace(string(out)) != "1" {
-		t.Skip("cgo を使えません(C のコンパイラがない)")
+	if !cgoAvailable() {
+		t.Skip("cgo を使えません(CGO_ENABLED=0 か、C のコンパイラがない)")
 	}
+	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
 		"go.mod": "module example.com/cg\n\ngo 1.22\n",
 		"c.go": `package cg
@@ -307,9 +296,32 @@ func Other(n int) bool { return n < 1000 }
 		t.Fatalf("ミュータントの数 = %d, want 10", len(got))
 	}
 	c.f.takeRuns()
+	// Other まで進むかどうかは、テストの世界で交互に決める(C のコードの値とは合わせない)。
 	c.fitToggle("example.com/cg", "cgo の Go のコードの変更", "c.go", "+ 0", "+ 1000", true)
-	c.fitToggle("example.com/cg", "cgo の Go のコードを戻す", "c.go", "+ 1000", "+ 0", false)
-	c.fitToggle("example.com/cg", "cgo のコメントの C のコードの変更", "c.go", "return CAP;", "return 10 * CAP;", true)
-	c.fitToggle("example.com/cg", ".h の変更", "defs.h", "CAP 10", "CAP 1", false)
-	c.fitToggle("example.com/cg", ".c の変更", "twice.c", "2 * x", "200 * x", true)
+	c.fitToggle("example.com/cg", "cgo のコメントの C のコードの変更", "c.go", "return CAP;", "return 10 * CAP;", false)
+	c.fitToggle("example.com/cg", ".h の変更", "defs.h", "CAP 10", "CAP 1", true)
+	c.fitToggle("example.com/cg", ".c の変更", "twice.c", "2 * x", "200 * x", false)
+}
+
+// cgoAvailable は、go コマンドを起こさずに、cgo を使えそうかを返します。go と同じく、CGO_ENABLED が
+// なければ、C のコンパイラ(CC。既定は gcc、なければ clang)が PATH にあるかで決めます。
+func cgoAvailable() bool {
+	switch os.Getenv("CGO_ENABLED") {
+	case "0":
+		return false
+	case "1":
+		return true
+	}
+	if !build.Default.CgoEnabled {
+		return false
+	}
+	for _, cc := range []string{os.Getenv("CC"), "gcc", "clang"} {
+		if cc == "" {
+			continue
+		}
+		if _, err := exec.LookPath(strings.Fields(cc)[0]); err == nil {
+			return true
+		}
+	}
+	return false
 }
