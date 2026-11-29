@@ -1,12 +1,13 @@
 package cache
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/ethiner/gomutator/internal/identity"
 )
 
 type linkKind struct {
@@ -117,21 +118,29 @@ func TestHashDirLinks(t *testing.T) {
 	}
 }
 
-// TestHashDirNestedLinks は、入れ子のディレクトリのそれぞれに自分を指すリンクがあっても、ループを
-// すぐに切ることを確かめます。普通のディレクトリを祖先に入れないと、リンクを 1 周してから切るので、
-// たどる量が深さの指数で増えます(深さ 16 で約 13 万個のディレクトリを読み、数分かかる)。
+// TestHashDirNestedLinks は、入れ子のディレクトリのそれぞれにある自分を指すリンクを、たどらずに
+// 「1 段上の祖先」として切ることを確かめます。普通のディレクトリを祖先に入れないと、リンクを 1 周してから
+// 切るので、たどる量が深さの指数で増えます(Windows のジャンクションの深さ 16 で約 13 万個のディレクトリを
+// 読み、数分かかった)。Linux では深さ 16 でもすぐ終わるので、時間ではなく、入れる値で確かめます。
 func TestHashDirNestedLinks(t *testing.T) {
 	for _, k := range linkKinds {
 		t.Run(k.name, func(t *testing.T) {
 			td := filepath.Join(t.TempDir(), "td")
-			d := td
-			for i := range 16 {
-				d = filepath.Join(d, fmt.Sprint("d", i))
-				writeFile(t, filepath.Join(d, "f.txt"), fmt.Sprint(i))
-				k.dir(t, filepath.Join(d, "self"), d)
-			}
-			if _, err := HashDir(td); err != nil {
+			d0 := filepath.Join(td, "d0")
+			d1 := filepath.Join(d0, "d1")
+			writeFile(t, filepath.Join(d0, "f.txt"), "0")
+			writeFile(t, filepath.Join(d1, "f.txt"), "1")
+			k.dir(t, filepath.Join(d0, "self"), d0)
+			k.dir(t, filepath.Join(d1, "self"), d1)
+			got, err := HashDir(td)
+			if err != nil {
 				t.Fatalf("HashDir: %v", err)
+			}
+			want := identity.Hash(
+				"d0/d1/f.txt", identity.Hash("1"), "d0/d1/self", "loop 1",
+				"d0/f.txt", identity.Hash("0"), "d0/self", "loop 1")
+			if got != want {
+				t.Error("自分を指すリンクを、1 段上の祖先として切っていない")
 			}
 		})
 	}
