@@ -238,7 +238,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			if err != nil {
 				return nil, err
 			}
-			env, err := cache.EnvKey(goEnv, modFiles, deps.modules, cfg.ToolVersion, tool)
+			env, err := cache.EnvKey(goEnv, modFiles, cfg.ToolVersion, tool)
 			if err != nil {
 				return nil, err
 			}

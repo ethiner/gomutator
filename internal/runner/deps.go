@@ -44,16 +44,17 @@ type listedPkg struct {
 
 // depHashes は、ソースの AST だけでは追えないものを、パッケージごとのハッシュにして返します。
 //
-//   - code: 宣言の AST に入らない、テストでないコードのファイル(outsideAST)。import する側のハッシュにも入れる。
+//   - code: 宣言の AST に入らない、テストでないコードのファイル(outsideAST)と、コードの依存のモジュールの版
+//     (modulesOf)。import する側のハッシュにも入れる。
 //   - tests: テストだけが import する、ローカルのパッケージ(testutil など)のファイルと testdata と、
-//     go:embed で埋め込むすべてのファイル(テストのものも含む)。テストのハッシュの共通部分に入れるので、
-//     変わったら、そのパッケージのテストはすべて変わったとみなす。
+//     テストだけの依存のモジュールの版と、go:embed で埋め込むすべてのファイル(テストのものも含む)。
+//     テストのハッシュの共通部分に入れるので、変わったら、そのパッケージのテストはすべて変わったとみなす。
 //   - local: ローカルのパッケージの go list の出力。fingerprints が、import をたどって届かない依存を選ぶのに使う。
-//   - modules: go が選んだ依存のモジュール(メインモジュールでないもの)の、パスと版と replace。並べてある。
-//     環境のキーに入れる。
 //
 // ローカルは、メインモジュールと、replace でディレクトリを指すモジュールです(isLocal)。標準ライブラリと
-// 外部モジュールは含めません(外部モジュールは選ばれる版と go.sum で追います)。
+// 外部モジュールのファイルは読みません(外部モジュールは選ばれる版と go.sum で追います)。
+// モジュールの版をパッケージごとに入れるのは、go list に出るモジュールがパターンで変わるためです
+// (環境のキーに入れると、パターンを変えるたびに全部を捨てる)。
 func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string) (depSums, error) {
 	out, err := tc.listDeps(ctx, dir, patterns)
 	if err != nil {
@@ -88,17 +89,6 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		}
 	}
 
-	modules := map[string]bool{}
-	for _, p := range byPath {
-		if m := p.Module; m != nil && !m.Main {
-			s := m.Path + " " + m.Version
-			if m.Replace != nil {
-				s += " => " + m.Replace.Path + " " + m.Replace.Version
-			}
-			modules[s] = true
-		}
-	}
-
 	code, tests := map[string]string{}, map[string]string{}
 	for path, p := range byPath {
 		if strings.Contains(path, " ") || strings.HasSuffix(path, ".test") || !isLocal(p) {
@@ -112,24 +102,28 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		if err != nil {
 			return depSums{}, err
 		}
-		code[path] = codeOutside
+		code[path] = identity.Hash(append([]string{codeOutside}, modulesOf(plain, p.Deps)...)...)
 
 		// テストのバイナリの依存から、コードの依存とパッケージ自身を除いたものが、テストだけの依存。
 		codeDeps := map[string]bool{path: true, path + "_test": true}
 		for _, d := range p.Deps {
 			codeDeps[stripVariant(d)] = true
 		}
-		var testOnly []string
+		var testDeps, testOnly []string
 		if tp, ok := byPath[path+".test"]; ok {
 			for _, d := range tp.Deps {
 				d = stripVariant(d)
-				if _, ok := local[d]; ok && !codeDeps[d] {
+				if codeDeps[d] {
+					continue
+				}
+				testDeps = append(testDeps, d)
+				if _, ok := local[d]; ok {
 					testOnly = append(testOnly, d)
 				}
 			}
 		}
 		sort.Strings(testOnly)
-		parts := []string{allEmbed}
+		parts := append([]string{allEmbed}, modulesOf(plain, testDeps)...)
 		for _, d := range slices.Compact(testOnly) {
 			h, err := local[d].hashSource()
 			if err != nil {
@@ -144,13 +138,32 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		}
 		tests[path] = identity.Hash(parts...)
 	}
-	return depSums{code, tests, local, slices.Sorted(maps.Keys(modules))}, nil
+	return depSums{code, tests, local}, nil
 }
 
 type depSums struct {
 	code, tests map[string]string
 	local       map[string]*listedPkg
-	modules     []string
+}
+
+// modulesOf は、パッケージ deps(go list の名前)のモジュールのうち、メインモジュールでないものの、パスと版と
+// replace を並べて返します。go が選んだ版なので、どのモジュールの require でも、go.work の replace でも、
+// vendor(modules.txt)でも変わります。
+func modulesOf(plain map[string]*listedPkg, deps []string) []string {
+	set := map[string]bool{}
+	for _, d := range deps {
+		q, ok := plain[stripVariant(d)]
+		if !ok || q.Module == nil || q.Module.Main {
+			continue
+		}
+		m := q.Module
+		s := m.Path + " " + m.Version
+		if m.Replace != nil {
+			s += " => " + m.Replace.Path + " " + m.Replace.Version
+		}
+		set[s] = true
+	}
+	return slices.Sorted(maps.Keys(set))
 }
 
 // isLocal は、p がメインモジュール(go.work の各モジュールを含む)か、replace でディレクトリを指す

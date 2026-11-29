@@ -168,10 +168,9 @@ func exeHash() (string, error) {
 
 // EnvKey は、変わったらすべての結果を無効にするもののハッシュを返します。
 // Go のバージョンと GOOS などのビルドの設定(goEnv。対象のディレクトリで実行した go env の値)、
-// modFiles(go.mod と go.work)とその sum のファイル(go.sum と go.work.sum)の中身、modules(go が選んだ
-// 依存のモジュールの版。呼び出し側で並べる)、gomutator のバージョン、gomutator を表す値(tool。ToolID)、
-// スナップショットの形式の版です。
-func EnvKey(goEnv map[string]string, modFiles, modules []string, toolVersion, tool string) (string, error) {
+// modFiles(go.mod と go.work)とその sum のファイル(go.sum と go.work.sum)の中身、gomutator のバージョン、
+// gomutator を表す値(tool。ToolID)、スナップショットの形式の版です。
+func EnvKey(goEnv map[string]string, modFiles []string, toolVersion, tool string) (string, error) {
 	parts := []string{fmt.Sprint(FormatVersion), toolVersion, tool}
 	for _, k := range slices.Sorted(maps.Keys(goEnv)) {
 		parts = append(parts, k+"="+goEnv[k])
@@ -188,8 +187,6 @@ func EnvKey(goEnv map[string]string, modFiles, modules []string, toolVersion, to
 			parts = append(parts, f, string(b))
 		}
 	}
-	parts = append(parts, " modules")
-	parts = append(parts, modules...)
 	return identity.Hash(parts...), nil
 }
 

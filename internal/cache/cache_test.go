@@ -186,7 +186,7 @@ func TestEnvKeyTool(t *testing.T) {
 	dir := t.TempDir()
 	env := func(tool string) string {
 		t.Helper()
-		k, err := EnvKey(map[string]string{"GOVERSION": "go1.0"}, nil, nil, "test", tool)
+		k, err := EnvKey(map[string]string{"GOVERSION": "go1.0"}, nil, "test", tool)
 		if err != nil {
 			t.Fatal(err)
 		}
