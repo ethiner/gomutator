@@ -11,6 +11,7 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -26,7 +27,7 @@ import (
 
 // FormatVersion はスナップショットの形式の版です。形式や再利用の条件を変えたら上げます。
 // gomutator のコードの変更は、ToolID(リリース版は版と sum、開発中のビルドは実行ファイルのハッシュ)で捨てます。
-const FormatVersion = 5
+const FormatVersion = 6
 
 // FileName はスナップショットのファイル名です。
 const FileName = "snapshot.json"
@@ -166,15 +167,20 @@ func exeHash() (string, error) {
 }
 
 // EnvKey は、変わったらすべての結果を無効にするもののハッシュを返します。
-// Go のバージョンと GOOS などのビルドの設定(goEnv。対象のディレクトリで実行した go env の出力)、
-// go.mod と go.sum、gomutator のバージョン、gomutator を表す値(tool。ToolID)、
+// Go のバージョンと GOOS などのビルドの設定(goEnv。対象のディレクトリで実行した go env の値)、
+// modFiles(go.mod と go.work)とその sum のファイル(go.sum と go.work.sum)の中身、modules(go が選んだ
+// 依存のモジュールの版。呼び出し側で並べる)、gomutator のバージョン、gomutator を表す値(tool。ToolID)、
 // スナップショットの形式の版です。
-func EnvKey(goEnv string, goMods []string, toolVersion, tool string) (string, error) {
-	parts := []string{fmt.Sprint(FormatVersion), toolVersion, tool, strings.ReplaceAll(goEnv, "\r\n", "\n")}
-	mods := slices.Clone(goMods)
+func EnvKey(goEnv map[string]string, modFiles, modules []string, toolVersion, tool string) (string, error) {
+	parts := []string{fmt.Sprint(FormatVersion), toolVersion, tool}
+	for _, k := range slices.Sorted(maps.Keys(goEnv)) {
+		parts = append(parts, k+"="+goEnv[k])
+	}
+	mods := slices.Clone(modFiles)
 	sort.Strings(mods)
 	for _, m := range slices.Compact(mods) {
-		for _, f := range []string{m, filepath.Join(filepath.Dir(m), "go.sum")} {
+		// go と同じく、x.mod の sum は x.sum、go.work の sum は go.work.sum です。
+		for _, f := range []string{m, strings.TrimSuffix(m, ".mod") + ".sum"} {
 			b, err := os.ReadFile(f)
 			if err != nil && !os.IsNotExist(err) {
 				return "", err
@@ -182,6 +188,8 @@ func EnvKey(goEnv string, goMods []string, toolVersion, tool string) (string, er
 			parts = append(parts, f, string(b))
 		}
 	}
+	parts = append(parts, " modules")
+	parts = append(parts, modules...)
 	return identity.Hash(parts...), nil
 }
 
@@ -228,7 +236,7 @@ func TestHashes(dir, extra string) (tests map[string]string, all string, err err
 			support = append(support, identity.HashNode(d))
 		}
 	}
-	td, err := hashDir(filepath.Join(dir, "testdata"))
+	td, err := HashDir(filepath.Join(dir, "testdata"))
 	if err != nil {
 		return nil, "", err
 	}
@@ -288,8 +296,8 @@ func oneParam(params []*ast.Field, typ string) bool {
 	return ok && sel.Sel.Name == typ
 }
 
-// hashDir はディレクトリの中のファイルの名前と中身のハッシュを返します。なければ空文字列です。
-func hashDir(dir string) (string, error) {
+// HashDir はディレクトリの中のファイルの名前と中身のハッシュを返します。なければ空文字列です。
+func HashDir(dir string) (string, error) {
 	if _, err := os.Stat(dir); err != nil {
 		return "", nil
 	}

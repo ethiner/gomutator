@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"time"
@@ -18,8 +19,8 @@ import (
 type toolchain interface {
 	// load は、dir を基準に patterns のパッケージを読み込み、型検査します(instrument.Load)。
 	load(dir string, patterns []string) ([]*instrument.Package, error)
-	// goEnv は、キャッシュの環境のキーに入れる go env の出力を返します。
-	goEnv(ctx context.Context, dir string) (string, error)
+	// goEnv は、キャッシュの環境のキーに入れる go env の値(goEnvVars)を返します。
+	goEnv(ctx context.Context, dir string) (map[string]string, error)
 	// listDeps は go list -deps -test -json の出力を返します(depHashes が読む)。
 	listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error)
 	// buildCover は、パッケージ pkgPath のカバレッジ用のテストバイナリを out に作ります。
@@ -44,19 +45,26 @@ func (realToolchain) load(dir string, patterns []string) ([]*instrument.Package,
 	return instrument.Load(dir, patterns)
 }
 
-func (realToolchain) goEnv(ctx context.Context, dir string) (string, error) {
-	cmd := exec.CommandContext(ctx, "go", "env", "GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED", "GOEXPERIMENT")
+// goEnvVars は、環境のキーに入れる go env の変数です。GOWORK は go.work のパスで、runner がその中身も入れます。
+var goEnvVars = []string{"GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED", "GOEXPERIMENT", "GOWORK"}
+
+func (realToolchain) goEnv(ctx context.Context, dir string) (map[string]string, error) {
+	cmd := exec.CommandContext(ctx, "go", append([]string{"env", "-json"}, goEnvVars...)...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("go env を実行できませんでした: %w", err)
+		return nil, fmt.Errorf("go env を実行できませんでした: %w", err)
 	}
-	return string(out), nil
+	var vars map[string]string
+	if err := json.Unmarshal(out, &vars); err != nil {
+		return nil, fmt.Errorf("go env の出力を読めません: %w", err)
+	}
+	return vars, nil
 }
 
 func (realToolchain) listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error) {
 	args := append([]string{"list", "-deps", "-test",
-		"-json=ImportPath,Dir,Standard,Module,GoFiles,CgoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,Deps"}, patterns...)
+		"-json=ImportPath,Dir,Standard,Module,GoFiles,CgoFiles,CFiles,CXXFiles,MFiles,HFiles,FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,Deps"}, patterns...)
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
 	var stderr bytes.Buffer

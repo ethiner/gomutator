@@ -66,7 +66,7 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string) (map[str
 			}
 		}
 		sort.Strings(decls)
-		parts := append([]string{env, p.PkgPath, p.Name, "embed " + deps.code[p.PkgPath]}, decls...)
+		parts := append([]string{env, p.PkgPath, p.Name, "files " + deps.code[p.PkgPath]}, decls...)
 		th, all, err := cache.TestHashes(p.Dir, deps.tests[p.PkgPath])
 		if err != nil {
 			return nil, nil, err

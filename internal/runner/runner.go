@@ -173,10 +173,10 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if tc == nil {
 		tc = realToolchain{}
 	}
-	var envJob *job[string]
+	var envJob *job[map[string]string]
 	var depJob *job[depSums]
 	if cfg.CacheDir != "" {
-		envJob = start(ctx, func(ctx context.Context) (string, error) { return tc.goEnv(ctx, dir) })
+		envJob = start(ctx, func(ctx context.Context) (map[string]string, error) { return tc.goEnv(ctx, dir) })
 		defer envJob.stop()
 		depJob = start(ctx, func(ctx context.Context) (depSums, error) { return depHashes(ctx, tc, dir, patterns) })
 		defer depJob.stop()
@@ -221,21 +221,24 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			// gomutator が変わったかどうかわからないので、前回の結果を使わず、保存もしない。
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("gomutator の実行ファイルを読めないので、前回の結果を使わず、今回の結果も保存しません: %v", err))
 		} else {
-			var goMods []string
+			var modFiles []string
 			for _, p := range pkgs {
 				if p.GoMod != "" {
-					goMods = append(goMods, p.GoMod)
+					modFiles = append(modFiles, p.GoMod)
 				}
 			}
 			goEnv, err := envJob.wait()
 			if err != nil {
 				return nil, err
 			}
+			if w := goEnv["GOWORK"]; w != "" && w != "off" {
+				modFiles = append(modFiles, w)
+			}
 			deps, err := depJob.wait()
 			if err != nil {
 				return nil, err
 			}
-			env, err := cache.EnvKey(goEnv, goMods, cfg.ToolVersion, tool)
+			env, err := cache.EnvKey(goEnv, modFiles, deps.modules, cfg.ToolVersion, tool)
 			if err != nil {
 				return nil, err
 			}

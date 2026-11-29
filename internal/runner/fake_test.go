@@ -39,7 +39,7 @@ type fakeToolchain struct {
 	// instrument.Load を渡します。
 	loader func(dir string, patterns []string) ([]*instrument.Package, error)
 	// env が nil でなければ go env の代わりに呼びます。go.work を使うテストは本物を渡します。
-	env func(ctx context.Context, dir string) (string, error)
+	env func(ctx context.Context, dir string) (map[string]string, error)
 
 	// badSites は、埋め込むとビルドが失敗する変異の場所(Site.ID)と、そのときのメッセージです。
 	badSites map[int]string
@@ -133,11 +133,11 @@ func (f *fakeToolchain) load(dir string, patterns []string) ([]*instrument.Packa
 	return srcLoad(dir, patterns)
 }
 
-func (f *fakeToolchain) goEnv(ctx context.Context, dir string) (string, error) {
+func (f *fakeToolchain) goEnv(ctx context.Context, dir string) (map[string]string, error) {
 	if f.env != nil {
 		return f.env(ctx, dir)
 	}
-	return "go1.fake windows amd64\n", nil
+	return map[string]string{"GOVERSION": "go1.fake", "GOOS": "windows", "GOARCH": "amd64"}, nil
 }
 
 func (f *fakeToolchain) listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error) {

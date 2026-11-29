@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 
+	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/identity"
 )
 
@@ -22,12 +24,18 @@ type listedPkg struct {
 	Dir        string
 	Standard   bool
 	Module     *struct {
+		Path      string
+		Version   string
 		Main      bool
 		GoVersion string
-		Replace   *struct{ Version string }
+		Replace   *struct{ Path, Version string }
 	}
-	GoFiles         []string
-	CgoFiles        []string
+	GoFiles  []string
+	CgoFiles []string
+	// Go 以外のソース(go help list の一覧)
+	CFiles, CXXFiles, MFiles, HFiles, FFiles, SFiles []string
+	SwigFiles, SwigCXXFiles, SysoFiles               []string
+
 	EmbedFiles      []string
 	TestEmbedFiles  []string
 	XTestEmbedFiles []string
@@ -36,14 +44,16 @@ type listedPkg struct {
 
 // depHashes は、ソースの AST だけでは追えないものを、パッケージごとのハッシュにして返します。
 //
-//   - code: go:embed で埋め込むファイル(テストでないコードのもの)。import する側のハッシュにも入れる。
-//   - tests: テストだけが import する、ローカルのパッケージ(testutil など)のファイルと、
+//   - code: 宣言の AST に入らない、テストでないコードのファイル(outsideAST)。import する側のハッシュにも入れる。
+//   - tests: テストだけが import する、ローカルのパッケージ(testutil など)のファイルと testdata と、
 //     go:embed で埋め込むすべてのファイル(テストのものも含む)。テストのハッシュの共通部分に入れるので、
 //     変わったら、そのパッケージのテストはすべて変わったとみなす。
 //   - local: ローカルのパッケージの go list の出力。fingerprints が、import をたどって届かない依存を選ぶのに使う。
+//   - modules: go が選んだ依存のモジュール(メインモジュールでないもの)の、パスと版と replace。並べてある。
+//     環境のキーに入れる。
 //
 // ローカルは、メインモジュールと、replace でディレクトリを指すモジュールです(isLocal)。標準ライブラリと
-// 外部モジュールは含めません(外部モジュールは go.mod と go.sum で追います)。
+// 外部モジュールは含めません(外部モジュールは選ばれる版と go.sum で追います)。
 func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string) (depSums, error) {
 	out, err := tc.listDeps(ctx, dir, patterns)
 	if err != nil {
@@ -78,12 +88,23 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		}
 	}
 
+	modules := map[string]bool{}
+	for _, p := range byPath {
+		if m := p.Module; m != nil && !m.Main {
+			s := m.Path + " " + m.Version
+			if m.Replace != nil {
+				s += " => " + m.Replace.Path + " " + m.Replace.Version
+			}
+			modules[s] = true
+		}
+	}
+
 	code, tests := map[string]string{}, map[string]string{}
 	for path, p := range byPath {
 		if strings.Contains(path, " ") || strings.HasSuffix(path, ".test") || !isLocal(p) {
 			continue // テスト用の変種、テストのメインパッケージ、標準ライブラリなど
 		}
-		codeEmbed, err := hashFiles(p.Dir, p.EmbedFiles)
+		codeOutside, err := hashFiles(p.Dir, p.outsideAST())
 		if err != nil {
 			return depSums{}, err
 		}
@@ -91,7 +112,7 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		if err != nil {
 			return depSums{}, err
 		}
-		code[path] = codeEmbed
+		code[path] = codeOutside
 
 		// テストのバイナリの依存から、コードの依存とパッケージ自身を除いたものが、テストだけの依存。
 		codeDeps := map[string]bool{path: true, path + "_test": true}
@@ -114,16 +135,22 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 			if err != nil {
 				return depSums{}, err
 			}
-			parts = append(parts, d, h)
+			// テストのヘルパーは、自分の testdata を読むことがある(runtime.Caller でディレクトリを求めるなど)。
+			td, err := cache.HashDir(filepath.Join(local[d].Dir, "testdata"))
+			if err != nil {
+				return depSums{}, err
+			}
+			parts = append(parts, d, h, td)
 		}
 		tests[path] = identity.Hash(parts...)
 	}
-	return depSums{code, tests, local}, nil
+	return depSums{code, tests, local, slices.Sorted(maps.Keys(modules))}, nil
 }
 
 type depSums struct {
 	code, tests map[string]string
 	local       map[string]*listedPkg
+	modules     []string
 }
 
 // isLocal は、p がメインモジュール(go.work の各モジュールを含む)か、replace でディレクトリを指す
@@ -135,13 +162,21 @@ func isLocal(p *listedPkg) bool {
 	return p.Module.Main || p.Module.Replace != nil && p.Module.Replace.Version == ""
 }
 
-// hashSource は、パッケージのコードのファイル(cgo を含む)と go:embed のファイルの、名前と中身のハッシュに、
+// outsideAST は、パッケージのビルドに使うファイルのうち、宣言の AST(fingerprints)に入らないものです。
+// cgo の Go ファイル(go/packages は cgo が書き換えたあとのファイルの構文を返し、instrument はそれを外す。
+// C のコードは import "C" の前のコメントに書くので、生のバイト列で比べる)、go:embed のファイル、Go 以外のソースです。
+func (p *listedPkg) outsideAST() []string {
+	return slices.Concat(p.CgoFiles, p.EmbedFiles, p.CFiles, p.CXXFiles, p.MFiles, p.HFiles, p.FFiles,
+		p.SFiles, p.SwigFiles, p.SwigCXXFiles, p.SysoFiles)
+}
+
+// hashSource は、パッケージのコードのファイル(GoFiles と outsideAST)の、名前と中身のハッシュに、
 // モジュールの言語の版(go.mod の go の行。for の変数の扱いなどを決める)を足したものです。環境のキーに入るのは
 // 読み込んだパッケージの go.mod だけなので、replace で指すモジュールと go.work のほかのモジュールの言語の版は、
 // ここでしか追えません。go.mod のファイルは読みません。vendor の中のモジュールでは go list が Module.GoMod を
 // 空にし、言語の版は vendor/modules.txt から入れます。
 func (p *listedPkg) hashSource() (string, error) {
-	h, err := hashFiles(p.Dir, append(append(append([]string{}, p.GoFiles...), p.CgoFiles...), p.EmbedFiles...))
+	h, err := hashFiles(p.Dir, slices.Concat(p.GoFiles, p.outsideAST()))
 	if err != nil {
 		return "", err
 	}
