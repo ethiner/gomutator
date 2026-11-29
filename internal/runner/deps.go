@@ -23,7 +23,6 @@ type listedPkg struct {
 	Standard   bool
 	Module     *struct {
 		Main      bool
-		GoMod     string
 		GoVersion string
 		Replace   *struct{ Version string }
 	}
@@ -136,25 +135,17 @@ func isLocal(p *listedPkg) bool {
 	return p.Module.Main || p.Module.Replace != nil && p.Module.Replace.Version == ""
 }
 
-// hashSource は、パッケージのコードのファイル(cgo を含む)と go:embed のファイルの、名前と中身のハッシュです。
-// モジュールの言語の版(go.mod の go の行。for の変数の扱いなどを決める)と、go.mod の中身も入れます。
-// 環境のキーに入るのは読み込んだパッケージの go.mod だけなので、replace で指すモジュールと、go.work の
-// ほかのモジュールの go.mod は、ここでしか追えません。vendor の中のモジュールでは、go list は GoMod を空にし、
-// 言語の版を vendor/modules.txt から GoVersion に入れるので、go.mod は読みません(ビルドも読まない)。
+// hashSource は、パッケージのコードのファイル(cgo を含む)と go:embed のファイルの、名前と中身のハッシュに、
+// モジュールの言語の版(go.mod の go の行。for の変数の扱いなどを決める)を足したものです。環境のキーに入るのは
+// 読み込んだパッケージの go.mod だけなので、replace で指すモジュールと go.work のほかのモジュールの言語の版は、
+// ここでしか追えません。go.mod のファイルは読みません。vendor の中のモジュールでは go list が Module.GoMod を
+// 空にし、言語の版は vendor/modules.txt から入れます。
 func (p *listedPkg) hashSource() (string, error) {
 	h, err := hashFiles(p.Dir, append(append(append([]string{}, p.GoFiles...), p.CgoFiles...), p.EmbedFiles...))
 	if err != nil {
 		return "", err
 	}
-	parts := []string{h, "go " + p.Module.GoVersion}
-	if p.Module.GoMod != "" {
-		b, err := os.ReadFile(p.Module.GoMod)
-		if err != nil {
-			return "", err
-		}
-		parts = append(parts, "go.mod", string(b))
-	}
-	return identity.Hash(parts...), nil
+	return identity.Hash(h, "go "+p.Module.GoVersion), nil
 }
 
 // stripVariant は「example.com/p [example.com/p.test]」から「example.com/p」を取り出します。

@@ -542,7 +542,7 @@ func TestRunCacheReplace(t *testing.T) {
 
 // TestRunCacheReplaceVendor は、replace で指すローカルのモジュールを vendor に入れたモジュールで、キャッシュを
 // 使えることを確かめます。vendor ではビルドが vendor の写しを使うので、写しの変更で測り直し、元のディレクトリの
-// 変更では使い回します。go list は vendor のとき Module.GoMod を空にします。
+// 変更では使い回します。go list は vendor のとき Module.GoMod を空にします(読むと止まる)。
 func TestRunCacheReplaceVendor(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, replaceModule, map[string][]*fakeTest{
