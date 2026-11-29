@@ -184,9 +184,9 @@ func (p *listedPkg) outsideAST() []string {
 }
 
 // hashSource は、パッケージのコードのファイル(GoFiles と outsideAST)の、名前と中身のハッシュに、
-// モジュールの言語の版(go.mod の go の行。for の変数の扱いなどを決める)を足したものです。環境のキーに入るのは
-// 読み込んだパッケージの go.mod だけなので、replace で指すモジュールと go.work のほかのモジュールの言語の版は、
-// ここでしか追えません。go.mod のファイルは読みません。vendor の中のモジュールでは go list が Module.GoMod を
+// モジュールの言語の版(go.mod の go の行。for の変数の扱いなどを決める)を足したものです。環境のキーに go.mod が
+// 入るのは単一のモジュールのメインモジュールだけなので、replace で指すモジュールと go.work のモジュールの言語の版は、
+// ここと fingerprints でしか追えません。go.mod のファイルは読みません。vendor の中のモジュールでは go list が Module.GoMod を
 // 空にし、言語の版は vendor/modules.txt から入れます。
 func (p *listedPkg) hashSource() (string, error) {
 	h, err := hashFiles(p.Dir, slices.Concat(p.GoFiles, p.outsideAST()))

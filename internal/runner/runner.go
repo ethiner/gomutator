@@ -221,12 +221,6 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			// gomutator が変わったかどうかわからないので、前回の結果を使わず、保存もしない。
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("gomutator の実行ファイルを読めないので、前回の結果を使わず、今回の結果も保存しません: %v", err))
 		} else {
-			var goMods []string
-			for _, p := range pkgs {
-				if p.GoMod != "" {
-					goMods = append(goMods, p.GoMod)
-				}
-			}
 			goEnv, err := envJob.wait()
 			if err != nil {
 				return nil, err
@@ -234,6 +228,14 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			goWork := goEnv["GOWORK"]
 			if goWork == "off" {
 				goWork = ""
+			}
+			// ワークスペースでは、読み込んだパッケージの go.mod はパターンで変わるので、キーに入れない。
+			// go.mod が効くもの(言語の版と選ばれる版)は、fingerprints がパッケージごとに入れる。
+			var goMods []string
+			for _, p := range pkgs {
+				if p.GoMod != "" && goWork == "" {
+					goMods = append(goMods, p.GoMod)
+				}
 			}
 			deps, err := depJob.wait()
 			if err != nil {

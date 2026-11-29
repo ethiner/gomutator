@@ -43,7 +43,7 @@ func statusFromString(s string) (Status, bool) {
 // 標準ライブラリと外部モジュールのファイルは含めません。外部モジュールは、go が選んだ版を depHashes が入れます。
 //
 // ソースの AST だけでは追えないもの(cgo の Go ファイル、go:embed のファイル、Go 以外のソース、モジュールの版、
-// テストだけが import するローカルのパッケージ)は depHashes で求めて足します。
+// テストだけが import するローカルのパッケージ)は depHashes で求めて足します。パッケージのモジュールの言語の版も足します。
 func fingerprints(deps depSums, pkgs []*instrument.Package, env string) (map[string]string, map[string]map[string]string, error) {
 	own := map[string]string{}      // テストでないソースだけ
 	testsAll := map[string]string{} // テストファイルと testdata
@@ -66,8 +66,12 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string) (map[str
 			}
 		}
 		sort.Strings(decls)
-		parts := append([]string{env, p.PkgPath, p.Name, "files " + deps.code[p.PkgPath]}, decls...)
-		th, all, err := cache.TestHashes(p.Dir, deps.tests[p.PkgPath])
+		// 言語の版(go.mod の go の行)はパッケージのコードの意味を変えるので、import する側に伝わるコードの
+		// 部分と、このパッケージのテストをすべてやり直させるテストの共通部分の両方に入れる。ワークスペースでは
+		// go.mod を環境のキーに入れないので、読み込んだパッケージの言語の版はここでしか追えない。
+		lang := "go " + p.GoVersion
+		parts := append([]string{env, p.PkgPath, p.Name, lang, "files " + deps.code[p.PkgPath]}, decls...)
+		th, all, err := cache.TestHashes(p.Dir, identity.Hash(lang, deps.tests[p.PkgPath]))
 		if err != nil {
 			return nil, nil, err
 		}

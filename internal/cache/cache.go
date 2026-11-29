@@ -1,7 +1,6 @@
 package cache
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -27,7 +26,7 @@ import (
 
 // FormatVersion はスナップショットの形式の版です。形式や再利用の条件を変えたら上げます。
 // gomutator のコードの変更は、ToolID(リリース版は版と sum、開発中のビルドは実行ファイルのハッシュ)で捨てます。
-const FormatVersion = 6
+const FormatVersion = 7
 
 // FileName はスナップショットのファイル名です。
 const FileName = "snapshot.json"
@@ -171,6 +170,9 @@ func exeHash() (string, error) {
 // goMods(go.mod)とその go.sum の中身、goWork(go.work。空なら使わない)の中身、gomutator のバージョン、
 // gomutator を表す値(tool。ToolID)、スナップショットの形式の版です。
 //
+// ワークスペースでは、呼び出し側は goMods を空にします。読み込んだパッケージの go.mod はパターンで変わるためです
+// (go.mod が効く言語の版と選ばれる版は、呼び出し側がパッケージごとに入れる)。
+//
 // go.work.sum は入れません。go はワークスペースのモードで、go list のたびに、読み込むパッケージが要る sum を
 // go.work.sum に書き足すので、中身がパターンで変わります。選ばれる版は呼び出し側がパッケージごとに入れるので、
 // sum は版の中身を確かめるだけです。
@@ -301,33 +303,85 @@ func oneParam(params []*ast.Field, typ string) bool {
 	return ok && sel.Sel.Name == typ
 }
 
-// HashDir はディレクトリの中のファイルの名前と中身のハッシュを返します。なければ空文字列です。
+// HashDir は、ディレクトリ dir の中のファイルの名前と中身のハッシュを返します。なければ空文字列です。
+//
+// テストはリンク(シンボリックリンクと Windows のジャンクション)をたどって読むので、リンクもたどります
+// (dir の外を指すものも)。たどったリンクの行き先のパスは入れません(ジャンクションの行き先は絶対パスで、
+// 機械ごとに変わる)。祖先に戻るリンクは、たどらずに何段上の祖先かを入れます。たどれないリンクと、
+// 通常のファイルでもディレクトリでもないもの(名前付きパイプなど)は、名前と os.Readlink の値だけを入れます。
 func HashDir(dir string) (string, error) {
-	if _, err := os.Stat(dir); err != nil {
+	fi, err := os.Stat(dir)
+	if err != nil {
 		return "", nil
 	}
 	var parts []string
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		var buf bytes.Buffer
-		if _, err := io.Copy(&buf, f); err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(dir, path)
-		parts = append(parts, filepath.ToSlash(rel), identity.Hash(buf.String()))
-		return nil
-	})
-	if err != nil {
+	if err := hashTree(dir, "", []os.FileInfo{fi}, false, &parts); err != nil {
 		return "", err
 	}
 	return identity.Hash(parts...), nil
+}
+
+// hashTree は、ディレクトリ path(HashDir の dir からの相対は rel)の中を名前の順にたどり、名前と中身を
+// parts に足します。chain は path までの祖先のディレクトリ(path を含む)で、linked は path までにリンクを
+// たどったかです。リンクをたどる前は普通のディレクトリの木なので、ループを調べません。
+func hashTree(path, rel string, chain []os.FileInfo, linked bool, parts *[]string) error {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		p, r := filepath.Join(path, e.Name()), e.Name()
+		if rel != "" {
+			r = rel + "/" + e.Name()
+		}
+		// ジャンクションは ModeIrregular になる。名前付きパイプなども、たどった先で分ける。
+		link := e.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0
+		if !link && !e.IsDir() && !e.Type().IsRegular() {
+			*parts = append(*parts, r, "irregular "+e.Type().String())
+			continue
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			if !link {
+				return err
+			}
+			target, _ := os.Readlink(p)
+			*parts = append(*parts, r, "-> "+target)
+			continue
+		}
+		switch {
+		case fi.IsDir():
+			if linked || link {
+				if up := ancestor(chain, fi); up > 0 {
+					*parts = append(*parts, r, fmt.Sprintf("loop %d", up))
+					continue
+				}
+			}
+			if err := hashTree(p, r, append(chain, fi), linked || link, parts); err != nil {
+				return err
+			}
+		case fi.Mode().IsRegular():
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			*parts = append(*parts, r, identity.Hash(string(b)))
+		default:
+			target, _ := os.Readlink(p)
+			*parts = append(*parts, r, "-> "+target+" "+fi.Mode().String())
+		}
+	}
+	return nil
+}
+
+// ancestor は、fi が chain の何段上の祖先と同じディレクトリかを返します(chain の最後が 1)。なければ 0 です。
+func ancestor(chain []os.FileInfo, fi os.FileInfo) int {
+	for i := len(chain) - 1; i >= 0; i-- {
+		if os.SameFile(chain[i], fi) {
+			return len(chain) - i
+		}
+	}
+	return 0
 }
 
 // WithinLimit は、前回の結果 e を、今回のミュータント 1 個の上限 timeout(0 なら既定の上限)で
