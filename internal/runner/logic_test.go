@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -537,6 +538,51 @@ func TestRunCacheReplace(t *testing.T) {
 	if rep.Reused != 0 {
 		t.Errorf("lib/check の変更: 使い回し = %d, want 0", rep.Reused)
 	}
+}
+
+// TestRunCacheReplaceVendor は、replace で指すローカルのモジュールを vendor に入れたモジュールで、キャッシュを
+// 使えることを確かめます。vendor ではビルドが vendor の写しを使うので、写しの変更で測り直し、元のディレクトリの
+// 変更では使い回します。go list は vendor のとき Module.GoMod を空にします。
+func TestRunCacheReplaceVendor(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, replaceModule, map[string][]*fakeTest{
+		"example.com/rp": {{name: "TestFit", covers: []string{"Fit"}}},
+	})
+	c.f.list = realToolchain{}.listDeps
+	c.f.loader = instrument.Load
+	cmd := exec.Command("go", "mod", "vendor")
+	cmd.Dir = c.dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go mod vendor: %v\n%s", err, out)
+	}
+
+	if _, got := c.run(); len(got) != 10 {
+		t.Fatalf("ミュータントの数 = %d, want 10", len(got))
+	}
+	c.f.takeRuns()
+	c.edit("lib/inner/inner.go", "return 20", "return 200")
+	rep, got := c.run()
+	expectRuns(t, "vendor の外の lib/inner の変更", rep, 0, 0, 0)
+	c.expectRan("vendor の外の lib/inner の変更", got)
+	c.fitToggle("example.com/rp", "vendor の lib/inner の変更", "vendor/example.com/lib/inner/inner.go", "return 20", "return 200", true)
+}
+
+// TestRunCacheWorkspace は、go.work で使うもう 1 つのモジュール(今回読み込まない)のコードと、その go.mod の
+// go の行を変えたとき、前回の結果をそのまま使い回さないことを確かめます。メインの go.mod は変わりません。
+func TestRunCacheWorkspace(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, workspaceModule, map[string][]*fakeTest{
+		"example.com/ws": {{name: "TestFit", covers: []string{"Fit"}}},
+	})
+	c.f.list = realToolchain{}.listDeps
+	c.f.loader = instrument.Load
+
+	if _, got := c.run(); len(got) != 10 {
+		t.Fatalf("ミュータントの数 = %d, want 10", len(got))
+	}
+	c.f.takeRuns()
+	c.fitToggle("example.com/ws", "b の変更", "b/b.go", "min(n, 20)", "min(n, 200)", true)
+	c.fitToggle("example.com/ws", "b/go.mod の変更", "b/go.mod", "go 1.21", "go 1.22", false)
 }
 
 // TestRunCacheImportPath は、import のパスだけを変えたとき(宣言の AST は同じ)、前回の結果を

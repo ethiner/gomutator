@@ -292,6 +292,42 @@ func True(t *testing.T, ok bool) {
 `,
 }
 
+// workspaceModule は、go.work でもう 1 つのモジュール(b。入れ子のモジュールなので ./... に入らない)を使う
+// モジュールです。コードは ws → b です。b の go.mod の go の行は 1.21 で、go.work の 1.22 より低くできます。
+var workspaceModule = map[string]string{
+	"go.mod":  "module example.com/ws\n\ngo 1.22\n",
+	"go.work": "go 1.22\n\nuse (\n\t.\n\t./b\n)\n",
+	"a.go": `package ws
+
+import "example.com/b"
+
+// Fit は、n と b の上限の小さいほうが 100 を超えるときだけ Other まで進みます。
+func Fit(n int) bool {
+	if b.Clamp(n) > 100 {
+		return Other(n)
+	}
+	return false
+}
+
+func Other(n int) bool { return n < 1000 }
+`,
+	"a_test.go": `package ws
+
+import "testing"
+
+func TestFit(t *testing.T) {
+	if Fit(1) || Fit(500) {
+		t.Log("Other まで進んだ")
+	}
+}
+`,
+	"b/go.mod": "module example.com/b\n\ngo 1.21\n",
+	"b/b.go": `package b
+
+func Clamp(n int) int { return min(n, 20) }
+`,
+}
+
 // depsModule は、go:embed のファイルと、テストだけが import するパッケージ(testutil)を使うモジュールです。
 var depsModule = map[string]string{
 	"go.mod":    "module example.com/dl\n\ngo 1.22\n",
