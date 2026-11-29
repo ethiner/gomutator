@@ -388,6 +388,65 @@ func TestRunCacheDepsVariant(t *testing.T) {
 	}
 }
 
+// TestRunCacheChain は、import が 2 段以上つながる奥のパッケージを変えたとき、手前のパッケージ(dd)が
+// 1 段目で前回の結果を使い回さないことを確かめます(chainModule)。
+//   - 奥のコード(d)を変えると、dd はカバレッジを測り直す。判定は、通るテストが変わったものだけを実行する
+//     (直接 import する先を変えたときと同じ)。d をテストだけの依存に数えないので、ほかは使い回す。
+//   - 奥のテストだけの依存(helper/base)を変えると、dd のテストがすべて変わったとみなし、全部実行し直す。
+//   - 奥のテスト(d_test.go)だけを変えても、dd は何もしない。
+//
+// go list は本物です(テストだけの依存を、go list -deps の推移的な Deps から見つけるため)。
+func TestRunCacheChain(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, chainModule, map[string][]*fakeTest{
+		"example.com/dd":   {{name: "TestFit", covers: []string{"Fit"}}},
+		"example.com/dd/d": {{name: "TestLimit", covers: []string{"Limit"}}},
+	})
+	c.f.list = realToolchain{}.listDeps
+	// covered は、前回の takeRuns からあとにカバレッジを測ったパッケージに、dd が入っているかを返します。
+	covered := func() bool {
+		c.f.mu.Lock()
+		defer c.f.mu.Unlock()
+		return slices.Contains(c.f.coverBuilds, "example.com/dd")
+	}
+
+	_, got := c.run()
+	c.expectRan("1 回目", got, "Fit", "Other")
+	if n := len(got); n != 10 {
+		t.Fatalf("ミュータントの数 = %d, want 10(Fit と Other の 1 か所ずつ × 5)", n)
+	}
+	rep, got := c.run()
+	expectRuns(t, "2 回目", rep, 0, 0, 0)
+	c.expectRan("2 回目", got)
+
+	c.edit("d/d_test.go", "Limit() <= 0", "Limit() < 1")
+	_, got = c.run()
+	if covered() {
+		t.Error("d のテストの変更: dd のカバレッジを測り直しました")
+	}
+	c.expectRan("d のテストの変更", got)
+
+	// d の上限を上げると、TestFit が Other まで進むようになる。dd は d を直接 import しないが、
+	// カバレッジを測り直して、NoCoverage だった Other を実行する。
+	c.edit("d/d.go", "return 10", "return 100")
+	c.f.test("example.com/dd", "TestFit").covers = []string{"Fit", "Other"}
+	_, got = c.run()
+	if !covered() {
+		t.Error("d の変更: dd のカバレッジを測り直していません")
+	}
+	c.expectRan("d の変更", got, "Other")
+	if r, n := countReused(got, "Fit"); r != n {
+		t.Errorf("d の変更: Fit の使い回し %d / %d, want すべて(d はコードの依存で、テストだけの依存ではない)", r, n)
+	}
+
+	c.edit("helper/base/base.go", `t.Fatal("失敗")`, `t.Fatal("失敗しました")`)
+	rep, got = c.run()
+	c.expectRan("helper/base の変更", got, "Fit", "Other")
+	if rep.Reused != 0 {
+		t.Errorf("helper/base の変更: 使い回し = %d, want 0", rep.Reused)
+	}
+}
+
 // TestRunStopsPrefetch は、Run がキャッシュの準備の前にエラーで戻るとき、読み込みと同時に走らせた
 // go list を取り消してから戻ることを確かめます(取り消さないと、終わらない go list を待ち続ける)。
 func TestRunStopsPrefetch(t *testing.T) {

@@ -139,6 +139,92 @@ func countReused(results map[string]MutantResult, scope string) (reused, total i
 	return reused, total
 }
 
+// chainModule は、import が何段もつながるモジュールです。コードは dd → b → c → d、テストだけの依存は
+// dd のテスト → helper → helper/base です。dd が直接 import するのは b と helper だけです。
+// ミュータントがあるのは dd だけです(ほかのパッケージには比較がない)。
+var chainModule = map[string]string{
+	"go.mod": "module example.com/dd\n\ngo 1.22\n",
+	"a.go": `package dd
+
+import "example.com/dd/b"
+
+// Fit は、d の上限の 2 倍が 100 を超えるときだけ Other まで進みます。
+func Fit(n int) bool {
+	if b.Clamp(n) > 100 {
+		return Other(n)
+	}
+	return false
+}
+
+func Other(n int) bool { return n < 1000 }
+`,
+	"a_test.go": `package dd
+
+import (
+	"testing"
+
+	"example.com/dd/helper"
+)
+
+func TestFit(t *testing.T) {
+	helper.Check(t, !Fit(1))
+	if Fit(500) {
+		t.Log("Other まで進んだ")
+	}
+}
+`,
+	"b/b.go": `package b
+
+import "example.com/dd/c"
+
+func Clamp(n int) int { return min(n, c.Cap()) }
+`,
+	"c/c.go": `package c
+
+import "example.com/dd/d"
+
+func Cap() int { return 2 * d.Limit() }
+`,
+	"d/d.go": `package d
+
+func Limit() int { return 10 }
+`,
+	"d/d_test.go": `package d
+
+import "testing"
+
+func TestLimit(t *testing.T) {
+	if Limit() <= 0 {
+		t.Fatal(Limit())
+	}
+}
+`,
+	"helper/h.go": `package helper
+
+import (
+	"testing"
+
+	"example.com/dd/helper/base"
+)
+
+func Check(t *testing.T, ok bool) {
+	t.Helper()
+	if !ok {
+		base.Fail(t)
+	}
+}
+`,
+	"helper/base/base.go": `package base
+
+import "testing"
+
+func Fail(t *testing.T) {
+	t.Helper()
+	t.Fatal("失敗")
+}
+`,
+}
+
 // depsModule は、go:embed のファイルと、テストだけが import するパッケージ(testutil)を使うモジュールです。
 var depsModule = map[string]string{
 	"go.mod":    "module example.com/dl\n\ngo 1.22\n",
