@@ -322,10 +322,11 @@ func HashDir(dir string) (string, error) {
 }
 
 // hashTree は、ディレクトリ path(HashDir の dir からの相対は rel)の中を名前の順にたどり、名前と中身を
-// parts に足します。chain は、dir と、path までにたどったディレクトリのリンクの行き先です。
+// parts に足します。chain は、dir から path までの祖先のディレクトリ(path を含む)です。
 //
-// ループはリンクに入るときだけ調べます。終わらない経路は同じリンクを 2 回通り、2 回目には、そのリンクの
-// 行き先が chain にあるためです。
+// ループはリンクに入るときだけ調べます。リンクのない木はループしないためです。祖先には普通のディレクトリも
+// 入れます。リンクの行き先だけにすると、普通のディレクトリの祖先に戻るリンクは 1 周してから切れ、それが
+// 入れ子の段ごとに重なって、たどる量が深さの指数で増えます(実測)。
 func hashTree(path, rel string, chain []os.FileInfo, parts *[]string) error {
 	entries, err := os.ReadDir(path)
 	if err != nil {
@@ -340,7 +341,10 @@ func hashTree(path, rel string, chain []os.FileInfo, parts *[]string) error {
 		if e.Type()&(fs.ModeSymlink|fs.ModeIrregular) == 0 {
 			switch {
 			case e.IsDir():
-				err = hashTree(p, r, chain, parts)
+				var fi os.FileInfo
+				if fi, err = e.Info(); err == nil {
+					err = hashTree(p, r, append(chain, fi), parts)
+				}
 			case e.Type().IsRegular():
 				err = hashFile(p, r, parts)
 			default:

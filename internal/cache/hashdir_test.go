@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,6 +112,26 @@ func TestHashDirLinks(t *testing.T) {
 			}
 			if a != b {
 				t.Error("同じ形の木なのに、置き場所でハッシュが変わる")
+			}
+		})
+	}
+}
+
+// TestHashDirNestedLinks は、入れ子のディレクトリのそれぞれに自分を指すリンクがあっても、ループを
+// すぐに切ることを確かめます。普通のディレクトリを祖先に入れないと、リンクを 1 周してから切るので、
+// たどる量が深さの指数で増えます(深さ 16 で約 13 万個のディレクトリを読み、数分かかる)。
+func TestHashDirNestedLinks(t *testing.T) {
+	for _, k := range linkKinds {
+		t.Run(k.name, func(t *testing.T) {
+			td := filepath.Join(t.TempDir(), "td")
+			d := td
+			for i := range 16 {
+				d = filepath.Join(d, fmt.Sprint("d", i))
+				writeFile(t, filepath.Join(d, "f.txt"), fmt.Sprint(i))
+				k.dir(t, filepath.Join(d, "self"), d)
+			}
+			if _, err := HashDir(td); err != nil {
+				t.Fatalf("HashDir: %v", err)
 			}
 		})
 	}
