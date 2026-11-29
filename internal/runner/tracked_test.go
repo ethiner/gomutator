@@ -54,17 +54,21 @@ func TestRunCacheWorkFile(t *testing.T) {
 	expectRedo(t, "go.work.sum の追加", rep, 5)
 }
 
-// TestRunCacheWorkspaceRequire は、go.work のほかのモジュール(b。どのパッケージも import しない)の
-// require を上げて、外部のモジュール x の選ばれる版が変わったとき、前回の結果をそのまま使い回さないことを
-// 確かめます。ws の go.mod も go.sum も、go.work も変わりません。
-//
-// x はローカルのファイルのプロキシから取ります。環境変数を変えるので、ほかのテストと同時には動かしません。
-func TestRunCacheWorkspaceRequire(t *testing.T) {
+// useProxy は、外部のモジュール x と y の v1.0.0 と v1.1.0 を置いたファイルのプロキシ(GOPROXY=file://)を作り、
+// go がそれを使うように環境変数を変えて、go.sum の中身を返します。環境変数を変えるので、使うテストは
+// ほかのテストと同時には動かしません(t.Parallel を呼ばない)。
+//   - x: Cap が v1.0.0 では 20、v1.1.0 では 200 を返す
+//   - y: テストだけが import する。Want が版ごとに違う値を返す
+func useProxy(t *testing.T) string {
+	t.Helper()
 	proxy := t.TempDir()
 	var sums []string
-	for _, v := range []struct{ ver, cap string }{{"v1.0.0", "20"}, {"v1.1.0", "200"}} {
+	for _, v := range []struct{ ver, cap, want string }{{"v1.0.0", "20", "1"}, {"v1.1.0", "200", "2"}} {
 		sums = append(sums, writeProxyModule(t, proxy, "example.com/x", v.ver, map[string]string{
 			"x.go": "package x\n\nfunc Cap() int { return " + v.cap + " }\n",
+		})...)
+		sums = append(sums, writeProxyModule(t, proxy, "example.com/y", v.ver, map[string]string{
+			"y.go": "package y\n\nfunc Want() int { return " + v.want + " }\n",
 		})...)
 	}
 	t.Setenv("GOPROXY", fileURL(proxy))
@@ -73,12 +77,12 @@ func TestRunCacheWorkspaceRequire(t *testing.T) {
 	t.Setenv("GOFLAGS", "-modcacherw") // 片付けで消せるように
 	t.Setenv("GOWORK", "")
 	t.Setenv("GOTOOLCHAIN", "local")
+	return strings.Join(sums, "")
+}
 
-	c := newFakeEnv(t, map[string]string{
-		"go.mod":  "module example.com/wr\n\ngo 1.22\n\nrequire example.com/x v1.0.0\n",
-		"go.sum":  strings.Join(sums, ""),
-		"go.work": "go 1.22\n\nuse (\n\t.\n\t./b\n)\n",
-		"a.go": `package wr
+// fitUsingX は、Fit が x の Cap を使うパッケージ pkg のソースです。
+func fitUsingX(pkg string) string {
+	return "package " + pkg + `
 
 import "example.com/x"
 
@@ -91,9 +95,23 @@ func Fit(n int) bool {
 }
 
 func Other(n int) bool { return n < 1000 }
-`,
-		"a_test.go": "package wr\n\nimport \"testing\"\n\nfunc TestFit(t *testing.T) { _ = Fit(500) }\n",
-		"b/go.mod":  "module example.com/b\n\ngo 1.22\n\nrequire example.com/x v1.0.0\n",
+`
+}
+
+// TestRunCacheWorkspaceRequire は、go.work のほかのモジュール(b。どのパッケージも import しない)の
+// require を上げて、外部のモジュールの選ばれる版が変わったとき、前回の結果をそのまま使い回さないことを
+// 確かめます。wr の go.mod も go.sum も、go.work も変わりません。
+//   - コードが import する x を上げると、wr はカバレッジを測り直す(コードの依存が変わったとき)。
+//   - テストだけが import する y を上げると、wr のテストがすべて変わったとみなし、全部実行し直す。
+func TestRunCacheWorkspaceRequire(t *testing.T) {
+	sum := useProxy(t)
+	c := newFakeEnv(t, map[string]string{
+		"go.mod":    "module example.com/wr\n\ngo 1.22\n\nrequire (\n\texample.com/x v1.0.0\n\texample.com/y v1.0.0\n)\n",
+		"go.sum":    sum,
+		"go.work":   "go 1.22\n\nuse (\n\t.\n\t./b\n)\n",
+		"a.go":      fitUsingX("wr"),
+		"a_test.go": "package wr\n\nimport (\n\t\"testing\"\n\n\t\"example.com/y\"\n)\n\nfunc TestFit(t *testing.T) { _ = Fit(500); _ = y.Want() }\n",
+		"b/go.mod":  "module example.com/b\n\ngo 1.22\n\nrequire (\n\texample.com/x v1.0.0\n\texample.com/y v1.0.0\n)\n",
 		"b/b.go":    "package b\n",
 	}, map[string][]*fakeTest{"example.com/wr": {{name: "TestFit", covers: []string{"Fit"}}}})
 	c.f.list = realToolchain{}.listDeps
@@ -103,14 +121,44 @@ func Other(n int) bool { return n < 1000 }
 	if _, got := c.run(); len(got) != 10 {
 		t.Fatalf("ミュータントの数 = %d, want 10", len(got))
 	}
+	c.f.takeRuns()
 	rep, _ := c.run()
 	expectRuns(t, "2 回目", rep, 0, 0, 0)
 
 	// x が v1.1.0 になり、Cap が 200 になるので、TestFit は Other まで進む。
-	c.edit("b/go.mod", "example.com/x v1.0.0", "example.com/x v1.1.0")
-	c.f.test("example.com/wr", "TestFit").covers = []string{"Fit", "Other"}
+	c.fitToggle("example.com/wr", "b の require で x を上げる", "b/go.mod", "example.com/x v1.0.0", "example.com/x v1.1.0", true)
+	c.edit("b/go.mod", "example.com/y v1.0.0", "example.com/y v1.1.0")
 	rep, _ = c.run()
-	expectRedo(t, "b の require の変更", rep, 10)
+	expectRedo(t, "b の require で y を上げる", rep, 10)
+}
+
+// TestRunCacheModulesPattern は、外部のモジュールを使うパッケージ(mp)と使わないパッケージ(sub)が
+// あるとき、パターンを変えても(go list に出る外部のモジュールが変わっても)、前回の結果を使い回すことを
+// 確かめます。
+func TestRunCacheModulesPattern(t *testing.T) {
+	sum := useProxy(t)
+	c := newFakeEnv(t, map[string]string{
+		"go.mod":        "module example.com/mp\n\ngo 1.22\n\nrequire example.com/x v1.0.0\n",
+		"go.sum":        sum,
+		"a.go":          fitUsingX("mp"),
+		"a_test.go":     "package mp\n\nimport \"testing\"\n\nfunc TestFit(t *testing.T) { _ = Fit(500) }\n",
+		"sub/s.go":      "package sub\n\nfunc Small(n int) bool { return n < 3 }\n",
+		"sub/s_test.go": "package sub\n\nimport \"testing\"\n\nfunc TestSmall(t *testing.T) { _ = Small(1) }\n",
+	}, map[string][]*fakeTest{
+		"example.com/mp":     {{name: "TestFit", covers: []string{"Fit"}}},
+		"example.com/mp/sub": {{name: "TestSmall", covers: []string{"Small"}}},
+	})
+	c.f.list = realToolchain{}.listDeps
+	c.f.loader = instrument.Load
+	c.f.env = realToolchain{}.goEnv
+
+	if _, got := c.run(); len(got) != 15 {
+		t.Fatalf("ミュータントの数 = %d, want 15", len(got))
+	}
+	rep, _ := c.run("./sub")
+	expectRuns(t, "「./sub」", rep, 0, 0, 0)
+	rep, _ = c.run()
+	expectRuns(t, "「./sub」のあとの「./...」", rep, 0, 0, 0)
 }
 
 // writeProxyModule は、GOPROXY のファイルの形でモジュール mod の版 ver を dir に書き、go.sum の 2 行を返します。
