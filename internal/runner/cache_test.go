@@ -148,7 +148,7 @@ var chainModule = map[string]string{
 
 import "example.com/dd/b"
 
-// Fit は、d の上限の 2 倍が 100 を超えるときだけ Other まで進みます。
+// Fit は、n と d の上限の 2 倍の小さいほうが 100 を超えるときだけ Other まで進みます。
 func Fit(n int) bool {
 	if b.Clamp(n) > 100 {
 		return Other(n)

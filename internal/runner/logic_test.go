@@ -403,12 +403,6 @@ func TestRunCacheChain(t *testing.T) {
 		"example.com/dd/d": {{name: "TestLimit", covers: []string{"Limit"}}},
 	})
 	c.f.list = realToolchain{}.listDeps
-	// covered は、前回の takeRuns からあとにカバレッジを測ったパッケージに、dd が入っているかを返します。
-	covered := func() bool {
-		c.f.mu.Lock()
-		defer c.f.mu.Unlock()
-		return slices.Contains(c.f.coverBuilds, "example.com/dd")
-	}
 
 	_, got := c.run()
 	c.expectRan("1 回目", got, "Fit", "Other")
@@ -420,24 +414,17 @@ func TestRunCacheChain(t *testing.T) {
 	c.expectRan("2 回目", got)
 
 	c.edit("d/d_test.go", "Limit() <= 0", "Limit() < 1")
-	_, got = c.run()
-	if covered() {
-		t.Error("d のテストの変更: dd のカバレッジを測り直しました")
-	}
+	rep, got = c.run()
+	expectRuns(t, "d のテストの変更", rep, 0, 0, 0) // d にはミュータントがない
 	c.expectRan("d のテストの変更", got)
 
 	// d の上限を上げると、TestFit が Other まで進むようになる。dd は d を直接 import しないが、
 	// カバレッジを測り直して、NoCoverage だった Other を実行する。
 	c.edit("d/d.go", "return 10", "return 100")
 	c.f.test("example.com/dd", "TestFit").covers = []string{"Fit", "Other"}
-	_, got = c.run()
-	if !covered() {
-		t.Error("d の変更: dd のカバレッジを測り直していません")
-	}
+	rep, got = c.run()
+	expectRuns(t, "d の変更", rep, 1, 1, 5)
 	c.expectRan("d の変更", got, "Other")
-	if r, n := countReused(got, "Fit"); r != n {
-		t.Errorf("d の変更: Fit の使い回し %d / %d, want すべて(d はコードの依存で、テストだけの依存ではない)", r, n)
-	}
 
 	c.edit("helper/base/base.go", `t.Fatal("失敗")`, `t.Fatal("失敗しました")`)
 	rep, got = c.run()
