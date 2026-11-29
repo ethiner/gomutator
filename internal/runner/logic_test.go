@@ -524,7 +524,7 @@ func TestRunCacheReplace(t *testing.T) {
 
 	c.fitToggle("example.com/rp", "lib/inner の変更", "lib/inner/inner.go", "return 20", "return 200", true)
 	// go の行を下げると、lib のコードの言語の版が変わる(for の変数の扱いなど)。メインの go.mod は変わらない
-	// (上げるときは、メインの go.mod の go の行も上げないと go list が失敗するので、go.mod で追える)。
+	// (メインの go の行を超えて上げるときは、メインの go.mod も上げないと go list が失敗するので、go.mod で追える)。
 	// テストだけが import する lib/check も同じモジュールなので、テストも変わったとみなし、Fit も実行し直す。
 	c.edit("lib/go.mod", "go 1.22", "go 1.21")
 	c.f.test("example.com/rp", "TestFit").covers = []string{"Fit"}
