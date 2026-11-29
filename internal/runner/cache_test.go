@@ -234,6 +234,64 @@ func Fail(t *testing.T) {
 `,
 }
 
+// replaceModule は、replace でローカルのモジュール(lib。入れ子のモジュールなので ./... に入らない)を指す
+// モジュールです。コードは rp → lib → lib/inner、テストだけの依存は rp のテスト → lib/check です。
+// ミュータントがあるのは rp だけです。
+var replaceModule = map[string]string{
+	"go.mod": "module example.com/rp\n\ngo 1.22\n\nrequire example.com/lib v0.0.0\n\nreplace example.com/lib => ./lib\n",
+	"a.go": `package rp
+
+import "example.com/lib"
+
+// Fit は、n と lib の上限の小さいほうが 100 を超えるときだけ Other まで進みます。
+func Fit(n int) bool {
+	if lib.Clamp(n) > 100 {
+		return Other(n)
+	}
+	return false
+}
+
+func Other(n int) bool { return n < 1000 }
+`,
+	"a_test.go": `package rp
+
+import (
+	"testing"
+
+	"example.com/lib/check"
+)
+
+func TestFit(t *testing.T) {
+	check.True(t, !Fit(1))
+	if Fit(500) {
+		t.Log("Other まで進んだ")
+	}
+}
+`,
+	"lib/go.mod": "module example.com/lib\n\ngo 1.22\n",
+	"lib/lib.go": `package lib
+
+import "example.com/lib/inner"
+
+func Clamp(n int) int { return min(n, inner.Cap()) }
+`,
+	"lib/inner/inner.go": `package inner
+
+func Cap() int { return 20 }
+`,
+	"lib/check/check.go": `package check
+
+import "testing"
+
+func True(t *testing.T, ok bool) {
+	t.Helper()
+	if !ok {
+		t.Fatal("失敗")
+	}
+}
+`,
+}
+
 // depsModule は、go:embed のファイルと、テストだけが import するパッケージ(testutil)を使うモジュールです。
 var depsModule = map[string]string{
 	"go.mod":    "module example.com/dl\n\ngo 1.22\n",

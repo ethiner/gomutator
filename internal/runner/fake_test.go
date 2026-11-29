@@ -34,6 +34,10 @@ type fakeToolchain struct {
 	// list が nil でなければ go list -deps -test の代わりに呼びます。nil なら空の出力を返します
 	// (go:embed のファイルも、テストだけが import するパッケージもない)。
 	list func(ctx context.Context, dir string, patterns []string) ([]byte, error)
+	// loader が nil でなければ、GOMUTATOR_TEST_LOAD によらず、偽の読み込み(srcLoad)の代わりに呼びます。
+	// srcLoad はほかのモジュールを import できないので、replace で指すモジュールを使うテストは
+	// instrument.Load を渡します。
+	loader func(dir string, patterns []string) ([]*instrument.Package, error)
 
 	// badSites は、埋め込むとビルドが失敗する変異の場所(Site.ID)と、そのときのメッセージです。
 	badSites map[int]string
@@ -115,6 +119,9 @@ func (f *fakeToolchain) takeRuns() []string {
 //   - go: 本物の instrument.Load を使う(偽の読み込みのせいでテストの結果が変わらないかを比べるため)
 //   - check: 両方で読み、結果が食い違えばエラーにする(偽のテストが読むすべてのモジュールで確かめるため)
 func (f *fakeToolchain) load(dir string, patterns []string) ([]*instrument.Package, error) {
+	if f.loader != nil {
+		return f.loader(dir, patterns)
+	}
 	switch os.Getenv("GOMUTATOR_TEST_LOAD") {
 	case "go":
 		return instrument.Load(dir, patterns)

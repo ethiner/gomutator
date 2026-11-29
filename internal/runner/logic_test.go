@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
+	"github.com/ethiner/gomutator/internal/instrument"
 )
 
 // このファイルのテストは、判断のロジックを偽の toolchain(fake_test.go)で確かめます。
@@ -446,6 +447,95 @@ func TestRunCacheChain(t *testing.T) {
 	c.expectRan("helper/base の変更", got, "Fit", "Other")
 	if rep.Reused != 0 {
 		t.Errorf("helper/base の変更: 使い回し = %d, want 0", rep.Reused)
+	}
+}
+
+// fitToggle は、chainModule と replaceModule で、奥のパッケージを編集して TestFit が Other まで進むかを
+// 切り替え、手前の dd(rp)がカバレッジを測り直したことを確かめます。Other まで進むようになったら Other の
+// 5 個だけを実行し、進まなくなったら実行せずに Other を NoCoverage に戻します。どちらでも Fit は使い回します。
+// 測り直さずに前回の結果を使い回すと、ビルドもカバレッジの測定もしません(0、0、0)。
+func (c *fakeEnv) fitToggle(pkg, step, file, old, new string, reachOther bool, patterns ...string) {
+	c.t.Helper()
+	c.edit(file, old, new)
+	covers := []string{"Fit"}
+	if reachOther {
+		covers = []string{"Fit", "Other"}
+	}
+	c.f.test(pkg, "TestFit").covers = covers
+	rep, got := c.run(patterns...)
+	if reachOther {
+		expectRuns(c.t, step, rep, 1, 1, 5)
+		c.expectRan(step, got, "Other")
+		return
+	}
+	expectRuns(c.t, step, rep, 0, 1, 0)
+	for _, r := range got {
+		if strings.HasSuffix(r.Scope, " Other") && r.Status != NoCoverage {
+			c.t.Errorf("%s: Other %s: %s, want NoCoverage", step, key(r), r.Status)
+		}
+	}
+}
+
+// TestRunCacheUnloaded は、今回読み込んでいない import 先(対象にしなかったメインモジュールのパッケージ)を
+// 変えたとき、手前のパッケージが前回の結果をそのまま使い回さないことを確かめます。
+//   - 「.」だけ: dd が直接 import する b、その奥の c と d は、どれも読み込まない。
+//   - 「. ./c」: c は読み込むが、読み込んでいない b の奥にあるので、import をたどる連鎖では届かない。
+func TestRunCacheUnloaded(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, chainModule, map[string][]*fakeTest{
+		"example.com/dd": {{name: "TestFit", covers: []string{"Fit"}}},
+	})
+	c.f.list = realToolchain{}.listDeps
+
+	c.run(".")
+	c.f.takeRuns()
+	c.fitToggle("example.com/dd", "「.」で b の変更", "b/b.go", "min(n, c.Cap())", "min(n, 10*c.Cap())", true, ".")
+	c.fitToggle("example.com/dd", "「.」で c の変更", "c/c.go", "2 * d.Limit()", "d.Limit()", false, ".")
+	c.fitToggle("example.com/dd", "「.」で d の変更", "d/d.go", "return 10", "return 100", true, ".")
+
+	// 読み込むパッケージを変えても、ファイルが同じなら使い回す(c にはミュータントがない)。
+	rep, got := c.run(".", "./c")
+	expectRuns(t, "「. ./c」の 1 回目", rep, 0, 0, 0)
+	c.expectRan("「. ./c」の 1 回目", got)
+	c.fitToggle("example.com/dd", "「. ./c」で c の変更", "c/c.go", "d.Limit()", "d.Limit() / 100", false, ".", "./c")
+	c.fitToggle("example.com/dd", "「. ./c」で b の変更", "b/b.go", "10*c.Cap()", "1000*c.Cap()", true, ".", "./c")
+}
+
+// TestRunCacheReplace は、replace で指すローカルのモジュールを変えたとき、手前のパッケージが前回の結果を
+// そのまま使い回さないことを確かめます。go.sum は変わらず、./... にも入らないモジュールです。
+// 偽の読み込みはほかのモジュールを import できないので、本物の読み込みを使います。
+func TestRunCacheReplace(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, replaceModule, map[string][]*fakeTest{
+		"example.com/rp": {{name: "TestFit", covers: []string{"Fit"}}},
+	})
+	c.f.list = realToolchain{}.listDeps
+	c.f.loader = instrument.Load
+
+	_, got := c.run()
+	if n := len(got); n != 10 {
+		t.Fatalf("ミュータントの数 = %d, want 10(Fit と Other の 1 か所ずつ × 5)", n)
+	}
+	c.f.takeRuns()
+	rep, got := c.run()
+	expectRuns(t, "2 回目", rep, 0, 0, 0)
+	c.expectRan("2 回目", got)
+
+	c.fitToggle("example.com/rp", "lib/inner の変更", "lib/inner/inner.go", "return 20", "return 200", true)
+	// go の行を下げると、lib のコードの言語の版が変わる(for の変数の扱いなど)。メインの go.mod は変わらない
+	// (上げるときは、メインの go.mod の go の行も上げないと go list が失敗するので、go.mod で追える)。
+	// テストだけが import する lib/check も同じモジュールなので、テストも変わったとみなし、Fit も実行し直す。
+	c.edit("lib/go.mod", "go 1.22", "go 1.21")
+	c.f.test("example.com/rp", "TestFit").covers = []string{"Fit"}
+	rep, got = c.run()
+	expectRuns(t, "lib/go.mod の変更", rep, 1, 1, 5)
+	c.expectRan("lib/go.mod の変更", got, "Fit")
+
+	c.edit("lib/check/check.go", `t.Fatal("失敗")`, `t.Fatal("失敗しました")`)
+	rep, got = c.run()
+	c.expectRan("lib/check の変更", got, "Fit")
+	if rep.Reused != 0 {
+		t.Errorf("lib/check の変更: 使い回し = %d, want 0", rep.Reused)
 	}
 }
 
