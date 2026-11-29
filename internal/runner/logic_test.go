@@ -567,8 +567,10 @@ func TestRunCacheReplaceVendor(t *testing.T) {
 	c.fitToggle("example.com/rp", "vendor の lib/inner の変更", "vendor/example.com/lib/inner/inner.go", "return 20", "return 200", true)
 }
 
-// TestRunCacheWorkspace は、go.work で使うもう 1 つのモジュール(今回読み込まない)のコードと、その go.mod の
-// go の行を変えたとき、前回の結果をそのまま使い回さないことを確かめます。メインの go.mod は変わりません。
+// TestRunCacheWorkspace は、go.work で使うもう 1 つのモジュール b のコードと、その go.mod の go の行を
+// 変えたとき、前回の結果をそのまま使い回さないことを確かめます。メインの go.mod は変わりません。
+// b を読み込まないときは、連鎖が届かない依存として、読み込むときは、import 先のコードの部分として伝わります
+// (ワークスペースでは go.mod を環境のキーに入れない)。
 func TestRunCacheWorkspace(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, workspaceModule, map[string][]*fakeTest{
@@ -576,6 +578,10 @@ func TestRunCacheWorkspace(t *testing.T) {
 	})
 	c.f.list = realToolchain{}.listDeps
 	c.f.loader = instrument.Load
+	work := filepath.Join(c.dir, "go.work")
+	c.f.env = func(context.Context, string) (map[string]string, error) {
+		return map[string]string{"GOVERSION": "go1.fake", "GOWORK": work}, nil
+	}
 
 	if _, got := c.run(); len(got) != 10 {
 		t.Fatalf("ミュータントの数 = %d, want 10", len(got))
@@ -583,6 +589,9 @@ func TestRunCacheWorkspace(t *testing.T) {
 	c.f.takeRuns()
 	c.fitToggle("example.com/ws", "b の変更", "b/b.go", "min(n, 20)", "min(n, 200)", true)
 	c.fitToggle("example.com/ws", "b/go.mod の変更", "b/go.mod", "go 1.21", "go 1.22", false)
+	c.run(".", "./b")
+	c.f.takeRuns()
+	c.fitToggle("example.com/ws", "b も読み込んで b/go.mod の変更", "b/go.mod", "go 1.22", "go 1.21", false, ".", "./b")
 }
 
 // TestRunCacheImportPath は、import のパスだけを変えたとき(宣言の AST は同じ)、前回の結果を

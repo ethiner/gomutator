@@ -315,16 +315,18 @@ func HashDir(dir string) (string, error) {
 		return "", nil
 	}
 	var parts []string
-	if err := hashTree(dir, "", []os.FileInfo{fi}, false, &parts); err != nil {
+	if err := hashTree(dir, "", []os.FileInfo{fi}, &parts); err != nil {
 		return "", err
 	}
 	return identity.Hash(parts...), nil
 }
 
 // hashTree は、ディレクトリ path(HashDir の dir からの相対は rel)の中を名前の順にたどり、名前と中身を
-// parts に足します。chain は path までの祖先のディレクトリ(path を含む)で、linked は path までにリンクを
-// たどったかです。リンクをたどる前は普通のディレクトリの木なので、ループを調べません。
-func hashTree(path, rel string, chain []os.FileInfo, linked bool, parts *[]string) error {
+// parts に足します。chain は、dir と、path までにたどったディレクトリのリンクの行き先です。
+//
+// ループはリンクに入るときだけ調べます。終わらない経路は同じリンクを 2 回通り、2 回目には、そのリンクの
+// 行き先が chain にあるためです。
+func hashTree(path, rel string, chain []os.FileInfo, parts *[]string) error {
 	entries, err := os.ReadDir(path)
 	if err != nil {
 		return err
@@ -334,38 +336,36 @@ func hashTree(path, rel string, chain []os.FileInfo, linked bool, parts *[]strin
 		if rel != "" {
 			r = rel + "/" + e.Name()
 		}
-		// ジャンクションは ModeIrregular になる。名前付きパイプなども、たどった先で分ける。
-		link := e.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0
-		if !link && !e.IsDir() && !e.Type().IsRegular() {
-			*parts = append(*parts, r, "irregular "+e.Type().String())
-			continue
-		}
-		fi, err := os.Stat(p)
-		if err != nil {
-			if !link {
-				return err
+		// ジャンクションは ModeIrregular になる。
+		if e.Type()&(fs.ModeSymlink|fs.ModeIrregular) == 0 {
+			switch {
+			case e.IsDir():
+				err = hashTree(p, r, chain, parts)
+			case e.Type().IsRegular():
+				err = hashFile(p, r, parts)
+			default:
+				*parts = append(*parts, r, "irregular "+e.Type().String())
 			}
-			target, _ := os.Readlink(p)
-			*parts = append(*parts, r, "-> "+target)
-			continue
-		}
-		switch {
-		case fi.IsDir():
-			if linked || link {
-				if up := ancestor(chain, fi); up > 0 {
-					*parts = append(*parts, r, fmt.Sprintf("loop %d", up))
-					continue
-				}
-			}
-			if err := hashTree(p, r, append(chain, fi), linked || link, parts); err != nil {
-				return err
-			}
-		case fi.Mode().IsRegular():
-			b, err := os.ReadFile(p)
 			if err != nil {
 				return err
 			}
-			*parts = append(*parts, r, identity.Hash(string(b)))
+			continue
+		}
+		fi, err := os.Stat(p)
+		switch {
+		case err != nil:
+			target, _ := os.Readlink(p)
+			*parts = append(*parts, r, "-> "+target)
+		case fi.IsDir():
+			if up := ancestor(chain, fi); up > 0 {
+				*parts = append(*parts, r, fmt.Sprintf("loop %d", up))
+			} else if err := hashTree(p, r, append(chain, fi), parts); err != nil {
+				return err
+			}
+		case fi.Mode().IsRegular():
+			if err := hashFile(p, r, parts); err != nil {
+				return err
+			}
 		default:
 			target, _ := os.Readlink(p)
 			*parts = append(*parts, r, "-> "+target+" "+fi.Mode().String())
@@ -374,7 +374,16 @@ func hashTree(path, rel string, chain []os.FileInfo, linked bool, parts *[]strin
 	return nil
 }
 
-// ancestor は、fi が chain の何段上の祖先と同じディレクトリかを返します(chain の最後が 1)。なければ 0 です。
+func hashFile(path, rel string, parts *[]string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	*parts = append(*parts, rel, identity.Hash(string(b)))
+	return nil
+}
+
+// ancestor は、fi が chain の何番目に同じディレクトリとしてあるかを、最後を 1 として返します。なければ 0 です。
 func ancestor(chain []os.FileInfo, fi os.FileInfo) int {
 	for i := len(chain) - 1; i >= 0; i-- {
 		if os.SameFile(chain[i], fi) {
