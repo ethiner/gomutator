@@ -65,14 +65,15 @@ func TestRunCacheWorkFile(t *testing.T) {
 
 // TestRunCacheWorkspacePatterns は、go.work のモジュール m と n を、パターンを替えて交互に回しても、
 // 前回の結果を使い回すことを確かめます。go.mod の go の行(言語の版)を変えたときは、そのモジュールの
-// パッケージだけをやり直し、ほかのモジュールの記録は使い回します。
+// パッケージだけをやり直し、ほかのモジュールの記録は使い回します。go の行は go.work の go の行を超えて
+// 上げられない(go が読み込みを止める)ので、go.work を 1.24 にしておきます。
 //
 // go コマンドは起こしません。偽の go env が GOWORK を返し、読み込みは「./m/...」を m のモジュールの
 // 「./...」として偽の読み込みに渡します(本物の読み込みも、m のパッケージの go.mod を m/go.mod で返す)。
 func TestRunCacheWorkspacePatterns(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
-		"go.work":     "go 1.22\n\nuse (\n\t./m\n\t./n\n)\n",
+		"go.work":     "go 1.24\n\nuse (\n\t./m\n\t./n\n)\n",
 		"m/go.mod":    "module example.com/m\n\ngo 1.22\n",
 		"m/a.go":      "package m\n\nfunc Fit(n int) bool {\n\tif n > 100 {\n\t\treturn Other(n)\n\t}\n\treturn false\n}\n\nfunc Other(n int) bool { return n < 1000 }\n",
 		"m/a_test.go": "package m\n\nimport \"testing\"\n\nfunc TestFit(t *testing.T) { _ = Fit(1) }\n",
