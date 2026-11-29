@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -62,6 +63,61 @@ func TestRunCacheWorkFile(t *testing.T) {
 	expectRuns(t, "godebug のあとで go.work.sum の追加", rep, 0, 0, 0)
 }
 
+// TestRunCacheWorkspacePatterns は、go.work のモジュール m と n を、パターンを替えて交互に回しても、
+// 前回の結果を使い回すことを確かめます。go.mod の go の行(言語の版)を変えたときは、そのモジュールの
+// パッケージだけをやり直し、ほかのモジュールの記録は使い回します。
+//
+// go コマンドは起こしません。偽の go env が GOWORK を返し、読み込みは「./m/...」を m のモジュールの
+// 「./...」として偽の読み込みに渡します(本物の読み込みも、m のパッケージの go.mod を m/go.mod で返す)。
+func TestRunCacheWorkspacePatterns(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, map[string]string{
+		"go.work":     "go 1.22\n\nuse (\n\t./m\n\t./n\n)\n",
+		"m/go.mod":    "module example.com/m\n\ngo 1.22\n",
+		"m/a.go":      "package m\n\nfunc Fit(n int) bool {\n\tif n > 100 {\n\t\treturn Other(n)\n\t}\n\treturn false\n}\n\nfunc Other(n int) bool { return n < 1000 }\n",
+		"m/a_test.go": "package m\n\nimport \"testing\"\n\nfunc TestFit(t *testing.T) { _ = Fit(1) }\n",
+		"n/go.mod":    "module example.com/n\n\ngo 1.22\n",
+		"n/s.go":      "package n\n\nfunc Small(n int) bool { return n < 3 }\n",
+		"n/s_test.go": "package n\n\nimport \"testing\"\n\nfunc TestSmall(t *testing.T) { _ = Small(1) }\n",
+	}, map[string][]*fakeTest{
+		"example.com/m": {{name: "TestFit", covers: []string{"Fit"}}},
+		"example.com/n": {{name: "TestSmall", covers: []string{"Small"}}},
+	})
+	work := filepath.Join(c.dir, "go.work")
+	c.f.env = func(context.Context, string) (map[string]string, error) {
+		return map[string]string{"GOVERSION": "go1.fake", "GOWORK": work}, nil
+	}
+	c.f.loader = func(dir string, patterns []string) ([]*instrument.Package, error) {
+		var out []*instrument.Package
+		for _, pat := range patterns {
+			mod, ok := strings.CutSuffix(pat, "/...")
+			if !ok {
+				return nil, fmt.Errorf("このテストが扱えないパターンです: %s", pat)
+			}
+			pkgs, err := srcLoad(filepath.Join(dir, filepath.FromSlash(mod)), []string{"./..."})
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, pkgs...)
+		}
+		return out, nil
+	}
+
+	c.run("./m/...")
+	c.run("./n/...")
+	rep, _ := c.run("./m/...")
+	expectRuns(t, "n のあとの「./m/...」", rep, 0, 0, 0)
+	rep, _ = c.run("./n/...")
+	expectRuns(t, "m のあとの「./n/...」", rep, 0, 0, 0)
+
+	c.edit("n/go.mod", "go 1.22", "go 1.23")
+	rep, _ = c.run("./m/...")
+	expectRuns(t, "n の go の行のあとの「./m/...」", rep, 0, 0, 0)
+	c.edit("m/go.mod", "go 1.22", "go 1.23")
+	rep, _ = c.run("./m/...")
+	expectRedo(t, "m の go の行のあとの「./m/...」", rep, 5)
+}
+
 // useProxy は、外部のモジュール x と y の v1.0.0 と v1.1.0 を置いたファイルのプロキシ(GOPROXY=file://)を作り、
 // go がそれを使うように環境変数を変えて、go.sum の中身を返します。環境変数を変えるので、使うテストは
 // ほかのテストと同時には動かしません(t.Parallel を呼ばない)。
@@ -106,13 +162,16 @@ func Other(n int) bool { return n < 1000 }
 `
 }
 
-// TestRunCacheWorkspaceRequire は、go.work のほかのモジュール(b。どのパッケージも import しない)の
-// require を上げて、外部のモジュールの選ばれる版が変わったとき、前回の結果をそのまま使い回さないことを
-// 確かめます。wr の go.mod も go.sum も、go.work も変わりません。
+// TestRunCacheWorkspaceRequire は、go.work のモジュールの require を上げて、外部のモジュールの選ばれる版が
+// 変わったとき、前回の結果をそのまま使い回さないことを確かめます。ワークスペースでは go.mod を環境のキーに
+// 入れないので、読み込んだモジュール(wr)の go.mod でも、版だけで追います。
 //   - パターンを「./sub」(外部のモジュールを使わない)に替えても、使い回す(go list に出るモジュールは
 //     パターンで変わるが、版はパッケージごとに入れる)。
-//   - コードが import する x を上げると、wr はカバレッジを測り直す(コードの依存が変わったとき)。sub は使い回す。
-//   - テストだけが import する y を上げると、wr のテストがすべて変わったとみなし、全部実行し直す。
+//   - wr の require で、コードが import する x を上げると、wr はカバレッジを測り直す(コードの依存が
+//     変わったとき)。sub は使い回す。
+//   - ほかのモジュール(b。どのパッケージも import しない)の require で、テストだけが import する y を
+//     上げると、wr のテストがすべて変わったとみなし、全部実行し直す。wr の go.mod も go.sum も、go.work も
+//     変わりません。
 //
 // go env、go list、読み込みは本物です(偽の読み込みはほかのモジュールを import できない)。
 func TestRunCacheWorkspaceRequire(t *testing.T) {
@@ -144,7 +203,7 @@ func TestRunCacheWorkspaceRequire(t *testing.T) {
 
 	// x が v1.1.0 になり、Cap が 200 になるので、TestFit は Other まで進む。「./sub」のあとでも、
 	// 測り直すのは wr だけ。
-	c.fitToggle("example.com/wr", "b の require で x を上げる", "b/go.mod", "example.com/x v1.0.0", "example.com/x v1.1.0", true)
+	c.fitToggle("example.com/wr", "wr の require で x を上げる", "go.mod", "example.com/x v1.0.0", "example.com/x v1.1.0", true)
 	c.edit("b/go.mod", "example.com/y v1.0.0", "example.com/y v1.1.0")
 	rep, got := c.run()
 	expectRuns(t, "b の require で y を上げる", rep, 1, 1, 10)
@@ -250,6 +309,43 @@ func TestRunCacheTestdataDep(t *testing.T) {
 	c.edit("testutil/testdata/want.txt", "1", "2")
 	rep, _ := c.run(".")
 	expectRedo(t, "testutil/testdata の変更", rep, all)
+}
+
+// TestRunCacheTestdataLink は、testdata の中のディレクトリへのリンク(Windows ではジャンクション、ほかでは
+// シンボリックリンク)で止まらず、リンク先のファイルを変えたらテストを実行し直すことを確かめます。
+// リンク先はパッケージの外(モジュールの fixtures)です。go コマンドは起こしません。
+func TestRunCacheTestdataLink(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, map[string]string{
+		"go.mod":            "module example.com/tl\n\ngo 1.22\n",
+		"a.go":              "package tl\n\nfunc Fit(n int) bool {\n\tif n > 100 {\n\t\treturn Other(n)\n\t}\n\treturn false\n}\n\nfunc Other(n int) bool { return n < 1000 }\n",
+		"a_test.go":         "package tl\n\nimport \"testing\"\n\nfunc TestFit(t *testing.T) { _ = Fit(1) }\n",
+		"fixtures/want.txt": "1",
+	}, map[string][]*fakeTest{"example.com/tl": {{name: "TestFit", covers: []string{"Fit"}}}})
+	if err := os.MkdirAll(filepath.Join(c.dir, "testdata"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDir(t, filepath.Join(c.dir, "testdata", "shared"), filepath.Join(c.dir, "fixtures"))
+
+	c.run()
+	c.edit("fixtures/want.txt", "1", "2")
+	rep, _ := c.run()
+	expectRedo(t, "リンク先の変更", rep, 5)
+}
+
+// linkDir は、ディレクトリ target を指すリンク link を作ります。Windows では、権限の要らないジャンクション
+// (mklink /J)にします。
+func linkDir(t *testing.T, link, target string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+			t.Fatalf("ジャンクションを作れません: %v\n%s", err, out)
+		}
+		return
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestRunCacheCgo は、読み込んだパッケージの cgo のファイル(Go のコードと、import "C" の前のコメントに
