@@ -32,8 +32,9 @@
 // テスト、変異なしの失敗、ビルドの失敗から変異の場所を外すこと)を、偽の実装(fake_test.go)で確かめます
 // (logic_test.go)。偽の実装は、テストが決めた「テストの世界」から結果を返し、プロセスを起こしません。
 // パッケージの読み込み(instrument.Load)も継ぎ目を通り、偽の実装は go コマンドを起こさずに読み込みます
-// (srcload_test.go)。本物と同じ結果になることは TestSrcLoadMatchesLoad で確かめます。replace で指すモジュールを使う
-// TestRunCacheReplace だけは、偽の読み込みがほかのモジュールを import できないので、本物の読み込みを使います。
+// (srcload_test.go)。本物と同じ結果になることは TestSrcLoadMatchesLoad で確かめます。replace、vendor、
+// go.work を使うテスト(TestRunCacheReplace など)だけは、偽の読み込みがほかのモジュールを import できないので、
+// 本物の読み込みを使います。
 // Run を呼ぶテストは同時に 4 つまで動かします。gomutator を自分に当てるときは、環境変数
 // GOMUTATOR_TEST_SLOTS=1 で 1 つずつにします(既定の上限の下限は変異なしの実行時間から決まり、テストを
 // t.Parallel で並べて速くするほど縮むため)。
