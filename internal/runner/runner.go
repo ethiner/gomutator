@@ -242,7 +242,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			// NoReuse のときも読んでおく。判定には使わないが、今回対象にしないパッケージの記録を
 			// 保存のときに消さないため。
 			snap = cache.Load(filepath.Join(cfg.CacheDir, cache.FileName), env)
-			if fps, testHashes, err = fingerprints(deps.code, deps.tests, pkgs, env); err != nil {
+			if fps, testHashes, err = fingerprints(deps, pkgs, env); err != nil {
 				return nil, err
 			}
 		}

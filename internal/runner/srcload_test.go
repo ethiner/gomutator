@@ -398,8 +398,8 @@ func diffLoads(want, got []*instrument.Package) error {
 	if !reflect.DeepEqual(wf, gf) {
 		return errors.New("埋め込んだファイルの中身が違います")
 	}
-	wfp, wth, werr := fingerprints(nil, nil, want, "env")
-	gfp, gth, gerr := fingerprints(nil, nil, got, "env")
+	wfp, wth, werr := fingerprints(depSums{}, want, "env")
+	gfp, gth, gerr := fingerprints(depSums{}, got, "env")
 	if fmt.Sprint(werr) != fmt.Sprint(gerr) || !reflect.DeepEqual(wfp, gfp) || !reflect.DeepEqual(wth, gth) {
 		return fmt.Errorf("ハッシュ: 本物 %v %v %v、偽 %v %v %v", wfp, wth, werr, gfp, gth, gerr)
 	}

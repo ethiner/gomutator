@@ -35,13 +35,16 @@ func statusFromString(s string) (Status, bool) {
 // ない宣言も含む)、テストファイルと testdata、今回読み込んだ import 先のパッケージのハッシュを
 // 含めます。import 先からは、テストを除いたコードの部分だけを使います(import 先のテストを
 // 変えても、import する側の結果は変わらないため)。import 先の code には、その import 先の code も入るので、
-// 奥のパッケージの変更も伝わります。今回読み込んでいない import 先(標準ライブラリ、外部モジュール、
-// 対象外のパッケージ)は含めず、その先もたどりません。外部モジュールの変化は go.mod と go.sum で
-// env に入ります。
+// 奥のパッケージの変更も伝わります。
 //
-// ソースの AST だけでは追えないもの(go:embed のファイルと、テストだけが import するメインモジュールの
+// import をたどる連鎖は、今回読み込んだパッケージの中しか進めません。連鎖が届かないローカルの依存
+// (読み込んでいないパッケージと、その奥にしかない読み込んだパッケージ)は、go list の推移的な依存から選び、
+// ファイルの中身のハッシュを足します(unreached)。足すものがなければ、ハッシュは足さないときと同じです。
+// 標準ライブラリと外部モジュールは含めません。外部モジュールの変化は go.mod と go.sum で env に入ります。
+//
+// ソースの AST だけでは追えないもの(go:embed のファイルと、テストだけが import するローカルの
 // パッケージ)は depHashes で求めて足します。
-func fingerprints(codeDeps, testDeps map[string]string, pkgs []*instrument.Package, env string) (map[string]string, map[string]map[string]string, error) {
+func fingerprints(deps depSums, pkgs []*instrument.Package, env string) (map[string]string, map[string]map[string]string, error) {
 	own := map[string]string{}      // テストでないソースだけ
 	testsAll := map[string]string{} // テストファイルと testdata
 	tests := map[string]map[string]string{}
@@ -63,8 +66,8 @@ func fingerprints(codeDeps, testDeps map[string]string, pkgs []*instrument.Packa
 			}
 		}
 		sort.Strings(decls)
-		parts := append([]string{env, p.PkgPath, p.Name, "embed " + codeDeps[p.PkgPath]}, decls...)
-		th, all, err := cache.TestHashes(p.Dir, testDeps[p.PkgPath])
+		parts := append([]string{env, p.PkgPath, p.Name, "embed " + deps.code[p.PkgPath]}, decls...)
+		th, all, err := cache.TestHashes(p.Dir, deps.tests[p.PkgPath])
 		if err != nil {
 			return nil, nil, err
 		}
@@ -72,7 +75,11 @@ func fingerprints(codeDeps, testDeps map[string]string, pkgs []*instrument.Packa
 		testsAll[p.PkgPath] = all
 		own[p.PkgPath] = identity.Hash(parts...)
 	}
-	// code は、テストでないソースと、import 先の code をまとめたものです。
+	unreached, err := unreachedDeps(deps.local, byPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	// code は、テストでないソースと、import 先の code と、連鎖が届かない依存をまとめたものです。
 	code := map[string]string{}
 	var codeFP func(p *instrument.Package) string
 	codeFP = func(p *instrument.Package) string {
@@ -90,6 +97,10 @@ func fingerprints(codeDeps, testDeps map[string]string, pkgs []*instrument.Packa
 				parts = append(parts, path, codeFP(q))
 			}
 		}
+		if u, ok := unreached[p.PkgPath]; ok {
+			// import のパスは空白を含まないので、import 先の組と取り違えない。
+			parts = append(parts, " unreached", u)
+		}
 		code[p.PkgPath] = identity.Hash(parts...)
 		return code[p.PkgPath]
 	}
@@ -98,6 +109,59 @@ func fingerprints(codeDeps, testDeps map[string]string, pkgs []*instrument.Packa
 		fps[p.PkgPath] = identity.Hash(codeFP(p), testsAll[p.PkgPath])
 	}
 	return fps, tests, nil
+}
+
+// unreachedDeps は、読み込んだパッケージ(loaded)ごとに、import をたどる連鎖が届かないローカルの依存の
+// ファイルのハッシュを返します。足すものがないパッケージは返しません。
+//
+// 連鎖が届くのは、読み込んだパッケージの import だけをたどって行けるパッケージです(fingerprints の codeFP と同じ)。
+// local は depHashes が go list から作ったもので、推移的な依存(Deps)を持ちます。空なら何も返しません。
+func unreachedDeps(local map[string]*listedPkg, loaded map[string]*instrument.Package) (map[string]string, error) {
+	reached := map[string]map[string]bool{}
+	var reach func(p *instrument.Package) map[string]bool
+	reach = func(p *instrument.Package) map[string]bool {
+		if r, ok := reached[p.PkgPath]; ok {
+			return r
+		}
+		r := map[string]bool{}
+		for _, imp := range p.Types.Imports() {
+			if q, ok := loaded[imp.Path()]; ok {
+				r[q.PkgPath] = true
+				maps.Copy(r, reach(q))
+			}
+		}
+		reached[p.PkgPath] = r
+		return r
+	}
+	sums := map[string]string{} // ファイルのハッシュ。読むのは 1 パッケージにつき 1 回
+	out := map[string]string{}
+	for path, p := range loaded {
+		lp, ok := local[path]
+		if !ok {
+			continue
+		}
+		r := reach(p)
+		var parts []string
+		for _, d := range slices.Sorted(slices.Values(lp.Deps)) {
+			q, ok := local[d]
+			if !ok || d == path || r[d] {
+				continue
+			}
+			h, ok := sums[d]
+			if !ok {
+				var err error
+				if h, err = q.hashSource(); err != nil {
+					return nil, err
+				}
+				sums[d] = h
+			}
+			parts = append(parts, d, h)
+		}
+		if len(parts) > 0 {
+			out[path] = identity.Hash(parts...)
+		}
+	}
+	return out, nil
 }
 
 // reuseAll は、mutants の結果を前回の記録から作ります(1 段目)。どれか 1 つでも、記録がないか、

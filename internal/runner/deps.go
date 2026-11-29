@@ -18,10 +18,14 @@ import (
 
 // listedPkg は go list -json の出力のうち、使うフィールドです。
 type listedPkg struct {
-	ImportPath      string
-	Dir             string
-	Standard        bool
-	Module          *struct{ Main bool }
+	ImportPath string
+	Dir        string
+	Standard   bool
+	Module     *struct {
+		Main    bool
+		GoMod   string
+		Replace *struct{ Version string }
+	}
 	GoFiles         []string
 	CgoFiles        []string
 	EmbedFiles      []string
@@ -33,11 +37,13 @@ type listedPkg struct {
 // depHashes は、ソースの AST だけでは追えないものを、パッケージごとのハッシュにして返します。
 //
 //   - code: go:embed で埋め込むファイル(テストでないコードのもの)。import する側のハッシュにも入れる。
-//   - tests: テストだけが import する、メインモジュールのパッケージ(testutil など)のファイルと、
+//   - tests: テストだけが import する、ローカルのパッケージ(testutil など)のファイルと、
 //     go:embed で埋め込むすべてのファイル(テストのものも含む)。テストのハッシュの共通部分に入れるので、
 //     変わったら、そのパッケージのテストはすべて変わったとみなす。
+//   - local: ローカルのパッケージの go list の出力。fingerprints が、import をたどって届かない依存を選ぶのに使う。
 //
-// 標準ライブラリと外部モジュールは含めません(外部モジュールは go.mod と go.sum で追います)。
+// ローカルは、メインモジュールと、replace でディレクトリを指すモジュールです(isLocal)。標準ライブラリと
+// 外部モジュールは含めません(外部モジュールは go.mod と go.sum で追います)。
 func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string) (depSums, error) {
 	out, err := tc.listDeps(ctx, dir, patterns)
 	if err != nil {
@@ -65,9 +71,16 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		}
 	}
 
+	local := map[string]*listedPkg{}
+	for name, p := range plain {
+		if isLocal(p) && !strings.HasSuffix(name, ".test") {
+			local[name] = p
+		}
+	}
+
 	code, tests := map[string]string{}, map[string]string{}
 	for path, p := range byPath {
-		if strings.Contains(path, " ") || strings.HasSuffix(path, ".test") || !isMainModule(p) {
+		if strings.Contains(path, " ") || strings.HasSuffix(path, ".test") || !isLocal(p) {
 			continue // テスト用の変種、テストのメインパッケージ、標準ライブラリなど
 		}
 		codeEmbed, err := hashFiles(p.Dir, p.EmbedFiles)
@@ -89,7 +102,7 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		if tp, ok := byPath[path+".test"]; ok {
 			for _, d := range tp.Deps {
 				d = stripVariant(d)
-				if q, ok := plain[d]; ok && !codeDeps[d] && isMainModule(q) && !strings.HasSuffix(d, ".test") {
+				if _, ok := local[d]; ok && !codeDeps[d] {
 					testOnly = append(testOnly, d)
 				}
 			}
@@ -97,8 +110,7 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		sort.Strings(testOnly)
 		parts := []string{allEmbed}
 		for _, d := range slices.Compact(testOnly) {
-			q := plain[d]
-			h, err := hashFiles(q.Dir, append(append(append([]string{}, q.GoFiles...), q.CgoFiles...), q.EmbedFiles...))
+			h, err := local[d].hashSource()
 			if err != nil {
 				return depSums{}, err
 			}
@@ -106,13 +118,36 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		}
 		tests[path] = identity.Hash(parts...)
 	}
-	return depSums{code, tests}, nil
+	return depSums{code, tests, local}, nil
 }
 
-type depSums struct{ code, tests map[string]string }
+type depSums struct {
+	code, tests map[string]string
+	local       map[string]*listedPkg
+}
 
-func isMainModule(p *listedPkg) bool {
-	return !p.Standard && p.Module != nil && p.Module.Main
+// isLocal は、p がメインモジュール(go.work の各モジュールを含む)か、replace でディレクトリを指す
+// モジュールのパッケージかを返します。どちらも go.sum に載らないので、ファイルの中身で追います。
+func isLocal(p *listedPkg) bool {
+	if p.Standard || p.Module == nil {
+		return false
+	}
+	return p.Module.Main || p.Module.Replace != nil && p.Module.Replace.Version == ""
+}
+
+// hashSource は、パッケージのコードのファイル(cgo を含む)と go:embed のファイルの、名前と中身のハッシュです。
+// replace で指すモジュールのパッケージでは、そのモジュールの go.mod も入れます(go の行がコードの言語の版を決める。
+// メインモジュールの go.mod は環境のキーに入っている)。
+func (p *listedPkg) hashSource() (string, error) {
+	h, err := hashFiles(p.Dir, append(append(append([]string{}, p.GoFiles...), p.CgoFiles...), p.EmbedFiles...))
+	if err != nil || p.Module.Main {
+		return h, err
+	}
+	b, err := os.ReadFile(p.Module.GoMod)
+	if err != nil {
+		return "", err
+	}
+	return identity.Hash(h, "go.mod", string(b)), nil
 }
 
 // stripVariant は「example.com/p [example.com/p.test]」から「example.com/p」を取り出します。

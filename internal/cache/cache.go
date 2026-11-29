@@ -26,7 +26,7 @@ import (
 
 // FormatVersion はスナップショットの形式の版です。形式や再利用の条件を変えたら上げます。
 // gomutator のコードの変更は、ToolID(リリース版は版と sum、開発中のビルドは実行ファイルのハッシュ)で捨てます。
-const FormatVersion = 4
+const FormatVersion = 5
 
 // FileName はスナップショットのファイル名です。
 const FileName = "snapshot.json"
