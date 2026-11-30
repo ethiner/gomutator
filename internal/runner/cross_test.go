@@ -407,36 +407,6 @@ func TestRunCrossPackageReal(t *testing.T) {
 	expectRuns(t, "./...", rep, 2, 2, 10)
 }
 
-// TestRunCrossPackageRecheck は、ほかのパッケージのテスト元で Timeout になったものを、ほかに何も動かさずに同じ上限で
-// 実行し直すことを確かめます。自分のパッケージのテスト元の Timeout は、これまでどおり実行し直しません。
-func TestRunCrossPackageRecheck(t *testing.T) {
-	parallelRun(t)
-	c := newCrossEnv(t)
-	sign := c.f.test("example.com/cross/a", "TestSign")
-	// b の Pos の >→< は、a で 1 回目だけ上限を超える(実行し直すと a.TestSign が落とす)。
-	// Pos の >→!= は a で止まらない(実行し直しても Timeout)。>→>= は a を通り抜け、e2e で 1 回目だけ上限を超える
-	// (実行し直すと e2e.TestZero が落とす)。a 自身の Sign の 条件→true は、1 回目だけ上限を超えるが、
-	// 自分のパッケージのテスト元なので実行し直さない(Timeout のまま)。
-	sign.slowOnce = []string{"example.com/cross/b.Pos >→<", "Sign 条件→true"}
-	sign.hang = []string{"example.com/cross/b.Pos >→!="}
-	c.f.test("example.com/cross/e2e", "TestZero").slowOnce = []string{"example.com/cross/b.Pos >→>="}
-	rep, _ := c.runConfig(c.crossConfig(true, "./..."))
-	want := maps.Clone(crossAll)
-	want["b/Pos:>→!="] = crossWant{Timeout, ""}
-	want["a/Sign:条件→true"] = crossWant{Timeout, ""}
-	checkCross(t, "./...", rep, want)
-	// 実行は、1 回目の 10 回に、a での実行し直し 2 回(>→< と >→!=)、e2e での実行し直し 1 回(>→>=)を足した 13 回。
-	expectRuns(t, "./...", rep, 2, 2, 13)
-	if rep.Rechecks != 3 {
-		t.Errorf("実行し直し %d 回, want 3", rep.Rechecks)
-	}
-	// フラグなしでは、どれも実行し直さない(これまでと同じ)。
-	rep, _ = c.runConfig(c.crossConfig(false, "./..."))
-	if rep.Rechecks != 0 {
-		t.Errorf("フラグなし: 実行し直し %d 回, want 0", rep.Rechecks)
-	}
-}
-
 // TestRunCrossPackageCanceled は、ほかのパッケージのテスト元の変異なしの実行の途中で取り消されたとき、テストが
 // 落ちたと取り違えてそのテスト元を外したり、外した結果を保存したりせずに、エラーで止まることを確かめます。
 func TestRunCrossPackageCanceled(t *testing.T) {

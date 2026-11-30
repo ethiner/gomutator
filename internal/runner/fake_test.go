@@ -74,10 +74,6 @@ type fakeTest struct {
 	broken  bool     // 変異がなくても失敗する(単独でも、変異なしの実行でも)
 	survive []string // このテストが殺さないミュータント(「関数名 元→置換」)
 	hang    []string // このテストが止まらなくなるミュータント
-	// slowOnce は、1 回目の実行だけ上限を超えるミュータントです(並列の負荷による見かけの Timeout の代わり)。
-	// 2 回目からは、ほかの規則どおりの判定になります。
-	slowOnce []string
-	ran      map[string]int // ミュータント(「関数名 元→置換」)ごとの実行の回数
 	// took は、カバレッジの測定で測ったことにする時間と、ミュータントを有効にした実行で足す時間です
 	// (待たない)。
 	took time.Duration
@@ -430,17 +426,6 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 	// テストはテストの順に 1 つずつ動く。止まらないテストに来たら、そこから先には進まない。
 	killedBy := ""
 	for _, t := range selected {
-		if t.ran == nil {
-			t.ran = map[string]int{}
-		}
-		name := mutantName(m)
-		if m.PkgPath != src {
-			name = m.PkgPath + "." + name
-		}
-		t.ran[name]++
-		if t.ran[name] == 1 && slices.Contains(t.slowOnce, name) {
-			return Timeout, "", nil
-		}
 		switch t.verdict(src, m) {
 		case fakeHang:
 			return Timeout, "", nil

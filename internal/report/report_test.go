@@ -57,13 +57,6 @@ func TestText(t *testing.T) {
 			t.Errorf("出力に %q がありません:\n%s", want, out)
 		}
 	}
-	// Timeout の実行し直し(--cross-package)があれば、回数を足す。
-	rep.TestRuns, rep.Rechecks = 5, 2
-	buf.Reset()
-	Text(&buf, "dir", rep)
-	if want := "ミュータントの実行 5 回(うち Timeout の実行し直し 2 回)、前回の結果を使ったミュータント 1 個"; !strings.Contains(buf.String(), want) {
-		t.Errorf("出力に %q がありません:\n%s", want, buf.String())
-	}
 }
 
 func TestTextOutsideDir(t *testing.T) {

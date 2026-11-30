@@ -335,10 +335,6 @@ type pkgRun struct {
 // 1 回)、変異なしで全テストを実行し、並べて実行します。1 つもなければ s のバイナリはビルドしません。すべての
 // テスト元のあとで残ったものは Survived です。builder は並列に使えないので、ビルドはテスト元のあいだにだけ入ります。
 //
-// ほかのパッケージのテスト元 s で Timeout になったものは、s の並列の実行のすぐあとに、ほかに何も動かさない状態で
-// 1 個ずつ、同じ上限で s で実行し直します(並列の負荷による見かけの Timeout を
-// 除くため)。--parallel 1 なら、条件が同じなので実行し直しません。終われば、その判定(Killed か Survived)にします。
-//
 // ほかのパッケージのテスト元 s で変異なしの全テストが失敗したら、止めずに警告を出し、s をこのパッケージの判定に
 // 使いません。集めたミュータントの Tests とテストのハッシュから s のテストを除き(除かないと、s が直ったあとも、
 // 実行していないテストで判定した記録を使い回す)、ほかに実行するテスト元がなければ NoCoverage にします。
@@ -468,20 +464,6 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			return nil, nil, err
 		}
 		e.rep.TestRuns += len(batch)
-		if s != own && e.cfg.Parallel > 1 {
-			var timedOut []int
-			for _, i := range batch {
-				if results[i].Status == Timeout {
-					timedOut = append(timedOut, i)
-				}
-			}
-			slices.SortFunc(timedOut, func(i, j int) int { return cmp.Compare(results[i].ID, results[j].ID) })
-			if err := runMutants(ctx, e.tc, s, results, timedOut, 1); err != nil {
-				return nil, nil, err
-			}
-			e.rep.TestRuns += len(timedOut)
-			e.rep.Rechecks += len(timedOut)
-		}
 		pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
 	}
 	return results, warnings, nil

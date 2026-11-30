@@ -114,11 +114,8 @@ type Report struct {
 	// ビルドが失敗して原因の変異の場所を探したときの、やり直しや二分探索のビルドも含みます。
 	Builds      int
 	CoverBuilds int // カバレッジ用のテストバイナリをビルドした回数
-	TestRuns    int // ミュータントを判定するためにテストバイナリを起動した回数(Rechecks を含む)
-	// Rechecks は、ほかのパッケージのテスト元(Config.CrossPackage)で Timeout になったミュータントを、
-	// ほかに何も動かさずに実行し直した回数です。
-	Rechecks int
-	Reused   int // 前回の結果を使ったミュータントの数
+	TestRuns    int // ミュータントを判定するためにテストバイナリを起動した回数
+	Reused      int // 前回の結果を使ったミュータントの数
 	// Total は、--since で絞り込む前のミュータントの数です。Since は --since の値です。
 	Total int
 	Since string
