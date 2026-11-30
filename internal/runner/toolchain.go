@@ -23,13 +23,14 @@ type toolchain interface {
 	goEnv(ctx context.Context, dir string) (map[string]string, error)
 	// listDeps は go list -deps -test -json の出力を返します(depHashes が読む)。
 	listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error)
-	// buildCover は、パッケージ pkgPath のカバレッジ用のテストバイナリを out に作ります。
-	buildCover(ctx context.Context, dir, pkgPath, out string) error
+	// buildCover は、パッケージ pkgPath のカバレッジ用のテストバイナリを out に作ります。計測するのは
+	// coverPkgs のパッケージです(-coverpkg)。
+	buildCover(ctx context.Context, dir, pkgPath string, coverPkgs []string, out string) error
 	// buildSwitch は、overlay で pkgPath の切り替え用のテストバイナリを out に作り、go コマンドの出力を返します。
 	// コンパイルエラーなどで失敗したときのエラーは errBuildFailed を包みます。
 	buildSwitch(ctx context.Context, dir, pkgPath, overlay, out string) (string, error)
 	// measure は、カバレッジ用のバイナリ bin でテストを 1 つずつ実行し、テストごとのカバレッジを返します。
-	measure(ctx context.Context, bin, pkgDir, pkgPath, workDir string, parallel int) (*coverage.Map, error)
+	measure(ctx context.Context, bin, pkgDir, workDir string, parallel int) (*coverage.Map, error)
 	// baseline は、どのミュータントも有効にせずに全テストを 1 回実行し、かかった時間を返します。
 	// テストが失敗したときのエラーは errBaselineFailed を包みます。
 	baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error)
@@ -64,7 +65,7 @@ func (realToolchain) goEnv(ctx context.Context, dir string) (map[string]string, 
 
 func (realToolchain) listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error) {
 	args := append([]string{"list", "-deps", "-test",
-		"-json=ImportPath,Dir,Standard,Module,GoFiles,CgoFiles,CFiles,CXXFiles,MFiles,HFiles,FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,Deps"}, patterns...)
+		"-json=ImportPath,Dir,Standard,Module,Match,GoFiles,TestGoFiles,XTestGoFiles,CgoFiles,CFiles,CXXFiles,MFiles,HFiles,FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,Deps"}, patterns...)
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
 	var stderr bytes.Buffer
@@ -76,16 +77,16 @@ func (realToolchain) listDeps(ctx context.Context, dir string, patterns []string
 	return out, nil
 }
 
-func (realToolchain) buildCover(ctx context.Context, dir, pkgPath, out string) error {
-	return coverage.Build(ctx, dir, pkgPath, out, environ(-1))
+func (realToolchain) buildCover(ctx context.Context, dir, pkgPath string, coverPkgs []string, out string) error {
+	return coverage.Build(ctx, dir, pkgPath, coverPkgs, out, environ(-1))
 }
 
 func (realToolchain) buildSwitch(ctx context.Context, dir, pkgPath, overlay, out string) (string, error) {
 	return Build(ctx, dir, pkgPath, overlay, out)
 }
 
-func (realToolchain) measure(ctx context.Context, bin, pkgDir, pkgPath, workDir string, parallel int) (*coverage.Map, error) {
-	return coverage.Measure(ctx, bin, pkgDir, pkgPath, workDir, environ(-1), parallel)
+func (realToolchain) measure(ctx context.Context, bin, pkgDir, workDir string, parallel int) (*coverage.Map, error) {
+	return coverage.Measure(ctx, bin, pkgDir, workDir, environ(-1), parallel)
 }
 
 func (realToolchain) baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error) {

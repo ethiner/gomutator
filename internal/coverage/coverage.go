@@ -86,10 +86,10 @@ func parseLine(line string) (Block, error) {
 	return b, nil
 }
 
-// Map はテストごとのカバレッジです。
+// Map は、1 つのテストバイナリのテストごとのカバレッジです。-coverpkg に複数のパッケージを渡したときは、
+// それらのブロックをすべて含みます。
 type Map struct {
-	PkgPath string
-	Tests   []string // パッケージのトップレベルのテスト(Test、Example、Fuzz)
+	Tests []string // テストバイナリのトップレベルのテスト(Test、Example、Fuzz)
 	// Failed は単独で実行すると失敗したテストです。空でなければ、テストどうしが依存している
 	// かもしれず、カバレッジから選んだテストだけで判定すると結果を誤るおそれがあります。
 	Failed []string
@@ -102,8 +102,8 @@ type Map struct {
 
 // NewMap は、テスト名からそのテストのプロファイルへの対応から Map を作ります。
 // tests の順に、各ブロックを通るテストを並べます。
-func NewMap(pkgPath string, tests []string, profiles map[string][]Block) *Map {
-	m := &Map{PkgPath: pkgPath, Tests: tests, covered: map[int][]string{}}
+func NewMap(tests []string, profiles map[string][]Block) *Map {
+	m := &Map{Tests: tests, covered: map[int][]string{}}
 	index := map[Block]int{}
 	key := func(b Block) Block { b.Count = 0; return b }
 	for _, t := range tests {
@@ -123,15 +123,16 @@ func NewMap(pkgPath string, tests []string, profiles map[string][]Block) *Map {
 	return m
 }
 
-// TestsFor は、ファイル file の (line, col) を通るテストを返します。
+// TestsFor は、パッケージ pkgPath のファイル file の (line, col) を通るテストを返します。
+// プロファイルのファイル名は「インポートパス/ファイル名」なので、file のパッケージのパスで照合します。
 //
 // その位置を含むブロックがプロファイルに 1 つもなければ、known は false です。
 // パッケージ変数の初期化式や switch の case の式は、カバレッジの計測対象になりません。
 // そうした位置では、どのテストが通るかわからないので、呼び出し側で全テストを実行します。
-func (m *Map) TestsFor(file string, line, col int) (tests []string, known bool) {
+func (m *Map) TestsFor(pkgPath, file string, line, col int) (tests []string, known bool) {
 	seen := map[string]bool{}
 	for i, b := range m.blocks {
-		if !m.sameFile(b.File, file) || !b.contains(line, col) {
+		if !sameFile(pkgPath, b.File, file) || !b.contains(line, col) {
 			continue
 		}
 		known = true
@@ -148,9 +149,9 @@ func (m *Map) TestsFor(file string, line, col int) (tests []string, known bool) 
 	return tests, known
 }
 
-// sameFile は、プロファイルのファイル名 name が、元ファイルの絶対パス file を指すかを返します。
-func (m *Map) sameFile(name, file string) bool {
-	if name == path.Join(m.PkgPath, filepath.Base(file)) {
+// sameFile は、プロファイルのファイル名 name が、パッケージ pkgPath の元ファイルの絶対パス file を指すかを返します。
+func sameFile(pkgPath, name, file string) bool {
+	if name == path.Join(pkgPath, filepath.Base(file)) {
 		return true
 	}
 	// モジュールの外などでは、絶対パスが書かれることがある。
@@ -161,11 +162,12 @@ func (m *Map) sameFile(name, file string) bool {
 	return a == b
 }
 
-// Build は、パッケージ pkgPath のカバレッジ付きテストバイナリを out に作ります。
+// Build は、パッケージ pkgPath のカバレッジ付きテストバイナリを out に作ります。計測するのは
+// coverPkgs のパッケージです(-coverpkg。空にはしない)。
 // overlay は使わず、変換していない元のソースから作ります。
-func Build(ctx context.Context, dir, pkgPath, out string, env []string) error {
+func Build(ctx context.Context, dir, pkgPath string, coverPkgs []string, out string, env []string) error {
 	cmd := exec.CommandContext(ctx, "go", "test", "-c", "-cover", "-covermode=set",
-		"-coverpkg="+pkgPath, "-o", out, pkgPath)
+		"-coverpkg="+strings.Join(coverPkgs, ","), "-o", out, pkgPath)
 	cmd.Dir = dir
 	cmd.Env = env
 	var buf bytes.Buffer
@@ -209,7 +211,7 @@ func ListTests(ctx context.Context, bin, pkgDir string, env []string) ([]string,
 
 // Measure は、テストを 1 つずつ実行してカバレッジを測り、Map を返します。
 // プロファイルは workDir に書き出します。同時に parallel(1 以上)個まで実行します。
-func Measure(ctx context.Context, bin, pkgDir, pkgPath, workDir string, env []string, parallel int) (*Map, error) {
+func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, parallel int) (*Map, error) {
 	tests, err := ListTests(ctx, bin, pkgDir, env)
 	if err != nil {
 		return nil, err
@@ -245,7 +247,7 @@ func Measure(ctx context.Context, bin, pkgDir, pkgPath, workDir string, env []st
 			failedTests = append(failedTests, t)
 		}
 	}
-	m := NewMap(pkgPath, tests, byTest)
+	m := NewMap(tests, byTest)
 	m.Failed = failedTests
 	m.Durations = durations
 	return m, nil

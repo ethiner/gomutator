@@ -74,8 +74,17 @@ func TestParseRunArgs(t *testing.T) {
 			t.Errorf("parseRunArgs(%q) = %+v, %v", args, o, err)
 		}
 	}
-	if o, err := parseRunArgs([]string{"./a", "./b"}); err != nil || o.noCache || len(o.patterns) != 2 {
+	if o, err := parseRunArgs([]string{"./a", "./b"}); err != nil || o.noCache || o.cross || len(o.patterns) != 2 {
 		t.Errorf("フラグなし = %+v, %v", o, err)
+	}
+	for _, args := range [][]string{{"--cross-package", "./..."}, {"./...", "-cross-package"}} {
+		o, err := parseRunArgs(args)
+		if err != nil || !o.cross || len(o.patterns) != 1 || o.patterns[0] != "./..." {
+			t.Errorf("parseRunArgs(%q) = %+v, %v", args, o, err)
+		}
+	}
+	if _, err := parseRunArgs([]string{"--cross-package=true"}); err == nil || err.Error() != "--cross-package は値を取りません: --cross-package=true" {
+		t.Errorf("--cross-package に値を付けたときのエラー = %v", err)
 	}
 	if _, err := parseRunArgs([]string{"--nope"}); err == nil || err.Error() != "不明なフラグです: --nope" {
 		t.Errorf("不明なフラグのエラー = %v", err)
@@ -367,16 +376,16 @@ func TestRunConfig(t *testing.T) {
 		return &runner.Report{}, nil
 	}
 	var stdout, stderr bytes.Buffer
-	args := []string{"run", "--no-cache", "--since", "main", "--mutators", "ror", "--timeout", "30s", "--parallel", "3", "./a", "./b"}
+	args := []string{"run", "--no-cache", "--cross-package", "--since", "main", "--mutators", "ror", "--timeout", "30s", "--parallel", "3", "./a", "./b"}
 	if code := run(args, &stdout, &stderr, fake); code != 0 {
 		t.Fatalf("終了コード = %d\nstderr:\n%s", code, stderr.String())
 	}
-	if got.Dir != dir || got.CacheDir != filepath.Join(dir, ".gomutator") || !got.NoReuse || got.Since != "main" ||
+	if got.Dir != dir || got.CacheDir != filepath.Join(dir, ".gomutator") || !got.NoReuse || !got.CrossPackage || got.Since != "main" ||
 		strings.Join(got.Mutators, ",") != "ROR" || got.Timeout != 30*time.Second || got.Parallel != 3 ||
 		strings.Join(got.Patterns, " ") != "./a ./b" || got.ToolVersion != version {
 		t.Errorf("Config = %+v", got)
 	}
-	if code := run([]string{"run"}, &stdout, &stderr, fake); code != 0 || got.Parallel != 0 || got.Timeout != 0 || got.NoReuse {
+	if code := run([]string{"run"}, &stdout, &stderr, fake); code != 0 || got.Parallel != 0 || got.Timeout != 0 || got.NoReuse || got.CrossPackage {
 		t.Errorf("フラグなし: 終了コード %d、Config = %+v; Parallel と Timeout は 0(runner が決める)のはず", code, got)
 	}
 }
