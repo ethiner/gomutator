@@ -56,10 +56,14 @@ func scoreLine(rep *runner.Report) string {
 		scored+compileErr, killed, survived, timeout, noCov, compileErr, score, scored)
 }
 
-// statsLine はビルドと実行の回数の 1 行です。
+// statsLine はビルドと実行の回数の 1 行です。Timeout の実行し直し(--cross-package)は、あるときだけ書きます。
 func statsLine(rep *runner.Report) string {
-	return fmt.Sprintf("ビルド %d 回(カバレッジ用 %d 回)、ミュータントの実行 %d 回、前回の結果を使ったミュータント %d 個",
-		rep.Builds, rep.CoverBuilds, rep.TestRuns, rep.Reused)
+	runs := fmt.Sprintf("ミュータントの実行 %d 回", rep.TestRuns)
+	if rep.Rechecks > 0 {
+		runs += fmt.Sprintf("(うち Timeout の実行し直し %d 回)", rep.Rechecks)
+	}
+	return fmt.Sprintf("ビルド %d 回(カバレッジ用 %d 回)、%s、前回の結果を使ったミュータント %d 個",
+		rep.Builds, rep.CoverBuilds, runs, rep.Reused)
 }
 
 // textPath は、name を dir からの相対パスにして、区切りを / にします。dir の外なら ../ が付きます。
