@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -144,9 +145,29 @@ func results(rep *Report) map[string]MutantResult {
 
 func newCrossEnv(t *testing.T) *fakeEnv {
 	c := newFakeEnv(t, crossModule, crossWorld())
-	// テスト元とリンク先は go list から決めるので、本物を使う。
-	c.f.list = realToolchain{}.listDeps
+	// テスト元とリンク先は go list から決めるので、本物を使う。テストの中の編集は import とファイルの一覧を
+	// 変えないので、パターンごとに 1 回だけ起こして使い回す(ファイルの中身は depHashes が毎回読む)。
+	c.f.list = memoList(realToolchain{}.listDeps)
 	return c
+}
+
+// memoList は、go list の出力をパターンごとに覚えて返します。
+func memoList(list func(ctx context.Context, dir string, patterns []string) ([]byte, error)) func(ctx context.Context, dir string, patterns []string) ([]byte, error) {
+	var mu sync.Mutex
+	seen := map[string][]byte{}
+	return func(ctx context.Context, dir string, patterns []string) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		key := strings.Join(patterns, " ")
+		if out, ok := seen[key]; ok {
+			return out, nil
+		}
+		out, err := list(ctx, dir, patterns)
+		if err == nil {
+			seen[key] = out
+		}
+		return out, err
+	}
 }
 
 // crossConfig は、全 mutator で、キャッシュなしの設定です。
@@ -163,10 +184,10 @@ func TestRunCrossPackage(t *testing.T) {
 	parallelRun(t)
 	c := newCrossEnv(t)
 	listed := 0
-	c.f.list = func(ctx context.Context, dir string, patterns []string) ([]byte, error) {
+	c.f.list = memoList(func(ctx context.Context, dir string, patterns []string) ([]byte, error) {
 		listed++
 		return realToolchain{}.listDeps(ctx, dir, patterns)
-	}
+	})
 
 	// フラグなしの ./...: ビルドは a の 1 回ずつ、実行は a の 3 個。キャッシュも使わないので go list は起こさない。
 	rep, _ := c.runConfig(c.crossConfig(false, "./..."))
