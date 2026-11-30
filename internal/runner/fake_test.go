@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -48,6 +49,8 @@ type fakeToolchain struct {
 	noPos bool
 	// brokenRuntime なら、変異の場所を 1 つも埋め込まなくてもビルドが失敗します。
 	brokenRuntime bool
+	// onBaseline が nil でなければ、変異なしの実行の初めに、そのバイナリのパッケージを渡して呼びます。
+	onBaseline func(pkg string)
 
 	bins     map[string]string   // 切り替え用のバイナリのパス → パッケージのパス
 	covPkgs  map[string]string   // カバレッジ用のバイナリのパス → パッケージのパス
@@ -311,17 +314,37 @@ func funcBodies(dir, pkgPath string) ([]fakeFunc, error) {
 	return out, nil
 }
 
-func (f *fakeToolchain) baseline(_ context.Context, bin, _ string) (time.Duration, error) {
+// fakeExit は、本物の Baseline と同じく、テストバイナリの終了コードのエラー(*exec.ExitError)を包みます。
+// 文には何も足しません。
+type fakeExit struct{}
+
+func (fakeExit) Error() string { return "" }
+func (fakeExit) Unwrap() error { return &exec.ExitError{} }
+
+func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string) (time.Duration, error) {
+	if f.onBaseline != nil {
+		f.onBaseline(f.binPkg(bin))
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if ctx.Err() != nil {
+		// 本物は、取り消しでテストバイナリを止めると、終了コードのエラーを errBaselineFailed で包んで返す。
+		return 0, fmt.Errorf("%w: exit status 1%w", errBaselineFailed, fakeExit{})
+	}
 	if p := f.pkgs[f.bins[bin]]; p != nil {
 		for _, t := range p.tests {
 			if t.broken {
-				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)", errBaselineFailed, t.name)
+				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)%w", errBaselineFailed, t.name, fakeExit{})
 			}
 		}
 	}
 	return fakeBaselineTime, nil
+}
+
+func (f *fakeToolchain) binPkg(bin string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bins[bin]
 }
 
 // fakeVerdict は、テスト 1 つをミュータントを有効にして実行した結果です。

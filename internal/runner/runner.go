@@ -386,6 +386,10 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			r.Status, r.Reason, r.Tests, r.AllTests, r.Reused, r.KilledBy = CompileError, reason, nil, false, false, ""
 		}
 	}
+	// 取り消されたのに途中のどこもエラーを返さなかったときも、判定しきっていない結果を保存しない。
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if snap != nil {
 		saveSnapshot(snap, rep.Results, pkgWarnings, fps, partial)
 		if err := snap.Save(filepath.Join(cfg.CacheDir, cache.FileName)); err != nil {
@@ -454,7 +458,7 @@ func Baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error) {
 	cmd.Env = environ(-1)
 	out, err := proctree.CombinedOutput(cmd)
 	if err != nil {
-		return 0, fmt.Errorf("%w: %v\n%s", errBaselineFailed, err, out)
+		return 0, fmt.Errorf("%w: %w\n%s", errBaselineFailed, err, out)
 	}
 	return time.Since(start), nil
 }

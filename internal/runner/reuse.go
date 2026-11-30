@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/token"
 	"maps"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -287,7 +288,9 @@ func (e *runEnv) measure(ctx context.Context, s *testSource) error {
 }
 
 // baseline は、テスト元 s の切り替え用のバイナリ(ビルドしておく)で、変異なしで全テストを 1 回実行します。
-// 1 回の Run で 1 回だけです。失敗したら s.baselineErr と s.baselineWarning に覚え、次からは試さずに同じエラーを返します。
+// 1 回の Run で 1 回だけです。テストが落ちたら(テストバイナリが 0 でない終了コードで終わった)s.baselineErr と
+// s.baselineWarning に覚え、次からは試さずに同じエラーを返します。取り消されたときと、テストバイナリを起動できな
+// かったときは、覚えずにエラーを返します(テストが落ちたと取り違えて、テスト元を外した結果を保存しないため)。
 func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 	if s.baselined {
 		return nil
@@ -296,7 +299,8 @@ func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 		return s.baselineErr
 	}
 	took, err := e.tc.baseline(ctx, s.bin, s.dir)
-	if errors.Is(err, errBaselineFailed) {
+	var exitErr *exec.ExitError
+	if errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr) && ctx.Err() == nil {
 		fw := &failWatcher{}
 		fmt.Fprintln(fw, err.Error())
 		s.baselineErr = fmt.Errorf("%s: %w", s.path, err)
@@ -333,7 +337,7 @@ type pkgRun struct {
 //
 // ほかのパッケージのテスト元 s で Timeout になったものは、s の並列の実行のすぐあとに、ほかに何も動かさない状態で
 // 1 個ずつ、同じ上限で s で実行し直します(並列の負荷による見かけの Timeout を
-// 除くため)。終われば、その判定(Killed か Survived)にします。
+// 除くため)。--parallel 1 なら、条件が同じなので実行し直しません。終われば、その判定(Killed か Survived)にします。
 //
 // ほかのパッケージのテスト元 s で変異なしの全テストが失敗したら、止めずに警告を出し、s をこのパッケージの判定に
 // 使いません。集めたミュータントの Tests とテストのハッシュから s のテストを除き(除かないと、s が直ったあとも、
@@ -464,7 +468,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			return nil, nil, err
 		}
 		e.rep.TestRuns += len(batch)
-		if s != own {
+		if s != own && e.cfg.Parallel > 1 {
 			var timedOut []int
 			for _, i := range batch {
 				if results[i].Status == Timeout {

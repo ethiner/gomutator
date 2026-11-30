@@ -415,3 +415,30 @@ func TestRunCrossPackageRecheck(t *testing.T) {
 		t.Errorf("フラグなし: 実行し直し %d 回, want 0", rep.Rechecks)
 	}
 }
+
+// TestRunCrossPackageCanceled は、ほかのパッケージのテスト元の変異なしの実行の途中で取り消されたとき、テストが
+// 落ちたと取り違えてそのテスト元を外したり、外した結果を保存したりせずに、エラーで止まることを確かめます。
+func TestRunCrossPackageCanceled(t *testing.T) {
+	parallelRun(t)
+	c := newCrossEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.f.onBaseline = func(pkg string) {
+		if pkg == "example.com/cross/e2e" {
+			cancel()
+		}
+	}
+	cfg := c.config("./...")
+	cfg.Mutators, cfg.CrossPackage = nil, true
+	if _, err := Run(ctx, cfg); err == nil {
+		t.Fatal("取り消したのにエラーになりません")
+	}
+	// 何も保存していないので、次の実行は全部を判定し直し、e2e も使う。
+	c.f.onBaseline = nil
+	c.f.takeRuns()
+	rep, _ := c.runConfig(cfg)
+	checkCross(t, "取り消しのあと", rep, crossAll)
+	if rep.Reused != 0 || len(rep.Warnings) != 0 {
+		t.Errorf("取り消しのあと: 使い回し %d 個、警告 %q", rep.Reused, rep.Warnings)
+	}
+}
