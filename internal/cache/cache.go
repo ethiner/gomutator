@@ -39,7 +39,7 @@ type Entry struct {
 	Fingerprint string `json:",omitempty"`
 	ScopeHash   string
 	Status      string   // "Killed"、"Survived"、"Timeout"、"NoCoverage"、"CompileError"
-	Tests       []string `json:",omitempty"` // 判定に使ったテスト
+	Tests       []string `json:",omitempty"` // 判定に使ったテスト(ほかのパッケージのテストは「パッケージパス.テスト名」)
 	AllTests    bool     `json:",omitempty"`
 	KilledBy    string   `json:",omitempty"` // 失敗したテスト。わからなければ空
 	// TestHashes は Tests の各テストの、判定したときのハッシュです。
