@@ -302,6 +302,21 @@ func TestRunCrossPackageCache(t *testing.T) {
 	checkCross(t, "e2e の編集", rep, crossAll)
 	expectRuns(t, "e2e の編集", rep, 2, 2, 2)
 
+	// a のテストでないコードを変える(Sign は変えないので、a の 3 個は使い回す)。a.TestSign で判定した b の結果は、
+	// a のコードが変わると当てにならないので、使い回さずに実行し直す(a.TestSign で検出した Pos の 5 個)。
+	// e2e.TestZero で検出した >→>= は、e2e のテストもコードも変わっていないので使い回す。
+	c.edit("a/a.go", "func Sign", "var _ = 0\n\nfunc Sign")
+	rep = run("./...")
+	checkCross(t, "a のコードの編集", rep, crossAll)
+	expectRuns(t, "a のコードの編集", rep, 1, 2, 5)
+	got = results(rep)
+	if r, n := countReused(got, "Sign"); r != 3 || n != 3 {
+		t.Errorf("a のコードの編集: Sign の使い回し %d / %d, want 3 / 3", r, n)
+	}
+	if r, n := countReused(got, "Pos"); r != 1 || n != 6 {
+		t.Errorf("a のコードの編集: Pos の使い回し %d / %d, want 1 / 6", r, n)
+	}
+
 	// ./b だけを実行すると、a と e2e のテストを使わないので、それで判定した記録は使わない。
 	rep = run("./b")
 	if n := rep.Count(NoCoverage); n != 8 || rep.Reused != 0 {
@@ -373,9 +388,12 @@ func TestRunCrossPackageBrokenSource(t *testing.T) {
 			t.Errorf(">→>=: 判定に使ったテスト = %q", r.Tests)
 		}
 	}
-	// 1 段目で使い回すときも、警告を出し直す。
+	// 落ちたテスト元を外した記録は 1 段目で使わない(環境のせいで落ちたのなら、直ったかもしれない)。2 段目で、
+	// a で検出した 5 個は使い回し、>→>= は通るテストの集合(e2e を含む)が記録と違うので、a で実行し直す。
+	// e2e はまた落ちるので外し、警告もまた出す。
 	rep, _ = c.runConfig(cfg)
-	expectRuns(t, "2 回目", rep, 0, 0, 0)
+	checkCross(t, "2 回目", rep, withoutE2E())
+	expectRuns(t, "2 回目", rep, 2, 2, 1)
 	if !slices.Contains(rep.Warnings, wantWarn) {
 		t.Errorf("2 回目: 警告 = %q", rep.Warnings)
 	}
@@ -405,6 +423,53 @@ func TestRunCrossPackageReal(t *testing.T) {
 	}
 	checkCross(t, "./...", rep, crossAll)
 	expectRuns(t, "./...", rep, 2, 2, 10)
+}
+
+// TestRunCrossPackageBrokenSourceRecovers は、変異なしで落ちたテスト元(e2e)を外して判定したあと、ファイルを
+// 変えずに e2e が直ったら(環境のせいで落ちていた)、外した結果を使い回さずに e2e で判定し直すことを確かめます。
+func TestRunCrossPackageBrokenSourceRecovers(t *testing.T) {
+	parallelRun(t)
+	c := newCrossEnv(t)
+	c.f.test("example.com/cross/e2e", "TestZero").broken = true
+	cfg := c.config("./...")
+	cfg.Mutators, cfg.CrossPackage = nil, true
+	rep, _ := c.runConfig(cfg)
+	checkCross(t, "e2e が落ちる", rep, withoutE2E())
+	c.f.test("example.com/cross/e2e", "TestZero").broken = false
+	rep, _ = c.runConfig(cfg)
+	checkCross(t, "e2e が直った", rep, crossAll)
+	if len(rep.Warnings) != 0 {
+		t.Errorf("e2e が直った: 警告 = %q", rep.Warnings)
+	}
+	// a は 1 段目で使い回す。b は 2 段目で、a で検出した 5 個を使い回し、>→>= を a と e2e で実行し直す。
+	expectRuns(t, "e2e が直った", rep, 2, 2, 2)
+	if r, n := countReused(results(rep), "Pos"); r != 5 || n != 6 {
+		t.Errorf("e2e が直った: Pos の使い回し %d / %d, want 5 / 6", r, n)
+	}
+}
+
+// TestRunCrossPackageOwnTimeout は、自分のパッケージのテストで Timeout になったものを、後ろのテスト元では
+// 実行しないことを確かめます(検出したものは、そこで判定が決まる)。
+func TestRunCrossPackageOwnTimeout(t *testing.T) {
+	parallelRun(t)
+	module := maps.Clone(crossModule)
+	module["b/b_test.go"] = "package b\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) {\n\tif !Pos(1) {\n\t\tt.Fatal(\"Pos\")\n\t}\n}\n"
+	world := crossWorld()
+	// b 自身の TestPos は Pos の >→< で止まらない。a.TestSign はそれを落とす。
+	world["example.com/cross/b"] = []*fakeTest{{name: "TestPos", covers: []string{"Pos"}, hang: []string{"Pos >→<"}, survive: []string{"Pos >→>=", "Pos >→!="}}}
+	c := newFakeEnv(t, module, world)
+	c.f.list = memoList(realToolchain{}.listDeps)
+	rep, _ := c.runConfig(c.crossConfig(true, "./b", "./a", "./e2e"))
+	for _, r := range rep.Results {
+		if crossKey(r) == "b/Pos:>→<" && (r.Status != Timeout || r.KilledBy != "") {
+			t.Errorf("b/Pos:>→<: %s(%s), want Timeout", r.Status, r.KilledBy)
+		}
+	}
+	for _, run := range c.f.runs {
+		if run.name == "Pos 3:>→<" && run.src != "example.com/cross/b" {
+			t.Errorf("b/Pos:>→< を %s のテストでも実行しました", run.src)
+		}
+	}
 }
 
 // TestRunCrossPackageCanceled は、ほかのパッケージのテスト元の変異なしの実行の途中で取り消されたとき、テストが

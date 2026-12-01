@@ -20,6 +20,7 @@ type testSource struct {
 	index     int      // 一時ファイルの名前に使う
 	links     []string // テストバイナリがリンクする、変異の対象として読み込んだパッケージ(-coverpkg。インポートパスの順)
 	goVersion string   // 読み込んでいないテスト元のモジュールの言語の版(go list の Module.GoVersion)
+	code      string   // テストでないコードのハッシュ(--cross-package で、キャッシュを使うとき。fingerprints が入れる)
 
 	cov     *coverage.Map // カバレッジ。測っていなければ nil
 	warning string        // 単独で実行すると失敗するテストがあったときの警告

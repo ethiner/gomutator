@@ -342,6 +342,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	env := &runEnv{cfg: cfg, dir: dir, tmp: tmp, rep: rep, b: b, tc: tc}
 	pkgWarnings := map[string][]string{}
+	unstamped := map[string]bool{} // 変異なしで落ちたテスト元を外したパッケージ(saveSnapshot)
 	for _, p := range pkgs {
 		mutants := byPkg[p.PkgPath]
 		if len(mutants) == 0 {
@@ -374,6 +375,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		rep.Results = append(rep.Results, results...)
 		rep.warn(warnings...)
 		pkgWarnings[p.PkgPath] = warnings
+		unstamped[p.PkgPath] = pr.dropped
 	}
 	// 外した変異の場所のミュータントは、実行したかどうかによらず CompileError にする。
 	// (テストのないパッケージの場所が、それを import するパッケージのビルドで外れることがある)
@@ -388,7 +390,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		return nil, err
 	}
 	if snap != nil {
-		saveSnapshot(snap, rep.Results, pkgWarnings, fps, partial)
+		saveSnapshot(snap, rep.Results, pkgWarnings, fps, partial, unstamped)
 		if err := snap.Save(filepath.Join(cfg.CacheDir, cache.FileName)); err != nil {
 			return nil, fmt.Errorf("キャッシュを保存できませんでした: %w", err)
 		}
