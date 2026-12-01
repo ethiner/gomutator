@@ -28,10 +28,10 @@ func TestMeasureDurations(t *testing.T) {
 		bin += ".exe"
 	}
 	ctx := context.Background()
-	if err := Build(ctx, dir, "example.com/m", bin, os.Environ()); err != nil {
+	if err := Build(ctx, dir, "example.com/m", []string{"example.com/m"}, bin, os.Environ()); err != nil {
 		t.Fatal(err)
 	}
-	m, err := Measure(ctx, bin, dir, "example.com/m", t.TempDir(), os.Environ(), 2)
+	m, err := Measure(ctx, bin, dir, t.TempDir(), os.Environ(), 2)
 	if err != nil {
 		t.Fatal(err)
 	}

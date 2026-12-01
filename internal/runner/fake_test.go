@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -27,6 +28,7 @@ import (
 // ミュータントの判定は、テストごとの規則から決めます。テストは covers の関数にあるミュータントを殺します。
 // ただし survive にあるものでは通り、hang にあるものでは止まりません。規則は「関数名 元→置換」で書きます
 // (例: "IsAdult >=→>")。行と列を入れないので、コードを動かしても同じ規則が当たります。
+// ほかのパッケージの関数(--cross-package)は「パッケージパス.関数名」で書きます。
 type fakeToolchain struct {
 	mu   sync.Mutex
 	pkgs map[string]*fakePkg // パッケージのパス → テスト
@@ -47,8 +49,13 @@ type fakeToolchain struct {
 	noPos bool
 	// brokenRuntime なら、変異の場所を 1 つも埋め込まなくてもビルドが失敗します。
 	brokenRuntime bool
+	// onBaseline が nil でなければ、変異なしの実行の初めに、そのバイナリのパッケージを渡して呼びます。
+	onBaseline func(pkg string)
 
-	bins map[string]string // 切り替え用のバイナリのパス → パッケージのパス
+	bins     map[string]string   // 切り替え用のバイナリのパス → パッケージのパス
+	covPkgs  map[string]string   // カバレッジ用のバイナリのパス → パッケージのパス
+	covLinks map[string][]string // カバレッジ用のバイナリのパス → 計測するパッケージ(-coverpkg)
+	dirs     map[string]string   // 読み込んだパッケージのパス → ディレクトリ
 
 	// 記録
 	coverBuilds, switchBuilds []string // ビルドしたパッケージ
@@ -76,6 +83,7 @@ type fakeTest struct {
 type fakeRun struct {
 	key   string // MutantKey
 	name  string // 「関数名 行:元→置換」
+	src   string // 実行したテストバイナリのパッケージ
 	tests string // 実行したテスト。全テストなら "*"
 }
 
@@ -86,7 +94,8 @@ const fakeRunTime = time.Millisecond
 const fakeBaselineTime = 100 * time.Millisecond
 
 func newFake(pkgs map[string][]*fakeTest) *fakeToolchain {
-	f := &fakeToolchain{pkgs: map[string]*fakePkg{}, bins: map[string]string{}}
+	f := &fakeToolchain{pkgs: map[string]*fakePkg{}, bins: map[string]string{}, covPkgs: map[string]string{},
+		covLinks: map[string][]string{}, dirs: map[string]string{}}
 	for p, tests := range pkgs {
 		f.pkgs[p] = &fakePkg{tests: tests}
 	}
@@ -121,16 +130,24 @@ func (f *fakeToolchain) takeRuns() []string {
 //   - go: 本物の instrument.Load を使う(偽の読み込みのせいでテストの結果が変わらないかを比べるため)
 //   - check: 両方で読み、結果が食い違えばエラーにする(偽のテストが読むすべてのモジュールで確かめるため)
 func (f *fakeToolchain) load(dir string, patterns []string) ([]*instrument.Package, error) {
-	if f.loader != nil {
-		return f.loader(dir, patterns)
+	var pkgs []*instrument.Package
+	var err error
+	switch {
+	case f.loader != nil:
+		pkgs, err = f.loader(dir, patterns)
+	case os.Getenv("GOMUTATOR_TEST_LOAD") == "go":
+		pkgs, err = instrument.Load(dir, patterns)
+	case os.Getenv("GOMUTATOR_TEST_LOAD") == "check":
+		pkgs, err = checkedLoad(dir, patterns)
+	default:
+		pkgs, err = srcLoad(dir, patterns)
 	}
-	switch os.Getenv("GOMUTATOR_TEST_LOAD") {
-	case "go":
-		return instrument.Load(dir, patterns)
-	case "check":
-		return checkedLoad(dir, patterns)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range pkgs {
+		f.dirs[p.PkgPath] = p.Dir
 	}
-	return srcLoad(dir, patterns)
+	return pkgs, err
 }
 
 func (f *fakeToolchain) goEnv(ctx context.Context, dir string) (map[string]string, error) {
@@ -147,10 +164,12 @@ func (f *fakeToolchain) listDeps(ctx context.Context, dir string, patterns []str
 	return nil, nil
 }
 
-func (f *fakeToolchain) buildCover(_ context.Context, _, pkgPath, _ string) error {
+func (f *fakeToolchain) buildCover(_ context.Context, _, pkgPath string, coverPkgs []string, out string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.coverBuilds = append(f.coverBuilds, pkgPath)
+	f.covPkgs[out] = pkgPath
+	f.covLinks[out] = slices.Clone(coverPkgs)
 	return nil
 }
 
@@ -206,7 +225,7 @@ func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out 
 	return "# " + pkgPath + "\n" + strings.Join(errs, "\n") + "\n", fmt.Errorf("%s: %w", pkgPath, errBuildFailed)
 }
 
-func (f *fakeToolchain) measure(_ context.Context, _, pkgDir, pkgPath, _ string, parallel int) (*coverage.Map, error) {
+func (f *fakeToolchain) measure(_ context.Context, bin, pkgDir, _ string, parallel int) (*coverage.Map, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.measureParallel = append(f.measureParallel, parallel)
@@ -214,13 +233,22 @@ func (f *fakeToolchain) measure(_ context.Context, _, pkgDir, pkgPath, _ string,
 		// 本物は容量 0 のセマフォで待ち、1 本も起動できないので、ここでわかるように失敗させる。
 		return nil, fmt.Errorf("同時に実行する数が %d です", parallel)
 	}
+	pkgPath := f.covPkgs[bin]
 	p := f.pkgs[pkgPath]
 	if p == nil {
 		return nil, fmt.Errorf("偽のパッケージがありません: %s", pkgPath)
 	}
-	funcs, err := funcBodies(pkgDir, pkgPath)
-	if err != nil {
-		return nil, err
+	var funcs []fakeFunc
+	for _, q := range f.covLinks[bin] {
+		dir := f.dirs[q]
+		if q == pkgPath {
+			dir = pkgDir
+		}
+		fs, err := funcBodies(dir, q)
+		if err != nil {
+			return nil, err
+		}
+		funcs = append(funcs, fs...)
 	}
 	var names, failed []string
 	profiles := map[string][]coverage.Block{}
@@ -234,21 +262,21 @@ func (f *fakeToolchain) measure(_ context.Context, _, pkgDir, pkgPath, _ string,
 		}
 		for _, fn := range funcs {
 			b := fn.block
-			if slices.Contains(t.covers, fn.name) {
+			if t.coversFunc(pkgPath, fn.pkg, fn.name) {
 				b.Count = 1
 			}
 			profiles[t.name] = append(profiles[t.name], b)
 		}
 	}
-	m := coverage.NewMap(pkgPath, names, profiles)
+	m := coverage.NewMap(names, profiles)
 	m.Failed = failed
 	m.Durations = durations
 	return m, nil
 }
 
 type fakeFunc struct {
-	name  string
-	block coverage.Block
+	pkg, name string
+	block     coverage.Block
 }
 
 // funcBodies は、dir のテストでない Go ファイルの関数ごとに、本体を 1 つのブロックにして返します。
@@ -273,7 +301,7 @@ func funcBodies(dir, pkgPath string) ([]fakeFunc, error) {
 				continue
 			}
 			s, e := fset.Position(fd.Body.Lbrace), fset.Position(fd.Body.Rbrace)
-			out = append(out, fakeFunc{fd.Name.Name, coverage.Block{
+			out = append(out, fakeFunc{pkgPath, fd.Name.Name, coverage.Block{
 				File: path.Join(pkgPath, filepath.Base(file)), StartLine: s.Line, StartCol: s.Column,
 				EndLine: e.Line, EndCol: e.Column + 1, NumStmt: 1,
 			}})
@@ -282,17 +310,37 @@ func funcBodies(dir, pkgPath string) ([]fakeFunc, error) {
 	return out, nil
 }
 
-func (f *fakeToolchain) baseline(_ context.Context, bin, _ string) (time.Duration, error) {
+// fakeExit は、本物の Baseline と同じく、テストバイナリの終了コードのエラー(*exec.ExitError)を包みます。
+// 文には何も足しません。
+type fakeExit struct{}
+
+func (fakeExit) Error() string { return "" }
+func (fakeExit) Unwrap() error { return &exec.ExitError{} }
+
+func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string) (time.Duration, error) {
+	if f.onBaseline != nil {
+		f.onBaseline(f.binPkg(bin))
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if ctx.Err() != nil {
+		// 本物は、取り消しでテストバイナリを止めると、終了コードのエラーを errBaselineFailed で包んで返す。
+		return 0, fmt.Errorf("%w: exit status 1%w", errBaselineFailed, fakeExit{})
+	}
 	if p := f.pkgs[f.bins[bin]]; p != nil {
 		for _, t := range p.tests {
 			if t.broken {
-				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)", errBaselineFailed, t.name)
+				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)%w", errBaselineFailed, t.name, fakeExit{})
 			}
 		}
 	}
 	return fakeBaselineTime, nil
+}
+
+func (f *fakeToolchain) binPkg(bin string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bins[bin]
 }
 
 // fakeVerdict は、テスト 1 つをミュータントを有効にして実行した結果です。
@@ -309,11 +357,20 @@ func mutantName(m instrument.Mutant) string {
 	return m.Scope[strings.LastIndex(m.Scope, " ")+1:] + " " + m.Original + "→" + m.Replacement
 }
 
-func (t *fakeTest) verdict(m instrument.Mutant) fakeVerdict {
+// coversFunc は、テスト元 src のテスト t が、パッケージ pkg の関数 fn を通るかを返します。
+func (t *fakeTest) coversFunc(src, pkg, fn string) bool {
+	return pkg == src && slices.Contains(t.covers, fn) || slices.Contains(t.covers, pkg+"."+fn)
+}
+
+// verdict は、テスト元 src のテスト t を、ミュータント m を有効にして実行した結果です。
+func (t *fakeTest) verdict(src string, m instrument.Mutant) fakeVerdict {
 	fn := m.Scope[strings.LastIndex(m.Scope, " ")+1:]
 	name := mutantName(m)
+	if m.PkgPath != src {
+		name = m.PkgPath + "." + name
+	}
 	switch {
-	case !slices.Contains(t.covers, fn):
+	case !t.coversFunc(src, m.PkgPath, fn):
 		return fakePass
 	case slices.Contains(t.hang, name):
 		return fakeHang
@@ -323,12 +380,16 @@ func (t *fakeTest) verdict(m instrument.Mutant) fakeVerdict {
 	return fakeFail
 }
 
-func (f *fakeToolchain) runMutant(_ context.Context, _, _ string, m instrument.Mutant, args []string, timeout time.Duration) (Status, string, error) {
+func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument.Mutant, args []string, timeout time.Duration) (Status, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	p := f.pkgs[m.PkgPath]
+	src, ok := f.bins[bin]
+	if !ok {
+		return 0, "", fmt.Errorf("ビルドしていない切り替え用のバイナリです: %s", bin)
+	}
+	p := f.pkgs[src]
 	if p == nil {
-		return 0, "", fmt.Errorf("偽のパッケージがありません: %s", m.PkgPath)
+		return 0, "", fmt.Errorf("偽のパッケージがありません: %s", src)
 	}
 	var run *regexp.Regexp
 	failfast := false
@@ -350,7 +411,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, _, _ string, m instrument.M
 			names = append(names, t.name)
 		}
 	}
-	rec := fakeRun{key: m.Key, name: fmt.Sprintf("%s %d:%s→%s", m.Scope[strings.LastIndex(m.Scope, " ")+1:], m.Pos.Line, m.Original, m.Replacement), tests: "*"}
+	rec := fakeRun{key: m.Key, name: fmt.Sprintf("%s %d:%s→%s", m.Scope[strings.LastIndex(m.Scope, " ")+1:], m.Pos.Line, m.Original, m.Replacement), src: src, tests: "*"}
 	if run != nil {
 		rec.tests = strings.Join(names, ",")
 	}
@@ -365,7 +426,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, _, _ string, m instrument.M
 	// テストはテストの順に 1 つずつ動く。止まらないテストに来たら、そこから先には進まない。
 	killedBy := ""
 	for _, t := range selected {
-		switch t.verdict(m) {
+		switch t.verdict(src, m) {
 		case fakeHang:
 			return Timeout, "", nil
 		case fakeFail:

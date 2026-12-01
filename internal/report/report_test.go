@@ -227,6 +227,35 @@ func checkSchema(t *testing.T, data []byte) int {
 	return n
 }
 
+// TestJSONCrossPackage は、ほかのパッケージのテスト(--cross-package。Tests に「パッケージパス.テスト名」で入る)の
+// id と testFiles のキーが、テストのパッケージになることを確かめます。
+func TestJSONCrossPackage(t *testing.T) {
+	dir := t.TempDir()
+	results := wideResults(t, dir)
+	// TestB は、p をリンクするほかのパッケージ q のテスト。
+	results[0].Tests, results[0].KilledBy = []string{"TestA", "example.com/p/q.TestB"}, "example.com/p/q.TestB"
+	var buf bytes.Buffer
+	if err := JSON(&buf, dir, &runner.Report{Results: results}, "1.2.3"); err != nil {
+		t.Fatal(err)
+	}
+	if n := checkSchema(t, buf.Bytes()); n != 4 {
+		t.Errorf("ミュータント %d 個, want 4", n)
+	}
+	var got mteReport
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	m := got.Files["a.go"].Mutants[0]
+	if !slices.Equal(m.CoveredBy, []string{"example.com/p.TestA", "example.com/p/q.TestB"}) || !slices.Equal(m.KilledBy, []string{"example.com/p/q.TestB"}) {
+		t.Errorf("coveredBy = %q、killedBy = %q", m.CoveredBy, m.KilledBy)
+	}
+	p, q := got.TestFiles["example.com/p"], got.TestFiles["example.com/p/q"]
+	if len(got.TestFiles) != 2 || p == nil || !slices.Equal(p.Tests, []mteTest{{"example.com/p.TestA", "TestA"}}) ||
+		q == nil || !slices.Equal(q.Tests, []mteTest{{"example.com/p/q.TestB", "TestB"}}) {
+		t.Errorf("testFiles = %+v", got.TestFiles)
+	}
+}
+
 func TestJSON(t *testing.T) {
 	dir := t.TempDir()
 	rep := &runner.Report{Results: wideResults(t, dir)}

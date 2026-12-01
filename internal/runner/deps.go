@@ -30,8 +30,11 @@ type listedPkg struct {
 		GoVersion string
 		Replace   *struct{ Path, Version string }
 	}
+	Match    []string // パターンに一致したパッケージだけに付く
 	GoFiles  []string
 	CgoFiles []string
+	// テストファイル(ビルド制約を満たすもの)
+	TestGoFiles, XTestGoFiles []string
 	// Go 以外のソース(go help list の一覧)
 	CFiles, CXXFiles, MFiles, HFiles, FFiles, SFiles []string
 	SwigFiles, SwigCXXFiles, SysoFiles               []string
@@ -50,6 +53,8 @@ type listedPkg struct {
 //     テストだけの依存のモジュールの版と、go:embed で埋め込むすべてのファイル(テストのものも含む)。
 //     テストのハッシュの共通部分に入れるので、変わったら、そのパッケージのテストはすべて変わったとみなす。
 //   - local: ローカルのパッケージの go list の出力。fingerprints が、import をたどって届かない依存を選ぶのに使う。
+//   - testBins: ローカルのパッケージのテストバイナリ(go list の「X.test」)の依存。--cross-package で、テスト元が
+//     リンクするパッケージを決めるのに使う(sourcesFor)。
 //
 // ローカルは、メインモジュールと、replace でディレクトリを指すモジュールです(isLocal)。標準ライブラリと
 // 外部モジュールのファイルは読みません(外部モジュールは選ばれる版と go.sum で追います)。
@@ -89,7 +94,7 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		}
 	}
 
-	code, tests := map[string]string{}, map[string]string{}
+	code, tests, testBins := map[string]string{}, map[string]string{}, map[string][]string{}
 	for path, p := range byPath {
 		if strings.Contains(path, " ") || strings.HasSuffix(path, ".test") || !isLocal(p) {
 			continue // テスト用の変種、テストのメインパッケージ、標準ライブラリなど
@@ -113,6 +118,7 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		if tp, ok := byPath[path+".test"]; ok {
 			for _, d := range tp.Deps {
 				d = stripVariant(d)
+				testBins[path] = append(testBins[path], d)
 				if codeDeps[d] {
 					continue
 				}
@@ -138,12 +144,13 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		}
 		tests[path] = identity.Hash(parts...)
 	}
-	return depSums{code, tests, local}, nil
+	return depSums{code, tests, local, testBins}, nil
 }
 
 type depSums struct {
 	code, tests map[string]string
 	local       map[string]*listedPkg
+	testBins    map[string][]string
 }
 
 // modulesOf は、パッケージ deps(go list の名前)のモジュールのうち、メインモジュールでないものの、パスと版と

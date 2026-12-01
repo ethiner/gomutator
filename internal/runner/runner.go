@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,17 +55,20 @@ func (s Status) String() string {
 type MutantResult struct {
 	instrument.Mutant
 	Status Status
-	// Tests は実行したテストです。AllTests が true なら、パッケージの全テストを実行しました
-	// (ミュータントの位置がカバレッジの計測対象でなく、通るテストがわからなかったとき)。
+	// Tests は判定に使うテストです。このパッケージのテストは名前だけ、ほかのパッケージのテスト
+	// (Config.CrossPackage)は「パッケージパス.テスト名」で、テスト元の順(このパッケージが先)に並べます(TestID)。
+	// AllTests が true なら、どのテスト元も全テストを実行しました(ミュータントの位置がカバレッジの計測対象でなく、
+	// 通るテストがわからなかったときや、テスト元に単独で失敗するテストがあったとき)。
 	Tests    []string
 	AllTests bool
 	// Reason は CompileError のとき、外した理由(コンパイラのメッセージなど)です。
 	Reason string
-	// KilledBy は Killed のとき、失敗したトップレベルのテストです。わからなければ空です。
+	// KilledBy は Killed のとき、失敗したトップレベルのテストです(Tests と同じ形)。わからなければ空です。
 	KilledBy string
 	// Reused は、実行せずに前回の結果を使ったことを表します。
 	Reused bool
 
+	units      []runUnit         // 実行するときの、テスト元ごとのテスト(Tests と同じ順)
 	testHashes map[string]string // 判定したときの Tests の各テストのハッシュ(キャッシュに保存する)
 	// limit と defaultLimit は、判定したときの上限と既定の上限です(Timeout のときにキャッシュに保存する)。
 	limit, defaultLimit time.Duration
@@ -93,6 +97,10 @@ type Config struct {
 	Since string
 	// ToolVersion は gomutator のバージョンです。変わったらキャッシュをすべて無効にします。
 	ToolVersion string
+	// CrossPackage は、各ミュータントを、そのパッケージのテストに加えて、今回の対象のうちそのパッケージを
+	// リンクするほかのパッケージのテスト(テストファイルだけのパッケージを含む)でも判定します。
+	// false なら、そのパッケージのテストだけで判定します。
+	CrossPackage bool
 
 	// tools は go コマンドとテストバイナリの代わりです(テストで偽の実装に差し替える)。
 	// nil なら本物を使います(toolchain.go)。
@@ -115,10 +123,37 @@ type Report struct {
 	Warnings []string
 }
 
-// isolatedFailureWarning は、単独で実行すると失敗するテストがあったときの警告です。
-func isolatedFailureWarning(pkgPath string, tests []string) string {
+// isolatedFailureWarning は、テスト元 pkgPath に単独で実行すると失敗するテストがあったときの警告です。
+// cross(Config.CrossPackage)なら、そのテストはほかのパッケージの判定にも使うので、文を変えます。
+func isolatedFailureWarning(pkgPath string, tests []string, cross bool) string {
+	if cross {
+		return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのテストを使うミュータントはすべて、このパッケージの全テストで判定します",
+			pkgPath, strings.Join(tests, "、"))
+	}
 	return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのミュータントはすべて全テストで判定します",
 		pkgPath, strings.Join(tests, "、"))
+}
+
+// baselineFailureWarning は、テスト元 pkgPath の変異なしの全テストが失敗したので、ほかのパッケージの判定に
+// 使わないときの警告です。failed は最初に失敗したトップレベルのテストの名前で、わからなければ空です。
+// 実行のたびに変わるもの(出力や時間)は入れません(キャッシュに残し、同じ警告を 1 回だけにするため)。
+func baselineFailureWarning(pkgPath, failed string) string {
+	detail := ""
+	if failed != "" {
+		detail = "(最初に失敗したテスト: " + failed + ")"
+	}
+	return fmt.Sprintf("%s のテストは、変異なしで実行すると失敗しました%s。ほかのパッケージのミュータントの判定には、このパッケージのテストを使いません",
+		pkgPath, detail)
+}
+
+// warn は警告を足します。同じ警告は 1 回だけにします(--cross-package では、1 つのテスト元の警告が、
+// それがリンクするパッケージごとに出るため)。
+func (r *Report) warn(warnings ...string) {
+	for _, w := range warnings {
+		if !slices.Contains(r.Warnings, w) {
+			r.Warnings = append(r.Warnings, w)
+		}
+	}
 }
 
 // Count は status の判定になったミュータントの数を返します。
@@ -155,8 +190,9 @@ func DefaultParallel(numCPU int) int {
 	return max(1, min(numCPU/2, MaxDefaultParallel))
 }
 
-// Run は対象パッケージの全ミュータントを埋め込み、パッケージごとにテストバイナリを 1 回だけ
-// ビルドして、ミュータントごとに実行します。
+// Run は対象パッケージの全ミュータントを埋め込み、テストを使うパッケージ(テスト元)ごとにテストバイナリを
+// 1 回だけビルドして、ミュータントごとに実行します。ミュータントは、そのパッケージのテストで判定します。
+// cfg.CrossPackage なら、そのパッケージをリンクする、今回の対象のテスト元すべてのテストで判定します。
 func Run(ctx context.Context, cfg Config) (*Report, error) {
 	patterns := cfg.Patterns
 	if len(patterns) == 0 {
@@ -178,6 +214,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if cfg.CacheDir != "" {
 		envJob = start(ctx, func(ctx context.Context) (map[string]string, error) { return tc.goEnv(ctx, dir) })
 		defer envJob.stop()
+	}
+	// --cross-package は、キャッシュを使わなくても、テスト元を go list で調べる。
+	if cfg.CacheDir != "" || cfg.CrossPackage {
 		depJob = start(ctx, func(ctx context.Context) (depSums, error) { return depHashes(ctx, tc, dir, patterns) })
 		defer depJob.stop()
 	}
@@ -210,6 +249,14 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 
 	rep := &Report{Total: len(in.Mutants), Since: cfg.Since}
+
+	var deps depSums
+	if cfg.CrossPackage {
+		if deps, err = depJob.wait(); err != nil {
+			return nil, err
+		}
+	}
+	sources := sourcesFor(pkgs, deps, cfg.CrossPackage)
 
 	// キャッシュ。保存先が空なら使わない。
 	var snap *cache.Snapshot
@@ -248,7 +295,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			// NoReuse のときも読んでおく。判定には使わないが、今回対象にしないパッケージの記録を
 			// 保存のときに消さないため。
 			snap = cache.Load(filepath.Join(cfg.CacheDir, cache.FileName), env)
-			if fps, testHashes, err = fingerprints(deps, pkgs, env); err != nil {
+			if fps, testHashes, err = fingerprints(deps, pkgs, env, sources); err != nil {
 				return nil, err
 			}
 		}
@@ -293,8 +340,10 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			}
 		}
 	}
+	env := &runEnv{cfg: cfg, dir: dir, tmp: tmp, rep: rep, b: b, tc: tc}
 	pkgWarnings := map[string][]string{}
-	for i, p := range pkgs {
+	unstamped := map[string]bool{} // 変異なしで落ちたテスト元を外したパッケージ(saveSnapshot)
+	for _, p := range pkgs {
 		mutants := byPkg[p.PkgPath]
 		if len(mutants) == 0 {
 			continue
@@ -311,20 +360,22 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		if prev != nil {
 			if results, ok := reuseAll(mutants, prev, b.excluded, fps[p.PkgPath], cfg.Timeout); ok {
 				rep.Results = append(rep.Results, results...)
-				rep.Warnings = append(rep.Warnings, prev.Warnings...)
+				rep.warn(prev.Warnings...)
 				pkgWarnings[p.PkgPath] = prev.Warnings
 				continue
 			}
 		}
 
-		pr := pkgRun{rep: rep, b: b, tc: tc, cfg: cfg, dir: dir, tmp: tmp, index: i, p: p, mutants: mutants, prev: prev, testHashes: testHashes[p.PkgPath]}
+		linking := sources.linking(p.PkgPath)
+		pr := pkgRun{env: env, p: p, sources: linking, mutants: mutants, prev: prev, testHashes: testHashesFor(testHashes, p.PkgPath, linking)}
 		results, warnings, err := pr.run(ctx)
 		if err != nil {
 			return nil, err
 		}
 		rep.Results = append(rep.Results, results...)
-		rep.Warnings = append(rep.Warnings, warnings...)
+		rep.warn(warnings...)
 		pkgWarnings[p.PkgPath] = warnings
+		unstamped[p.PkgPath] = pr.dropped
 	}
 	// 外した変異の場所のミュータントは、実行したかどうかによらず CompileError にする。
 	// (テストのないパッケージの場所が、それを import するパッケージのビルドで外れることがある)
@@ -334,8 +385,12 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			r.Status, r.Reason, r.Tests, r.AllTests, r.Reused, r.KilledBy = CompileError, reason, nil, false, false, ""
 		}
 	}
+	// 取り消されたのに途中のどこもエラーを返さなかったときも、判定しきっていない結果を保存しない。
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if snap != nil {
-		saveSnapshot(snap, rep.Results, pkgWarnings, fps, partial)
+		saveSnapshot(snap, rep.Results, pkgWarnings, fps, partial, unstamped)
 		if err := snap.Save(filepath.Join(cfg.CacheDir, cache.FileName)); err != nil {
 			return nil, fmt.Errorf("キャッシュを保存できませんでした: %w", err)
 		}
@@ -356,6 +411,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	return rep, nil
 }
 
+// hasTestFiles は、ディレクトリ dir にテストファイルがあるかを返します(ビルド制約は見ない)。
 func hasTestFiles(dir string) bool {
 	m, _ := filepath.Glob(filepath.Join(dir, "*_test.go"))
 	return len(m) > 0
@@ -401,7 +457,7 @@ func Baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error) {
 	cmd.Env = environ(-1)
 	out, err := proctree.CombinedOutput(cmd)
 	if err != nil {
-		return 0, fmt.Errorf("%w: %v\n%s", errBaselineFailed, err, out)
+		return 0, fmt.Errorf("%w: %w\n%s", errBaselineFailed, err, out)
 	}
 	return time.Since(start), nil
 }
@@ -410,52 +466,61 @@ func Baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error) {
 // 32767 文字までなので、余裕をみて、これを超えるときは全テストを実行します。
 const maxRunPattern = 16 << 10
 
-// selectTests は、ミュータント m を判定するために実行するテストを決めます。
-func selectTests(m instrument.Mutant, cov *coverage.Map) MutantResult {
+// selectTests は、ミュータント m を判定するために、テスト元 sources(カバレッジを測ったもの)のどのテストを
+// 実行するかを決めます。
+//
+//   - どのテスト元のマップにも m の位置を含むブロックがなければ、全テスト元の全テストを実行します
+//     (パッケージ変数の初期化式など、どのテストが通るかわからない)。
+//   - 単独で失敗するテストのあるテスト元は、カバレッジを信用できないので、NoCoverage にもせず、全テストを実行します。
+//   - それ以外のテスト元は、m の位置を通るテストだけを実行します。
+//   - 実行するテストが 1 つもなければ NoCoverage です(テストのないテスト元も同じ)。
+func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
+	covered := make([][]string, len(sources))
+	known := false
+	for i, s := range sources {
+		var k bool
+		covered[i], k = s.cov.TestsFor(m.PkgPath, m.File, m.Pos.Line, m.Pos.Column)
+		known = known || k
+	}
+	var units []runUnit
+	for i, s := range sources {
+		u := runUnit{src: s, tests: covered[i]}
+		if !known || len(s.cov.Failed) > 0 {
+			u.tests, u.all = s.cov.Tests, true
+		}
+		if len(u.tests) > 0 {
+			units = append(units, u)
+		}
+	}
 	r := MutantResult{Mutant: m}
-	if len(cov.Tests) == 0 {
-		r.Status = NoCoverage
-		return r
-	}
-	if len(cov.Failed) > 0 {
-		// カバレッジを信用できないので、NoCoverage にもせず、全テストで判定する。
-		r.Tests, r.AllTests = cov.Tests, true
-		return r
-	}
-	tests, known := cov.TestsFor(m.File, m.Pos.Line, m.Pos.Column)
-	switch {
-	case !known:
-		r.Tests, r.AllTests = cov.Tests, true
-	case len(tests) == 0:
-		r.Status = NoCoverage
-	default:
-		r.Tests = tests
-	}
+	r.useUnits(units)
 	return r
 }
 
-func runsAll(r *MutantResult) bool {
-	return r.AllTests || len(coverage.RunPattern(r.Tests)) > maxRunPattern
-}
-
-// runMutants は、results のうち添字が toRun にあるものを実行し、Status と KilledBy を埋めます。
-// results[i].Tests と AllTests は selectTests で、上限の limit は前もって決めておきます。
-func runMutants(ctx context.Context, tc toolchain, bin, pkgDir string, results []MutantResult, toRun []int, parallel int) error {
+// runMutants は、results のうち添字が toRun にあるものを、テスト元 s のバイナリで並べて実行し、Status と KilledBy を
+// 埋めます。results[i] の s での単位(selectTests で決める)と、上限の limit は前もって決めておきます。
+// 通り抜けたもの(Survived)は Status を Survived にし、KilledBy は空のままです。
+func runMutants(ctx context.Context, tc toolchain, s *testSource, results []MutantResult, toRun []int, parallel int) error {
 	errs := make([]error, len(toRun))
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	for j, i := range toRun {
 		r := &results[i]
+		u := r.unit(s)
 		args := []string{"-test.failfast"}
-		if !runsAll(r) {
-			args = append(args, "-test.run="+coverage.RunPattern(r.Tests))
+		if !u.runsAll() {
+			args = append(args, "-test.run="+coverage.RunPattern(u.tests))
 		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			r.Status, r.KilledBy, errs[j] = tc.runMutant(ctx, bin, pkgDir, r.Mutant, args, r.limit)
+			var name string
+			r.Status, name, errs[j] = tc.runMutant(ctx, s.bin, s.dir, r.Mutant, args, r.limit)
+			if name != "" {
+				r.KilledBy = s.testName(r.PkgPath, name)
+			}
 		}()
 	}
 	wg.Wait()

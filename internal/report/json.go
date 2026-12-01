@@ -6,6 +6,7 @@ import (
 	"io"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/ethiner/gomutator/internal/runner"
 )
@@ -88,13 +89,18 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 		Files:         map[string]*mteFile{},
 		Framework:     mteFramework{Name: "gomutator", Version: version},
 	}
-	tests := map[string]map[string]bool{} // パッケージパス → テスト名
-	testID := func(pkg, name string) string {
-		if tests[pkg] == nil {
-			tests[pkg] = map[string]bool{}
+	tests := map[string]map[string]bool{} // テストのパッケージパス → テスト名
+	// testID は、パッケージ pkg のミュータントの Tests の 1 つを、テストの id(「パッケージパス.テスト名」)にします。
+	// ほかのパッケージのテスト(--cross-package)では、パッケージはミュータントのパッケージと違います。
+	testID := func(pkg, test string) string {
+		id := runner.TestID(pkg, test)
+		i := strings.LastIndex(id, ".")
+		tpkg, name := id[:i], id[i+1:]
+		if tests[tpkg] == nil {
+			tests[tpkg] = map[string]bool{}
 		}
-		tests[pkg][name] = true
-		return pkg + "." + name
+		tests[tpkg][name] = true
+		return id
 	}
 	src := sources{}
 	for _, r := range rep.Results {

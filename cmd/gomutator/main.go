@@ -68,6 +68,9 @@ func usage(w io.Writer) {
 
 run のフラグ:
   --no-cache           前回の結果(.gomutator/)を使わずに全部やり直す。今回の結果は保存し直す
+  --cross-package      各ミュータントを、そのパッケージのテストに加えて、指定したパッケージのうちそれをリンクする
+                       ほかのパッケージのテスト(e2e のようなテストファイルだけのパッケージを含む)でも判定する
+                       (省略時は、そのパッケージのテストだけで判定する)
   --since <ref>        ref と HEAD の共通の祖先から作業ツリーまでの変更(コミットしていない変更と
                        未追跡のファイルを含む)と交差するミュータントだけを判定する
   --mutators <名前,…>  使う mutator をカンマ区切りで選ぶ(省略時はすべて)。大文字と小文字は区別しない
@@ -99,6 +102,7 @@ var formats = []string{"text", "json", "github"}
 type runOptions struct {
 	patterns []string
 	noCache  bool
+	cross    bool // --cross-package
 	since    string
 	mutators []string      // nil ならすべて
 	format   string        // formats のどれか
@@ -140,6 +144,11 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, fmt.Errorf("--no-cache は値を取りません: %s", a)
 			}
 			o.noCache = true
+		case "cross-package":
+			if hasValue {
+				return o, fmt.Errorf("--cross-package は値を取りません: %s", a)
+			}
+			o.cross = true
 		case "since":
 			if err := takeValue("main"); err != nil {
 				return o, err
@@ -227,13 +236,14 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 	rep, err := runMutation(ctx, runner.Config{
 		Dir: dir, Patterns: opts.patterns,
 		// 前回の結果は、カレントディレクトリの .gomutator/ に置く。
-		CacheDir:    filepath.Join(dir, ".gomutator"),
-		NoReuse:     opts.noCache,
-		Since:       opts.since,
-		Mutators:    opts.mutators,
-		Timeout:     opts.timeout,
-		Parallel:    opts.parallel,
-		ToolVersion: version,
+		CacheDir:     filepath.Join(dir, ".gomutator"),
+		NoReuse:      opts.noCache,
+		CrossPackage: opts.cross,
+		Since:        opts.since,
+		Mutators:     opts.mutators,
+		Timeout:      opts.timeout,
+		Parallel:     opts.parallel,
+		ToolVersion:  version,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "gomutator: %v\n", err)

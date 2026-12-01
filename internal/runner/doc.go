@@ -1,6 +1,10 @@
 // Package runner は、テストバイナリをビルドし、ミュータントごとに実行して判定します。
 //
-// パッケージごとに go test -c -overlay=... でバイナリを 1 回だけ作ります。
+// テストを使うパッケージ(テスト元)ごとに go test -c -overlay=... でバイナリを 1 回だけ作ります。
+// ミュータントは、そのパッケージのテストで判定します。Config.CrossPackage(CLI の --cross-package)なら、
+// 今回の対象のうちそのパッケージをリンクするほかのテスト元(テストファイルだけのパッケージを含む)のテストでも、
+// 自分のパッケージを先に、テスト元を 1 つずつ判定します(sources.go。まだ検出されていないものがあるテスト元だけを
+// ビルドする)。
 // 各ミュータントは、そのミュータントを有効にする環境変数を付けて、
 // -test.run(通るテストだけ)と -test.failfast を指定して起動します。通るテストは
 // internal/coverage で、元のソースから作ったカバレッジ用のバイナリを使って求めます。
@@ -16,7 +20,7 @@
 // どれか)を特定して外し、ビルドし直します。
 // 位置で特定できなければ二分探索で探します(build.go)。
 //
-// 時間切れの上限は、ミュータントごとに決めます(defaultLimit)。
+// 時間切れの上限は、ミュータントとテスト元ごとに決めます(defaultLimit)。
 // Config.Timeout(CLI の --timeout)で、全ミュータントに同じ値を指定できます。
 // 同時に実行する数は CPU の数の半分で、6 までです(DefaultParallel)。Config.Parallel(CLI の --parallel)で
 // 変えられます。
@@ -50,4 +54,6 @@
 //   - TestRunLoopsAndAssign: 止まらない変異を、本物のテストバイナリで上限まで待って打ち切ること(Timeout)
 //   - TestRunSince: 本物の git と go で --since を通すこと(偽の実装のテストでも、git は本物)
 //   - TestExecTest: テストバイナリの判定と、時間切れと普通の終了のあとに孫プロセスが残らないこと
+//   - TestRunCrossPackageReal: --cross-package で、-coverpkg に複数を渡したときのプロファイルのファイル名、
+//     テストファイルだけのパッケージの go list の出力、ほかのテスト元のバイナリに変換後のコードが入ること
 package runner

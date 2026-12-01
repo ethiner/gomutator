@@ -3,19 +3,19 @@ package runner
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/token"
 	"maps"
+	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
-	"github.com/ethiner/gomutator/internal/coverage"
 	"github.com/ethiner/gomutator/internal/identity"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
@@ -44,7 +44,14 @@ func statusFromString(s string) (Status, bool) {
 //
 // ソースの AST だけでは追えないもの(cgo の Go ファイル、go:embed のファイル、Go 以外のソース、モジュールの版、
 // テストだけが import するローカルのパッケージ)は depHashes で求めて足します。パッケージのモジュールの言語の版も足します。
-func fingerprints(deps depSums, pkgs []*instrument.Package, env string) (map[string]string, map[string]map[string]string, error) {
+//
+// --cross-package のとき(sources.cross。sources が nil なら付けないとき)は、印(cross)を足し、B をリンクするほかのテスト元 A があれば、A のコード
+// (読み込んだものは code、読み込んでいないものはファイルのハッシュ)と、A のテストファイルと testdata も足します
+// (A のテストは B の判定に使うため)。読み込んでいないテスト元のテストのハッシュも返します。テスト元 A のコードの
+// ハッシュのうち A 自身の部分(読み込んだものは own、import 先を含めない)は A の testSource にも入れ(code)、
+// testHashesFor が、B の判定に使う A のテストのハッシュに足します。
+// フラグを付けなければ、どちらも足さないので、ハッシュは付けないときのままです。
+func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources *sourceSet) (map[string]string, map[string]map[string]string, error) {
 	own := map[string]string{}      // テストでないソースだけ
 	testsAll := map[string]string{} // テストファイルと testdata
 	tests := map[string]map[string]string{}
@@ -108,11 +115,88 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string) (map[str
 		code[p.PkgPath] = identity.Hash(parts...)
 		return code[p.PkgPath]
 	}
+	// srcCode は、テスト元のテストでないコードです(--cross-package)。
+	srcCode := map[string]string{}
+	cross := sources != nil && sources.cross
+	if cross {
+		for _, s := range sources.sorted {
+			if q, ok := byPath[s.path]; ok {
+				srcCode[s.path] = codeFP(q)
+				continue
+			}
+			// 読み込んでいないテスト元(テストファイルだけのパッケージなど)。言語の版も入れる。
+			lp, ok := deps.local[s.path]
+			if !ok {
+				continue
+			}
+			h, err := lp.hashSource()
+			if err != nil {
+				return nil, nil, err
+			}
+			srcCode[s.path] = h
+			th, all, err := cache.TestHashes(s.dir, identity.Hash("go "+s.goVersion, deps.tests[s.path]))
+			if err != nil {
+				return nil, nil, err
+			}
+			tests[s.path] = th
+			testsAll[s.path] = all
+		}
+	}
+	if cross {
+		// testHashesFor が足すのは、テスト元自身のコードだけです(import 先を入れない)。import 先を入れると、
+		// ファイルを変えずにパターンを替えただけで(import 先を読み込むかどうかで表し方が変わる)、ほかの
+		// テスト元で判定した結果を実行し直すことになるためです。自分のパッケージのテストが呼び出し先の編集を
+		// 追わないのと同じ近似です。読み込んでいないテスト元は、もともと自分のファイルのハッシュです。
+		for _, s := range sources.sorted {
+			if _, ok := byPath[s.path]; ok {
+				s.code = own[s.path]
+			} else {
+				s.code = srcCode[s.path]
+			}
+		}
+	}
 	fps := map[string]string{}
 	for _, p := range pkgs {
-		fps[p.PkgPath] = identity.Hash(codeFP(p), testsAll[p.PkgPath])
+		parts := []string{codeFP(p), testsAll[p.PkgPath]}
+		if cross {
+			// フラグを付け替えたら、1 段目では使い回さない。
+			parts = append(parts, "cross")
+			for _, s := range sources.linking(p.PkgPath) {
+				if s.path != p.PkgPath {
+					parts = append(parts, s.path, srcCode[s.path], testsAll[s.path])
+				}
+			}
+		}
+		fps[p.PkgPath] = identity.Hash(parts...)
 	}
 	return fps, tests, nil
+}
+
+// testHashesFor は、パッケージ pkg のミュータントの判定に使うテスト元 sources のテストのハッシュを、
+// MutantResult.Tests と同じ形(pkg のテストは名前だけ、ほかは「パッケージパス.テスト名」)から引けるようにします。
+// tests が nil(キャッシュを使わない)なら nil です。
+//
+// ほかのテスト元 A のテストのハッシュには、A 自身のテストでないコードのハッシュ(fingerprints が入れる testSource.code。
+// import 先は含めない)を足します。A のコード(B を呼ぶ A.F など)を変えると、A のテストが B をどう使うかが変わるので、
+// A のテストで判定した B の結果を使い回さないためです(安全な側。自分のパッケージのテストには足さないので、
+// フラグなしでは変わらない)。A の import 先(B 自身を含む)の編集は追いません(自分のパッケージのテストと同じ近似)。
+func testHashesFor(tests map[string]map[string]string, pkg string, sources []*testSource) map[string]string {
+	if tests == nil {
+		return nil
+	}
+	if len(sources) == 0 || len(sources) == 1 && sources[0].path == pkg {
+		return tests[pkg]
+	}
+	out := map[string]string{}
+	for _, s := range sources {
+		for name, h := range tests[s.path] {
+			if s.path != pkg {
+				h = identity.Hash(h, " code", s.code)
+			}
+			out[s.testName(pkg, name)] = h
+		}
+	}
+	return out
 }
 
 // unreachedDeps は、読み込んだパッケージ(loaded)ごとに、import をたどる連鎖が届かないローカルの依存の
@@ -195,66 +279,132 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 	return results, true
 }
 
+// runEnv は、Run の中でパッケージをまたいで使うものです。
+type runEnv struct {
+	cfg      Config
+	dir, tmp string
+	rep      *Report
+	b        *builder
+	tc       toolchain
+}
+
+// measure は、テスト元 s のカバレッジ用のバイナリをビルドし、テストを 1 つずつ実行してカバレッジを測ります。
+// 1 回の Run で 1 回だけです。
+func (e *runEnv) measure(ctx context.Context, s *testSource) error {
+	if s.cov != nil {
+		return nil
+	}
+	covBin := s.binPath(e.tmp, "cover.")
+	e.rep.CoverBuilds++
+	if err := e.tc.buildCover(ctx, e.dir, s.path, s.links, covBin); err != nil {
+		return err
+	}
+	cov, err := e.tc.measure(ctx, covBin, s.dir, filepath.Join(e.tmp, "cover", strconv.Itoa(s.index)), e.cfg.Parallel)
+	if err != nil {
+		return fmt.Errorf("%s: %w", s.path, err)
+	}
+	s.cov = cov
+	if len(cov.Failed) > 0 {
+		s.warning = isolatedFailureWarning(s.path, cov.Failed, e.cfg.CrossPackage)
+	}
+	return nil
+}
+
+// baseline は、テスト元 s の切り替え用のバイナリ(ビルドしておく)で、変異なしで全テストを 1 回実行します。
+// 1 回の Run で 1 回だけです。テストが落ちたら(テストバイナリが 0 でない終了コードで終わった)s.baselineErr と
+// s.baselineWarning に覚え、次からは試さずに同じエラーを返します。取り消されたときと、テストバイナリを起動できな
+// かったときは、覚えずにエラーを返します(テストが落ちたと取り違えて、テスト元を外した結果を保存しないため)。
+func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
+	if s.baselined {
+		return nil
+	}
+	if s.baselineErr != nil {
+		return s.baselineErr
+	}
+	took, err := e.tc.baseline(ctx, s.bin, s.dir)
+	var exitErr *exec.ExitError
+	if errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr) && ctx.Err() == nil {
+		fw := &failWatcher{}
+		fmt.Fprintln(fw, err.Error())
+		s.baselineErr = fmt.Errorf("%s: %w", s.path, err)
+		s.baselineWarning = baselineFailureWarning(s.path, fw.name())
+		return s.baselineErr
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", s.path, err)
+	}
+	s.took, s.baselined = took, true
+	return nil
+}
+
 // pkgRun は、前回と違うパッケージ 1 つを判定します(2 段目)。
 type pkgRun struct {
-	rep        *Report
-	b          *builder
-	tc         toolchain
-	cfg        Config
-	dir, tmp   string
-	index      int
-	p          *instrument.Package
+	env *runEnv
+	p   *instrument.Package
+	// sources は、このパッケージのミュータントの判定に使うテスト元です。パッケージ自身を先にし、残りは
+	// インポートパスの順です(Config.CrossPackage でなければ、パッケージ自身だけ)。
+	sources    []*testSource
 	mutants    []instrument.Mutant
 	prev       *cache.Package    // 前回の結果。なければ nil
-	testHashes map[string]string // 今回のテストのハッシュ。キャッシュを使わないなら nil
+	testHashes map[string]string // 今回のテストのハッシュ(Tests と同じ形で引く)。キャッシュを使わないなら nil
+	// dropped は、変異なしで落ちたテスト元を、このパッケージの判定から外したことを表します(run が埋める)。
+	dropped bool
 }
 
 // run はカバレッジを測り、前回の結果を使えないミュータントだけを実行します。
-// 切り替え用のバイナリは、前回の記録がなければ(実行するミュータントがほぼ必ずある)カバレッジの測定と
-// 同時にビルドし、記録があれば実行するミュータントがあるときだけビルドします。
+// パッケージ自身の切り替え用のバイナリは、前回の記録がなければ(実行するミュータントがほぼ必ずある)カバレッジの
+// 測定と同時にビルドし、記録があれば実行するミュータントがあるときだけビルドします。
+//
+// 実行は、テスト元を pr.sources の順に 1 つずつ処理します。テスト元 s では、まだ検出されていない(Killed でも
+// Timeout でもない)ミュータントのうち、s に通るテストがあるものだけを集め、s のバイナリをビルドして(1 回の Run で
+// 1 回)、変異なしで全テストを実行し、並べて実行します。1 つもなければ s のバイナリはビルドしません。すべての
+// テスト元のあとで残ったものは Survived です。builder は並列に使えないので、ビルドはテスト元のあいだにだけ入ります。
+//
+// ほかのパッケージのテスト元 s で変異なしの全テストが失敗したら、止めずに警告を出し、s をこのパッケージの判定に
+// 使いません。集めたミュータントの Tests とテストのハッシュから s のテストを除き(除かないと、s が直ったあとも、
+// 実行していないテストで判定した記録を使い回す)、ほかに実行するテスト元がなければ NoCoverage にします。
+// s がこのパッケージなら、エラーで止めます。
 func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
-	p := pr.p
+	p, e := pr.p, pr.env
 	results := make([]MutantResult, len(pr.mutants))
-	if !hasTestFiles(p.Dir) {
-		// テストがないので、どのミュータントにも通るテストがない。
+	if len(pr.sources) == 0 {
+		// このパッケージを判定に使うテストがないので、どのミュータントにも通るテストがない。
 		for i, m := range pr.mutants {
 			results[i] = MutantResult{Mutant: m, Status: NoCoverage}
 		}
 		return results, nil, nil
 	}
-	bin := filepath.Join(pr.tmp, "bin", fmt.Sprintf("p%d.test", pr.index))
-	covBin := filepath.Join(pr.tmp, "bin", fmt.Sprintf("p%d.cover.test", pr.index))
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-		covBin += ".exe"
-	}
 	// 実行するミュータントは、先回りしないときと同じく、このビルドの前に外してあった場所で決める
 	// (このビルドが場所を外したあとで失敗したら、エラーにするため)。
-	excludedBeforeBuild := maps.Clone(pr.b.excluded)
+	excludedBeforeBuild := maps.Clone(e.b.excluded)
+	var own *testSource
+	if s := pr.sources[0]; s.path == p.PkgPath {
+		own = s
+	}
 	var early *job[struct{}]
-	if pr.prev == nil {
+	var earlyErr error
+	if pr.prev == nil && own != nil && own.bin == "" {
+		bin := own.binPath(e.tmp, "")
 		// 終わるまで builder にはこの仕事だけが触る。
 		early = start(ctx, func(ctx context.Context) (struct{}, error) {
-			return struct{}{}, pr.b.build(ctx, p.PkgPath, bin)
+			return struct{}{}, e.b.build(ctx, own.path, bin)
 		})
 		// Windows では、動いている go が一時ディレクトリの片付けを邪魔するので、終わるのを待ってから戻る。
 		defer early.stop()
 	}
-	pr.rep.CoverBuilds++
-	if err := pr.tc.buildCover(ctx, pr.dir, p.PkgPath, covBin); err != nil {
-		return nil, nil, err
-	}
-	cov, err := pr.tc.measure(ctx, covBin, p.Dir, p.PkgPath, filepath.Join(pr.tmp, "cover", strconv.Itoa(pr.index)), pr.cfg.Parallel)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", p.PkgPath, err)
-	}
-	var buildErr error
-	if early != nil {
-		_, buildErr = early.wait()
-	}
 	var warnings []string
-	if len(cov.Failed) > 0 {
-		warnings = append(warnings, isolatedFailureWarning(p.PkgPath, cov.Failed))
+	for _, s := range pr.sources {
+		if err := e.measure(ctx, s); err != nil {
+			return nil, nil, err
+		}
+		if s.warning != "" {
+			warnings = append(warnings, s.warning)
+		}
+	}
+	if early != nil {
+		if _, earlyErr = early.wait(); earlyErr == nil {
+			own.bin = own.binPath(e.tmp, "")
+		}
 	}
 
 	var toRun []int
@@ -263,17 +413,17 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			results[i] = MutantResult{Mutant: m, Status: CompileError, Reason: reason}
 			continue
 		}
-		r := selectTests(m, cov)
+		r := selectTests(m, pr.sources)
 		if r.Status == NoCoverage {
 			results[i] = r
 			continue
 		}
 		r.testHashes = subset(pr.testHashes, r.Tests)
 		if pr.prev != nil {
-			if e, ok := pr.prev.Mutants[m.Key]; ok && e.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, pr.cfg.Timeout) {
-				if st, ok := statusFromString(e.Status); ok {
-					r.Status, r.KilledBy, r.Reused = st, e.KilledBy, true
-					r.limit, r.defaultLimit = e.Limit, e.DefaultLimit
+			if ent, ok := pr.prev.Mutants[m.Key]; ok && ent.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, e.cfg.Timeout) {
+				if st, ok := statusFromString(ent.Status); ok {
+					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
+					r.limit, r.defaultLimit = ent.Limit, ent.DefaultLimit
 					results[i] = r
 					continue
 				}
@@ -287,46 +437,77 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		return results, warnings, nil
 	}
 
-	if early == nil {
-		buildErr = pr.b.build(ctx, p.PkgPath, bin)
-	}
-	if buildErr != nil {
-		return nil, nil, buildErr
-	}
 	// ビルドで外れた変異の場所のミュータントは実行しない(最後に CompileError にする)。
-	toRun = slices.DeleteFunc(toRun, func(i int) bool {
-		_, ex := pr.b.excluded[results[i].Site]
+	excluded := func(i int) bool {
+		_, ex := e.b.excluded[results[i].Site]
 		return ex
-	})
-	took, err := pr.tc.baseline(ctx, bin, p.Dir)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", p.PkgPath, err)
 	}
-	for _, i := range toRun {
-		r := &results[i]
-		r.defaultLimit = defaultLimit(took, r, cov)
-		r.limit = cmp.Or(pr.cfg.Timeout, r.defaultLimit)
+	pending := toRun
+	for _, i := range pending {
+		results[i].Status = Survived
 	}
-	if err := runMutants(ctx, pr.tc, bin, p.Dir, results, toRun, pr.cfg.Parallel); err != nil {
-		return nil, nil, err
+	for _, s := range pr.sources {
+		var batch []int
+		for _, i := range pending {
+			if results[i].unit(s) != nil {
+				batch = append(batch, i)
+			}
+		}
+		if len(batch) == 0 {
+			continue
+		}
+		if s.bin == "" {
+			if s == own && earlyErr != nil {
+				return nil, nil, earlyErr
+			}
+			bin := s.binPath(e.tmp, "")
+			if err := e.b.build(ctx, s.path, bin); err != nil {
+				return nil, nil, err
+			}
+			s.bin = bin
+		}
+		batch = slices.DeleteFunc(batch, excluded)
+		if err := e.baseline(ctx, s); err != nil {
+			if s.baselineErr == nil || s == own {
+				return nil, nil, err
+			}
+			warnings = append(warnings, s.baselineWarning)
+			pr.dropped = true
+			for _, i := range batch {
+				r := &results[i]
+				r.useUnits(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src == s }))
+				r.testHashes = subset(pr.testHashes, r.Tests)
+			}
+			pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
+			continue
+		}
+		for _, i := range batch {
+			r := &results[i]
+			r.defaultLimit = defaultLimit(s, r.unit(s))
+			r.limit = cmp.Or(e.cfg.Timeout, r.defaultLimit)
+		}
+		if err := runMutants(ctx, e.tc, s, results, batch, e.cfg.Parallel); err != nil {
+			return nil, nil, err
+		}
+		e.rep.TestRuns += len(batch)
+		pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
 	}
-	pr.rep.TestRuns += len(toRun)
 	return results, warnings, nil
 }
 
-// defaultLimit は、ミュータント r の実行 1 回の既定の上限です。baseline は変異なしで全テストを 1 本だけ
-// 実行した時間です。cov.Durations はミュータントの実行と同じ数を同時に動かして測るので、並列の負荷による
+// defaultLimit は、テスト元 s での単位 u の実行 1 回の既定の上限です。s.took は s の変異なしの全テストを 1 本だけ
+// 実行した時間です。s.cov.Durations はミュータントの実行と同じ数を同時に動かして測るので、並列の負荷による
 // 遅れが入ります。
-func defaultLimit(baseline time.Duration, r *MutantResult, cov *coverage.Map) time.Duration {
-	tests := r.Tests
-	if runsAll(r) {
-		tests = cov.Tests
+func defaultLimit(s *testSource, u *runUnit) time.Duration {
+	tests := u.tests
+	if u.runsAll() {
+		tests = s.cov.Tests
 	}
 	var sum time.Duration
 	for _, t := range tests {
-		sum += cov.Durations[t]
+		sum += s.cov.Durations[t]
 	}
-	return 3*max(baseline, sum) + 5*time.Second
+	return 3*max(s.took, sum) + 5*time.Second
 }
 
 func subset(m map[string]string, keys []string) map[string]string {
@@ -345,10 +526,15 @@ func subset(m map[string]string, keys []string) map[string]string {
 // saveSnapshot は、今回結果を出したパッケージの記録を snap に入れます。
 // 今回対象にしなかったパッケージの記録は残します。
 //
+// unstamped にあるパッケージ(変異なしで落ちたテスト元を外して判定した)の記録には、今回のパッケージのハッシュを
+// 付けません。テスト元が落ちたのは、ファイルの変更でなく環境のせいかもしれず、直ったあとにファイルが同じだからと
+// 1 段目で使い回すと、外したまま判定した結果が残るためです。2 段目では、テスト元が直れば通るテストの集合が
+// 変わるので、実行し直します。
+//
 // partial にあるパッケージ(--since で一部のミュータントしか判定していない)は、前回の記録に
 // キーごとに併合します。判定しなかったミュータントの記録は、前のパッケージのハッシュのまま残るので、
 // それらを含む次の実行は 1 段目に入らず、2 段目の条件で確かめ直します。
-func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, partial map[string]bool) {
+func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, partial, unstamped map[string]bool) {
 	byPkg := map[string]map[string]cache.Entry{}
 	for _, r := range results {
 		if byPkg[r.PkgPath] == nil {
@@ -368,6 +554,9 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 		if r.Status == Timeout {
 			// 使い回した Timeout も、前の記録の上限を引き継ぐ(0 にすると、次の実行で上限を比べられない)。
 			e.Limit, e.DefaultLimit = r.limit, r.defaultLimit
+		}
+		if unstamped[r.PkgPath] {
+			e.Fingerprint = ""
 		}
 		byPkg[r.PkgPath][r.Key] = e
 	}

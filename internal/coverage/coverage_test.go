@@ -47,7 +47,7 @@ func TestParseProfile(t *testing.T) {
 }
 
 func TestTestsFor(t *testing.T) {
-	m := NewMap("example.com/sample", []string{"TestA", "TestB", "TestC"}, map[string][]Block{
+	m := NewMap([]string{"TestA", "TestB", "TestC"}, map[string][]Block{
 		"TestA": mustParse(t, profA),
 		"TestB": mustParse(t, profB),
 		"TestC": mustParse(t, profA),
@@ -71,18 +71,22 @@ func TestTestsFor(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, known := m.TestsFor(tt.file, tt.line, tt.col)
+			got, known := m.TestsFor("example.com/sample", tt.file, tt.line, tt.col)
 			if !slices.Equal(got, tt.want) || known != tt.wantKnown {
 				t.Errorf("TestsFor = %v, %v; want %v, %v", got, known, tt.want, tt.wantKnown)
 			}
 		})
 	}
+	// -coverpkg に複数のパッケージを渡したマップでは、同じ名前のファイルでも、別のパッケージのブロックとは照合しない。
+	if got, known := m.TestsFor("example.com/other", file, 8, 7); got != nil || known {
+		t.Errorf("別のパッケージ: TestsFor = %v, %v; want [], false", got, known)
+	}
 }
 
 func TestTestsForNoTestCovers(t *testing.T) {
 	// どのテストも通らないブロックにある位置は、known が true で、テストは空になる。
-	m := NewMap("example.com/sample", []string{"TestA"}, map[string][]Block{"TestA": mustParse(t, profA)})
-	got, known := m.TestsFor("sample.go", 19, 13)
+	m := NewMap([]string{"TestA"}, map[string][]Block{"TestA": mustParse(t, profA)})
+	got, known := m.TestsFor("example.com/sample", "sample.go", 19, 13)
 	if len(got) != 0 || !known {
 		t.Errorf("TestsFor = %v, %v; want [], true", got, known)
 	}
@@ -93,14 +97,13 @@ func TestSameFileAbsolute(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		abs = "/work/a.go"
 	}
-	m := &Map{PkgPath: "example.com/p"}
-	if !m.sameFile(abs, abs) {
+	if !sameFile("example.com/p", abs, abs) {
 		t.Errorf("同じ絶対パスが一致しない")
 	}
-	if runtime.GOOS == "windows" && !m.sameFile(`c:\work\A.go`, abs) {
+	if runtime.GOOS == "windows" && !sameFile("example.com/p", `c:\work\A.go`, abs) {
 		t.Errorf("Windows では大文字と小文字を区別しないはず")
 	}
-	if m.sameFile("example.com/q/a.go", abs) {
+	if sameFile("example.com/p", "example.com/q/a.go", abs) {
 		t.Errorf("別のパッケージのファイルと一致した")
 	}
 }
