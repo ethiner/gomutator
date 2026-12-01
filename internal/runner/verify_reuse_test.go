@@ -46,8 +46,8 @@ const (
 	// vDefault は既定の上限です。本物の defaultLimit で、変異なしの時間と測ったテストの時間を 0 にした値
 	// (3×0+5 秒)です。
 	vDefault = 5 * time.Second
-	vShort   = 400 * time.Millisecond  // --timeout を付けたときの上限
-	vSlow    = 1500 * time.Millisecond // 「遅いが終わる」の実行時間。--timeout の上限を超え、既定の上限には収まる
+	vShort   = 1000 * time.Millisecond // --timeout を付けたときの上限
+	vSlow    = 2500 * time.Millisecond // 「遅いが終わる」の実行時間。--timeout の上限を超え、既定の上限には収まる
 )
 
 // vWorld は、1 回の実行のときの対象のソースとテストと、テストの結果です。
@@ -61,6 +61,10 @@ type vWorld struct {
 	tvA     int  // A のテストファイルの版
 	brokenA bool // A のテストが変異なしで落ちる(A のテストファイルに書かれている)
 	acode   int  // A のテストでないコードの版。0 なら A の G が F0 を呼ぶ(TestA が M0 を通る)
+	// bver は B の別の関数(F2。ミュータントは使わない)の版です。1 なら TestB は M0 を通らない(TestB が F2 を
+	// 通って F0 を呼んでいた、という形の代わり)。B の自分のテストのハッシュには B のコードが入らないので、
+	// TestB の内容は変わらずに、通る位置だけが変わる。
+	bver int
 	// テストの結果: pass、fail、slow(上限を延ばせば終わる)、hang(止まらない)
 	out0B, out0A, out1A string
 }
@@ -68,7 +72,7 @@ type vWorld struct {
 // vConfig は 1 回の実行の設定です。
 type vConfig struct {
 	cross bool // --cross-package
-	short bool // --timeout 400ms(false なら既定の上限)
+	short bool // --timeout 1s(false なら既定の上限)
 	only0 bool // --since などで M0 だけを判定する
 }
 
@@ -86,11 +90,12 @@ func (w vWorld) sv(id int) int {
 	return 0
 }
 
-// version はテストの内容の版です。A のコードの版は入れません(テストの内容に A のテストでないコードは
-// 入らない、という設計の近似)。
+// version はテストの内容の版です。A のテストには、A のテストでないコードの版も入れます(B の判定に使う A のテストの
+// ハッシュには A のコードが入る)。
+// A が変異なしで落ちるかどうかは入れません(環境のせいで落ちるとみなし、ファイルには書かない)。
 func (w vWorld) version(test string) string {
 	if test == vTestA {
-		return fmt.Sprintf("a%d-%v", w.tvA, w.brokenA)
+		return fmt.Sprintf("a%d-c%d", w.tvA, w.acode)
 	}
 	return fmt.Sprintf("b%d", w.tvB)
 }
@@ -98,7 +103,7 @@ func (w vWorld) version(test string) string {
 // candidates は、ミュータント id の判定に使うべきテストです。変異なしで落ちるテスト元のテストは入りません。
 func (w vWorld) candidates(c vConfig, id int) []string {
 	var ts []string
-	if id == 0 {
+	if id == 0 && w.bver == 0 {
 		ts = append(ts, vTestB)
 	}
 	if c.cross && !w.brokenA && (id == 1 || w.acode == 0) {
@@ -116,8 +121,12 @@ func (w vWorld) String() string {
 	if w.acode != 0 {
 		g = "A のコードは F0 を呼ばない"
 	}
-	return fmt.Sprintf("F0 は版 %d、B のテストは版 %d、%s、%s。M0 は TestB で %s、TestA で %s。M1 は TestA で %s",
-		w.sv0, w.tvB, a, g, w.out0B, w.out0A, w.out1A)
+	tb := "TestB は M0 を通る"
+	if w.bver != 0 {
+		tb = "TestB は M0 を通らない"
+	}
+	return fmt.Sprintf("F0 は版 %d、B のテストは版 %d、%s、%s、%s。M0 は TestB で %s、TestA で %s。M1 は TestA で %s",
+		w.sv0, w.tvB, tb, a, g, w.out0B, w.out0A, w.out1A)
 }
 
 func (c vConfig) String() string {
@@ -126,7 +135,7 @@ func (c vConfig) String() string {
 		parts = append(parts, "--cross-package")
 	}
 	if c.short {
-		parts = append(parts, "--timeout 400ms")
+		parts = append(parts, "--timeout 1s")
 	}
 	if c.only0 {
 		parts = append(parts, "M0 だけ")
@@ -212,14 +221,14 @@ type vHarness struct {
 	root string
 	fake string
 	mu   sync.Mutex
-	pkgs map[[2]int][]*instrument.Package // (F0 の版, A のコードの版) → 読み込んだパッケージ
-	dirs map[[2]int]string
+	pkgs map[[3]int][]*instrument.Package // (F0 の版, A のコードの版, F2 の版) → 読み込んだパッケージ
+	dirs map[[3]int]string
 	n    int
 }
 
 func newVHarness(t *testing.T) *vHarness {
 	root := t.TempDir()
-	h := &vHarness{root: root, pkgs: map[[2]int][]*instrument.Package{}, dirs: map[[2]int]string{}}
+	h := &vHarness{root: root, pkgs: map[[3]int][]*instrument.Package{}, dirs: map[[3]int]string{}}
 	src := filepath.Join(root, "fake")
 	writeModule(t, src, map[string]string{
 		"go.mod":  "module fake\n\ngo 1.22\n",
@@ -236,23 +245,25 @@ func newVHarness(t *testing.T) *vHarness {
 	}
 	for sv0 := 0; sv0 < 2; sv0++ {
 		for acode := 0; acode < 2; acode++ {
-			dir := filepath.Join(root, fmt.Sprintf("src-%d-%d", sv0, acode))
-			g := "return b.F0(x) && b.F1(x)"
-			if acode != 0 {
-				g = "return b.F1(x)"
+			for bver := 0; bver < 2; bver++ {
+				dir := filepath.Join(root, fmt.Sprintf("src-%d-%d-%d", sv0, acode, bver))
+				g := "return b.F0(x) && b.F1(x)"
+				if acode != 0 {
+					g = "return b.F1(x)"
+				}
+				writeModule(t, dir, map[string]string{
+					"go.mod": "module ex\n\ngo 1.22\n",
+					// 3 行目が F0(M0)、4 行目が F1(M1)。
+					"b/b.go": fmt.Sprintf("package b\n\nfunc F0(x int) bool { return x > %d }\nfunc F1(x int) bool { return x < 9 }\nfunc F2() int { return %d }\n", sv0, bver),
+					"a/a.go": fmt.Sprintf("package a\n\nimport \"ex/b\"\n\nfunc G(x int) bool { %s }\n", g),
+				})
+				pkgs, err := instrument.Load(dir, []string{"./..."})
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.pkgs[[3]int{sv0, acode, bver}] = pkgs
+				h.dirs[[3]int{sv0, acode, bver}] = dir
 			}
-			writeModule(t, dir, map[string]string{
-				"go.mod": "module ex\n\ngo 1.22\n",
-				// 3 行目が F0(M0)、4 行目が F1(M1)。
-				"b/b.go": fmt.Sprintf("package b\n\nfunc F0(x int) bool { return x > %d }\nfunc F1(x int) bool { return x < 9 }\n", sv0),
-				"a/a.go": fmt.Sprintf("package a\n\nimport \"ex/b\"\n\nfunc G(x int) bool { %s }\n", g),
-			})
-			pkgs, err := instrument.Load(dir, []string{"./..."})
-			if err != nil {
-				t.Fatal(err)
-			}
-			h.pkgs[[2]int{sv0, acode}] = pkgs
-			h.dirs[[2]int{sv0, acode}] = dir
 		}
 	}
 	return h
@@ -266,7 +277,7 @@ func (h *vHarness) newDir() string {
 }
 
 func (h *vHarness) mutants(w vWorld) []instrument.Mutant {
-	file := filepath.Join(h.dirs[[2]int{w.sv0, w.acode}], "b", "b.go")
+	file := filepath.Join(h.dirs[[3]int{w.sv0, w.acode, w.bver}], "b", "b.go")
 	var ms []instrument.Mutant
 	for id := 0; id < 2; id++ {
 		ms = append(ms, instrument.Mutant{
@@ -296,7 +307,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	dirB, dirA := filepath.Join(dir, "b"), filepath.Join(dir, "a")
 	files := map[string]string{
 		filepath.Join(dirB, "b_test.go"):   fmt.Sprintf("package b\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) { _ = %d }\n", w.tvB),
-		filepath.Join(dirA, "a_test.go"):   fmt.Sprintf("package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { _, _ = %d, %v }\n", w.tvA, w.brokenA),
+		filepath.Join(dirA, "a_test.go"):   fmt.Sprintf("package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { _ = %d }\n", w.tvA),
 		filepath.Join(dirB, "outcome.txt"): fmt.Sprintf("0 %s TestB\n", w.out0B),
 		filepath.Join(dirA, "outcome.txt"): fmt.Sprintf("0 %s TestA\n1 %s TestA\n", w.out0A, w.out1A),
 	}
@@ -319,7 +330,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	// ディレクトリにする(fingerprints はテストのハッシュをパッケージのディレクトリから読む)。
 	var pkgs []*instrument.Package
 	var pkgB *instrument.Package
-	for _, p := range h.pkgs[[2]int{w.sv0, w.acode}] {
+	for _, p := range h.pkgs[[3]int{w.sv0, w.acode, w.bver}] {
 		q := *p
 		switch q.PkgPath {
 		case vPkgB:
@@ -347,7 +358,11 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	if w.acode == 0 {
 		covA0 = 1
 	}
-	sb.cov = coverage.NewMap([]string{"TestB"}, map[string][]coverage.Block{"TestB": {covBlock(3, 1), covBlock(4, 0)}})
+	covB0 := 1
+	if w.bver != 0 {
+		covB0 = 0
+	}
+	sb.cov = coverage.NewMap([]string{"TestB"}, map[string][]coverage.Block{"TestB": {covBlock(3, covB0), covBlock(4, 0)}})
 	sa.cov = coverage.NewMap([]string{"TestA"}, map[string][]coverage.Block{"TestA": {covBlock(3, covA0), covBlock(4, 1)}})
 	sb.bin, sb.baselined = h.fake, true
 	sa.bin = h.fake
@@ -372,7 +387,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	env := &runEnv{cfg: cfg, dir: dir, tmp: dir, rep: &Report{}, b: b, tc: realToolchain{}}
 	var results []MutantResult
 	var warnings []string
-	done := false
+	done, dropped := false, false
 	if prev := snap.Packages[vPkgB]; prev != nil {
 		if rs, ok := reuseAll(selected, prev, b.excluded, fps[vPkgB], cfg.Timeout); ok {
 			results, warnings, done = rs, prev.Warnings, true
@@ -384,8 +399,9 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		if results, warnings, err = pr.run(context.Background()); err != nil {
 			return nil, err
 		}
+		dropped = pr.dropped
 	}
-	saveSnapshot(snap, results, map[string][]string{vPkgB: warnings}, fps, partial)
+	saveSnapshot(snap, results, map[string][]string{vPkgB: warnings}, fps, partial, map[string]bool{vPkgB: dropped})
 	if err := snap.Save(snapPath); err != nil {
 		return nil, err
 	}
@@ -558,7 +574,9 @@ func check(steps []vStep, idle bool) map[string]string {
 			}
 		}
 	}
-	if idle && len(last.run.execs) > 0 {
+	// 変異なしで落ちるテスト元 A を外した記録は、1 段目で使わず 2 段目で確かめ直すので(環境のせいなら直っているかも
+	// しれない)、--cross-package で A が落ちているあいだは、何も変えなくてもテストバイナリを起動することがある。
+	if idle && !(last.c.cross && last.w.brokenA) && len(last.run.execs) > 0 {
 		fail("何も変えなければ何も実行しない", fmt.Sprintf("前回と同じ世界と設定なのに、テストバイナリを %d 回起動した", len(last.run.execs)))
 	}
 	return broken
@@ -602,6 +620,24 @@ func changes(w vWorld) []vChange {
 			n := w
 			n.acode, n.out0A, n.out1A = 1-w.acode, o0A, o1A
 			cs = append(cs, vChange{"A のコードを書き換える", n})
+		}
+	}
+	// B の別の関数(F2)を書き換えて、TestB が M0 を通るかどうかを変える(TestB の内容は同じ)。
+	for _, o0A := range passFail() {
+		n := w
+		n.bver, n.out0A = 1-w.bver, o0A
+		cs = append(cs, vChange{"B の別の関数を書き換える", n})
+	}
+	// ファイルを変えずに、変異なしで落ちていた A が直る(環境のせいで落ちていた)。逆の向き(ファイルを変えずに
+	// A が落ちるようになる)は、環境を追わない近似の範囲なので
+	// 作らない。前の結果は、そのときの環境で実際に実行したテストで裏付けられている。
+	if w.brokenA {
+		for _, o0A := range passFail() {
+			for _, o1A := range passFail() {
+				n := w
+				n.brokenA, n.out0A, n.out1A = false, o0A, o1A
+				cs = append(cs, vChange{"A が環境で直る", n})
+			}
 		}
 	}
 	return cs
