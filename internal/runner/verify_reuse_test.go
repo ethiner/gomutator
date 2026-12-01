@@ -91,7 +91,8 @@ func (w vWorld) sv(id int) int {
 }
 
 // version はテストの内容の版です。A のテストには、A のテストでないコードの版も入れます(B の判定に使う A のテストの
-// ハッシュには A のコードが入る)。
+// ハッシュには A 自身のコードが入る。import 先の B のコードは入らないので、
+// F0 と F2 の版は入れない)。
 // A が変異なしで落ちるかどうかは入れません(環境のせいで落ちるとみなし、ファイルには書かない)。
 func (w vWorld) version(test string) string {
 	if test == vTestA {
