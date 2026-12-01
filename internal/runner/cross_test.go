@@ -448,6 +448,51 @@ func TestRunCrossPackageBrokenSourceRecovers(t *testing.T) {
 	}
 }
 
+// TestRunCrossPackagePatternAndImports は、ほかのテスト元 a のテストで判定した b の結果を、a の import 先(c)の
+// 表し方や中身が変わっても使い回すことを確かめます。B の判定に使う a のテストのハッシュに足すのは a 自身のコード
+// だけで、import 先は入れません(自分のパッケージのテストが、呼び出し先の編集を追わないのと同じ近似)。
+// c は宣言だけで、ミュータントを持ちません。
+func TestRunCrossPackagePatternAndImports(t *testing.T) {
+	parallelRun(t)
+	module := maps.Clone(crossModule)
+	module["c/c.go"] = "package c\n\ntype T struct{}\n"
+	module["a/a.go"] = strings.Replace(module["a/a.go"], `import "example.com/cross/b"`,
+		"import (\n\t\"example.com/cross/b\"\n\t\"example.com/cross/c\"\n)\n\nvar _ c.T", 1)
+	c := newFakeEnv(t, module, crossWorld())
+	c.f.list = memoList(realToolchain{}.listDeps)
+	run := func(patterns ...string) *Report {
+		t.Helper()
+		cfg := c.config(patterns...)
+		cfg.Mutators, cfg.CrossPackage = nil, true
+		rep, _ := c.runConfig(cfg)
+		return rep
+	}
+	rep := run("./...")
+	checkCross(t, "1 回目", rep, crossAll)
+
+	// ファイルを変えずにパターンだけを替えると、c を読み込まなくなり(a のコードのハッシュでの c の表し方が、
+	// 宣言の AST からファイルの中身に変わる)、b は 1 段目で使えないが、2 段目で全部を使い回す。戻しても同じ。
+	for _, patterns := range [][]string{{"./a", "./b", "./e2e"}, {"./..."}} {
+		step := strings.Join(patterns, " ")
+		rep = run(patterns...)
+		checkCross(t, step, rep, crossAll)
+		if rep.TestRuns != 0 {
+			t.Errorf("%s: 実行 %d 回, want 0", step, rep.TestRuns)
+		}
+		if r, n := countReused(results(rep), "Pos"); r != 6 || n != 6 {
+			t.Errorf("%s: Pos の使い回し %d / %d, want 6 / 6", step, r, n)
+		}
+	}
+
+	// a の import 先の c を変えても、a のテストで判定した b の結果は使い回す。
+	c.edit("c/c.go", "type T struct{}", "type T struct{ X int }")
+	rep = run("./...")
+	checkCross(t, "c の編集", rep, crossAll)
+	if rep.TestRuns != 0 {
+		t.Errorf("c の編集: 実行 %d 回, want 0", rep.TestRuns)
+	}
+}
+
 // TestRunCrossPackageOwnTimeout は、自分のパッケージのテストで Timeout になったものを、後ろのテスト元では
 // 実行しないことを確かめます(検出したものは、そこで判定が決まる)。
 func TestRunCrossPackageOwnTimeout(t *testing.T) {

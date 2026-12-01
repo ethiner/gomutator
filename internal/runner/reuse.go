@@ -48,7 +48,8 @@ func statusFromString(s string) (Status, bool) {
 // --cross-package のとき(sources.cross。sources が nil なら付けないとき)は、印(cross)を足し、B をリンクするほかのテスト元 A があれば、A のコード
 // (読み込んだものは code、読み込んでいないものはファイルのハッシュ)と、A のテストファイルと testdata も足します
 // (A のテストは B の判定に使うため)。読み込んでいないテスト元のテストのハッシュも返します。テスト元 A のコードの
-// ハッシュは A の testSource にも入れ(code)、testHashesFor が、B の判定に使う A のテストのハッシュに足します。
+// ハッシュのうち A 自身の部分(読み込んだものは own、import 先を含めない)は A の testSource にも入れ(code)、
+// testHashesFor が、B の判定に使う A のテストのハッシュに足します。
 // フラグを付けなければ、どちらも足さないので、ハッシュは付けないときのままです。
 func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources *sourceSet) (map[string]string, map[string]map[string]string, error) {
 	own := map[string]string{}      // テストでないソースだけ
@@ -142,8 +143,16 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 		}
 	}
 	if cross {
+		// testHashesFor が足すのは、テスト元自身のコードだけです(import 先を入れない)。import 先を入れると、
+		// ファイルを変えずにパターンを替えただけで(import 先を読み込むかどうかで表し方が変わる)、ほかの
+		// テスト元で判定した結果を実行し直すことになるためです。自分のパッケージのテストが呼び出し先の編集を
+		// 追わないのと同じ近似です。読み込んでいないテスト元は、もともと自分のファイルのハッシュです。
 		for _, s := range sources.sorted {
-			s.code = srcCode[s.path]
+			if _, ok := byPath[s.path]; ok {
+				s.code = own[s.path]
+			} else {
+				s.code = srcCode[s.path]
+			}
 		}
 	}
 	fps := map[string]string{}
@@ -167,9 +176,10 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 // MutantResult.Tests と同じ形(pkg のテストは名前だけ、ほかは「パッケージパス.テスト名」)から引けるようにします。
 // tests が nil(キャッシュを使わない)なら nil です。
 //
-// ほかのテスト元 A のテストのハッシュには、A のテストでないコードのハッシュ(fingerprints が入れる testSource.code)を
-// 足します。A のコード(B を呼ぶ A.F など)を変えると、A のテストが B をどう使うかが変わるので、A のテストで判定した
-// B の結果を使い回さないためです(安全な側。自分のパッケージのテストには足さないので、フラグなしでは変わらない)。
+// ほかのテスト元 A のテストのハッシュには、A 自身のテストでないコードのハッシュ(fingerprints が入れる testSource.code。
+// import 先は含めない)を足します。A のコード(B を呼ぶ A.F など)を変えると、A のテストが B をどう使うかが変わるので、
+// A のテストで判定した B の結果を使い回さないためです(安全な側。自分のパッケージのテストには足さないので、
+// フラグなしでは変わらない)。A の import 先(B 自身を含む)の編集は追いません(自分のパッケージのテストと同じ近似)。
 func testHashesFor(tests map[string]map[string]string, pkg string, sources []*testSource) map[string]string {
 	if tests == nil {
 		return nil
