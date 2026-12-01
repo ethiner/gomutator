@@ -47,7 +47,8 @@ func statusFromString(s string) (Status, bool) {
 //
 // --cross-package のとき(sources.cross。sources が nil なら付けないとき)は、印(cross)を足し、B をリンクするほかのテスト元 A があれば、A のコード
 // (読み込んだものは code、読み込んでいないものはファイルのハッシュ)と、A のテストファイルと testdata も足します
-// (A のテストは B の判定に使うため)。読み込んでいないテスト元のテストのハッシュも返します。
+// (A のテストは B の判定に使うため)。読み込んでいないテスト元のテストのハッシュも返します。テスト元 A のコードの
+// ハッシュは A の testSource にも入れ(code)、testHashesFor が、B の判定に使う A のテストのハッシュに足します。
 // フラグを付けなければ、どちらも足さないので、ハッシュは付けないときのままです。
 func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources *sourceSet) (map[string]string, map[string]map[string]string, error) {
 	own := map[string]string{}      // テストでないソースだけ
@@ -140,6 +141,11 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 			testsAll[s.path] = all
 		}
 	}
+	if cross {
+		for _, s := range sources.sorted {
+			s.code = srcCode[s.path]
+		}
+	}
 	fps := map[string]string{}
 	for _, p := range pkgs {
 		parts := []string{codeFP(p), testsAll[p.PkgPath]}
@@ -160,6 +166,10 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 // testHashesFor は、パッケージ pkg のミュータントの判定に使うテスト元 sources のテストのハッシュを、
 // MutantResult.Tests と同じ形(pkg のテストは名前だけ、ほかは「パッケージパス.テスト名」)から引けるようにします。
 // tests が nil(キャッシュを使わない)なら nil です。
+//
+// ほかのテスト元 A のテストのハッシュには、A のテストでないコードのハッシュ(fingerprints が入れる testSource.code)を
+// 足します。A のコード(B を呼ぶ A.F など)を変えると、A のテストが B をどう使うかが変わるので、A のテストで判定した
+// B の結果を使い回さないためです(安全な側。自分のパッケージのテストには足さないので、フラグなしでは変わらない)。
 func testHashesFor(tests map[string]map[string]string, pkg string, sources []*testSource) map[string]string {
 	if tests == nil {
 		return nil
@@ -170,6 +180,9 @@ func testHashesFor(tests map[string]map[string]string, pkg string, sources []*te
 	out := map[string]string{}
 	for _, s := range sources {
 		for name, h := range tests[s.path] {
+			if s.path != pkg {
+				h = identity.Hash(h, " code", s.code)
+			}
 			out[s.testName(pkg, name)] = h
 		}
 	}
@@ -324,6 +337,8 @@ type pkgRun struct {
 	mutants    []instrument.Mutant
 	prev       *cache.Package    // 前回の結果。なければ nil
 	testHashes map[string]string // 今回のテストのハッシュ(Tests と同じ形で引く)。キャッシュを使わないなら nil
+	// dropped は、変異なしで落ちたテスト元を、このパッケージの判定から外したことを表します(run が埋める)。
+	dropped bool
 }
 
 // run はカバレッジを測り、前回の結果を使えないミュータントだけを実行します。
@@ -447,6 +462,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 				return nil, nil, err
 			}
 			warnings = append(warnings, s.baselineWarning)
+			pr.dropped = true
 			for _, i := range batch {
 				r := &results[i]
 				r.useUnits(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src == s }))
@@ -500,10 +516,15 @@ func subset(m map[string]string, keys []string) map[string]string {
 // saveSnapshot は、今回結果を出したパッケージの記録を snap に入れます。
 // 今回対象にしなかったパッケージの記録は残します。
 //
+// unstamped にあるパッケージ(変異なしで落ちたテスト元を外して判定した)の記録には、今回のパッケージのハッシュを
+// 付けません。テスト元が落ちたのは、ファイルの変更でなく環境のせいかもしれず、直ったあとにファイルが同じだからと
+// 1 段目で使い回すと、外したまま判定した結果が残るためです。2 段目では、テスト元が直れば通るテストの集合が
+// 変わるので、実行し直します。
+//
 // partial にあるパッケージ(--since で一部のミュータントしか判定していない)は、前回の記録に
 // キーごとに併合します。判定しなかったミュータントの記録は、前のパッケージのハッシュのまま残るので、
 // それらを含む次の実行は 1 段目に入らず、2 段目の条件で確かめ直します。
-func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, partial map[string]bool) {
+func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, partial, unstamped map[string]bool) {
 	byPkg := map[string]map[string]cache.Entry{}
 	for _, r := range results {
 		if byPkg[r.PkgPath] == nil {
@@ -523,6 +544,9 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 		if r.Status == Timeout {
 			// 使い回した Timeout も、前の記録の上限を引き継ぐ(0 にすると、次の実行で上限を比べられない)。
 			e.Limit, e.DefaultLimit = r.limit, r.defaultLimit
+		}
+		if unstamped[r.PkgPath] {
+			e.Fingerprint = ""
 		}
 		byPkg[r.PkgPath][r.Key] = e
 	}
