@@ -41,7 +41,7 @@
 // import と cgo を扱えないので、本物の読み込みを使います。TestRunCacheWorkspaceRequire は go env も本物です
 // (tracked_test.go)。TestRunCacheWorkspacePatterns は、ワークスペースのモジュールごとに偽の読み込みを呼びます。
 // Run を呼ぶテストは同時に 4 つまで動かします。gomutator を自分に当てるときは、環境変数
-// GOMUTATOR_TEST_SLOTS=1 で 1 つずつにします(既定の上限の下限は変異なしの実行時間から決まり、テストを
+// GOMUTATOR_TEST_SLOTS=1 で 1 つずつにします(既定の上限の下限は変異なしの実行時間か、カバレッジの測定で測ったテストの時間から決まり、テストを
 // t.Parallel で並べて速くするほど縮むため)。
 //
 // 本物の go を通すテストは、偽の実装では確かめられない、go コマンドとテストバイナリの事実に頼るものだけです。
