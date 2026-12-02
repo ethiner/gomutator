@@ -105,6 +105,9 @@ type Config struct {
 	// tools は go コマンドとテストバイナリの代わりです(テストで偽の実装に差し替える)。
 	// nil なら本物を使います(toolchain.go)。
 	tools toolchain
+	// coverPkgLimit は、-coverpkg に渡す値の長さの上限です(coverPkgs)。0 なら maxCoverPkg です
+	// (テストで小さくする)。
+	coverPkgLimit int
 }
 
 // Report は Run の結果です。
@@ -144,6 +147,14 @@ func baselineFailureWarning(pkgPath, failed string) string {
 	}
 	return fmt.Sprintf("%s のテストは、変異なしで実行すると失敗しました%s。ほかのパッケージのミュータントの判定には、このパッケージのテストを使いません",
 		pkgPath, detail)
+}
+
+// coverFailureWarning は、テスト元 pkgPath のカバレッジ用のビルドか、テストの一覧の取得(stage)が失敗したので、
+// ほかのパッケージの判定に使わないときの警告です。実行のたびに変わるもの(go の出力)は入れません
+// (baselineFailureWarning と同じ理由)。
+func coverFailureWarning(pkgPath, stage string) string {
+	return fmt.Sprintf("%s のテストのカバレッジを測れませんでした(%sが失敗しました)。ほかのパッケージのミュータントの判定には、このパッケージのテストを使いません",
+		pkgPath, stage)
 }
 
 // warn は警告を足します。同じ警告は 1 回だけにします(--cross-package では、1 つのテスト元の警告が、
@@ -340,7 +351,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			}
 		}
 	}
-	env := &runEnv{cfg: cfg, dir: dir, tmp: tmp, rep: rep, b: b, tc: tc}
+	env := &runEnv{cfg: cfg, dir: dir, tmp: tmp, rep: rep, b: b, tc: tc, patterns: patterns}
 	pkgWarnings := map[string][]string{}
 	unstamped := map[string]bool{} // 変異なしで落ちたテスト元を外したパッケージ(saveSnapshot)
 	for _, p := range pkgs {
@@ -465,6 +476,22 @@ func Baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error) {
 // maxRunPattern は -test.run に渡す正規表現の長さの上限です。Windows のコマンドラインは
 // 32767 文字までなので、余裕をみて、これを超えるときは全テストを実行します。
 const maxRunPattern = 16 << 10
+
+// maxCoverPkg は -coverpkg に渡す値の長さの上限です(maxRunPattern と同じ理由)。
+const maxCoverPkg = 16 << 10
+
+// coverPkgs は、テスト元のカバレッジ用のビルドで -coverpkg に渡すものを返します。ふつうはリンク先 links
+// (読み込んだパッケージのインポートパス)です。カンマでつなぐと limit を超えるときは、読み込みに使った
+// パターン patterns を渡します。リンク先はどれも読み込んだパッケージで、読み込んだパッケージはどれも patterns に
+// 一致するので、計測するパッケージはリンク先を含みます(go は -coverpkg のパターンを、go test を実行する
+// ディレクトリから解釈する)。多く計測した分のブロックは、どのミュータントとも照合しないので、判定は変わりません
+// (ミュータントの位置を引くのは、そのパッケージをリンクするテスト元のマップだけ)。
+func coverPkgs(links, patterns []string, limit int) []string {
+	if len(strings.Join(links, ",")) <= limit {
+		return links
+	}
+	return patterns
+}
 
 // selectTests は、ミュータント m を判定するために、テスト元 sources(カバレッジを測ったもの)のどのテストを
 // 実行するかを決めます。

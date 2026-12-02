@@ -45,3 +45,47 @@ func TestMeasureDurations(t *testing.T) {
 		t.Errorf("TestFast の時間 = %v, 0 より長く TestSlow(%v)より短いはず", fast, slow)
 	}
 }
+
+// TestBuildCoverPattern は、-coverpkg にインポートパスでなく、go test を実行するディレクトリから見たパターン
+// (./...)を渡しても、リンク先のパッケージのブロックが「インポートパス/ファイル名」の名前でプロファイルに
+// 出ることを確かめます(runner の coverPkgs が、リンク先をつなぐと長すぎるときにパターンで渡すため)。
+func TestBuildCoverPattern(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go コマンドでビルドする")
+	}
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"go.mod":      "module example.com/m\n\ngo 1.22\n",
+		"b/b.go":      "package b\n\nfunc G(x int) int {\n\tif x > 0 {\n\t\treturn 1\n\t}\n\treturn 0\n}\n",
+		"a/a.go":      "package a\n\nimport \"example.com/m/b\"\n\nfunc F() int { return b.G(1) }\n",
+		"a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { F() }\n",
+	} {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(t.TempDir(), "a.test")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	ctx := context.Background()
+	if err := Build(ctx, dir, "example.com/m/a", []string{"./..."}, bin, os.Environ()); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Measure(ctx, bin, filepath.Join(dir, "a"), t.TempDir(), os.Environ(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bFile := filepath.Join(dir, "b", "b.go")
+	// 5 行目(return 1)は TestF が通り、7 行目(return 0)は通らない。
+	if tests, known := m.TestsFor("example.com/m/b", bFile, 5, 3); !known || len(tests) != 1 || tests[0] != "TestF" {
+		t.Errorf("b.go:5 = %v, %v; want [TestF], true", tests, known)
+	}
+	if tests, known := m.TestsFor("example.com/m/b", bFile, 7, 2); !known || len(tests) != 0 {
+		t.Errorf("b.go:7 = %v, %v; want [], true", tests, known)
+	}
+}

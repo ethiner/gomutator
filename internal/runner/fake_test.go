@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -51,6 +52,11 @@ type fakeToolchain struct {
 	brokenRuntime bool
 	// onBaseline が nil でなければ、変異なしの実行の初めに、そのバイナリのパッケージを渡して呼びます。
 	onBaseline func(pkg string)
+	// coverFail は、カバレッジ用のビルド("build")か、テストの一覧の取得("list")が失敗するパッケージです
+	// (go かテストバイナリが 0 でない終了コードで終わる)。
+	coverFail map[string]string
+	// onCover が nil でなければ、カバレッジ用のビルドの初めに、そのパッケージを渡して呼びます。
+	onCover func(ctx context.Context, pkg string)
 
 	bins     map[string]string   // 切り替え用のバイナリのパス → パッケージのパス
 	covPkgs  map[string]string   // カバレッジ用のバイナリのパス → パッケージのパス
@@ -164,10 +170,20 @@ func (f *fakeToolchain) listDeps(ctx context.Context, dir string, patterns []str
 	return nil, nil
 }
 
-func (f *fakeToolchain) buildCover(_ context.Context, _, pkgPath string, coverPkgs []string, out string) error {
+func (f *fakeToolchain) buildCover(ctx context.Context, _, pkgPath string, coverPkgs []string, out string) error {
+	if f.onCover != nil {
+		f.onCover(ctx, pkgPath)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.coverBuilds = append(f.coverBuilds, pkgPath)
+	if err := ctx.Err(); err != nil {
+		// 本物は go を止めるので、0 でない終了コードで終わる。
+		return fmt.Errorf("%s のカバレッジ用テストバイナリをビルドできませんでした: %w", pkgPath, fakeExit{})
+	}
+	if f.coverFail[pkgPath] == "build" {
+		return fmt.Errorf("%s のカバレッジ用テストバイナリをビルドできませんでした: %w", pkgPath, fakeExit{})
+	}
 	f.covPkgs[out] = pkgPath
 	f.covLinks[out] = slices.Clone(coverPkgs)
 	return nil
@@ -238,8 +254,26 @@ func (f *fakeToolchain) measure(_ context.Context, bin, pkgDir, _ string, parall
 	if p == nil {
 		return nil, fmt.Errorf("偽のパッケージがありません: %s", pkgPath)
 	}
-	var funcs []fakeFunc
+	if f.coverFail[pkgPath] == "list" {
+		return nil, fmt.Errorf("テストの一覧を取れませんでした: %w", fakeExit{})
+	}
+	// -coverpkg にパターンが来たら(coverPkgs が、リンク先をつなぐと長すぎるときに渡す)、本物と同じく、
+	// 読み込んだパッケージすべてを計測する(偽のテストはパターンを ./... に限る)。
+	var links []string
 	for _, q := range f.covLinks[bin] {
+		if _, ok := f.dirs[q]; ok || q == pkgPath {
+			links = append(links, q)
+			continue
+		}
+		if q != "./..." {
+			return nil, fmt.Errorf("偽の -coverpkg に知らないパターンが来ました: %s", q)
+		}
+		links = append(links, slices.Sorted(maps.Keys(f.dirs))...)
+	}
+	slices.Sort(links)
+	links = slices.Compact(links)
+	var funcs []fakeFunc
+	for _, q := range links {
 		dir := f.dirs[q]
 		if q == pkgPath {
 			dir = pkgDir

@@ -286,22 +286,39 @@ type runEnv struct {
 	rep      *Report
 	b        *builder
 	tc       toolchain
+	patterns []string // 読み込みに使ったパターン(Config.Patterns。空なら ./...)
 }
 
 // measure は、テスト元 s のカバレッジ用のバイナリをビルドし、テストを 1 つずつ実行してカバレッジを測ります。
-// 1 回の Run で 1 回だけです。
+// 1 回の Run で 1 回だけです。ビルドか、テストの一覧の取得が失敗したら(go かテストバイナリが 0 でない終了コードで
+// 終わった)、s.covErr と s.covWarning に覚え、次からは試さずに同じエラーを返します。取り消されたときと、
+// 起動できなかったときは、覚えずにエラーを返します(baseline と同じ。失敗と取り違えてテスト元を外さないため)。
 func (e *runEnv) measure(ctx context.Context, s *testSource) error {
 	if s.cov != nil {
 		return nil
 	}
+	if s.covErr != nil {
+		return s.covErr
+	}
+	failed := func(err error, stage string) error {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && ctx.Err() == nil {
+			s.covErr = err
+			s.covWarning = coverFailureWarning(s.path, stage)
+		}
+		return err
+	}
 	covBin := s.binPath(e.tmp, "cover.")
 	e.rep.CoverBuilds++
-	if err := e.tc.buildCover(ctx, e.dir, s.path, s.links, covBin); err != nil {
-		return err
+	limit := cmp.Or(e.cfg.coverPkgLimit, maxCoverPkg)
+	if err := e.tc.buildCover(ctx, e.dir, s.path, coverPkgs(s.links, e.patterns, limit), covBin); err != nil {
+		return failed(err, "カバレッジ用のビルド")
 	}
 	cov, err := e.tc.measure(ctx, covBin, s.dir, filepath.Join(e.tmp, "cover", strconv.Itoa(s.index)), e.cfg.Parallel)
 	if err != nil {
-		return fmt.Errorf("%s: %w", s.path, err)
+		// テストを 1 つずつ実行して落ちたものは Failed に入り、エラーにはならない。0 でない終了コードのエラーは、
+		// テストの一覧の取得(-test.list)の失敗だけ。
+		return failed(fmt.Errorf("%s: %w", s.path, err), "テストの一覧の取得")
 	}
 	s.cov = cov
 	if len(cov.Failed) > 0 {
@@ -363,7 +380,9 @@ type pkgRun struct {
 // ほかのパッケージのテスト元 s で変異なしの全テストが失敗したら、止めずに警告を出し、s をこのパッケージの判定に
 // 使いません。集めたミュータントの Tests とテストのハッシュから s のテストを除き(除かないと、s が直ったあとも、
 // 実行していないテストで判定した記録を使い回す)、ほかに実行するテスト元がなければ NoCoverage にします。
-// s がこのパッケージなら、エラーで止めます。
+// s のカバレッジ用のビルドか測定が失敗したときも、同じく警告を出して、s を初めから使いません。
+// s がこのパッケージなら、どちらもエラーで止めます。外したときは、記録にこのパッケージのハッシュを付けません
+// (pr.dropped。saveSnapshot)。
 func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	p, e := pr.p, pr.env
 	results := make([]MutantResult, len(pr.mutants))
@@ -393,10 +412,17 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		defer early.stop()
 	}
 	var warnings []string
+	var sources []*testSource // カバレッジを測れたテスト元(pr.sources の順)
 	for _, s := range pr.sources {
 		if err := e.measure(ctx, s); err != nil {
-			return nil, nil, err
+			if s.covErr == nil || s == own {
+				return nil, nil, err
+			}
+			warnings = append(warnings, s.covWarning)
+			pr.dropped = true
+			continue
 		}
+		sources = append(sources, s)
 		if s.warning != "" {
 			warnings = append(warnings, s.warning)
 		}
@@ -413,7 +439,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			results[i] = MutantResult{Mutant: m, Status: CompileError, Reason: reason}
 			continue
 		}
-		r := selectTests(m, pr.sources)
+		r := selectTests(m, sources)
 		if r.Status == NoCoverage {
 			results[i] = r
 			continue
@@ -446,7 +472,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	for _, i := range pending {
 		results[i].Status = Survived
 	}
-	for _, s := range pr.sources {
+	for _, s := range sources {
 		var batch []int
 		for _, i := range pending {
 			if results[i].unit(s) != nil {

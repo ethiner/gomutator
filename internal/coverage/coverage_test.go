@@ -1,6 +1,7 @@
 package coverage
 
 import (
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -123,5 +124,100 @@ func TestRunPattern(t *testing.T) {
 		if re.MatchString(name) != want {
 			t.Errorf("%s に一致するか = %v, want %v", name, !want, want)
 		}
+	}
+}
+
+// testsForScan は、TestsFor を表で引かずに、マップの全ブロックを sameFile で順に見て求めます(表で引く形と比べるため)。
+func testsForScan(m *Map, pkgPath, file string, line, col int) (tests []string, known bool) {
+	seen := map[string]bool{}
+	for i, b := range m.blocks {
+		if !sameFile(pkgPath, b.File, file) || !b.contains(line, col) {
+			continue
+		}
+		known = true
+		for _, t := range m.covered[i] {
+			seen[t] = true
+		}
+	}
+	for _, t := range m.Tests {
+		if seen[t] {
+			tests = append(tests, t)
+		}
+	}
+	return tests, known
+}
+
+// TestTestsForMatchesScan は、TestsFor が、全ブロックを順に見る形と同じ答えを返すことを、パッケージとファイルと
+// 絶対パス(Windows では大文字と小文字の違いも)の混ざったマップで確かめます。
+func TestTestsForMatchesScan(t *testing.T) {
+	abs := func(parts ...string) string {
+		if runtime.GOOS == "windows" {
+			return `C:\Work\` + strings.Join(parts, `\`)
+		}
+		return "/work/" + strings.Join(parts, "/")
+	}
+	names := []string{
+		"example.com/p/a.go", "example.com/p/b.go", "example.com/q/a.go", "example.com/p/sub/a.go",
+		abs("p", "a.go"), abs("q", "a.go"),
+	}
+	if runtime.GOOS == "windows" {
+		names = append(names, `c:\work\P\A.go`, `C:\Work\p\.\a.go`)
+	}
+	tests := []string{"TestA", "TestB", "TestC", "TestD"}
+	profiles := map[string][]Block{}
+	for ti, test := range tests {
+		for ni, name := range names {
+			for line := 1; line <= 6; line++ {
+				// テストとファイルごとに、通るかどうかと、ブロックの形を少しずつ変える。
+				count := (ti + ni + line) % 3 % 2
+				profiles[test] = append(profiles[test], Block{File: name, StartLine: line, StartCol: 2, EndLine: line + ni%2, EndCol: 10, NumStmt: 1, Count: count})
+			}
+		}
+	}
+	m := NewMap(tests, profiles)
+	files := []string{abs("p", "a.go"), abs("p", "b.go"), abs("q", "a.go"), abs("p", "sub", "a.go"), abs("r", "a.go")}
+	if runtime.GOOS == "windows" {
+		files = append(files, `c:\WORK\p\a.go`)
+	}
+	n := 0
+	for _, pkg := range []string{"example.com/p", "example.com/q", "example.com/p/sub", "example.com/r"} {
+		for _, file := range files {
+			for line := 0; line <= 8; line++ {
+				for _, col := range []int{1, 2, 5, 10, 11} {
+					got, gotKnown := m.TestsFor(pkg, file, line, col)
+					want, wantKnown := testsForScan(m, pkg, file, line, col)
+					if !slices.Equal(got, want) || gotKnown != wantKnown {
+						t.Fatalf("TestsFor(%s, %s, %d, %d) = %v, %v; 全部を見る形では %v, %v", pkg, file, line, col, got, gotKnown, want, wantKnown)
+					}
+					if wantKnown {
+						n++
+					}
+				}
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("どの位置もブロックに入らない(テストの作り方の誤り)")
+	}
+}
+
+// BenchmarkTestsFor は、ブロックの多いマップ(--cross-package で、リンク先の全パッケージのブロックが入るもの)で
+// TestsFor を 1 回引く時間です。全ブロックを順に見るなら、ファイルの数に比例して延びます。
+func BenchmarkTestsFor(b *testing.B) {
+	for _, files := range []int{10, 1000} {
+		profile := map[string][]Block{}
+		for f := range files {
+			name := fmt.Sprintf("example.com/p%d/f.go", f)
+			for line := 1; line <= 60; line++ {
+				profile["TestA"] = append(profile["TestA"], Block{File: name, StartLine: line, StartCol: 1, EndLine: line, EndCol: 80, NumStmt: 1, Count: line % 2})
+			}
+		}
+		m := NewMap([]string{"TestA"}, profile)
+		file := filepath.Join(b.TempDir(), "f.go")
+		b.Run(fmt.Sprintf("files=%d", files), func(b *testing.B) {
+			for b.Loop() {
+				m.TestsFor("example.com/p0", file, 31, 5)
+			}
+		})
 	}
 }

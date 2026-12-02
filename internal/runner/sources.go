@@ -24,8 +24,12 @@ type testSource struct {
 
 	cov     *coverage.Map // カバレッジ。測っていなければ nil
 	warning string        // 単独で実行すると失敗するテストがあったときの警告
-	bin     string        // 切り替え用のバイナリ。ビルドしていなければ空
-	took    time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
+	// covErr は、カバレッジ用のビルドか、テストの一覧の取得が失敗したときのエラーで(1 回の Run で 1 回だけ試す)、
+	// covWarning はそのときにほかのパッケージの判定で出す警告です。
+	covErr     error
+	covWarning string
+	bin        string        // 切り替え用のバイナリ。ビルドしていなければ空
+	took       time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
 	// baselined は、変異なしの実行が通ったことを表します。baselineErr は、変異なしの全テストが失敗したときの
 	// エラーで(1 回の Run で 1 回だけ試す)、baselineWarning はそのときにほかのパッケージの判定で出す警告です。
 	baselined       bool

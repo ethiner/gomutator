@@ -543,3 +543,96 @@ func TestRunCrossPackageCanceled(t *testing.T) {
 		t.Errorf("取り消しのあと: 使い回し %d 個、警告 %q", rep.Reused, rep.Warnings)
 	}
 }
+
+// TestRunCrossPackageLongCoverPkg は、リンク先をカンマでつなぐと -coverpkg の上限を超えるとき、読み込みに使った
+// パターンを渡し、判定が変わらないことを確かめます(Windows のコマンドラインは 32767 文字まで)。
+func TestRunCrossPackageLongCoverPkg(t *testing.T) {
+	parallelRun(t)
+	c := newCrossEnv(t)
+	cfg := c.crossConfig(true, "./...")
+	cfg.coverPkgLimit = len("example.com/cross/a") // 1 つなら収まり、2 つ以上つなぐと超える
+	rep, _ := c.runConfig(cfg)
+	checkCross(t, "./...", rep, crossAll)
+	expectRuns(t, "./...", rep, 2, 2, 10)
+	// a はリンク先が a と b なのでパターンで、e2e は b だけなのでそのまま渡す。
+	want := map[string][]string{"example.com/cross/a": {"./..."}, "example.com/cross/e2e": {"example.com/cross/b"}}
+	got := map[string][]string{}
+	for bin, links := range c.f.covLinks {
+		got[c.f.covPkgs[bin]] = links
+	}
+	if !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("-coverpkg = %q, want %q", got, want)
+	}
+}
+
+// TestRunCrossPackageBrokenCover は、ほかのパッケージの判定のためだけに使うテスト元(e2e)のカバレッジ用のビルドか、
+// テストの一覧の取得が失敗したら、変異なしで落ちたときと同じく、警告を出してそのテスト元を外して続けることを
+// 確かめます。外した記録は 1 段目で使わず、直ったら e2e で判定し直します。自分のパッケージのテスト元が失敗したら
+// これまでどおり止め、取り消しは失敗と取り違えません。
+func TestRunCrossPackageBrokenCover(t *testing.T) {
+	parallelRun(t)
+	for _, stage := range []string{"build", "list"} {
+		t.Run(stage, func(t *testing.T) {
+			c := newCrossEnv(t)
+			c.f.coverFail = map[string]string{"example.com/cross/e2e": stage}
+			cfg := c.config("./...")
+			cfg.Mutators, cfg.CrossPackage = nil, true
+			wantWarn := coverFailureWarning("example.com/cross/e2e", map[string]string{"build": "カバレッジ用のビルド", "list": "テストの一覧の取得"}[stage])
+			for _, step := range []string{"1 回目", "2 回目"} {
+				c.f.takeRuns()
+				rep, _ := c.runConfig(cfg)
+				checkCross(t, step, rep, withoutE2E())
+				if !slices.Equal(rep.Warnings, []string{wantWarn}) {
+					t.Errorf("%s: 警告 = %q, want %q", step, rep.Warnings, wantWarn)
+				}
+				for _, r := range rep.Results {
+					if crossKey(r) == "b/Pos:>→>=" && strings.Join(r.Tests, ",") != "example.com/cross/a.TestSign" {
+						t.Errorf("%s: >→>=: 判定に使ったテスト = %q", step, r.Tests)
+					}
+				}
+				// 外した記録は 1 段目で使わないので、2 回目も b は 2 段目に入り、e2e のカバレッジをまた試す。
+				if !slices.Contains(c.f.coverBuilds, "example.com/cross/e2e") {
+					t.Errorf("%s: e2e のカバレッジ用のビルドを試していません(%q)", step, c.f.coverBuilds)
+				}
+			}
+			// 直ったら、e2e で判定し直す。
+			c.f.coverFail = nil
+			rep, _ := c.runConfig(cfg)
+			checkCross(t, "直った", rep, crossAll)
+			if len(rep.Warnings) != 0 {
+				t.Errorf("直った: 警告 = %q", rep.Warnings)
+			}
+		})
+	}
+
+	t.Run("自分のパッケージ", func(t *testing.T) {
+		c := newCrossEnv(t)
+		c.f.coverFail = map[string]string{"example.com/cross/a": "build"}
+		if _, err := Run(context.Background(), c.crossConfig(true, "./...")); err == nil || !strings.Contains(err.Error(), "example.com/cross/a") {
+			t.Errorf("a のカバレッジ用のビルドが失敗したときのエラー = %v", err)
+		}
+	})
+
+	t.Run("取り消し", func(t *testing.T) {
+		c := newCrossEnv(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		c.f.onCover = func(_ context.Context, pkg string) {
+			if pkg == "example.com/cross/e2e" {
+				cancel()
+			}
+		}
+		cfg := c.config("./...")
+		cfg.Mutators, cfg.CrossPackage = nil, true
+		if _, err := Run(ctx, cfg); err == nil {
+			t.Fatal("取り消したのにエラーになりません")
+		}
+		// 何も保存していないので、次の実行は全部を判定し直し、e2e も使う。
+		c.f.onCover = nil
+		rep, _ := c.runConfig(cfg)
+		checkCross(t, "取り消しのあと", rep, crossAll)
+		if rep.Reused != 0 || len(rep.Warnings) != 0 {
+			t.Errorf("取り消しのあと: 使い回し %d 個、警告 %q", rep.Reused, rep.Warnings)
+		}
+	})
+}
