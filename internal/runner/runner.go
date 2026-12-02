@@ -460,10 +460,10 @@ func Build(ctx context.Context, dir, pkgPath, overlay, out string) (string, erro
 var errBaselineFailed = errors.New("変異なしでテストが失敗しました。先にテストを直してください")
 
 // Baseline は、どのミュータントも有効にせずにテストを実行し、通ることを確かめます。
-// かかった時間を返します。
-func Baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error) {
+// かかった時間を返します。args はテストバイナリに渡す引数です(空なら全テスト)。
+func Baseline(ctx context.Context, bin, pkgDir string, args ...string) (time.Duration, error) {
 	start := time.Now()
-	cmd := exec.CommandContext(ctx, bin)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = pkgDir
 	cmd.Env = environ(-1)
 	out, err := proctree.CombinedOutput(cmd)

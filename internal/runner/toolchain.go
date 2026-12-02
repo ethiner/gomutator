@@ -31,9 +31,10 @@ type toolchain interface {
 	buildSwitch(ctx context.Context, dir, pkgPath, overlay, out string) (string, error)
 	// measure は、カバレッジ用のバイナリ bin でテストを 1 つずつ実行し、テストごとのカバレッジを返します。
 	measure(ctx context.Context, bin, pkgDir, workDir string, parallel int) (*coverage.Map, error)
-	// baseline は、どのミュータントも有効にせずに全テストを 1 回実行し、かかった時間を返します。
+	// baseline は、どのミュータントも有効にせずにテストを 1 回実行し、かかった時間を返します。args が空なら
+	// 全テストで、空でなければテストバイナリにその引数(-test.run)を渡します。
 	// テストが失敗したときのエラーは errBaselineFailed を包みます。
-	baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error)
+	baseline(ctx context.Context, bin, pkgDir string, args []string) (time.Duration, error)
 	// runMutant は、ミュータント m だけを有効にして、テストバイナリを引数 args で 1 回実行し、判定と、
 	// Killed のときは最初に失敗したトップレベルのテストの名前を返します。上限 timeout を過ぎたら Timeout です。
 	runMutant(ctx context.Context, bin, pkgDir string, m instrument.Mutant, args []string, timeout time.Duration) (Status, string, error)
@@ -89,8 +90,8 @@ func (realToolchain) measure(ctx context.Context, bin, pkgDir, workDir string, p
 	return coverage.Measure(ctx, bin, pkgDir, workDir, environ(-1), parallel)
 }
 
-func (realToolchain) baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error) {
-	return Baseline(ctx, bin, pkgDir)
+func (realToolchain) baseline(ctx context.Context, bin, pkgDir string, args []string) (time.Duration, error) {
+	return Baseline(ctx, bin, pkgDir, args...)
 }
 
 func (realToolchain) runMutant(ctx context.Context, bin, pkgDir string, m instrument.Mutant, args []string, timeout time.Duration) (Status, string, error) {

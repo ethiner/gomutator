@@ -67,6 +67,13 @@ type fakeToolchain struct {
 	coverBuilds, switchBuilds []string // ビルドしたパッケージ
 	runs                      []fakeRun
 	measureParallel           []int // カバレッジの測定に渡された同時に実行する数
+	baselines                 []fakeBaseline
+}
+
+// fakeBaseline は変異なしの実行 1 回の記録です。
+type fakeBaseline struct {
+	pkg  string // テストバイナリのパッケージ
+	args string // テストバイナリに渡した引数(全テストなら空)
 }
 
 type fakePkg struct {
@@ -74,12 +81,14 @@ type fakePkg struct {
 }
 
 type fakeTest struct {
-	name    string
-	covers  []string // 通る関数の名前(メソッドはレシーバーを付けない)
-	alone   bool     // 単独で実行すると失敗する(全テストを順に実行すると通る)
-	broken  bool     // 変異がなくても失敗する(単独でも、変異なしの実行でも)
-	survive []string // このテストが殺さないミュータント(「関数名 元→置換」)
-	hang    []string // このテストが止まらなくなるミュータント
+	name   string
+	covers []string // 通る関数の名前(メソッドはレシーバーを付けない)
+	alone  bool     // 単独で実行すると失敗する(全テストを順に実行すると通る)
+	broken bool     // 変異がなくても失敗する(単独でも、変異なしの実行でも)
+	// baselineBroken は、変異なしの実行(テストバイナリで並べて実行する)でだけ失敗します(カバレッジの測定では通る)。
+	baselineBroken bool
+	survive        []string // このテストが殺さないミュータント(「関数名 元→置換」)
+	hang           []string // このテストが止まらなくなるミュータント
 	// took は、カバレッジの測定で測ったことにする時間と、ミュータントを有効にした実行で足す時間です
 	// (待たない)。
 	took time.Duration
@@ -351,7 +360,7 @@ type fakeExit struct{}
 func (fakeExit) Error() string { return "" }
 func (fakeExit) Unwrap() error { return &exec.ExitError{} }
 
-func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string) (time.Duration, error) {
+func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []string) (time.Duration, error) {
 	if f.onBaseline != nil {
 		f.onBaseline(f.binPkg(bin))
 	}
@@ -361,9 +370,19 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string) (time.Durat
 		// 本物は、取り消しでテストバイナリを止めると、終了コードのエラーを errBaselineFailed で包んで返す。
 		return 0, fmt.Errorf("%w: exit status 1%w", errBaselineFailed, fakeExit{})
 	}
+	var run *regexp.Regexp
+	for _, a := range args {
+		if pat, ok := strings.CutPrefix(a, "-test.run="); ok {
+			run = regexp.MustCompile(pat)
+		}
+	}
+	f.baselines = append(f.baselines, fakeBaseline{pkg: f.bins[bin], args: strings.Join(args, " ")})
 	if p := f.pkgs[f.bins[bin]]; p != nil {
 		for _, t := range p.tests {
-			if t.broken {
+			if run != nil && !run.MatchString(t.name) {
+				continue
+			}
+			if t.broken || t.baselineBroken {
 				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)%w", errBaselineFailed, t.name, fakeExit{})
 			}
 		}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
+	"github.com/ethiner/gomutator/internal/coverage"
 	"github.com/ethiner/gomutator/internal/identity"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
@@ -338,20 +339,71 @@ func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 	if s.baselineErr != nil {
 		return s.baselineErr
 	}
-	took, err := e.tc.baseline(ctx, s.bin, s.dir)
+	took, err := e.runBaseline(ctx, s, nil)
+	if err != nil {
+		return err
+	}
+	s.took, s.baselined = took, true
+	return nil
+}
+
+// baselineTests は、ほかのパッケージの判定に使うテスト元 s で、変異なしでテスト tests を実行し、通ることを
+// 確かめます(1 回の Run で、同じテストは 1 回だけ)。全テストの実行(baseline)が済んでいれば何もしません。
+// まだ通ったことを確かめていないテストだけを -test.run で実行します。それが s の全テストになるときと、
+// 正規表現が長すぎるときは、全テストの実行(baseline)にします。
+//
+// 全テストでなく、使うテストだけを実行するのは、ほかのパッケージの判定では、--since で 1 個を数本のテストで
+// 判定するために、重いテスト元(runner なら 30 秒近い)の全テストを実行していたためです。変異なしで確かめる
+// 目的(使うテストが変異なしで通ること)は、使うテストだけで満たせます。上限の下限は、全テストを実行していない
+// ので、測ったテストごとの時間の合計を使います(defaultLimit)。失敗の扱いは baseline と同じです。
+func (e *runEnv) baselineTests(ctx context.Context, s *testSource, tests []string) error {
+	if s.baselined {
+		return nil
+	}
+	if s.baselineErr != nil {
+		return s.baselineErr
+	}
+	var todo []string
+	for _, t := range tests {
+		if !s.passed[t] {
+			todo = append(todo, t)
+		}
+	}
+	if len(todo) == 0 {
+		return nil
+	}
+	pattern := coverage.RunPattern(todo)
+	if len(s.passed)+len(todo) >= len(s.cov.Tests) || len(pattern) > maxRunPattern {
+		return e.baseline(ctx, s)
+	}
+	if _, err := e.runBaseline(ctx, s, []string{"-test.run=" + pattern}); err != nil {
+		return err
+	}
+	if s.passed == nil {
+		s.passed = map[string]bool{}
+	}
+	for _, t := range todo {
+		s.passed[t] = true
+	}
+	return nil
+}
+
+// runBaseline は、変異なしの実行を 1 回します。テストが落ちたら s.baselineErr と s.baselineWarning に覚えます
+// (取り消しと起動の失敗は覚えない。baseline を見てください)。
+func (e *runEnv) runBaseline(ctx context.Context, s *testSource, args []string) (time.Duration, error) {
+	took, err := e.tc.baseline(ctx, s.bin, s.dir, args)
 	var exitErr *exec.ExitError
 	if errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr) && ctx.Err() == nil {
 		fw := &failWatcher{}
 		fmt.Fprintln(fw, err.Error())
 		s.baselineErr = fmt.Errorf("%s: %w", s.path, err)
 		s.baselineWarning = baselineFailureWarning(s.path, fw.name())
-		return s.baselineErr
+		return 0, s.baselineErr
 	}
 	if err != nil {
-		return fmt.Errorf("%s: %w", s.path, err)
+		return 0, fmt.Errorf("%s: %w", s.path, err)
 	}
-	s.took, s.baselined = took, true
-	return nil
+	return took, nil
 }
 
 // pkgRun は、前回と違うパッケージ 1 つを判定します(2 段目)。
@@ -493,7 +545,13 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			s.bin = bin
 		}
 		batch = slices.DeleteFunc(batch, excluded)
-		if err := e.baseline(ctx, s); err != nil {
+		var err error
+		if s == own {
+			err = e.baseline(ctx, s)
+		} else {
+			err = e.baselineTests(ctx, s, batchTests(s, results, batch))
+		}
+		if err != nil {
 			if s.baselineErr == nil || s == own {
 				return nil, nil, err
 			}
@@ -524,6 +582,11 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 // defaultLimit は、テスト元 s での単位 u の実行 1 回の既定の上限です。s.took は s の変異なしの全テストを 1 本だけ
 // 実行した時間です。s.cov.Durations はミュータントの実行と同じ数を同時に動かして測るので、並列の負荷による
 // 遅れが入ります。
+//
+// 全テストの変異なしの実行をしていないテスト元(ほかのパッケージの判定で、使うテストだけを確かめたもの。
+// baselineTests)では、s.took の代わりに、測った全テストの時間の合計を下限にします。1 つずつ別のプロセスで、
+// 並列の負荷の下で測った時間の合計なので、全テストを 1 本だけ実行した時間より長いとみなします(上限を、全テストを
+// 実行したときより短くしないため。短くすると、終わるはずのミュータントが Timeout になり、スコアが黙って上がる)。
 func defaultLimit(s *testSource, u *runUnit) time.Duration {
 	tests := u.tests
 	if u.runsAll() {
@@ -533,7 +596,35 @@ func defaultLimit(s *testSource, u *runUnit) time.Duration {
 	for _, t := range tests {
 		sum += s.cov.Durations[t]
 	}
-	return 3*max(s.took, sum) + 5*time.Second
+	floor := s.took
+	if !s.baselined {
+		floor = 0
+		for _, t := range s.cov.Tests {
+			floor += s.cov.Durations[t]
+		}
+	}
+	return 3*max(floor, sum) + 5*time.Second
+}
+
+// batchTests は、results のうち batch のミュータントを、テスト元 s で実行するテストの和集合を返します。
+// どれかが全テストを実行するなら、s の全テストです。
+func batchTests(s *testSource, results []MutantResult, batch []int) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, i := range batch {
+		u := results[i].unit(s)
+		tests := u.tests
+		if u.runsAll() {
+			tests = s.cov.Tests
+		}
+		for _, t := range tests {
+			if !seen[t] {
+				seen[t] = true
+				out = append(out, t)
+			}
+		}
+	}
+	return out
 }
 
 func subset(m map[string]string, keys []string) map[string]string {

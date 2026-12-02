@@ -7,6 +7,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/ethiner/gomutator/internal/coverage"
 )
 
 // crossModule は、テストのない b を、a のテストだけが通るモジュールです。e2e はテストファイルだけのパッケージで、
@@ -635,4 +638,64 @@ func TestRunCrossPackageBrokenCover(t *testing.T) {
 			t.Errorf("取り消しのあと: 使い回し %d 個、警告 %q", rep.Reused, rep.Warnings)
 		}
 	})
+}
+
+// TestRunCrossPackagePartialBaseline は、ほかのパッケージの判定に使うテスト元(e2e)の変異なしの実行を、
+// 判定に使うテストだけにすることを確かめます。使わないテスト(TestOther)が変異なしで落ちても、e2e は外さず、
+// 使うテスト(TestZero)が落ちるときだけ、これまでどおり外して警告を出します。
+func TestRunCrossPackagePartialBaseline(t *testing.T) {
+	parallelRun(t)
+	world := func(broken string) map[string][]*fakeTest {
+		w := crossWorld()
+		w["example.com/cross/e2e"] = append(w["example.com/cross/e2e"], &fakeTest{name: "TestOther", covers: []string{"example.com/cross/a.Sign"}})
+		for _, ft := range w["example.com/cross/e2e"] {
+			ft.baselineBroken = ft.name == broken
+		}
+		return w
+	}
+	run := func(broken string) (*Report, *fakeToolchain) {
+		t.Helper()
+		c := newFakeEnv(t, crossModule, world(broken))
+		c.f.list = memoList(realToolchain{}.listDeps)
+		rep, _ := c.runConfig(c.crossConfig(true, "./..."))
+		return rep, c.f
+	}
+
+	// 使わないテストが落ちる: e2e は TestZero だけを変異なしで実行し、>→>= を検出する。
+	rep, f := run("TestOther")
+	checkCross(t, "TestOther が落ちる", rep, crossAll)
+	if len(rep.Warnings) != 0 {
+		t.Errorf("TestOther が落ちる: 警告 = %q", rep.Warnings)
+	}
+	var e2e []string
+	for _, b := range f.baselines {
+		if b.pkg == "example.com/cross/e2e" {
+			e2e = append(e2e, b.args)
+		}
+	}
+	if !slices.Equal(e2e, []string{"-test.run=" + coverage.RunPattern([]string{"TestZero"})}) {
+		t.Errorf("e2e の変異なしの実行 = %q, want TestZero だけ", e2e)
+	}
+
+	// 使うテストが落ちる: これまでどおり e2e を外す。
+	rep, _ = run("TestZero")
+	checkCross(t, "TestZero が落ちる", rep, withoutE2E())
+	if want := baselineFailureWarning("example.com/cross/e2e", "TestZero"); !slices.Equal(rep.Warnings, []string{want}) {
+		t.Errorf("TestZero が落ちる: 警告 = %q, want %q", rep.Warnings, want)
+	}
+}
+
+// TestDefaultLimitPartialBaseline は、全テストの変異なしの実行をしていないテスト元では、上限の下限に、測った
+// 全テストの時間の合計を使うことを確かめます(全テストを 1 本だけ実行した時間より短くしないため)。
+func TestDefaultLimitPartialBaseline(t *testing.T) {
+	s := &testSource{cov: &coverage.Map{Tests: []string{"TestA", "TestB", "TestC"},
+		Durations: map[string]time.Duration{"TestA": time.Second, "TestB": 2 * time.Second, "TestC": 4 * time.Second}}}
+	u := &runUnit{src: s, tests: []string{"TestA"}}
+	if got, want := defaultLimit(s, u), 3*7*time.Second+5*time.Second; got != want {
+		t.Errorf("全テストの実行なし: 上限 = %v, want %v(合計 7 秒の 3 倍に 5 秒)", got, want)
+	}
+	s.took, s.baselined = 3*time.Second, true
+	if got, want := defaultLimit(s, u), 3*3*time.Second+5*time.Second; got != want {
+		t.Errorf("全テストの実行あり: 上限 = %v, want %v(T の 3 倍に 5 秒)", got, want)
+	}
 }
