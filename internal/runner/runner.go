@@ -353,7 +353,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	env := &runEnv{cfg: cfg, dir: dir, tmp: tmp, rep: rep, b: b, tc: tc, patterns: patterns}
 	pkgWarnings := map[string][]string{}
-	unstamped := map[string]bool{} // 変異なしで落ちたテスト元を外したパッケージ(saveSnapshot)
+	unstamped := map[string]bool{} // 変異なしで落ちたか、カバレッジを測れなかったテスト元を外したパッケージ(saveSnapshot)
 	for _, p := range pkgs {
 		mutants := byPkg[p.PkgPath]
 		if len(mutants) == 0 {
