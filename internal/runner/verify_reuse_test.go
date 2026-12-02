@@ -72,6 +72,7 @@ type vWorld struct {
 // vConfig は 1 回の実行の設定です。
 type vConfig struct {
 	cross bool // --cross-package
+	all   bool // --cross-package=all(cross のときだけ)
 	short bool // --timeout 1s(false なら既定の上限)
 	only0 bool // --since などで M0 だけを判定する
 }
@@ -102,12 +103,14 @@ func (w vWorld) version(test string) string {
 }
 
 // candidates は、ミュータント id の判定に使うべきテストです。変異なしで落ちるテスト元のテストは入りません。
+// 速い範囲(--cross-package)では、B のテストが通るミュータントは B のテストだけで判定します。
 func (w vWorld) candidates(c vConfig, id int) []string {
 	var ts []string
-	if id == 0 && w.bver == 0 {
+	ownCovers := id == 0 && w.bver == 0
+	if ownCovers {
 		ts = append(ts, vTestB)
 	}
-	if c.cross && !w.brokenA && (id == 1 || w.acode == 0) {
+	if c.cross && (c.all || !ownCovers) && !w.brokenA && (id == 1 || w.acode == 0) {
 		ts = append(ts, vTestA)
 	}
 	return ts
@@ -132,7 +135,9 @@ func (w vWorld) String() string {
 
 func (c vConfig) String() string {
 	var parts []string
-	if c.cross {
+	if c.cross && c.all {
+		parts = append(parts, "--cross-package=all")
+	} else if c.cross {
 		parts = append(parts, "--cross-package")
 	}
 	if c.short {
@@ -348,7 +353,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		sa.links = []string{vPkgA, vPkgB} // A のテストバイナリは B をリンクする
 	}
 	// sourcesFor の代わり(go list を使わない)。
-	sources := &sourceSet{cross: c.cross, byPath: map[string]*testSource{vPkgA: sa, vPkgB: sb}, sorted: []*testSource{sa, sb}}
+	sources := &sourceSet{cross: c.cross, all: c.all, byPath: map[string]*testSource{vPkgA: sa, vPkgB: sb}, sorted: []*testSource{sa, sb}}
 	fps, testHashes, err := fingerprints(depSums{}, pkgs, "env", sources)
 	if err != nil {
 		return nil, err
@@ -380,7 +385,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		selected = mutants[:1]
 	}
 	partial := map[string]bool{vPkgB: len(selected) < len(mutants)}
-	cfg := Config{Parallel: 4}
+	cfg := Config{Parallel: 4, CrossPackage: c.cross, CrossAll: c.all}
 	if c.short {
 		cfg.Timeout = vShort
 	}
@@ -644,12 +649,20 @@ func changes(w vWorld) []vChange {
 	return cs
 }
 
+// configs は、--cross-package のなし、速い範囲、全部の範囲(crosses が true のときの 2 つ)と、上限と、判定する
+// ミュータントの組み合わせです。
 func configs(crosses, shorts, only0s []bool) []vConfig {
 	var cs []vConfig
 	for _, cr := range crosses {
-		for _, sh := range shorts {
-			for _, o := range only0s {
-				cs = append(cs, vConfig{cross: cr, short: sh, only0: o})
+		alls := []bool{false}
+		if cr {
+			alls = both
+		}
+		for _, all := range alls {
+			for _, sh := range shorts {
+				for _, o := range only0s {
+					cs = append(cs, vConfig{cross: cr, all: all, short: sh, only0: o})
+				}
 			}
 		}
 	}

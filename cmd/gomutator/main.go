@@ -68,9 +68,14 @@ func usage(w io.Writer) {
 
 run のフラグ:
   --no-cache           前回の結果(.gomutator/)を使わずに全部やり直す。今回の結果は保存し直す
-  --cross-package      各ミュータントを、そのパッケージのテストに加えて、指定したパッケージのうちそれをリンクする
-                       ほかのパッケージのテスト(e2e のようなテストファイルだけのパッケージを含む)でも判定する
-                       (省略時は、そのパッケージのテストだけで判定する)
+  --cross-package      自分のパッケージのテストが通らないミュータント(付けなければ NoCoverage になるもの)を、
+                       指定したパッケージのうちそれをリンクするほかのパッケージのテスト(e2e のようなテストファイル
+                       だけのパッケージを含む)で判定する(速い範囲)。自分のテストが通るミュータントは、付けないときと
+                       同じく自分のテストだけで判定する。gomutator 自身では、付けないときとほぼ同じ時間で、
+                       NoCoverage が減る
+  --cross-package=all  自分のテストで生き残ったミュータントも、ほかのパッケージのテストで判定する(全部の範囲)。
+                       検出はさらに増えるが、生き残りを重いテスト(中で全体を動かす統合テストなど)で実行するので、
+                       時間が大きく延びる(gomutator 自身では、付けないときの約 1.9 倍)
   --since <ref>        ref と HEAD の共通の祖先から作業ツリーまでの変更(コミットしていない変更と
                        未追跡のファイルを含む)と交差するミュータントだけを判定する
   --mutators <名前,…>  使う mutator をカンマ区切りで選ぶ(省略時はすべて)。大文字と小文字は区別しない
@@ -105,6 +110,7 @@ type runOptions struct {
 	patterns []string
 	noCache  bool
 	cross    bool // --cross-package
+	crossAll bool // --cross-package=all
 	since    string
 	mutators []string      // nil ならすべて
 	format   string        // formats のどれか
@@ -147,10 +153,11 @@ func parseRunArgs(args []string) (runOptions, error) {
 			}
 			o.noCache = true
 		case "cross-package":
-			if hasValue {
-				return o, fmt.Errorf("--cross-package は値を取りません: %s", a)
+			// 値は「--cross-package=all」の形だけで取る(「--cross-package all」の all はパターンとみなす)。
+			if hasValue && value != "all" {
+				return o, fmt.Errorf("--cross-package の値は all だけです(省略すると速い範囲): %s", a)
 			}
-			o.cross = true
+			o.cross, o.crossAll = true, hasValue
 		case "since":
 			if err := takeValue("main"); err != nil {
 				return o, err
@@ -241,6 +248,7 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		CacheDir:     filepath.Join(dir, ".gomutator"),
 		NoReuse:      opts.noCache,
 		CrossPackage: opts.cross,
+		CrossAll:     opts.crossAll,
 		Since:        opts.since,
 		Mutators:     opts.mutators,
 		Timeout:      opts.timeout,

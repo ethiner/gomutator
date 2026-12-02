@@ -160,8 +160,11 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 	for _, p := range pkgs {
 		parts := []string{codeFP(p), testsAll[p.PkgPath]}
 		if cross {
-			// フラグを付け替えたら、1 段目では使い回さない。
+			// フラグや範囲を付け替えたら、1 段目では使い回さない。全部の範囲の印は、範囲を分ける前と同じ cross。
 			parts = append(parts, "cross")
+			if !sources.all {
+				parts = append(parts, "uncovered")
+			}
 			for _, s := range sources.linking(p.PkgPath) {
 				if s.path != p.PkgPath {
 					parts = append(parts, s.path, srcCode[s.path], testsAll[s.path])
@@ -465,18 +468,47 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	}
 	var warnings []string
 	var sources []*testSource // カバレッジを測れたテスト元(pr.sources の順)
-	for _, s := range pr.sources {
-		if err := e.measure(ctx, s); err != nil {
-			if s.covErr == nil || s == own {
-				return nil, nil, err
+	measure := func(ss []*testSource) error {
+		for _, s := range ss {
+			if err := e.measure(ctx, s); err != nil {
+				if s.covErr == nil || s == own {
+					return err
+				}
+				warnings = append(warnings, s.covWarning)
+				pr.dropped = true
+				continue
 			}
-			warnings = append(warnings, s.covWarning)
-			pr.dropped = true
-			continue
+			sources = append(sources, s)
+			if s.warning != "" {
+				warnings = append(warnings, s.warning)
+			}
 		}
-		sources = append(sources, s)
-		if s.warning != "" {
-			warnings = append(warnings, s.warning)
+		return nil
+	}
+	// 速い範囲(Config.CrossAll でない)では、自分のテストが通るミュータントは、フラグなしと同じく自分のテストだけで
+	// 判定する(byOwn)。ほかのテスト元のカバレッジは、自分のテストが通らないミュータントがあるときだけ測る。
+	rest := pr.sources
+	byOwn := make([]*MutantResult, len(pr.mutants))
+	needRest := e.cfg.CrossAll || own == nil
+	if own != nil {
+		if err := measure(pr.sources[:1]); err != nil {
+			return nil, nil, err
+		}
+		rest = pr.sources[1:]
+		for i, m := range pr.mutants {
+			if _, ex := excludedBeforeBuild[m.Site]; ex || e.cfg.CrossAll {
+				continue
+			}
+			if r := selectTests(m, []*testSource{own}); r.Status != NoCoverage {
+				byOwn[i] = &r
+			} else {
+				needRest = true
+			}
+		}
+	}
+	if needRest {
+		if err := measure(rest); err != nil {
+			return nil, nil, err
 		}
 	}
 	if early != nil {
@@ -491,7 +523,12 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			results[i] = MutantResult{Mutant: m, Status: CompileError, Reason: reason}
 			continue
 		}
-		r := selectTests(m, sources)
+		var r MutantResult
+		if byOwn[i] != nil {
+			r = *byOwn[i]
+		} else {
+			r = selectTests(m, sources)
+		}
 		if r.Status == NoCoverage {
 			results[i] = r
 			continue

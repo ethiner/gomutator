@@ -699,3 +699,91 @@ func TestDefaultLimitPartialBaseline(t *testing.T) {
 		t.Errorf("全テストの実行あり: 上限 = %v, want %v(T の 3 倍に 5 秒)", got, want)
 	}
 }
+
+// scopeModule は、crossModule の b に、Pos を通る自分のテスト TestPos を足したモジュールです。TestPos は Pos の
+// >→>= を見逃し(a.TestSign も見逃し、e2e.TestZero は検出する)。Unused は、b のテストは通らず、a.TestSign が通って
+// 検出します(偽の世界の決めごと)。
+func scopeModule() (map[string]string, map[string][]*fakeTest) {
+	module := maps.Clone(crossModule)
+	module["b/b_test.go"] = "package b\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) {\n\tif !Pos(1) {\n\t\tt.Fatal(\"Pos\")\n\t}\n}\n"
+	world := crossWorld()
+	world["example.com/cross/b"] = []*fakeTest{{name: "TestPos", covers: []string{"Pos"}, survive: []string{"Pos >→>="}}}
+	world["example.com/cross/a"][0].covers = append(world["example.com/cross/a"][0].covers, "example.com/cross/b.Unused")
+	return module, world
+}
+
+// TestRunCrossPackageScope は、--cross-package の 2 つの範囲を確かめます。速い範囲(既定)では、自分のテストが
+// 通るミュータントは自分のテストだけで判定し(生き残ってもほかのテスト元で実行しない)、ほかのテスト元のカバレッジも
+// 測りません。全部の範囲(Config.CrossAll)では、自分のテストで生き残ったものも、ほかのテスト元で判定します。
+// 範囲を付け替えたら、前の範囲の結果を黙って使いません(1 段目は範囲ごとに分け、2 段目は判定に使うテストの集合で
+// 確かめ直す)。
+func TestRunCrossPackageScope(t *testing.T) {
+	parallelRun(t)
+	module, world := scopeModule()
+	c := newFakeEnv(t, module, world)
+	c.f.list = memoList(realToolchain{}.listDeps)
+	run := func(all bool) *Report {
+		t.Helper()
+		cfg := c.config("./b", "./a", "./e2e")
+		cfg.Mutators, cfg.CrossPackage, cfg.CrossAll = nil, true, all
+		c.f.takeRuns()
+		rep, _ := c.runConfig(cfg)
+		return rep
+	}
+	ownWant := map[string]crossWant{
+		"b/Pos:>→<": {Killed, "TestPos"}, "b/Pos:>→<=": {Killed, "TestPos"}, "b/Pos:>→==": {Killed, "TestPos"},
+		"b/Pos:>→!=": {Killed, "TestPos"}, "b/Pos:return→ゼロ値": {Killed, "TestPos"},
+		"b/Unused:+→-": {Killed, "a.TestSign"}, "b/Unused:return→ゼロ値": {Killed, "a.TestSign"},
+		"a/Sign:条件→true": {Killed, "TestSign"}, "a/Sign:条件→false": {Killed, "TestSign"}, "a/Sign:return→ゼロ値": {Killed, "TestSign"},
+	}
+	fast := maps.Clone(ownWant)
+	fast["b/Pos:>→>="] = crossWant{Survived, ""}
+	all := maps.Clone(ownWant)
+	all["b/Pos:>→>="] = crossWant{Killed, "e2e.TestZero"}
+	ranElsewhere := func() []string {
+		var out []string
+		for _, r := range c.f.runs {
+			if strings.HasPrefix(r.name, "Pos ") && r.src != "example.com/cross/b" {
+				out = append(out, r.src)
+			}
+		}
+		return out
+	}
+
+	// 速い範囲で、自分のテストが全部を通るとき(ROR だけ。Pos のミュータントだけになる)は、ほかのテスト元の
+	// カバレッジを測らない(e2e は b の判定にしか使わない)。キャッシュは使わない。
+	cfg := c.crossConfig(true, "./b", "./e2e")
+	cfg.Mutators = []string{"ROR"}
+	c.f.takeRuns()
+	c.runConfig(cfg)
+	if slices.Contains(c.f.coverBuilds, "example.com/cross/e2e") {
+		t.Errorf("速い範囲(ROR だけ): e2e のカバレッジを測った(%q)", c.f.coverBuilds)
+	}
+
+	// 速い範囲: >→>= は TestPos だけで判定して Survived。自分のテストが通る Pos のミュータントは、ほかのテスト元で
+	// 実行しない。自分のテストが通らない Unused は、a のテストで判定する。
+	rep := run(false)
+	checkCross(t, "速い範囲", rep, fast)
+	if got := ranElsewhere(); len(got) != 0 {
+		t.Errorf("速い範囲: b のミュータントを %q で実行した", got)
+	}
+	for _, r := range rep.Results {
+		if crossKey(r) == "b/Pos:>→>=" && strings.Join(r.Tests, ",") != "TestPos" {
+			t.Errorf("速い範囲: >→>= の判定に使ったテスト = %q, want TestPos だけ", r.Tests)
+		}
+	}
+
+	// 全部の範囲に付け替える: >→>= を a と e2e で判定し直し、e2e で検出する(速い範囲の Survived を使い回さない)。
+	rep = run(true)
+	checkCross(t, "全部の範囲", rep, all)
+	if got := ranElsewhere(); !slices.Equal(got, []string{"example.com/cross/a", "example.com/cross/e2e"}) {
+		t.Errorf("全部の範囲: b のミュータントをほかで実行したテスト元 = %q", got)
+	}
+
+	// 速い範囲に戻す: e2e で検出した Killed を使い回さず、TestPos だけで判定し直して Survived。
+	rep = run(false)
+	checkCross(t, "速い範囲に戻す", rep, fast)
+	if got := c.f.takeRuns(); !slices.Equal(got, []string{"Pos 3:>→>="}) {
+		t.Errorf("速い範囲に戻す: 実行したミュータント = %q, want >→>= だけ", got)
+	}
+}

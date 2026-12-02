@@ -101,6 +101,10 @@ type Config struct {
 	// リンクするほかのパッケージのテスト(テストファイルだけのパッケージを含む)でも判定します。
 	// false なら、そのパッケージのテストだけで判定します。
 	CrossPackage bool
+	// CrossAll は、CrossPackage のとき、自分のパッケージのテストが通るミュータント(自分のテストで生き残ったもの)も、
+	// ほかのテスト元のテストで判定します(全部の範囲)。false なら、ほかのテスト元で判定するのは、自分のパッケージの
+	// テストが通らないミュータント(フラグなしなら NoCoverage になるもの)だけです(速い範囲)。
+	CrossAll bool
 
 	// tools は go コマンドとテストバイナリの代わりです(テストで偽の実装に差し替える)。
 	// nil なら本物を使います(toolchain.go)。
@@ -268,6 +272,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 	}
 	sources := sourcesFor(pkgs, deps, cfg.CrossPackage)
+	sources.all = cfg.CrossAll
 
 	// キャッシュ。保存先が空なら使わない。
 	var snap *cache.Snapshot

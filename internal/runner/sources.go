@@ -71,6 +71,7 @@ func TestID(pkgPath, test string) string {
 // sourceSet は、1 回の Run のテスト元です。
 type sourceSet struct {
 	cross  bool // Config.CrossPackage
+	all    bool // Config.CrossAll(cross のときだけ意味がある)
 	byPath map[string]*testSource
 	sorted []*testSource // インポートパスの順
 }
