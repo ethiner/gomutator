@@ -68,9 +68,14 @@ func usage(w io.Writer) {
 
 run のフラグ:
   --no-cache           前回の結果(.gomutator/)を使わずに全部やり直す。今回の結果は保存し直す
-  --cross-package      各ミュータントを、そのパッケージのテストに加えて、指定したパッケージのうちそれをリンクする
-                       ほかのパッケージのテスト(e2e のようなテストファイルだけのパッケージを含む)でも判定する
-                       (省略時は、そのパッケージのテストだけで判定する)
+  --cross-package      自分のパッケージのテストが通らないミュータント(付けなければ NoCoverage になるもの)を、
+                       指定したパッケージのうちそれをリンクするほかのパッケージのテスト(e2e のようなテストファイル
+                       だけのパッケージを含む)で判定する(速い範囲)。自分のテストが通るミュータントは、付けないときと
+                       同じく自分のテストだけで判定する。gomutator 自身では、付けないときの約 1.1 倍の時間で、
+                       NoCoverage が 299 個から 210 個に減る
+  --cross-package=all  自分のテストで生き残ったミュータントも、ほかのパッケージのテストで判定する(全部の範囲)。
+                       検出はさらに増えるが、生き残りを重いテスト(中で全体を動かす統合テストなど)で実行するので、
+                       時間が大きく延びる(gomutator 自身では、付けないときの約 2 倍で、速い範囲より 54 個多く検出)
   --since <ref>        ref と HEAD の共通の祖先から作業ツリーまでの変更(コミットしていない変更と
                        未追跡のファイルを含む)と交差するミュータントだけを判定する
   --mutators <名前,…>  使う mutator をカンマ区切りで選ぶ(省略時はすべて)。大文字と小文字は区別しない
@@ -87,7 +92,9 @@ run のフラグ:
                        その回に判定したミュータントのスコアで比べる。判定するミュータントがなければ比べない
   --timeout <時間>     ミュータント 1 個の実行の上限(30s、2m など)。これを超えたら Timeout(検出した側)にする
                        (省略時は、ミュータントごとに、変異なしで全テストを 1 本だけ実行した時間と、そのミュータントが
-                       動かすテストをカバレッジの測定で測った時間の合計の、長いほうの 3 倍に 5 秒を足した値)。
+                       動かすテストをカバレッジの測定で測った時間の合計の、長いほうの 3 倍に 5 秒を足した値。--cross-package で
+                       ほかのパッケージのテストの全テストを変異なしで実行していないときは、全テストの時間の代わりに、
+                       測定で測った全テストの時間の合計を使う)。
                        前回 Timeout だったものは、今回の上限のほうが長ければ、前回の結果を使わずにやり直す
   --parallel <数>      同時に実行するテストバイナリの数。ミュータントの実行とカバレッジの測定の両方に効く
                        (省略時は CPU の数の半分で、%d まで。この機械では %d)。パッケージは 1 つずつ順に処理する。
@@ -103,6 +110,7 @@ type runOptions struct {
 	patterns []string
 	noCache  bool
 	cross    bool // --cross-package
+	crossAll bool // --cross-package=all
 	since    string
 	mutators []string      // nil ならすべて
 	format   string        // formats のどれか
@@ -145,10 +153,18 @@ func parseRunArgs(args []string) (runOptions, error) {
 			}
 			o.noCache = true
 		case "cross-package":
-			if hasValue {
-				return o, fmt.Errorf("--cross-package は値を取りません: %s", a)
+			// 値は「--cross-package=all」の形だけで取る。「--cross-package all」は、all をパターンとして黙って読み込まず、
+			// エラーにして =all を案内する。範囲の食い違う指定(--cross-package=all と --cross-package)もエラーにする。
+			if hasValue && value != "all" {
+				return o, fmt.Errorf("--cross-package の値は all だけです(省略すると速い範囲): %s", a)
 			}
-			o.cross = true
+			if !hasValue && i+1 < len(args) && args[i+1] == "all" {
+				return o, fmt.Errorf("全部の範囲は --cross-package=all と書いてください(--cross-package all の all はパッケージのパターンになります)")
+			}
+			if o.cross && o.crossAll != hasValue {
+				return o, fmt.Errorf("--cross-package と --cross-package=all を一緒に指定しています。どちらか 1 つにしてください")
+			}
+			o.cross, o.crossAll = true, hasValue
 		case "since":
 			if err := takeValue("main"); err != nil {
 				return o, err
@@ -239,6 +255,7 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		CacheDir:     filepath.Join(dir, ".gomutator"),
 		NoReuse:      opts.noCache,
 		CrossPackage: opts.cross,
+		CrossAll:     opts.crossAll,
 		Since:        opts.since,
 		Mutators:     opts.mutators,
 		Timeout:      opts.timeout,

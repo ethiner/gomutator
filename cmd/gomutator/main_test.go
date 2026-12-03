@@ -83,8 +83,27 @@ func TestParseRunArgs(t *testing.T) {
 			t.Errorf("parseRunArgs(%q) = %+v, %v", args, o, err)
 		}
 	}
-	if _, err := parseRunArgs([]string{"--cross-package=true"}); err == nil || err.Error() != "--cross-package は値を取りません: --cross-package=true" {
-		t.Errorf("--cross-package に値を付けたときのエラー = %v", err)
+	if o, err := parseRunArgs([]string{"--cross-package=all", "./..."}); err != nil || !o.cross || !o.crossAll || len(o.patterns) != 1 {
+		t.Errorf("--cross-package=all: %+v, %v", o, err)
+	}
+	if o, err := parseRunArgs([]string{"--cross-package", "./..."}); err != nil || o.crossAll {
+		t.Errorf("--cross-package: 全部の範囲になった: %+v, %v", o, err)
+	}
+	for _, args := range [][]string{
+		{"--cross-package", "all"},
+		{"--cross-package", "all", "./..."},
+		{"--cross-package=all", "--cross-package", "./..."},
+		{"--cross-package", "--cross-package=all"},
+	} {
+		if o, err := parseRunArgs(args); err == nil || !strings.Contains(err.Error(), "--cross-package=all") {
+			t.Errorf("%q: %+v, %v; want --cross-package=all を案内するエラー", args, o, err)
+		}
+	}
+	if o, err := parseRunArgs([]string{"--cross-package", "--cross-package", "./..."}); err != nil || !o.cross || o.crossAll {
+		t.Errorf("--cross-package を 2 回: %+v, %v", o, err)
+	}
+	if _, err := parseRunArgs([]string{"--cross-package=true"}); err == nil || err.Error() != "--cross-package の値は all だけです(省略すると速い範囲): --cross-package=true" {
+		t.Errorf("--cross-package に all でない値を付けたときのエラー = %v", err)
 	}
 	if _, err := parseRunArgs([]string{"--nope"}); err == nil || err.Error() != "不明なフラグです: --nope" {
 		t.Errorf("不明なフラグのエラー = %v", err)
@@ -384,6 +403,12 @@ func TestRunConfig(t *testing.T) {
 		strings.Join(got.Mutators, ",") != "ROR" || got.Timeout != 30*time.Second || got.Parallel != 3 ||
 		strings.Join(got.Patterns, " ") != "./a ./b" || got.ToolVersion != version {
 		t.Errorf("Config = %+v", got)
+	}
+	if got.CrossAll {
+		t.Errorf("--cross-package: 全部の範囲になった: %+v", got)
+	}
+	if code := run([]string{"run", "--cross-package=all"}, &stdout, &stderr, fake); code != 0 || !got.CrossPackage || !got.CrossAll {
+		t.Errorf("--cross-package=all: 終了コード %d、Config = %+v", code, got)
 	}
 	if code := run([]string{"run"}, &stdout, &stderr, fake); code != 0 || got.Parallel != 0 || got.Timeout != 0 || got.NoReuse || got.CrossPackage {
 		t.Errorf("フラグなし: 終了コード %d、Config = %+v; Parallel と Timeout は 0(runner が決める)のはず", code, got)

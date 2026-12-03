@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/ethiner/gomutator/internal/proctree"
 )
@@ -98,12 +99,17 @@ type Map struct {
 	Durations map[string]time.Duration
 	blocks    []Block // 全ブロック(どのテストにも通られなかったものも含む)
 	covered   map[int][]string
+	// byName と byPath は、ブロックの添字を、プロファイルのファイル名と、その名前を絶対パスとして比べるときの
+	// キー(pathKey)で引く表です。TestsFor が、照合するファイルのブロックだけを見るためのものです
+	// (--cross-package では、1 つのマップにリンク先の全パッケージのブロックが入る)。
+	byName map[string][]int
+	byPath map[string][]int
 }
 
 // NewMap は、テスト名からそのテストのプロファイルへの対応から Map を作ります。
 // tests の順に、各ブロックを通るテストを並べます。
 func NewMap(tests []string, profiles map[string][]Block) *Map {
-	m := &Map{Tests: tests, covered: map[int][]string{}}
+	m := &Map{Tests: tests, covered: map[int][]string{}, byName: map[string][]int{}, byPath: map[string][]int{}}
 	index := map[Block]int{}
 	key := func(b Block) Block { b.Count = 0; return b }
 	for _, t := range tests {
@@ -114,6 +120,9 @@ func NewMap(tests []string, profiles map[string][]Block) *Map {
 				i = len(m.blocks)
 				index[k] = i
 				m.blocks = append(m.blocks, k)
+				m.byName[k.File] = append(m.byName[k.File], i)
+				pk := pathKey(k.File)
+				m.byPath[pk] = append(m.byPath[pk], i)
 			}
 			if b.Count > 0 {
 				m.covered[i] = append(m.covered[i], t)
@@ -129,17 +138,25 @@ func NewMap(tests []string, profiles map[string][]Block) *Map {
 // その位置を含むブロックがプロファイルに 1 つもなければ、known は false です。
 // パッケージ変数の初期化式や switch の case の式は、カバレッジの計測対象になりません。
 // そうした位置では、どのテストが通るかわからないので、呼び出し側で全テストを実行します。
+//
+// 見るのは、照合する名前(sameFile の 2 通り)のブロックだけです。マップの全ブロックを順に見ると、
+// --cross-package で対象の大きさの 2 乗に近く増えるためです。
 func (m *Map) TestsFor(pkgPath, file string, line, col int) (tests []string, known bool) {
 	seen := map[string]bool{}
-	for i, b := range m.blocks {
-		if !sameFile(pkgPath, b.File, file) || !b.contains(line, col) {
-			continue
-		}
-		known = true
-		for _, t := range m.covered[i] {
-			seen[t] = true
+	check := func(idx []int) {
+		for _, i := range idx {
+			if !m.blocks[i].contains(line, col) {
+				continue
+			}
+			known = true
+			for _, t := range m.covered[i] {
+				seen[t] = true
+			}
 		}
 	}
+	// 1 つのブロックが両方の表に出ても、同じテストを seen に入れるだけなので、二重に数えない。
+	check(m.byName[path.Join(pkgPath, filepath.Base(file))])
+	check(m.byPath[pathKey(file)])
 	// 順番を Tests にそろえる。
 	for _, t := range m.Tests {
 		if seen[t] {
@@ -150,16 +167,30 @@ func (m *Map) TestsFor(pkgPath, file string, line, col int) (tests []string, kno
 }
 
 // sameFile は、プロファイルのファイル名 name が、パッケージ pkgPath の元ファイルの絶対パス file を指すかを返します。
+// TestsFor は、同じ照合を、表(byName と byPath)で引いて行います。
 func sameFile(pkgPath, name, file string) bool {
 	if name == path.Join(pkgPath, filepath.Base(file)) {
 		return true
 	}
 	// モジュールの外などでは、絶対パスが書かれることがある。
-	a, b := filepath.Clean(name), filepath.Clean(file)
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(a, b)
+	return pathKey(name) == pathKey(file)
+}
+
+// pathKey は、ファイル名を絶対パスとして比べるときのキーです。filepath.Clean したもので、Windows では
+// 大文字と小文字を区別しない(strings.EqualFold と同じく、各文字を単純な大文字小文字の変換の輪の中で
+// いちばん小さい文字にそろえる)。
+func pathKey(name string) string {
+	p := filepath.Clean(name)
+	if runtime.GOOS != "windows" {
+		return p
 	}
-	return a == b
+	return strings.Map(func(r rune) rune {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		return least
+	}, p)
 }
 
 // Build は、パッケージ pkgPath のカバレッジ付きテストバイナリを out に作ります。計測するのは

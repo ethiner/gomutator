@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -51,6 +52,12 @@ type fakeToolchain struct {
 	brokenRuntime bool
 	// onBaseline が nil でなければ、変異なしの実行の初めに、そのバイナリのパッケージを渡して呼びます。
 	onBaseline func(pkg string)
+	// coverFail は、カバレッジ用のビルド("build")か、テストの一覧の取得("list")が失敗するパッケージです
+	// (go かテストバイナリが 0 でない終了コードで終わる)。"build-start" と "list-start" は、終了コードでない
+	// エラー(go やテストバイナリを起動できない)で失敗します。
+	coverFail map[string]string
+	// onCover が nil でなければ、カバレッジ用のビルドの初めに、そのパッケージを渡して呼びます。
+	onCover func(ctx context.Context, pkg string)
 
 	bins     map[string]string   // 切り替え用のバイナリのパス → パッケージのパス
 	covPkgs  map[string]string   // カバレッジ用のバイナリのパス → パッケージのパス
@@ -61,6 +68,13 @@ type fakeToolchain struct {
 	coverBuilds, switchBuilds []string // ビルドしたパッケージ
 	runs                      []fakeRun
 	measureParallel           []int // カバレッジの測定に渡された同時に実行する数
+	baselines                 []fakeBaseline
+}
+
+// fakeBaseline は変異なしの実行 1 回の記録です。
+type fakeBaseline struct {
+	pkg  string // テストバイナリのパッケージ
+	args string // テストバイナリに渡した引数(全テストなら空)
 }
 
 type fakePkg struct {
@@ -68,10 +82,17 @@ type fakePkg struct {
 }
 
 type fakeTest struct {
-	name    string
-	covers  []string // 通る関数の名前(メソッドはレシーバーを付けない)
-	alone   bool     // 単独で実行すると失敗する(全テストを順に実行すると通る)
-	broken  bool     // 変異がなくても失敗する(単独でも、変異なしの実行でも)
+	name   string
+	covers []string // 通る関数の名前(メソッドはレシーバーを付けない)
+	alone  bool     // 単独で実行すると失敗する(全テストを順に実行すると通る)
+	broken bool     // 変異がなくても失敗する(単独でも、変異なしの実行でも)
+	// baselineBroken は、変異なしの実行(テストバイナリで並べて実行する)でだけ失敗します(カバレッジの測定では通る)。
+	baselineBroken bool
+	// after が空でなければ、同じ実行の中で、テスト after のあとに動くと失敗します(テストどうしの順の依存。
+	// 単独では通るので、カバレッジの測定では通る)。変異なしの実行でも、ミュータントの実行でも同じです。
+	after string
+	// weak なら、通る関数のミュータントを 1 つも検出しません(カバレッジだけを持つ)。
+	weak    bool
 	survive []string // このテストが殺さないミュータント(「関数名 元→置換」)
 	hang    []string // このテストが止まらなくなるミュータント
 	// took は、カバレッジの測定で測ったことにする時間と、ミュータントを有効にした実行で足す時間です
@@ -164,10 +185,23 @@ func (f *fakeToolchain) listDeps(ctx context.Context, dir string, patterns []str
 	return nil, nil
 }
 
-func (f *fakeToolchain) buildCover(_ context.Context, _, pkgPath string, coverPkgs []string, out string) error {
+func (f *fakeToolchain) buildCover(ctx context.Context, _, pkgPath string, coverPkgs []string, out string) error {
+	if f.onCover != nil {
+		f.onCover(ctx, pkgPath)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.coverBuilds = append(f.coverBuilds, pkgPath)
+	if err := ctx.Err(); err != nil {
+		// 本物は go を止めるので、0 でない終了コードで終わる。
+		return fmt.Errorf("%s のカバレッジ用テストバイナリをビルドできませんでした: %w", pkgPath, fakeExit{})
+	}
+	switch f.coverFail[pkgPath] {
+	case "build":
+		return fmt.Errorf("%s のカバレッジ用テストバイナリをビルドできませんでした: %w", pkgPath, fakeExit{})
+	case "build-start":
+		return fmt.Errorf("%s のカバレッジ用テストバイナリをビルドできませんでした: go を起動できません", pkgPath)
+	}
 	f.covPkgs[out] = pkgPath
 	f.covLinks[out] = slices.Clone(coverPkgs)
 	return nil
@@ -238,8 +272,29 @@ func (f *fakeToolchain) measure(_ context.Context, bin, pkgDir, _ string, parall
 	if p == nil {
 		return nil, fmt.Errorf("偽のパッケージがありません: %s", pkgPath)
 	}
-	var funcs []fakeFunc
+	switch f.coverFail[pkgPath] {
+	case "list":
+		return nil, fmt.Errorf("テストの一覧を取れませんでした: %w", fakeExit{})
+	case "list-start":
+		return nil, fmt.Errorf("テストの一覧を取れませんでした: テストバイナリを起動できません")
+	}
+	// -coverpkg にパターンが来たら(coverPkgs が、リンク先をつなぐと長すぎるときに渡す)、本物と同じく、
+	// 読み込んだパッケージすべてを計測する(偽のテストはパターンを ./... に限る)。
+	var links []string
 	for _, q := range f.covLinks[bin] {
+		if _, ok := f.dirs[q]; ok || q == pkgPath {
+			links = append(links, q)
+			continue
+		}
+		if q != "./..." {
+			return nil, fmt.Errorf("偽の -coverpkg に知らないパターンが来ました: %s", q)
+		}
+		links = append(links, slices.Sorted(maps.Keys(f.dirs))...)
+	}
+	slices.Sort(links)
+	links = slices.Compact(links)
+	var funcs []fakeFunc
+	for _, q := range links {
 		dir := f.dirs[q]
 		if q == pkgPath {
 			dir = pkgDir
@@ -317,7 +372,7 @@ type fakeExit struct{}
 func (fakeExit) Error() string { return "" }
 func (fakeExit) Unwrap() error { return &exec.ExitError{} }
 
-func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string) (time.Duration, error) {
+func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []string) (time.Duration, error) {
 	if f.onBaseline != nil {
 		f.onBaseline(f.binPkg(bin))
 	}
@@ -327,11 +382,23 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string) (time.Durat
 		// 本物は、取り消しでテストバイナリを止めると、終了コードのエラーを errBaselineFailed で包んで返す。
 		return 0, fmt.Errorf("%w: exit status 1%w", errBaselineFailed, fakeExit{})
 	}
+	var run *regexp.Regexp
+	for _, a := range args {
+		if pat, ok := strings.CutPrefix(a, "-test.run="); ok {
+			run = regexp.MustCompile(pat)
+		}
+	}
+	f.baselines = append(f.baselines, fakeBaseline{pkg: f.bins[bin], args: strings.Join(args, " ")})
 	if p := f.pkgs[f.bins[bin]]; p != nil {
+		ran := map[string]bool{}
 		for _, t := range p.tests {
-			if t.broken {
+			if run != nil && !run.MatchString(t.name) {
+				continue
+			}
+			if t.broken || t.baselineBroken || t.after != "" && ran[t.after] {
 				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)%w", errBaselineFailed, t.name, fakeExit{})
 			}
+			ran[t.name] = true
 		}
 	}
 	return fakeBaselineTime, nil
@@ -370,7 +437,7 @@ func (t *fakeTest) verdict(src string, m instrument.Mutant) fakeVerdict {
 		name = m.PkgPath + "." + name
 	}
 	switch {
-	case !t.coversFunc(src, m.PkgPath, fn):
+	case !t.coversFunc(src, m.PkgPath, fn), t.weak:
 		return fakePass
 	case slices.Contains(t.hang, name):
 		return fakeHang
@@ -425,8 +492,14 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 	}
 	// テストはテストの順に 1 つずつ動く。止まらないテストに来たら、そこから先には進まない。
 	killedBy := ""
+	ran := map[string]bool{}
 	for _, t := range selected {
-		switch t.verdict(src, m) {
+		v := t.verdict(src, m)
+		if t.after != "" && ran[t.after] {
+			v = fakeFail // 順の依存で、変異と関係なく落ちる
+		}
+		ran[t.name] = true
+		switch v {
 		case fakeHang:
 			return Timeout, "", nil
 		case fakeFail:

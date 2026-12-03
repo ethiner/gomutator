@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
+	"github.com/ethiner/gomutator/internal/coverage"
 	"github.com/ethiner/gomutator/internal/identity"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
@@ -159,8 +160,11 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 	for _, p := range pkgs {
 		parts := []string{codeFP(p), testsAll[p.PkgPath]}
 		if cross {
-			// フラグを付け替えたら、1 段目では使い回さない。
+			// フラグや範囲を付け替えたら、1 段目では使い回さない。全部の範囲の印は、範囲を分ける前と同じ cross。
 			parts = append(parts, "cross")
+			if !sources.all {
+				parts = append(parts, "uncovered")
+			}
 			for _, s := range sources.linking(p.PkgPath) {
 				if s.path != p.PkgPath {
 					parts = append(parts, s.path, srcCode[s.path], testsAll[s.path])
@@ -286,22 +290,39 @@ type runEnv struct {
 	rep      *Report
 	b        *builder
 	tc       toolchain
+	patterns []string // 読み込みに使ったパターン(Config.Patterns。空なら ./...)
 }
 
 // measure は、テスト元 s のカバレッジ用のバイナリをビルドし、テストを 1 つずつ実行してカバレッジを測ります。
-// 1 回の Run で 1 回だけです。
+// 1 回の Run で 1 回だけです。ビルドか、テストの一覧の取得が失敗したら(go かテストバイナリが 0 でない終了コードで
+// 終わった)、s.covErr と s.covWarning に覚え、次からは試さずに同じエラーを返します。取り消されたときと、
+// 起動できなかったときは、覚えずにエラーを返します(baseline と同じ。失敗と取り違えてテスト元を外さないため)。
 func (e *runEnv) measure(ctx context.Context, s *testSource) error {
 	if s.cov != nil {
 		return nil
 	}
+	if s.covErr != nil {
+		return s.covErr
+	}
+	failed := func(err error, stage string) error {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && ctx.Err() == nil {
+			s.covErr = err
+			s.covWarning = coverFailureWarning(s.path, stage)
+		}
+		return err
+	}
 	covBin := s.binPath(e.tmp, "cover.")
 	e.rep.CoverBuilds++
-	if err := e.tc.buildCover(ctx, e.dir, s.path, s.links, covBin); err != nil {
-		return err
+	limit := cmp.Or(e.cfg.coverPkgLimit, maxCoverPkg)
+	if err := e.tc.buildCover(ctx, e.dir, s.path, coverPkgs(s.links, e.patterns, limit), covBin); err != nil {
+		return failed(err, "カバレッジ用のビルド")
 	}
 	cov, err := e.tc.measure(ctx, covBin, s.dir, filepath.Join(e.tmp, "cover", strconv.Itoa(s.index)), e.cfg.Parallel)
 	if err != nil {
-		return fmt.Errorf("%s: %w", s.path, err)
+		// テストを 1 つずつ実行して落ちたものは Failed に入り、エラーにはならない。0 でない終了コードのエラーは、
+		// テストの一覧の取得(-test.list)の失敗だけ。
+		return failed(fmt.Errorf("%s: %w", s.path, err), "テストの一覧の取得")
 	}
 	s.cov = cov
 	if len(cov.Failed) > 0 {
@@ -321,20 +342,147 @@ func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 	if s.baselineErr != nil {
 		return s.baselineErr
 	}
-	took, err := e.tc.baseline(ctx, s.bin, s.dir)
+	took, err := e.runBaseline(ctx, s, nil)
+	if err != nil {
+		return err
+	}
+	s.took, s.baselined = took, true
+	return nil
+}
+
+// baselineTests は、ほかのパッケージの判定に使うテスト元 s で、束 batch(results の添字)のミュータントが使うテストが
+// 変異なしで通ることを確かめ、s を使えないミュータントの添字を返します。全テストの実行(baseline)が済んでいれば
+// 何もしません。
+//
+//  1. 束で使うテストの和集合を、一緒に変異なしで実行します(-test.run)。それが s の全テストになるときと、正規表現が
+//     長すぎるときは、全テストの実行(baseline)にします。前に一緒に通った組が和集合を含むなら、実行しません。
+//  2. 和集合が落ちたら、ミュータントごとに、そのミュータントが使うテストの組を一緒に実行して確かめ直し、落ちる組を
+//     使うミュータントだけを返します(組ごとに 1 回の Run で 1 回)。
+//
+// 全テストでなく、使うテストだけを実行するのは、ほかのパッケージの判定では、--since で 1 個を数本のテストで判定する
+// ために、重いテスト元(runner なら 30 秒近い)の全テストを実行していたためです。束をまたいで「通ったテスト」を貯めて
+// 足りない分だけを実行すると、一緒に実行したことのない組でミュータントを実行し、順に依存するテストが変異と関係なく
+// 落ちて Killed になります。和集合が落ちたときにミュータントごとに確かめ直すのは、同じ
+// ミュータントの判定が、一緒に判定するミュータント(束の中身)で変わらないようにするためです(変わると、キャッシュ
+// ありと --no-cache で判定が食い違う)。和集合が通れば、その部分の組も通るとみなします(全テストが通ればどの部分も
+// 通るとみなす、自分のテスト元の変異なしの実行と同じ近似)。上限の下限は、全テストを実行していないときは、測った
+// テストごとの時間の合計を使います(defaultLimit)。
+//
+// 落ちた組の最初の失敗したテストは、s.baselineWarning に入れます(警告)。取り消しと起動の失敗はエラーで返します。
+func (e *runEnv) baselineTests(ctx context.Context, s *testSource, results []MutantResult, batch []int) ([]int, error) {
+	if s.baselined {
+		return nil, nil
+	}
+	setOf := func(i int) []string {
+		u := results[i].unit(s)
+		if u.runsAll() {
+			return s.cov.Tests
+		}
+		return u.tests
+	}
+	var union []string
+	seen := map[string]bool{}
+	for _, i := range batch {
+		for _, t := range setOf(i) {
+			if !seen[t] {
+				seen[t] = true
+				union = append(union, t)
+			}
+		}
+	}
+	ok, err := e.checkSet(ctx, s, union)
+	if err != nil || ok {
+		return nil, err
+	}
+	var bad []int
+	for _, i := range batch {
+		ok, err := e.checkSet(ctx, s, setOf(i))
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			bad = append(bad, i)
+		}
+	}
+	return bad, nil
+}
+
+// checkSet は、テスト元 s のテスト tests を一緒に変異なしで実行して通るかを返します。結果は s に覚えます。
+// tests が全テストになるときと、正規表現が長すぎるときは全テストの実行(baseline)です。
+func (e *runEnv) checkSet(ctx context.Context, s *testSource, tests []string) (bool, error) {
+	if len(tests) == 0 || s.baselined {
+		return true, nil
+	}
+	set := map[string]bool{}
+	for _, t := range tests {
+		set[t] = true
+	}
+	for _, run := range s.passedRuns {
+		if containsAll(run, set) {
+			return true, nil
+		}
+	}
+	pattern := coverage.RunPattern(slices.Sorted(maps.Keys(set)))
+	if len(set) >= len(s.cov.Tests) || len(pattern) > maxRunPattern {
+		if s.baselineErr != nil {
+			return false, nil
+		}
+		err := e.baseline(ctx, s)
+		if err != nil && s.baselineErr == nil {
+			return false, err // 取り消しか、起動の失敗
+		}
+		return err == nil, nil
+	}
+	key := pattern
+	if _, failed := s.failedSets[key]; failed {
+		return false, nil
+	}
+	_, err := e.tc.baseline(ctx, s.bin, s.dir, []string{"-test.run=" + pattern})
+	var exitErr *exec.ExitError
+	if errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr) && ctx.Err() == nil {
+		fw := &failWatcher{}
+		fmt.Fprintln(fw, err.Error())
+		if s.failedSets == nil {
+			s.failedSets = map[string]string{}
+		}
+		s.failedSets[key] = fw.name()
+		if s.baselineWarning == "" {
+			s.baselineWarning = baselineFailureWarning(s.path, fw.name())
+		}
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", s.path, err)
+	}
+	s.passedRuns = append(s.passedRuns, set)
+	return true, nil
+}
+
+func containsAll(run, set map[string]bool) bool {
+	for t := range set {
+		if !run[t] {
+			return false
+		}
+	}
+	return true
+}
+
+// runBaseline は、変異なしの実行を 1 回します。テストが落ちたら s.baselineErr と s.baselineWarning に覚えます
+// (取り消しと起動の失敗は覚えない。baseline を見てください)。
+func (e *runEnv) runBaseline(ctx context.Context, s *testSource, args []string) (time.Duration, error) {
+	took, err := e.tc.baseline(ctx, s.bin, s.dir, args)
 	var exitErr *exec.ExitError
 	if errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr) && ctx.Err() == nil {
 		fw := &failWatcher{}
 		fmt.Fprintln(fw, err.Error())
 		s.baselineErr = fmt.Errorf("%s: %w", s.path, err)
 		s.baselineWarning = baselineFailureWarning(s.path, fw.name())
-		return s.baselineErr
+		return 0, s.baselineErr
 	}
 	if err != nil {
-		return fmt.Errorf("%s: %w", s.path, err)
+		return 0, fmt.Errorf("%s: %w", s.path, err)
 	}
-	s.took, s.baselined = took, true
-	return nil
+	return took, nil
 }
 
 // pkgRun は、前回と違うパッケージ 1 つを判定します(2 段目)。
@@ -363,7 +511,9 @@ type pkgRun struct {
 // ほかのパッケージのテスト元 s で変異なしの全テストが失敗したら、止めずに警告を出し、s をこのパッケージの判定に
 // 使いません。集めたミュータントの Tests とテストのハッシュから s のテストを除き(除かないと、s が直ったあとも、
 // 実行していないテストで判定した記録を使い回す)、ほかに実行するテスト元がなければ NoCoverage にします。
-// s がこのパッケージなら、エラーで止めます。
+// s のカバレッジ用のビルドか測定が失敗したときも、同じく警告を出して、s を初めから使いません。
+// s がこのパッケージなら、どちらもエラーで止めます。外したときは、記録にこのパッケージのハッシュを付けません
+// (pr.dropped。saveSnapshot)。
 func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	p, e := pr.p, pr.env
 	results := make([]MutantResult, len(pr.mutants))
@@ -393,12 +543,48 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		defer early.stop()
 	}
 	var warnings []string
-	for _, s := range pr.sources {
-		if err := e.measure(ctx, s); err != nil {
+	var sources []*testSource // カバレッジを測れたテスト元(pr.sources の順)
+	measure := func(ss []*testSource) error {
+		for _, s := range ss {
+			if err := e.measure(ctx, s); err != nil {
+				if s.covErr == nil || s == own {
+					return err
+				}
+				warnings = append(warnings, s.covWarning)
+				pr.dropped = true
+				continue
+			}
+			sources = append(sources, s)
+			if s.warning != "" {
+				warnings = append(warnings, s.warning)
+			}
+		}
+		return nil
+	}
+	// 速い範囲(Config.CrossAll でない)では、自分のテストが通るミュータントは、フラグなしと同じく自分のテストだけで
+	// 判定する(byOwn)。ほかのテスト元のカバレッジは、自分のテストが通らないミュータントがあるときだけ測る。
+	rest := pr.sources
+	byOwn := make([]*MutantResult, len(pr.mutants))
+	needRest := e.cfg.CrossAll || own == nil
+	if own != nil {
+		if err := measure(pr.sources[:1]); err != nil {
 			return nil, nil, err
 		}
-		if s.warning != "" {
-			warnings = append(warnings, s.warning)
+		rest = pr.sources[1:]
+		for i, m := range pr.mutants {
+			if _, ex := excludedBeforeBuild[m.Site]; ex || e.cfg.CrossAll {
+				continue
+			}
+			if r := selectTests(m, []*testSource{own}); r.Status != NoCoverage {
+				byOwn[i] = &r
+			} else {
+				needRest = true
+			}
+		}
+	}
+	if needRest {
+		if err := measure(rest); err != nil {
+			return nil, nil, err
 		}
 	}
 	if early != nil {
@@ -413,7 +599,12 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			results[i] = MutantResult{Mutant: m, Status: CompileError, Reason: reason}
 			continue
 		}
-		r := selectTests(m, pr.sources)
+		var r MutantResult
+		if byOwn[i] != nil {
+			r = *byOwn[i]
+		} else {
+			r = selectTests(m, sources)
+		}
 		if r.Status == NoCoverage {
 			results[i] = r
 			continue
@@ -446,7 +637,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	for _, i := range pending {
 		results[i].Status = Survived
 	}
-	for _, s := range pr.sources {
+	for _, s := range sources {
 		var batch []int
 		for _, i := range pending {
 			if results[i].unit(s) != nil {
@@ -467,17 +658,30 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			s.bin = bin
 		}
 		batch = slices.DeleteFunc(batch, excluded)
-		if err := e.baseline(ctx, s); err != nil {
-			if s.baselineErr == nil || s == own {
+		// 変異なしの実行。自分のテスト元は全テストで、落ちたら止める。ほかのテスト元は使うテストだけで、落ちる組を
+		// 使うミュータントからは s を外す(drop)。
+		var drop []int
+		if s == own {
+			if err := e.baseline(ctx, s); err != nil {
 				return nil, nil, err
 			}
+		} else {
+			var err error
+			if drop, err = e.baselineTests(ctx, s, results, batch); err != nil {
+				return nil, nil, err
+			}
+		}
+		if len(drop) > 0 {
 			warnings = append(warnings, s.baselineWarning)
 			pr.dropped = true
-			for _, i := range batch {
+			for _, i := range drop {
 				r := &results[i]
 				r.useUnits(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src == s }))
 				r.testHashes = subset(pr.testHashes, r.Tests)
 			}
+			batch = slices.DeleteFunc(batch, func(i int) bool { return slices.Contains(drop, i) })
+		}
+		if len(batch) == 0 {
 			pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
 			continue
 		}
@@ -498,6 +702,11 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 // defaultLimit は、テスト元 s での単位 u の実行 1 回の既定の上限です。s.took は s の変異なしの全テストを 1 本だけ
 // 実行した時間です。s.cov.Durations はミュータントの実行と同じ数を同時に動かして測るので、並列の負荷による
 // 遅れが入ります。
+//
+// 全テストの変異なしの実行をしていないテスト元(ほかのパッケージの判定で、使うテストだけを確かめたもの。
+// baselineTests)では、s.took の代わりに、測った全テストの時間の合計を下限にします。1 つずつ別のプロセスで、
+// 並列の負荷の下で測った時間の合計なので、全テストを 1 本だけ実行した時間より長いとみなします(上限を、全テストを
+// 実行したときより短くしないため。短くすると、終わるはずのミュータントが Timeout になり、スコアが黙って上がる)。
 func defaultLimit(s *testSource, u *runUnit) time.Duration {
 	tests := u.tests
 	if u.runsAll() {
@@ -507,7 +716,14 @@ func defaultLimit(s *testSource, u *runUnit) time.Duration {
 	for _, t := range tests {
 		sum += s.cov.Durations[t]
 	}
-	return 3*max(s.took, sum) + 5*time.Second
+	floor := s.took
+	if !s.baselined {
+		floor = 0
+		for _, t := range s.cov.Tests {
+			floor += s.cov.Durations[t]
+		}
+	}
+	return 3*max(floor, sum) + 5*time.Second
 }
 
 func subset(m map[string]string, keys []string) map[string]string {

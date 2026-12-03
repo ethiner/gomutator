@@ -101,10 +101,17 @@ type Config struct {
 	// リンクするほかのパッケージのテスト(テストファイルだけのパッケージを含む)でも判定します。
 	// false なら、そのパッケージのテストだけで判定します。
 	CrossPackage bool
+	// CrossAll は、CrossPackage のとき、自分のパッケージのテストが通るミュータント(自分のテストで生き残ったもの)も、
+	// ほかのテスト元のテストで判定します(全部の範囲)。false なら、ほかのテスト元で判定するのは、自分のパッケージの
+	// テストが通らないミュータント(フラグなしなら NoCoverage になるもの)だけです(速い範囲)。
+	CrossAll bool
 
 	// tools は go コマンドとテストバイナリの代わりです(テストで偽の実装に差し替える)。
 	// nil なら本物を使います(toolchain.go)。
 	tools toolchain
+	// coverPkgLimit は、-coverpkg に渡す値の長さの上限です(coverPkgs)。0 なら maxCoverPkg です
+	// (テストで小さくする)。
+	coverPkgLimit int
 }
 
 // Report は Run の結果です。
@@ -142,8 +149,16 @@ func baselineFailureWarning(pkgPath, failed string) string {
 	if failed != "" {
 		detail = "(最初に失敗したテスト: " + failed + ")"
 	}
-	return fmt.Sprintf("%s のテストは、変異なしで実行すると失敗しました%s。ほかのパッケージのミュータントの判定には、このパッケージのテストを使いません",
+	return fmt.Sprintf("%s のテストは、変異なしで実行すると失敗しました%s。落ちるテストの組を使う、ほかのパッケージのミュータントの判定には、このパッケージのテストを使いません",
 		pkgPath, detail)
+}
+
+// coverFailureWarning は、テスト元 pkgPath のカバレッジ用のビルドか、テストの一覧の取得(stage)が失敗したので、
+// ほかのパッケージの判定に使わないときの警告です。実行のたびに変わるもの(go の出力)は入れません
+// (baselineFailureWarning と同じ理由)。
+func coverFailureWarning(pkgPath, stage string) string {
+	return fmt.Sprintf("%s のテストのカバレッジを測れませんでした(%sが失敗しました)。ほかのパッケージのミュータントの判定には、このパッケージのテストを使いません",
+		pkgPath, stage)
 }
 
 // warn は警告を足します。同じ警告は 1 回だけにします(--cross-package では、1 つのテスト元の警告が、
@@ -257,6 +272,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 	}
 	sources := sourcesFor(pkgs, deps, cfg.CrossPackage)
+	sources.all = cfg.CrossAll
 
 	// キャッシュ。保存先が空なら使わない。
 	var snap *cache.Snapshot
@@ -340,9 +356,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			}
 		}
 	}
-	env := &runEnv{cfg: cfg, dir: dir, tmp: tmp, rep: rep, b: b, tc: tc}
+	env := &runEnv{cfg: cfg, dir: dir, tmp: tmp, rep: rep, b: b, tc: tc, patterns: patterns}
 	pkgWarnings := map[string][]string{}
-	unstamped := map[string]bool{} // 変異なしで落ちたテスト元を外したパッケージ(saveSnapshot)
+	unstamped := map[string]bool{} // 変異なしで落ちたか、カバレッジを測れなかったテスト元を外したパッケージ(saveSnapshot)
 	for _, p := range pkgs {
 		mutants := byPkg[p.PkgPath]
 		if len(mutants) == 0 {
@@ -449,10 +465,10 @@ func Build(ctx context.Context, dir, pkgPath, overlay, out string) (string, erro
 var errBaselineFailed = errors.New("変異なしでテストが失敗しました。先にテストを直してください")
 
 // Baseline は、どのミュータントも有効にせずにテストを実行し、通ることを確かめます。
-// かかった時間を返します。
-func Baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error) {
+// かかった時間を返します。args はテストバイナリに渡す引数です(空なら全テスト)。
+func Baseline(ctx context.Context, bin, pkgDir string, args ...string) (time.Duration, error) {
 	start := time.Now()
-	cmd := exec.CommandContext(ctx, bin)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = pkgDir
 	cmd.Env = environ(-1)
 	out, err := proctree.CombinedOutput(cmd)
@@ -465,6 +481,22 @@ func Baseline(ctx context.Context, bin, pkgDir string) (time.Duration, error) {
 // maxRunPattern は -test.run に渡す正規表現の長さの上限です。Windows のコマンドラインは
 // 32767 文字までなので、余裕をみて、これを超えるときは全テストを実行します。
 const maxRunPattern = 16 << 10
+
+// maxCoverPkg は -coverpkg に渡す値の長さの上限です(maxRunPattern と同じ理由)。
+const maxCoverPkg = 16 << 10
+
+// coverPkgs は、テスト元のカバレッジ用のビルドで -coverpkg に渡すものを返します。ふつうはリンク先 links
+// (読み込んだパッケージのインポートパス)です。カンマでつなぐと limit を超えるときは、読み込みに使った
+// パターン patterns を渡します。リンク先はどれも読み込んだパッケージで、読み込んだパッケージはどれも patterns に
+// 一致するので、計測するパッケージはリンク先を含みます(go は -coverpkg のパターンを、go test を実行する
+// ディレクトリから解釈する)。多く計測した分のブロックは、どのミュータントとも照合しないので、判定は変わりません
+// (ミュータントの位置を引くのは、そのパッケージをリンクするテスト元のマップだけ)。
+func coverPkgs(links, patterns []string, limit int) []string {
+	if len(strings.Join(links, ",")) <= limit {
+		return links
+	}
+	return patterns
+}
 
 // selectTests は、ミュータント m を判定するために、テスト元 sources(カバレッジを測ったもの)のどのテストを
 // 実行するかを決めます。

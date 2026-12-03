@@ -7,6 +7,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/ethiner/gomutator/internal/coverage"
 )
 
 // crossModule は、テストのない b を、a のテストだけが通るモジュールです。e2e はテストファイルだけのパッケージで、
@@ -541,5 +544,359 @@ func TestRunCrossPackageCanceled(t *testing.T) {
 	checkCross(t, "取り消しのあと", rep, crossAll)
 	if rep.Reused != 0 || len(rep.Warnings) != 0 {
 		t.Errorf("取り消しのあと: 使い回し %d 個、警告 %q", rep.Reused, rep.Warnings)
+	}
+}
+
+// TestRunCrossPackageLongCoverPkg は、リンク先をカンマでつなぐと -coverpkg の上限を超えるとき、読み込みに使った
+// パターンを渡し、判定が変わらないことを確かめます(Windows のコマンドラインは 32767 文字まで)。
+func TestRunCrossPackageLongCoverPkg(t *testing.T) {
+	parallelRun(t)
+	c := newCrossEnv(t)
+	cfg := c.crossConfig(true, "./...")
+	cfg.coverPkgLimit = len("example.com/cross/a") // 1 つなら収まり、2 つ以上つなぐと超える
+	rep, _ := c.runConfig(cfg)
+	checkCross(t, "./...", rep, crossAll)
+	expectRuns(t, "./...", rep, 2, 2, 10)
+	// a はリンク先が a と b なのでパターンで、e2e は b だけなのでそのまま渡す。
+	want := map[string][]string{"example.com/cross/a": {"./..."}, "example.com/cross/e2e": {"example.com/cross/b"}}
+	got := map[string][]string{}
+	for bin, links := range c.f.covLinks {
+		got[c.f.covPkgs[bin]] = links
+	}
+	if !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("-coverpkg = %q, want %q", got, want)
+	}
+}
+
+// TestRunCrossPackageBrokenCover は、ほかのパッケージの判定のためだけに使うテスト元(e2e)のカバレッジ用のビルドか、
+// テストの一覧の取得が失敗したら、変異なしで落ちたときと同じく、警告を出してそのテスト元を外して続けることを
+// 確かめます。外した記録は 1 段目で使わず、直ったら e2e で判定し直します。自分のパッケージのテスト元が失敗したら
+// これまでどおり止め、取り消しは失敗と取り違えません。
+func TestRunCrossPackageBrokenCover(t *testing.T) {
+	parallelRun(t)
+	for _, stage := range []string{"build", "list"} {
+		t.Run(stage, func(t *testing.T) {
+			c := newCrossEnv(t)
+			c.f.coverFail = map[string]string{"example.com/cross/e2e": stage}
+			cfg := c.config("./...")
+			cfg.Mutators, cfg.CrossPackage = nil, true
+			wantWarn := coverFailureWarning("example.com/cross/e2e", map[string]string{"build": "カバレッジ用のビルド", "list": "テストの一覧の取得"}[stage])
+			for _, step := range []string{"1 回目", "2 回目"} {
+				c.f.takeRuns()
+				rep, _ := c.runConfig(cfg)
+				checkCross(t, step, rep, withoutE2E())
+				if !slices.Equal(rep.Warnings, []string{wantWarn}) {
+					t.Errorf("%s: 警告 = %q, want %q", step, rep.Warnings, wantWarn)
+				}
+				for _, r := range rep.Results {
+					if crossKey(r) == "b/Pos:>→>=" && strings.Join(r.Tests, ",") != "example.com/cross/a.TestSign" {
+						t.Errorf("%s: >→>=: 判定に使ったテスト = %q", step, r.Tests)
+					}
+				}
+				// 外した記録は 1 段目で使わないので、2 回目も b は 2 段目に入り、e2e のカバレッジをまた試す。
+				if !slices.Contains(c.f.coverBuilds, "example.com/cross/e2e") {
+					t.Errorf("%s: e2e のカバレッジ用のビルドを試していません(%q)", step, c.f.coverBuilds)
+				}
+			}
+			// 直ったら、e2e で判定し直す。
+			c.f.coverFail = nil
+			rep, _ := c.runConfig(cfg)
+			checkCross(t, "直った", rep, crossAll)
+			if len(rep.Warnings) != 0 {
+				t.Errorf("直った: 警告 = %q", rep.Warnings)
+			}
+		})
+	}
+
+	// go やテストバイナリを起動できないのは、テスト元の失敗ではないので、外して続けずにエラーで止める
+	// (外して続けると、NoCoverage が増えた結果を保存する)。
+	for _, stage := range []string{"build-start", "list-start"} {
+		t.Run(stage, func(t *testing.T) {
+			c := newCrossEnv(t)
+			c.f.coverFail = map[string]string{"example.com/cross/e2e": stage}
+			cfg := c.config("./...")
+			cfg.Mutators, cfg.CrossPackage = nil, true
+			if _, err := Run(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "起動できません") {
+				t.Fatalf("e2e を起動できないときのエラー = %v", err)
+			}
+			// 何も保存していないので、起動できるようになったら、e2e で判定する。
+			c.f.coverFail = nil
+			rep, _ := c.runConfig(cfg)
+			checkCross(t, "起動できるようになった", rep, crossAll)
+			if rep.Reused != 0 || len(rep.Warnings) != 0 {
+				t.Errorf("起動できるようになった: 使い回し %d 個、警告 %q", rep.Reused, rep.Warnings)
+			}
+		})
+	}
+
+	t.Run("自分のパッケージ", func(t *testing.T) {
+		c := newCrossEnv(t)
+		c.f.coverFail = map[string]string{"example.com/cross/a": "build"}
+		if _, err := Run(context.Background(), c.crossConfig(true, "./...")); err == nil || !strings.Contains(err.Error(), "example.com/cross/a") {
+			t.Errorf("a のカバレッジ用のビルドが失敗したときのエラー = %v", err)
+		}
+	})
+
+	t.Run("取り消し", func(t *testing.T) {
+		c := newCrossEnv(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		c.f.onCover = func(_ context.Context, pkg string) {
+			if pkg == "example.com/cross/e2e" {
+				cancel()
+			}
+		}
+		cfg := c.config("./...")
+		cfg.Mutators, cfg.CrossPackage = nil, true
+		if _, err := Run(ctx, cfg); err == nil {
+			t.Fatal("取り消したのにエラーになりません")
+		}
+		// 何も保存していないので、次の実行は全部を判定し直し、e2e も使う。
+		c.f.onCover = nil
+		rep, _ := c.runConfig(cfg)
+		checkCross(t, "取り消しのあと", rep, crossAll)
+		if rep.Reused != 0 || len(rep.Warnings) != 0 {
+			t.Errorf("取り消しのあと: 使い回し %d 個、警告 %q", rep.Reused, rep.Warnings)
+		}
+	})
+}
+
+// TestRunCrossPackagePartialBaseline は、ほかのパッケージの判定に使うテスト元(e2e)の変異なしの実行を、
+// 判定に使うテストだけにすることを確かめます。使わないテスト(TestOther)が変異なしで落ちても、e2e は外さず、
+// 使うテスト(TestZero)が落ちるときだけ、これまでどおり外して警告を出します。
+func TestRunCrossPackagePartialBaseline(t *testing.T) {
+	parallelRun(t)
+	world := func(broken string) map[string][]*fakeTest {
+		w := crossWorld()
+		w["example.com/cross/e2e"] = append(w["example.com/cross/e2e"], &fakeTest{name: "TestOther", covers: []string{"example.com/cross/a.Sign"}})
+		for _, ft := range w["example.com/cross/e2e"] {
+			ft.baselineBroken = ft.name == broken
+		}
+		return w
+	}
+	run := func(broken string) (*Report, *fakeToolchain) {
+		t.Helper()
+		c := newFakeEnv(t, crossModule, world(broken))
+		c.f.list = memoList(realToolchain{}.listDeps)
+		rep, _ := c.runConfig(c.crossConfig(true, "./..."))
+		return rep, c.f
+	}
+
+	// 使わないテストが落ちる: e2e は TestZero だけを変異なしで実行し、>→>= を検出する。
+	rep, f := run("TestOther")
+	checkCross(t, "TestOther が落ちる", rep, crossAll)
+	if len(rep.Warnings) != 0 {
+		t.Errorf("TestOther が落ちる: 警告 = %q", rep.Warnings)
+	}
+	var e2e []string
+	for _, b := range f.baselines {
+		if b.pkg == "example.com/cross/e2e" {
+			e2e = append(e2e, b.args)
+		}
+	}
+	if !slices.Equal(e2e, []string{"-test.run=" + coverage.RunPattern([]string{"TestZero"})}) {
+		t.Errorf("e2e の変異なしの実行 = %q, want TestZero だけ", e2e)
+	}
+
+	// 使うテストが落ちる: これまでどおり e2e を外す。
+	rep, _ = run("TestZero")
+	checkCross(t, "TestZero が落ちる", rep, withoutE2E())
+	if want := baselineFailureWarning("example.com/cross/e2e", "TestZero"); !slices.Equal(rep.Warnings, []string{want}) {
+		t.Errorf("TestZero が落ちる: 警告 = %q, want %q", rep.Warnings, want)
+	}
+}
+
+// TestDefaultLimitPartialBaseline は、全テストの変異なしの実行をしていないテスト元では、上限の下限に、測った
+// 全テストの時間の合計を使うことを確かめます(全テストを 1 本だけ実行した時間より短くしないため)。
+func TestDefaultLimitPartialBaseline(t *testing.T) {
+	s := &testSource{cov: &coverage.Map{Tests: []string{"TestA", "TestB", "TestC"},
+		Durations: map[string]time.Duration{"TestA": time.Second, "TestB": 2 * time.Second, "TestC": 4 * time.Second}}}
+	u := &runUnit{src: s, tests: []string{"TestA"}}
+	if got, want := defaultLimit(s, u), 3*7*time.Second+5*time.Second; got != want {
+		t.Errorf("全テストの実行なし: 上限 = %v, want %v(合計 7 秒の 3 倍に 5 秒)", got, want)
+	}
+	s.took, s.baselined = 3*time.Second, true
+	if got, want := defaultLimit(s, u), 3*3*time.Second+5*time.Second; got != want {
+		t.Errorf("全テストの実行あり: 上限 = %v, want %v(T の 3 倍に 5 秒)", got, want)
+	}
+}
+
+// scopeModule は、crossModule の b に、Pos を通る自分のテスト TestPos を足したモジュールです。TestPos は Pos の
+// >→>= を見逃し(a.TestSign も見逃し、e2e.TestZero は検出する)。Unused は、b のテストは通らず、a.TestSign が通って
+// 検出します(偽の世界の決めごと)。
+func scopeModule() (map[string]string, map[string][]*fakeTest) {
+	module := maps.Clone(crossModule)
+	module["b/b_test.go"] = "package b\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) {\n\tif !Pos(1) {\n\t\tt.Fatal(\"Pos\")\n\t}\n}\n"
+	world := crossWorld()
+	world["example.com/cross/b"] = []*fakeTest{{name: "TestPos", covers: []string{"Pos"}, survive: []string{"Pos >→>="}}}
+	world["example.com/cross/a"][0].covers = append(world["example.com/cross/a"][0].covers, "example.com/cross/b.Unused")
+	return module, world
+}
+
+// TestRunCrossPackageScope は、--cross-package の 2 つの範囲を確かめます。速い範囲(既定)では、自分のテストが
+// 通るミュータントは自分のテストだけで判定し(生き残ってもほかのテスト元で実行しない)、ほかのテスト元のカバレッジも
+// 測りません。全部の範囲(Config.CrossAll)では、自分のテストで生き残ったものも、ほかのテスト元で判定します。
+// 範囲を付け替えたら、前の範囲の結果を黙って使いません(1 段目は範囲ごとに分け、2 段目は判定に使うテストの集合で
+// 確かめ直す)。
+func TestRunCrossPackageScope(t *testing.T) {
+	parallelRun(t)
+	module, world := scopeModule()
+	c := newFakeEnv(t, module, world)
+	c.f.list = memoList(realToolchain{}.listDeps)
+	run := func(all bool) *Report {
+		t.Helper()
+		cfg := c.config("./b", "./a", "./e2e")
+		cfg.Mutators, cfg.CrossPackage, cfg.CrossAll = nil, true, all
+		c.f.takeRuns()
+		rep, _ := c.runConfig(cfg)
+		return rep
+	}
+	ownWant := map[string]crossWant{
+		"b/Pos:>→<": {Killed, "TestPos"}, "b/Pos:>→<=": {Killed, "TestPos"}, "b/Pos:>→==": {Killed, "TestPos"},
+		"b/Pos:>→!=": {Killed, "TestPos"}, "b/Pos:return→ゼロ値": {Killed, "TestPos"},
+		"b/Unused:+→-": {Killed, "a.TestSign"}, "b/Unused:return→ゼロ値": {Killed, "a.TestSign"},
+		"a/Sign:条件→true": {Killed, "TestSign"}, "a/Sign:条件→false": {Killed, "TestSign"}, "a/Sign:return→ゼロ値": {Killed, "TestSign"},
+	}
+	fast := maps.Clone(ownWant)
+	fast["b/Pos:>→>="] = crossWant{Survived, ""}
+	all := maps.Clone(ownWant)
+	all["b/Pos:>→>="] = crossWant{Killed, "e2e.TestZero"}
+	ranElsewhere := func() []string {
+		var out []string
+		for _, r := range c.f.runs {
+			if strings.HasPrefix(r.name, "Pos ") && r.src != "example.com/cross/b" {
+				out = append(out, r.src)
+			}
+		}
+		return out
+	}
+
+	// 速い範囲で、自分のテストが全部を通るとき(ROR だけ。Pos のミュータントだけになる)は、ほかのテスト元の
+	// カバレッジを測らない(e2e は b の判定にしか使わない)。キャッシュは使わない。
+	cfg := c.crossConfig(true, "./b", "./e2e")
+	cfg.Mutators = []string{"ROR"}
+	c.f.takeRuns()
+	c.runConfig(cfg)
+	if slices.Contains(c.f.coverBuilds, "example.com/cross/e2e") {
+		t.Errorf("速い範囲(ROR だけ): e2e のカバレッジを測った(%q)", c.f.coverBuilds)
+	}
+
+	// 速い範囲: >→>= は TestPos だけで判定して Survived。自分のテストが通る Pos のミュータントは、ほかのテスト元で
+	// 実行しない。自分のテストが通らない Unused は、a のテストで判定する。
+	rep := run(false)
+	checkCross(t, "速い範囲", rep, fast)
+	if got := ranElsewhere(); len(got) != 0 {
+		t.Errorf("速い範囲: b のミュータントを %q で実行した", got)
+	}
+	for _, r := range rep.Results {
+		if crossKey(r) == "b/Pos:>→>=" && strings.Join(r.Tests, ",") != "TestPos" {
+			t.Errorf("速い範囲: >→>= の判定に使ったテスト = %q, want TestPos だけ", r.Tests)
+		}
+	}
+
+	// 全部の範囲に付け替える: >→>= を a と e2e で判定し直し、e2e で検出する(速い範囲の Survived を使い回さない)。
+	rep = run(true)
+	checkCross(t, "全部の範囲", rep, all)
+	if got := ranElsewhere(); !slices.Equal(got, []string{"example.com/cross/a", "example.com/cross/e2e"}) {
+		t.Errorf("全部の範囲: b のミュータントをほかで実行したテスト元 = %q", got)
+	}
+
+	// 速い範囲に戻す: e2e で検出した Killed を使い回さず、TestPos だけで判定し直して Survived。
+	rep = run(false)
+	checkCross(t, "速い範囲に戻す", rep, fast)
+	if got := c.f.takeRuns(); !slices.Equal(got, []string{"Pos 3:>→>="}) {
+		t.Errorf("速い範囲に戻す: 実行したミュータント = %q, want >→>= だけ", got)
+	}
+}
+
+// orderModule は、テストのない b と c を、テストファイルだけのパッケージ e2e のテストが通るモジュールです。
+var orderModule = map[string]string{
+	"go.mod": "module example.com/order\n\ngo 1.22\n",
+	"b/b.go": "package b\n\nfunc Pos(x int) bool { return x > 0 }\n",
+	"c/c.go": "package c\n\nfunc Neg(x int) bool { return x < 0 }\n",
+	"e2e/e2e_test.go": "package e2e\n\nimport (\n\t\"testing\"\n\n\t\"example.com/order/b\"\n\t\"example.com/order/c\"\n)\n\n" +
+		"func TestSetup(t *testing.T) { b.Pos(1); c.Neg(1) }\n\nfunc TestUse(t *testing.T) { c.Neg(1) }\n\nfunc TestOther(t *testing.T) {}\n",
+}
+
+// TestRunCrossPackageOrderAcrossBatches は、ほかのテスト元の変異なしの実行を、束をまたいで貯めた「通ったテスト」で
+// 済ませず、束で使うテストを一緒に実行して確かめることを確かめます。
+// e2e の TestUse は、TestSetup のあとに動くと落ちます(どちらも単独では通る)。b の束は TestSetup だけを使い、
+// c の束は TestSetup と TestUse を使います。c のミュータントを、変異と関係なく TestUse で Killed にしてはいけません。
+// これまでと同じく、警告を出して、c の判定に e2e を使いません。
+func TestRunCrossPackageOrderAcrossBatches(t *testing.T) {
+	parallelRun(t)
+	world := map[string][]*fakeTest{
+		"example.com/order/e2e": {
+			{name: "TestSetup", covers: []string{"example.com/order/b.Pos", "example.com/order/c.Neg"}, weak: true},
+			{name: "TestUse", covers: []string{"example.com/order/c.Neg"}, after: "TestSetup"},
+			{name: "TestOther"},
+		},
+	}
+	c := newFakeEnv(t, orderModule, world)
+	c.f.list = memoList(realToolchain{}.listDeps)
+	rep, _ := c.runConfig(c.crossConfig(true, "./..."))
+	for _, r := range rep.Results {
+		switch {
+		case r.PkgPath == "example.com/order/c" && r.Status != NoCoverage:
+			t.Errorf("c のミュータント %s: %s(%s)。変異なしで一緒に実行すると落ちるテストで判定した", crossKey(r), r.Status, r.KilledBy)
+		case r.PkgPath == "example.com/order/b" && r.Status != Survived:
+			t.Errorf("b のミュータント %s: %s, want Survived(TestSetup は単独で通り、何も検出しない)", crossKey(r), r.Status)
+		}
+	}
+	if want := baselineFailureWarning("example.com/order/e2e", "TestUse"); !slices.Contains(rep.Warnings, want) {
+		t.Errorf("警告 = %q, want %q を含む", rep.Warnings, want)
+	}
+}
+
+// TestRunCrossPackageOrderCacheMatchesNoCache は、テストどうしが順に依存するテスト元があっても、キャッシュありの
+// 判定が --no-cache と同じになることを確かめます。e2e の TestOrder は、
+// TestUnused のあとに動くと落ちます。1 回目は ROR だけ(Pos のミュータントだけで、束は TestZero だけを使う)、
+// 2 回目はファイルを変えずに全部を判定します。同じミュータントの判定が、一緒に判定するミュータントで変わっては
+// いけません(Pos のミュータントは TestZero で判定し、Unused のミュータントは警告を出して e2e を使わない)。
+func TestRunCrossPackageOrderCacheMatchesNoCache(t *testing.T) {
+	parallelRun(t)
+	world := func() map[string][]*fakeTest {
+		w := crossWorld()
+		delete(w, "example.com/cross/a")
+		w["example.com/cross/e2e"] = append(w["example.com/cross/e2e"],
+			&fakeTest{name: "TestUnused", covers: []string{"example.com/cross/b.Unused"}},
+			&fakeTest{name: "TestOrder", covers: []string{"example.com/cross/b.Unused"}, after: "TestUnused"})
+		return w
+	}
+	statuses := func(rep *Report) map[string]string {
+		out := map[string]string{}
+		for _, r := range rep.Results {
+			out[crossKey(r)] = r.Status.String() + " " + r.KilledBy
+		}
+		return out
+	}
+	c := newFakeEnv(t, crossModule, world())
+	c.f.list = memoList(realToolchain{}.listDeps)
+	cfg := c.config("./b", "./e2e") // ROR だけ
+	cfg.CrossPackage = true
+	c.runConfig(cfg)
+	cfg.Mutators = nil
+	cached, _ := c.runConfig(cfg)
+
+	c2 := newFakeEnv(t, crossModule, world())
+	c2.f.list = memoList(realToolchain{}.listDeps)
+	fresh, _ := c2.runConfig(c2.crossConfig(true, "./b", "./e2e"))
+
+	if got, want := statuses(cached), statuses(fresh); !maps.Equal(got, want) {
+		t.Errorf("キャッシュあり = %v\n--no-cache = %v", got, want)
+	}
+	for _, r := range fresh.Results {
+		if strings.HasPrefix(crossKey(r), "b/Pos:") && r.Status != Killed {
+			t.Errorf("%s: %s, want Killed(TestZero だけなら変異なしで通る)", crossKey(r), r.Status)
+		}
+		if strings.HasPrefix(crossKey(r), "b/Unused:") && r.Status != NoCoverage {
+			t.Errorf("%s: %s, want NoCoverage(TestUnused と TestOrder を一緒に実行すると落ちる)", crossKey(r), r.Status)
+		}
+	}
+	want := baselineFailureWarning("example.com/cross/e2e", "TestOrder")
+	for _, rep := range []*Report{cached, fresh} {
+		if !slices.Contains(rep.Warnings, want) {
+			t.Errorf("警告 = %q, want %q を含む", rep.Warnings, want)
+		}
 	}
 }
