@@ -153,9 +153,16 @@ func parseRunArgs(args []string) (runOptions, error) {
 			}
 			o.noCache = true
 		case "cross-package":
-			// 値は「--cross-package=all」の形だけで取る(「--cross-package all」の all はパターンとみなす)。
+			// 値は「--cross-package=all」の形だけで取る。「--cross-package all」は、all をパターンとして黙って読み込まず、
+			// エラーにして =all を案内する。範囲の食い違う指定(--cross-package=all と --cross-package)もエラーにする。
 			if hasValue && value != "all" {
 				return o, fmt.Errorf("--cross-package の値は all だけです(省略すると速い範囲): %s", a)
+			}
+			if !hasValue && i+1 < len(args) && args[i+1] == "all" {
+				return o, fmt.Errorf("全部の範囲は --cross-package=all と書いてください(--cross-package all の all はパッケージのパターンになります)")
+			}
+			if o.cross && o.crossAll != hasValue {
+				return o, fmt.Errorf("--cross-package と --cross-package=all を一緒に指定しています。どちらか 1 つにしてください")
 			}
 			o.cross, o.crossAll = true, hasValue
 		case "since":

@@ -30,8 +30,10 @@ type testSource struct {
 	covWarning string
 	bin        string        // 切り替え用のバイナリ。ビルドしていなければ空
 	took       time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
-	// passed は、変異なしの一部のテストの実行(runEnv.baselineTests)で通ったテストです。baselined なら使いません。
-	passed map[string]bool
+	// passedRuns は、変異なしの一部のテストの実行(runEnv.baselineTests)で、一緒に実行して通ったテストの組です。
+	// failedSets は、一緒に実行して落ちたテストの組(setKey)と、最初に失敗したテストの名前です。baselined なら使いません。
+	passedRuns []map[string]bool
+	failedSets map[string]string
 	// baselined は、変異なしの全テストの実行が通ったことを表します。baselineErr は、変異なしの実行(全テストか、
 	// 一部のテスト)が失敗したときのエラーで(1 回の Run で 1 回だけ。そのあとは試さない)、baselineWarning は
 	// そのときにほかのパッケージの判定で出す警告です。

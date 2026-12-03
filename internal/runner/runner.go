@@ -149,7 +149,7 @@ func baselineFailureWarning(pkgPath, failed string) string {
 	if failed != "" {
 		detail = "(最初に失敗したテスト: " + failed + ")"
 	}
-	return fmt.Sprintf("%s のテストは、変異なしで実行すると失敗しました%s。ほかのパッケージのミュータントの判定には、このパッケージのテストを使いません",
+	return fmt.Sprintf("%s のテストは、変異なしで実行すると失敗しました%s。落ちるテストの組を使う、ほかのパッケージのミュータントの判定には、このパッケージのテストを使いません",
 		pkgPath, detail)
 }
 
