@@ -705,16 +705,38 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			batch = slices.DeleteFunc(batch, func(i int) bool {
 				narrow(s, &results[i])
 				u := results[i].unit(s)
-				narrowed[i] = narrowed[i] || u.picked
-				return u.picked && len(u.pick) == 0
+				if u.picked && len(u.pick) == 0 {
+					narrowed[i] = true
+					return true
+				}
+				return false
 			})
 		}
 		if err := runMutants(ctx, e.tc, s, results, batch, e.cfg.Parallel); err != nil {
 			return nil, nil, err
 		}
 		e.rep.TestRuns += len(batch)
+		// 絞った組で検出したもの(Killed、Timeout)は、その組を変異なしで確かめる。組が変異なしでも落ちるなら
+		// (テストどうしの状態で、絞った組だけが落ちる)、その単位は絞らずに、通るテスト全部で判定し直す。
+		redo, err := e.checkPicks(ctx, s, results, batch)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(redo) > 0 {
+			for _, i := range redo {
+				r := &results[i]
+				u := r.unit(s)
+				u.pick, u.picked = nil, false
+				r.Status, r.KilledBy = Survived, ""
+			}
+			if err := runMutants(ctx, e.tc, s, results, redo, e.cfg.Parallel); err != nil {
+				return nil, nil, err
+			}
+			e.rep.TestRuns += len(redo)
+		}
 		for _, i := range batch {
 			ran[i] = true
+			narrowed[i] = narrowed[i] || results[i].unit(s).picked
 		}
 		pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
 	}

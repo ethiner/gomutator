@@ -93,6 +93,10 @@ type fakeTest struct {
 	// after が空でなければ、同じ実行の中で、テスト after のあとに動くと失敗します(テストどうしの順の依存。
 	// 単独では通るので、カバレッジの測定では通る)。変異なしの実行でも、ミュータントの実行でも同じです。
 	after string
+	// dirties、cleans、failsIfDirty は、テストどうしの状態です(同じ実行の中で)。dirties のテストは状態を汚し、
+	// cleans のテストは戻し、failsIfDirty のテストは汚れていると落ちます(変異と関係なく。変異なしの実行でも、
+	// ミュータントの実行でも同じ)。単独と、宣言の順に全部を実行したときは通るように置きます。
+	dirties, cleans, failsIfDirty bool
 	// weak なら、通る関数のミュータントを 1 つも検出しません(カバレッジだけを持つ)。
 	weak    bool
 	survive []string // このテストが殺さないミュータント(「関数名 元→置換」)
@@ -401,14 +405,16 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 	f.baselines = append(f.baselines, fakeBaseline{pkg: f.bins[bin], args: strings.Join(args, " ")})
 	if p := f.pkgs[f.bins[bin]]; p != nil {
 		ran := map[string]bool{}
+		dirty := false
 		for _, t := range p.tests {
 			if run != nil && !run.MatchString(t.name) {
 				continue
 			}
-			if t.broken || t.baselineBroken || t.after != "" && ran[t.after] {
+			if t.broken || t.baselineBroken || t.after != "" && ran[t.after] || t.failsIfDirty && dirty {
 				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)%w", errBaselineFailed, t.name, fakeExit{})
 			}
 			ran[t.name] = true
+			dirty = (dirty || t.dirties) && !t.cleans
 		}
 	}
 	return fakeBaselineTime, nil
@@ -557,12 +563,14 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 	// テストはテストの順に 1 つずつ動く。止まらないテストに来たら、そこから先には進まない。
 	killedBy := ""
 	ran := map[string]bool{}
+	dirty := false
 	for _, t := range selected {
 		v := t.verdict(src, m)
-		if t.after != "" && ran[t.after] {
-			v = fakeFail // 順の依存で、変異と関係なく落ちる
+		if t.after != "" && ran[t.after] || t.failsIfDirty && dirty {
+			v = fakeFail // 順の依存か、汚れた状態で、変異と関係なく落ちる
 		}
 		ran[t.name] = true
+		dirty = (dirty || t.dirties) && !t.cleans
 		switch v {
 		case fakeHang:
 			return Timeout, "", nil

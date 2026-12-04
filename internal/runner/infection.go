@@ -164,6 +164,79 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 	return nil
 }
 
+// checkPicks は、テスト元 s で、束 batch(results の添字)のうち、絞った組(u.picked)で検出した(Killed か Timeout)
+// ミュータントについて、その組を変異なしで実行して確かめ、組が変異なしでも落ちたものの添字を返します(呼び出し側が
+// 絞らずに実行し直す)。
+//
+// 絞った組は、変異なしで一緒に実行したことのない組です。汚すテスト、戻すテスト、汚れていると落ちるテストがあり、
+// 戻すテストだけが感染しないと、絞った組だけが変異と関係なく落ちて、通るテスト全部なら Survived のものが Killed に
+// なります(高く出る向き)。組の結果は s.pickChecks に覚え、同じ組は 1 回だけ実行します。
+// 上限は、その組を使うミュータントの上限の最大で、超えたら落ちたとみなします。取り消しと起動の失敗はエラーです。
+func (e *runEnv) checkPicks(ctx context.Context, s *testSource, results []MutantResult, batch []int) ([]int, error) {
+	limits := map[string]time.Duration{}
+	var order []string
+	for _, i := range batch {
+		r := &results[i]
+		u := r.unit(s)
+		if !u.picked || r.Status != Killed && r.Status != Timeout {
+			continue
+		}
+		p := coverage.RunPattern(u.pick)
+		if _, done := s.pickChecks[p]; done {
+			continue
+		}
+		if _, seen := limits[p]; !seen {
+			order = append(order, p)
+		}
+		limits[p] = max(limits[p], r.limit)
+	}
+	ok := make([]bool, len(order))
+	errs := make([]error, len(order))
+	sem := make(chan struct{}, e.cfg.Parallel)
+	var wg sync.WaitGroup
+	for j, p := range order {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			tctx, cancel := context.WithTimeout(ctx, limits[p])
+			defer cancel()
+			_, err := e.tc.baseline(tctx, s.bin, s.dir, []string{"-test.run=" + p})
+			var exitErr *exec.ExitError
+			switch {
+			case ctx.Err() != nil:
+				errs[j] = ctx.Err()
+			case err == nil:
+				ok[j] = true
+			case tctx.Err() != nil, errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr):
+				// 時間切れか、落ちた。
+			default:
+				errs[j] = fmt.Errorf("%s: 絞った組の変異なしの確かめ: %w", s.path, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	if s.pickChecks == nil {
+		s.pickChecks = map[string]bool{}
+	}
+	for j, p := range order {
+		s.pickChecks[p] = ok[j]
+	}
+	var redo []int
+	for _, i := range batch {
+		r := &results[i]
+		u := r.unit(s)
+		if u.picked && (r.Status == Killed || r.Status == Timeout) && !s.pickChecks[coverage.RunPattern(u.pick)] {
+			redo = append(redo, i)
+		}
+	}
+	return redo, nil
+}
+
 // narrow は、テスト元 s でのミュータント r の単位を、記録で感染したテストに絞ります(u.pick)。絞れないとき
 // (単独で落ちるテストがある、単位のテストの記録が落ちたか時間切れか読めない、2 回の記録で感染が食い違った)と、
 // どのテストも外れないときは、絞りません(u.picked が false。通るテストをすべて実行する)。

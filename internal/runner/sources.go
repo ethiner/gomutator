@@ -29,9 +29,12 @@ type testSource struct {
 	covErr     error
 	covWarning string
 	// rec は、テストごとの感染の記録です(runEnv.record。記録したテストだけ。1 回の Run で 1 回)。
-	rec  map[string]*testRecord
-	bin  string        // 切り替え用のバイナリ。ビルドしていなければ空
-	took time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
+	rec map[string]*testRecord
+	// pickChecks は、絞った組(-test.run の正規表現)を変異なしで実行して通ったかです(runEnv.checkPicks。組ごとに
+	// 1 回の Run で 1 回)。
+	pickChecks map[string]bool
+	bin        string        // 切り替え用のバイナリ。ビルドしていなければ空
+	took       time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
 	// passedRuns は、変異なしの一部のテストの実行(runEnv.baselineTests)で、一緒に実行して通ったテストの組です。
 	// failedSets は、一緒に実行して落ちたテストの組(setKey)と、最初に失敗したテストの名前です。baselined なら使いません。
 	passedRuns []map[string]bool
