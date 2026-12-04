@@ -154,8 +154,13 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 	return enc.Encode(out)
 }
 
+// uninfectedHint は、どのテストでも値が変わらなかった(感染しなかった)理由の見込みです。記録した実行で見たことだけを
+// 言い切り、理由は推測として書きます(時刻や map の順で分かれるテストでは、記録しなかった実行で値が変わることがある。
+// 変異の種類によって、境界の入力がない、ゼロ値しか返さない、式が評価されない、のように意味が違う)。
+const uninfectedHint = "値を変える入力がテストにないか、その式が評価されていないかもしれません"
+
 // uninfectedReason は、どのテストでも値が変わらなかった(感染しなかった)Survived の statusReason です。
-const uninfectedReason = "通るテストはあるが、どのテストでも変異の場所の値が一度も元と変わらない(テストの入力が境界を通っていない)。実行せずに Survived にした"
+const uninfectedReason = "通るテストはあるが、記録した 2 回の実行では、どのテストでも変異の場所の値が元と変わらなかったので、実行せずに Survived にした(" + uninfectedHint + ")"
 
 // relPathInside は、name を dir からの相対パスにして、区切りを / にします。dir の外なら絶対パスのままです。
 func relPathInside(dir, name string) string {

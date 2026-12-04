@@ -461,8 +461,8 @@ func TestTextUninfected(t *testing.T) {
 	out := buf.String()
 	for _, want := range []string{
 		"Survived     a.go:3:",
-		" ROR < → > (テスト 1 個。通るが、値を一度も変えない)",
-		"Survived 1 個のうち 1 個は、通るテストはあるが、どのテストでも変異の場所の値が一度も元と変わらないので、実行せずに Survived にしました(テストの入力が境界を通っていない)",
+		" ROR < → > (テスト 1 個。記録では値が変わらない)",
+		"Survived 1 個のうち 1 個は、通るテストはあるが、記録した 2 回の実行では、どのテストでも変異の場所の値が元と変わらなかったので、実行せずに Survived にしました(値を変える入力がテストにないか、その式が評価されていないかもしれません)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("出力に %q がありません:\n%s", want, out)
@@ -471,7 +471,7 @@ func TestTextUninfected(t *testing.T) {
 	// 印がなければ、数の行は出さない。
 	buf.Reset()
 	Text(&buf, dir, &runner.Report{Results: wideResults(t, dir)})
-	if strings.Contains(buf.String(), "値が一度も元と変わらない") || strings.Contains(buf.String(), "値を一度も変えない") {
+	if strings.Contains(buf.String(), "値が変わらない") || strings.Contains(buf.String(), "値が元と変わらなかった") {
 		t.Errorf("印がないのに出しました:\n%s", buf.String())
 	}
 }
@@ -507,7 +507,7 @@ func TestGitHubUninfected(t *testing.T) {
 	if err := GitHub(&buf, dir, "", &runner.Report{Results: uninfectedResults(t, dir)}); err != nil {
 		t.Fatal(err)
 	}
-	want := ",title=gomutator Survived::ROR < → > が生き残りました(テスト 1 個が通りますが、どのテストでも値が一度も元と変わりません。テストの入力が境界を通っていません)"
+	want := ",title=gomutator Survived::ROR < → > が生き残りました(テスト 1 個が通りますが、記録した 2 回の実行では、どのテストでも値が元と変わりませんでした。値を変える入力がテストにないか、その式が評価されていないかもしれません)"
 	if !strings.Contains(buf.String(), want) {
 		t.Errorf("出力に %q がありません:\n%s", want, buf.String())
 	}

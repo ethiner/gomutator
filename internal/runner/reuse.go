@@ -268,7 +268,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 			continue
 		}
 		e, ok := prev.Mutants[m.Key]
-		if !ok || e.Fingerprint != fp || e.ScopeHash != m.ScopeHash || !e.WithinLimit(timeout) || noInfection && e.Narrowed {
+		if !ok || e.Fingerprint != fp || e.ScopeHash != m.ScopeHash || !e.WithinLimit(timeout) || !e.ReusableIn(noInfection) {
 			return nil, false
 		}
 		st, ok := statusFromString(e.Status)
@@ -278,7 +278,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 		results[i] = MutantResult{
 			Mutant: m, Status: st, Tests: e.Tests, AllTests: e.AllTests, KilledBy: e.KilledBy,
 			Reason: e.Reason, Reused: true, testHashes: e.TestHashes, limit: e.Limit, defaultLimit: e.DefaultLimit,
-			Narrowed: e.Narrowed, Uninfected: e.Uninfected,
+			Narrowed: e.Narrowed, Uninfected: e.Uninfected, noInfection: e.NoInfection,
 		}
 	}
 	return results, true
@@ -612,11 +612,11 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 		r.testHashes = subset(pr.testHashes, r.Tests)
 		if pr.prev != nil {
-			if ent, ok := pr.prev.Mutants[m.Key]; ok && !(e.cfg.NoInfection && ent.Narrowed) && ent.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, e.cfg.Timeout) {
+			if ent, ok := pr.prev.Mutants[m.Key]; ok && ent.ReusableIn(e.cfg.NoInfection) && ent.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, e.cfg.Timeout) {
 				if st, ok := statusFromString(ent.Status); ok {
 					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
 					r.limit, r.defaultLimit = ent.Limit, ent.DefaultLimit
-					r.Narrowed, r.Uninfected = ent.Narrowed, ent.Uninfected
+					r.Narrowed, r.Uninfected, r.noInfection = ent.Narrowed, ent.Uninfected, ent.NoInfection
 					results[i] = r
 					continue
 				}
@@ -744,6 +744,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	// 使い回さない)。Uninfected は、Survived で、1 回も実行しなかったこと。
 	for _, i := range toRun {
 		if r := &results[i]; !excluded(i) && r.Status != NoCoverage {
+			r.noInfection = e.cfg.NoInfection
 			r.Narrowed = narrowed[i]
 			r.Uninfected = r.Status == Survived && narrowed[i] && !ran[i]
 		}
@@ -820,6 +821,7 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 			Reason:      r.Reason,
 			Narrowed:    r.Narrowed,
 			Uninfected:  r.Uninfected,
+			NoInfection: r.noInfection && r.Status == Survived,
 		}
 		if r.Status == Timeout {
 			// 使い回した Timeout も、前の記録の上限を引き継ぐ(0 にすると、次の実行で上限を比べられない)。

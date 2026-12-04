@@ -69,9 +69,12 @@ type MutantResult struct {
 	Reused bool
 	// Narrowed は、通るテスト(Tests)の一部を、記録で値が変わらなかった(感染しなかった)ので実行せずに判定した
 	// ことを表します(Killed、Survived、Timeout)。Uninfected は Survived のとき、どのテストも感染しなかったので、
-	// 1 回も実行しなかったことを表します(Narrowed も true)。通るテストはあるが、どのテストでも値が一度も元と変わらない(テストの入力が
-	// 境界を通っていない)ということです。
+	// 1 回も実行しなかったことを表します(Narrowed も true)。通るテストはあるが、記録した 2 回の実行では、どのテストでも
+	// 値が元と変わらなかった、ということです(値を変える入力がテストにないか、その式が評価されていないかもしれない。
+	// 記録しなかった実行で値が変わらないとは限らない)。
 	Narrowed, Uninfected bool
+	// noInfection は、感染で選ばない回(Config.NoInfection)に判定したことです(Survived ならキャッシュに残す)。
+	noInfection bool
 
 	units      []runUnit         // 実行するときの、テスト元ごとのテスト(Tests と同じ順)
 	testHashes map[string]string // 判定したときの Tests の各テストのハッシュ(キャッシュに保存する)

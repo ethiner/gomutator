@@ -137,9 +137,11 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 	recs := make([]testRecord, len(tests))
 	errs := make([]error, 2*len(tests))
 	sem := make(chan struct{}, e.cfg.Parallel)
-	var wg sync.WaitGroup
-	for i, t := range tests {
-		for pass := 0; pass < 2; pass++ {
+	// 1 回目を全部終えてから 2 回目を始める。同じテストの 2 回を同時に走らせると、時刻で分かれるテストが 2 回とも
+	// 同じ向きにそろいやすく、守りが効かない。
+	for pass := 0; pass < 2; pass++ {
+		var wg sync.WaitGroup
+		for i, t := range tests {
 			wg.Add(1)
 			sem <- struct{}{}
 			go func() {
@@ -149,8 +151,8 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 				recs[i].runs[pass], errs[2*i+pass] = e.tc.record(ctx, s.bin, s.dir, t, file, recordTimeout(s.cov.Durations[t]))
 			}()
 		}
+		wg.Wait()
 	}
-	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%s: 感染の記録: %w", s.path, err)
 	}

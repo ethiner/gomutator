@@ -218,14 +218,19 @@ var _gomutator_recMu _gomutator_sync.Mutex
 
 var _gomutator_recFile *os.File
 
+// _gomutator_infect は、書き終えてから「書いた」を立てる。先に立てると、同じ ID を見たほかのゴルーチンが書き終わる前に
+// 戻り、そのままプロセスが終わると、感染が記録に残らない。2 回目からはロックを取らずに戻る。
 func _gomutator_infect(id int) {
-	if i := id - %[2]d; i >= 0 && i < len(_gomutator_recSeen) {
-		if _gomutator_atomic.LoadUint32(&_gomutator_recSeen[i]) != 0 || !_gomutator_atomic.CompareAndSwapUint32(&_gomutator_recSeen[i], 0, 1) {
-			return
-		}
+	i := id - %[2]d
+	in := i >= 0 && i < len(_gomutator_recSeen)
+	if in && _gomutator_atomic.LoadUint32(&_gomutator_recSeen[i]) != 0 {
+		return
 	}
 	_gomutator_recMu.Lock()
 	defer _gomutator_recMu.Unlock()
+	if in && _gomutator_atomic.LoadUint32(&_gomutator_recSeen[i]) != 0 {
+		return
+	}
 	if _gomutator_recFile == nil {
 		f, err := os.OpenFile(_gomutator_recPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
@@ -235,6 +240,9 @@ func _gomutator_infect(id int) {
 	}
 	if _, err := _gomutator_recFile.WriteString(strconv.Itoa(id) + "\n"); err != nil {
 		_gomutator_recFail(err)
+	}
+	if in {
+		_gomutator_atomic.StoreUint32(&_gomutator_recSeen[i], 1)
 	}
 }
 

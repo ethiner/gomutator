@@ -738,3 +738,30 @@ func TestHang(t *testing.T) { time.Sleep(time.Hour) }
 		t.Error("取り消したのにエラーにならない")
 	}
 }
+
+// TestRunInfectionMarkAfterNoInfection は、--no-infection の回に出した Survived を、既定の回で使い回さずに判定し直し、
+// 「記録では値が変わらない」の印を出すことを確かめます(使い回すと、既定の回なのに印が消えた)。
+// Killed は、どちらの回の記録も使い回します(落ちたテストで裏付けられ、印もない)。
+func TestRunInfectionMarkAfterNoInfection(t *testing.T) {
+	parallelRun(t)
+	world := infWorld()
+	world["example.com/inf"][0].uninfected = []string{"Pos >→>="}
+	world["example.com/inf"][1].uninfected = []string{"Pos >→>="}
+	world["example.com/inf"][1].survive = []string{"Pos >→>="}
+	c := newFakeEnv(t, infModule, world)
+	if r := byName(func() map[string]MutantResult { _, g := c.run(); return g }())["Pos >→>="]; !r.Uninfected {
+		t.Fatalf("1 回目: Pos >→>= の印がない")
+	}
+	cfg := c.config()
+	cfg.NoInfection = true
+	c.runConfig(cfg)
+	c.f.takeRuns()
+	rep, got := c.run()
+	r := byName(got)["Pos >→>="]
+	if r.Status != Survived || !r.Uninfected || r.Reused {
+		t.Errorf("--no-infection のあとの既定: Pos >→>= は %s、Uninfected %v、Reused %v; want Survived、true、判定し直し", r.Status, r.Uninfected, r.Reused)
+	}
+	if rep.Reused != 9 {
+		t.Errorf("--no-infection のあとの既定: 使い回し %d 個, want 9(Pos >→>= のほかは Killed)", rep.Reused)
+	}
+}

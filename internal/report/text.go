@@ -21,7 +21,7 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 		tests := ""
 		note := ""
 		if r.Uninfected {
-			note = "。通るが、値を一度も変えない"
+			note = "。記録では値が変わらない"
 		}
 		switch {
 		case r.AllTests:
@@ -54,8 +54,8 @@ func uninfectedLine(rep *runner.Report) string {
 	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Survived %d 個のうち %d 個は、通るテストはあるが、どのテストでも変異の場所の値が一度も元と変わらないので、実行せずに Survived にしました(テストの入力が境界を通っていない)",
-		rep.Count(runner.Survived), n)
+	return fmt.Sprintf("Survived %d 個のうち %d 個は、通るテストはあるが、記録した 2 回の実行では、どのテストでも変異の場所の値が元と変わらなかったので、実行せずに Survived にしました(%s)",
+		rep.Count(runner.Survived), n, uninfectedHint)
 }
 
 // noneLine は --since で判定するミュータントがなかったときの 1 行です。

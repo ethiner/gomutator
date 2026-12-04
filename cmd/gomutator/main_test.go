@@ -394,7 +394,7 @@ func TestRunTimeoutFlag(t *testing.T) {
 	if got := run([]string{"run", "--mutators", "ROR", "--timeout", "1ns", "--parallel", "1", "--no-cache"}, &stdout, &stderr, runner.Run); got != 0 {
 		t.Fatalf("終了コード = %d\nstderr:\n%s", got, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "Survived 1、Timeout 4、") || !strings.Contains(stdout.String(), "値を一度も変えない") {
+	if !strings.Contains(stdout.String(), "Survived 1、Timeout 4、") || !strings.Contains(stdout.String(), "記録では値が変わらない") {
 		t.Errorf("4 個が Timeout、>= → > は感染しないので実行せずに Survived になるはず:\n%s", stdout.String())
 	}
 	stdout.Reset()
