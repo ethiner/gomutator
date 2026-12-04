@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +44,10 @@ const (
 	// A のテストは「パッケージパス.テスト名」。
 	vTestA = "ex/a.TestA"
 	vTestB = "TestB"
+	// vTestBE と vTestBV は、state の範囲だけで B にあるテストです(どちらも M0 を通る)。TestB が状態を汚し、TestBE が
+	// 戻し、TestBV は汚れていると落ちる、という形にできます(vWorld.dirty)。
+	vTestBE = "TestBE"
+	vTestBV = "TestBV"
 
 	// vDefault は既定の上限です。本物の defaultLimit で、変異なしの時間と測ったテストの時間を 0 にした値
 	// (3×0+5 秒)です。
@@ -72,20 +77,92 @@ type vWorld struct {
 	// second(2 回目だけ)、fail(そのテストの記録の実行が落ちる)。no なら、そのテストの結果は pass です(決定的な
 	// テストでは、感染しないならミュータントでも通る)。first と second は決定的でないテストの代わりで、結果は何でもよい。
 	inf0B, inf0A, inf1A string
+	// trio は、B に TestB のほかに TestBE と TestBV がある世界です(state の範囲)。3 本とも M0 を通り、M0 の結果と
+	// 感染は outBE、infBE と outBV、infBV です。dirty なら、TestB が状態を汚し、TestBE が戻し、TestBV は汚れていると
+	// 変異と関係なく落ちます(同じ実行の中で。単独と、宣言の順の全部では通る)。
+	trio                       bool
+	outBE, outBV, infBE, infBV string
+	dirty                      bool
 }
 
-// infFile は、テスト元のディレクトリに置く、偽のテストバイナリの記録のモードでの感染(「ID 感染」の行)です。
-func (w vWorld) infFile(test string) string {
-	mode := func(m string) string {
-		if m == "" {
-			return "yes"
+// bTests は、B のテストを宣言の順に返します。
+func (w vWorld) bTests() []string {
+	if w.trio {
+		return []string{vTestB, vTestBE, vTestBV}
+	}
+	return []string{vTestB}
+}
+
+// outcome は、ミュータント id を有効にして、テスト t を単独で実行したときの結果です(状態の影響を入れない)。
+func (w vWorld) outcome(id int, t string) string {
+	switch {
+	case id == 0 && t == vTestB:
+		return w.out0B
+	case id == 0 && t == vTestBE:
+		return w.outBE
+	case id == 0 && t == vTestBV:
+		return w.outBV
+	case id == 0 && t == vTestA:
+		return w.out0A
+	case id == 1 && t == vTestA:
+		return w.out1A
+	}
+	return "pass"
+}
+
+func vMode(m string) string {
+	if m == "" {
+		return "yes"
+	}
+	return m
+}
+
+// srcFiles は、テスト元のディレクトリに置く、偽のテストバイナリが読むファイルです。tests.txt(テストの名前を宣言の
+// 順に)、outcome.txt(「ID 結果 テスト名」)、infect.txt(記録のモードでの「ID 感染 テスト名」)、state.txt(テストどうしの
+// 状態。「dirty 名前」「clean 名前」「fails 名前」)。
+func (w vWorld) srcFiles(dir string, a bool) map[string]string {
+	if a {
+		return map[string]string{
+			filepath.Join(dir, "tests.txt"):   "TestA\n",
+			filepath.Join(dir, "outcome.txt"): fmt.Sprintf("0 %s TestA\n1 %s TestA\n", w.out0A, w.out1A),
+			filepath.Join(dir, "infect.txt"):  fmt.Sprintf("0 %s TestA\n1 %s TestA\n", vMode(w.inf0A), vMode(w.inf1A)),
 		}
-		return m
 	}
-	if test == vTestA {
-		return fmt.Sprintf("0 %s\n1 %s\n", mode(w.inf0A), mode(w.inf1A))
+	tests := strings.Join(w.bTests(), "\n") + "\n"
+	out := fmt.Sprintf("0 %s TestB\n", w.out0B)
+	inf := fmt.Sprintf("0 %s TestB\n", vMode(w.inf0B))
+	if w.trio {
+		out += fmt.Sprintf("0 %s TestBE\n0 %s TestBV\n", w.outBE, w.outBV)
+		inf += fmt.Sprintf("0 %s TestBE\n0 %s TestBV\n", vMode(w.infBE), vMode(w.infBV))
 	}
-	return fmt.Sprintf("0 %s\n", mode(w.inf0B))
+	files := map[string]string{
+		filepath.Join(dir, "tests.txt"):   tests,
+		filepath.Join(dir, "outcome.txt"): out,
+		filepath.Join(dir, "infect.txt"):  inf,
+	}
+	if w.dirty {
+		files[filepath.Join(dir, "state.txt")] = "dirty TestB\nclean TestBE\nfails TestBV\n"
+	}
+	return files
+}
+
+// truth は、ミュータント id を、判定に使うべきテストを宣言の順に全部(テスト元ごとに 1 つの実行で、failfast で)
+// 実行したときの判定です(感染で選ばない形。状態の影響を入れる)。遅いものと止まらないもののない世界でだけ使います。
+func (w vWorld) truth(c vConfig, id int) string {
+	dirty := false
+	for _, t := range w.candidates(c, id) {
+		fail := w.outcome(id, t) == "fail" || w.dirty && t == vTestBV && dirty
+		if w.dirty && t == vTestB {
+			dirty = true
+		}
+		if w.dirty && t == vTestBE {
+			dirty = false
+		}
+		if fail {
+			return "Killed"
+		}
+	}
+	return "Survived"
 }
 
 // vConfig は 1 回の実行の設定です。
@@ -128,7 +205,7 @@ func (w vWorld) candidates(c vConfig, id int) []string {
 	var ts []string
 	ownCovers := id == 0 && w.bver == 0
 	if ownCovers {
-		ts = append(ts, vTestB)
+		ts = append(ts, w.bTests()...)
 	}
 	if c.cross && (c.all || !ownCovers) && !w.brokenA && (id == 1 || w.acode == 0) {
 		ts = append(ts, vTestA)
@@ -158,6 +235,12 @@ func (w vWorld) String() string {
 			return m
 		}
 		inf = fmt.Sprintf("。感染は M0 が TestB で %s、TestA で %s、M1 が TestA で %s", mode(w.inf0B), mode(w.inf0A), mode(w.inf1A))
+	}
+	if w.trio {
+		inf += fmt.Sprintf("。M0 は TestBE で %s(感染 %s)、TestBV で %s(感染 %s)", w.outBE, vMode(w.infBE), w.outBV, vMode(w.infBV))
+		if w.dirty {
+			inf += "。TestB が汚し、TestBE が戻し、TestBV は汚れていると落ちる"
+		}
 	}
 	return fmt.Sprintf("F0 は版 %d、B のテストは版 %d、%s、%s、%s。M0 は TestB で %s、TestA で %s。M1 は TestA で %s%s",
 		w.sv0, w.tvB, tb, a, g, w.out0B, w.out0A, w.out1A, inf)
@@ -207,34 +290,63 @@ type vExec struct {
 	step     int
 }
 
-// vFake は偽のテストバイナリです。作業ディレクトリの outcome.txt(「ID 結果 テスト名」の行)で結果を決め、
-// 作業ディレクトリに起動ごとのログ(開始、20ms ごとの経過、終わり)を書きます。
+// vFake は偽のテストバイナリです。作業ディレクトリの tests.txt のテストのうち -test.run に合うものを宣言の順に実行し、
+// outcome.txt(「ID 結果 テスト名」の行)で結果を、state.txt でテストどうしの状態を決めます。作業ディレクトリに起動ごとの
+// ログ(開始、テストごとの始まりと 20ms ごとの経過と結果、終わり)を書きます。記録のモードでは、infect.txt(「ID 感染
+// テスト名」の行)の感染を書きます。
 const vFake = `package main
 
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
 
+func lines(name string) [][]string {
+	data, _ := os.ReadFile(name)
+	var out [][]string
+	for _, line := range strings.Split(string(data), "\n") {
+		if f := strings.Fields(line); len(f) > 0 {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 func main() {
 	id := os.Getenv("GOMUTATOR_ACTIVE")
 	run := "*"
+	failfast := false
 	for _, a := range os.Args[1:] {
 		if v, ok := strings.CutPrefix(a, "-test.run="); ok {
 			run = v
 		}
+		if a == "-test.failfast" {
+			failfast = true
+		}
+	}
+	var selected []string
+	for _, f := range lines("tests.txt") {
+		if run == "*" || regexp.MustCompile(run).MatchString(f[0]) {
+			selected = append(selected, f[0])
+		}
 	}
 	if rec := os.Getenv("GOMUTATOR_RECORD"); rec != "" {
-		record(rec, run)
+		record(rec, selected)
 		return
 	}
-	outcome, test := "pass", ""
-	data, _ := os.ReadFile("outcome.txt")
-	for _, line := range strings.Split(string(data), "\n") {
-		if f := strings.Fields(line); len(f) == 3 && f[0] == id {
-			outcome, test = f[1], f[2]
+	outcomes := map[string]string{}
+	for _, f := range lines("outcome.txt") {
+		if len(f) == 3 && f[0] == id {
+			outcomes[f[2]] = f[1]
+		}
+	}
+	state := map[string]string{}
+	for _, f := range lines("state.txt") {
+		if len(f) == 2 {
+			state[f[0]] = f[1]
 		}
 	}
 	log, err := os.Create(fmt.Sprintf("x-%d-%d.log", os.Getpid(), time.Now().UnixNano()))
@@ -242,20 +354,42 @@ func main() {
 		os.Exit(3)
 	}
 	fmt.Fprintf(log, "start %s %s\n", id, run)
-	start := time.Now()
-	var sleep time.Duration
-	switch outcome {
-	case "slow":
-		sleep = SLOWMS * time.Millisecond
-	case "hang":
-		sleep = time.Hour
+	dirty, failed := false, false
+	for _, t := range selected {
+		fmt.Fprintf(log, "b %s\n", t)
+		outcome := outcomes[t]
+		start := time.Now()
+		var sleep time.Duration
+		switch outcome {
+		case "slow":
+			sleep = SLOWMS * time.Millisecond
+		case "hang":
+			sleep = time.Hour
+		}
+		for time.Since(start) < sleep {
+			time.Sleep(20 * time.Millisecond)
+			fmt.Fprintf(log, "h %d\n", time.Since(start).Milliseconds())
+		}
+		res := "pass"
+		if outcome == "fail" || t == state["fails"] && dirty {
+			res = "fail"
+		}
+		if t == state["dirty"] {
+			dirty = true
+		}
+		if t == state["clean"] {
+			dirty = false
+		}
+		fmt.Fprintf(log, "t %s %s\n", t, res)
+		if res == "fail" {
+			fmt.Printf("--- FAIL: %s (0.00s)\n", t)
+			failed = true
+			if failfast {
+				break
+			}
+		}
 	}
-	for time.Since(start) < sleep {
-		time.Sleep(20 * time.Millisecond)
-		fmt.Fprintf(log, "h %d\n", time.Since(start).Milliseconds())
-	}
-	if outcome == "fail" {
-		fmt.Printf("--- FAIL: %s (0.00s)\n", test)
+	if failed {
 		fmt.Fprintln(log, "end fail")
 		log.Close()
 		os.Exit(1)
@@ -264,11 +398,15 @@ func main() {
 	log.Close()
 }
 
-// record は記録のモードです。infect.txt(「ID 感染」の行)の感染を rec に書きます。この実行の 1 回目の記録かどうかは、
-// 印のファイルを先に作れたかで決めます(2 回の記録は並んで動く)。
-func record(rec, run string) {
+// record は記録のモードです(テストは 1 つ)。infect.txt のそのテストの感染を rec に書きます。この実行の 1 回目の
+// 記録かどうかは、テストごとの印のファイルを先に作れたかで決めます。
+func record(rec string, selected []string) {
+	if len(selected) != 1 {
+		os.Exit(4)
+	}
+	test := selected[0]
 	first := false
-	if f, err := os.OpenFile("recpass.mark", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644); err == nil {
+	if f, err := os.OpenFile("recpass-"+test+".mark", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644); err == nil {
 		f.Close()
 		first = true
 	}
@@ -277,12 +415,10 @@ func record(rec, run string) {
 		os.Exit(3)
 	}
 	defer log.Close()
-	fmt.Fprintf(log, "rec %s\n", run)
-	data, _ := os.ReadFile("infect.txt")
+	fmt.Fprintf(log, "rec %s\n", test)
 	var ids []string
-	for _, line := range strings.Split(string(data), "\n") {
-		f := strings.Fields(line)
-		if len(f) != 2 {
+	for _, f := range lines("infect.txt") {
+		if len(f) != 3 || f[2] != test {
 			continue
 		}
 		switch f[1] {
@@ -297,7 +433,7 @@ func record(rec, run string) {
 				ids = append(ids, f[0])
 			}
 		case "fail":
-			fmt.Println("--- FAIL: record (0.00s)")
+			fmt.Println("--- FAIL: " + test + " (0.00s)")
 			fmt.Fprintln(log, "end fail")
 			log.Close()
 			os.Exit(1)
@@ -405,14 +541,17 @@ type vRun struct {
 func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	dir := h.newDir()
 	dirB, dirA := filepath.Join(dir, "b"), filepath.Join(dir, "a")
-	files := map[string]string{
-		filepath.Join(dirB, "b_test.go"):   fmt.Sprintf("package b\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) { _ = %d }\n", w.tvB),
-		filepath.Join(dirA, "a_test.go"):   fmt.Sprintf("package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { _ = %d }\n", w.tvA),
-		filepath.Join(dirB, "outcome.txt"): fmt.Sprintf("0 %s TestB\n", w.out0B),
-		filepath.Join(dirA, "outcome.txt"): fmt.Sprintf("0 %s TestA\n1 %s TestA\n", w.out0A, w.out1A),
-		filepath.Join(dirB, "infect.txt"):  w.infFile(vTestB),
-		filepath.Join(dirA, "infect.txt"):  w.infFile(vTestA),
+	var bTest strings.Builder
+	fmt.Fprintf(&bTest, "package b\n\nimport \"testing\"\n")
+	for _, t := range w.bTests() {
+		fmt.Fprintf(&bTest, "\nfunc %s(t *testing.T) { _ = %d }\n", t, w.tvB)
 	}
+	files := map[string]string{
+		filepath.Join(dirB, "b_test.go"): bTest.String(),
+		filepath.Join(dirA, "a_test.go"): fmt.Sprintf("package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { _ = %d }\n", w.tvA),
+	}
+	maps.Copy(files, w.srcFiles(dirB, false))
+	maps.Copy(files, w.srcFiles(dirA, true))
 	for p, s := range files {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return nil, err
@@ -464,7 +603,11 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	if w.bver != 0 {
 		covB0 = 0
 	}
-	sb.cov = coverage.NewMap([]string{"TestB"}, map[string][]coverage.Block{"TestB": {covBlock(3, covB0), covBlock(4, 0)}})
+	bProfiles := map[string][]coverage.Block{}
+	for _, t := range w.bTests() {
+		bProfiles[t] = []coverage.Block{covBlock(3, covB0), covBlock(4, 0)}
+	}
+	sb.cov = coverage.NewMap(w.bTests(), bProfiles)
 	sa.cov = coverage.NewMap([]string{"TestA"}, map[string][]coverage.Block{"TestA": {covBlock(3, covA0), covBlock(4, 1)}})
 	sb.bin, sb.baselined = h.fake, true
 	sa.bin = h.fake
@@ -511,17 +654,19 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	execs, err := readLedger(w, map[string]string{dirB: vTestB, dirA: vTestA})
+	execs, err := readLedger(w, map[string]string{dirB: "", dirA: vPkgA + "."})
 	if err != nil {
 		return nil, err
 	}
 	return &vRun{results: results, fp: fps[vPkgB], snap: saved, execs: execs}, nil
 }
 
-// readLedger は、偽のテストバイナリが dirs(ディレクトリ → そのテスト元のテスト)に書いたログを読みます。
+// readLedger は、偽のテストバイナリが dirs(ディレクトリ → そのテスト元のテストの ID の接頭辞)に書いたログを読み、
+// ミュータントを有効にした実行のテスト 1 つずつと、記録のモードの起動 1 つずつを台帳の行にします。変異なしの起動
+// (絞った組の確かめ)は入れません。
 func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 	var execs []vExec
-	for dir, test := range dirs {
+	for dir, prefix := range dirs {
 		logs, err := filepath.Glob(filepath.Join(dir, "x-*.log"))
 		if err != nil {
 			return nil, err
@@ -531,43 +676,61 @@ func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 			if err != nil {
 				return nil, err
 			}
-			e := vExec{id: -1, test: test, version: w.version(test), result: "timeout"}
+			id := -1
+			var cur *vExec
+			var rec *vExec
+			var got []vExec
 			for _, line := range strings.Split(string(data), "\n") {
 				f := strings.Fields(line)
 				switch {
 				case len(f) == 2 && f[0] == "rec":
-					e.rec, e.sv0 = true, w.sv0
-					if f[1] != "^("+test[strings.LastIndex(test, ".")+1:]+")$" {
-						return nil, fmt.Errorf("%s: 記録で想定していない -test.run %q", p, f[1])
-					}
-				case len(f) == 2 && f[0] == "inf":
-					id, err := strconv.Atoi(f[1])
+					test := prefix + f[1]
+					rec = &vExec{id: -1, test: test, version: w.version(test), result: "timeout", rec: true, sv0: w.sv0}
+				case len(f) == 2 && f[0] == "inf" && rec != nil:
+					x, err := strconv.Atoi(f[1])
 					if err != nil {
 						return nil, fmt.Errorf("%s: %q", p, line)
 					}
-					e.infected = append(e.infected, id)
+					rec.infected = append(rec.infected, x)
+				case len(f) == 2 && f[0] == "end" && rec != nil:
+					rec.result = f[1]
 				case len(f) == 3 && f[0] == "start":
-					e.id, _ = strconv.Atoi(f[1])
-					if f[2] != "*" && f[2] != "^("+test[strings.LastIndex(test, ".")+1:]+")$" {
+					id, _ = strconv.Atoi(f[1])
+					if f[2] != "*" && !strings.HasPrefix(f[2], "^(") {
 						return nil, fmt.Errorf("%s: 想定していない -test.run %q", p, f[2])
 					}
-				case len(f) == 2 && f[0] == "h":
-					if ms, err := strconv.Atoi(f[1]); err == nil {
-						e.ran = time.Duration(ms) * time.Millisecond
+				case len(f) == 2 && f[0] == "start":
+					id = -1 // 変異なしの起動
+				case len(f) == 2 && f[0] == "b":
+					if cur != nil {
+						got = append(got, *cur)
 					}
-				case len(f) == 2 && f[0] == "end":
-					e.result = f[1]
+					test := prefix + f[1]
+					cur = &vExec{id: id, test: test, version: w.version(test), result: "timeout"}
+				case len(f) == 2 && f[0] == "h" && cur != nil:
+					if ms, err := strconv.Atoi(f[1]); err == nil {
+						cur.ran = time.Duration(ms) * time.Millisecond
+					}
+				case len(f) == 3 && f[0] == "t" && cur != nil:
+					cur.result = f[2]
+					got = append(got, *cur)
+					cur = nil
 				}
 			}
-			if e.rec {
-				execs = append(execs, e)
+			if cur != nil {
+				got = append(got, *cur) // 止められた(timeout のまま)
+			}
+			if rec != nil {
+				execs = append(execs, *rec)
 				continue
 			}
-			if e.id < 0 {
-				continue // 変異なしの起動(この検査ではしない)か、書く前に止められた起動
+			if id < 0 {
+				continue // 変異なしの起動か、書く前に止められた起動
 			}
-			e.sv = w.sv(e.id)
-			execs = append(execs, e)
+			for _, e := range got {
+				e.sv = w.sv(e.id)
+				execs = append(execs, e)
+			}
 		}
 	}
 	return execs, nil
@@ -615,6 +778,11 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	}
 	if v.narrowed && c.noInf {
 		return "印の裏付け", fmt.Sprintf("--no-infection の回に、感染で絞って出した %s(Narrowed)がある", v.status)
+	}
+	// state の範囲(遅いものと止まらないものがない)では、判定は、判定に使うべきテストを宣言の順に全部実行したときと
+	// 同じでなければならない(絞った組だけが変異と関係なく落ちて Killed になる穴を捕まえる)。
+	if w.trio && (v.status == "Killed" || v.status == "Survived") && v.status != w.truth(c, v.id) {
+		return "全部の実行との一致", fmt.Sprintf("%s だが、判定に使うべきテスト %v を全部実行すると %s", v.status, cand, w.truth(c, v.id))
 	}
 	switch v.status {
 	case "Survived":
@@ -894,6 +1062,7 @@ func TestVerifyReuse(t *testing.T) {
 		{"timeless", timelessScope()},
 		{"timeouts", timeoutScope()},
 		{"infection", infectionScope()},
+		{"state", stateScope()},
 	} {
 		t.Run(sc.name, func(t *testing.T) {
 			verifyScope(t, h, sc.scope)
@@ -1078,6 +1247,63 @@ func infectionScope() vScope {
 			cs = append(cs, c2)
 		}
 		return cs
+	}
+	return vScope{first: ws, firstCfg: first, change: change, secondFor: secondFor}
+}
+
+// stateScope は、B のテストが 3 本(TestB、TestBE、TestBV。どれも M0 を通る)の場合です。1 回目は、3 本それぞれの
+// M0 の結果と感染(感染して合格、感染して不合格、感染せずに合格)のすべてと、テストどうしの状態(TestB が汚し、TestBE が
+// 戻し、TestBV は汚れていると落ちる)のあるなしを、--cross-package のなしと全部の範囲、--no-infection のあるなしで
+// 実行します。絞った組が空でなく単位より小さい道と、絞った組だけが変異と関係なく落ちる道を通ります。
+// 変更は、なし、B のテストの書き換え(状態のあるなし、TestBE の感染、TestBV の結果を入れ替える)で、2 回目は、変更なしなら
+// 設定のすべて、それ以外は 1 回目と同じ --cross-package で --no-infection のあるなしです。
+func stateScope() vScope {
+	type pair struct{ out, inf string }
+	pairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}}
+	var ws []vWorld
+	for _, d := range pairs {
+		for _, e := range pairs {
+			for _, v := range pairs {
+				for _, dirty := range both {
+					ws = append(ws, vWorld{trio: true, dirty: dirty, out0B: d.out, inf0B: d.inf, outBE: e.out, infBE: e.inf,
+						outBV: v.out, infBV: v.inf, out0A: "pass", out1A: "pass"})
+				}
+			}
+		}
+	}
+	change := func(w vWorld) []vChange {
+		cs := []vChange{{"変更なし", w}}
+		n := w
+		n.tvB, n.dirty = w.tvB+1, !w.dirty
+		cs = append(cs, vChange{"B のテストを書き換える(状態)", n})
+		n = w
+		n.tvB = w.tvB + 1
+		if n.infBE == "no" {
+			n.infBE = ""
+		} else {
+			n.infBE, n.outBE = "no", "pass"
+		}
+		cs = append(cs, vChange{"B のテストを書き換える(TestBE の感染)", n})
+		if w.infBV == "" {
+			n = w
+			n.tvB = w.tvB + 1
+			if w.outBV == "pass" {
+				n.outBV = "fail"
+			} else {
+				n.outBV = "pass"
+			}
+			cs = append(cs, vChange{"B のテストを書き換える(TestBV の結果)", n})
+		}
+		return cs
+	}
+	first := []vConfig{{}, {noInf: true}, {cross: true, all: true}, {cross: true, all: true, noInf: true}}
+	secondFor := func(c vConfig, ch vChange) []vConfig {
+		if ch.name == "変更なし" {
+			return first
+		}
+		c1, c2 := c, c
+		c1.noInf, c2.noInf = false, true
+		return []vConfig{c1, c2}
 	}
 	return vScope{first: ws, firstCfg: first, change: change, secondFor: secondFor}
 }
