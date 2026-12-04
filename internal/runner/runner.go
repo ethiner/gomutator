@@ -67,6 +67,11 @@ type MutantResult struct {
 	KilledBy string
 	// Reused は、実行せずに前回の結果を使ったことを表します。
 	Reused bool
+	// Narrowed は Survived のとき、通るテスト(Tests)の一部を、記録で値が変わらなかった(感染しなかった)ので
+	// 実行しなかったことを表します。Uninfected は、どのテストも感染しなかったので、1 回も実行しなかったことを
+	// 表します(Narrowed も true)。通るテストはあるが、どのテストでも値が一度も元と変わらない(テストの入力が
+	// 境界を通っていない)ということです。
+	Narrowed, Uninfected bool
 
 	units      []runUnit         // 実行するときの、テスト元ごとのテスト(Tests と同じ順)
 	testHashes map[string]string // 判定したときの Tests の各テストのハッシュ(キャッシュに保存する)
@@ -105,6 +110,9 @@ type Config struct {
 	// ほかのテスト元のテストで判定します(全部の範囲)。false なら、ほかのテスト元で判定するのは、自分のパッケージの
 	// テストが通らないミュータント(フラグなしなら NoCoverage になるもの)だけです(速い範囲)。
 	CrossAll bool
+	// NoInfection は、感染で選ばずに、通るテストをすべて実行します(前の方式。比べるときと、問題を切り分けるとき用)。
+	// 記録で絞って出した Survived(Narrowed)の前回の結果は、1 段目でも 2 段目でも使いません。
+	NoInfection bool
 
 	// tools は go コマンドとテストバイナリの代わりです(テストで偽の実装に差し替える)。
 	// nil なら本物を使います(toolchain.go)。
@@ -374,7 +382,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		// 1 段目: 判定するミュータントがすべて、今回と同じパッケージのハッシュで判定済みなら、
 		// 何も実行せずに全部使い回す。--since で一部だけを判定したあとでも使える。
 		if prev != nil {
-			if results, ok := reuseAll(mutants, prev, b.excluded, fps[p.PkgPath], cfg.Timeout); ok {
+			if results, ok := reuseAll(mutants, prev, b.excluded, fps[p.PkgPath], cfg.Timeout, cfg.NoInfection); ok {
 				rep.Results = append(rep.Results, results...)
 				rep.warn(prev.Warnings...)
 				pkgWarnings[p.PkgPath] = prev.Warnings
@@ -399,6 +407,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		if reason, ok := b.excluded[rep.Results[i].Site]; ok {
 			r := &rep.Results[i]
 			r.Status, r.Reason, r.Tests, r.AllTests, r.Reused, r.KilledBy = CompileError, reason, nil, false, false, ""
+			r.Narrowed, r.Uninfected = false, false
 		}
 	}
 	// 取り消されたのに途中のどこもエラーを返さなかったときも、判定しきっていない結果を保存しない。
@@ -540,7 +549,13 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 		r := &results[i]
 		u := r.unit(s)
 		args := []string{"-test.failfast"}
-		if !u.runsAll() {
+		switch {
+		case u.picked:
+			// 記録で感染したテストに絞った(narrow)。長すぎるときは全テストを実行する。
+			if p := coverage.RunPattern(u.pick); len(p) <= maxRunPattern {
+				args = append(args, "-test.run="+p)
+			}
+		case !u.runsAll():
 			args = append(args, "-test.run="+coverage.RunPattern(u.tests))
 		}
 		wg.Add(1)
@@ -634,13 +649,15 @@ func (w *failWatcher) name() string {
 	return w.first
 }
 
-// environ は親の環境変数から GOMUTATOR_ACTIVE を除き、id が 0 以上ならその ID を設定して返します。
+// environ は親の環境変数から GOMUTATOR_ACTIVE と GOMUTATOR_RECORD(記録のモード)を除き、id が 0 以上なら
+// その ID を設定して返します。gomutator を自分に当てたとき、runner のテストの中の gomutator が起動するテストバイナリが、
+// 外側の記録のファイルに違う ID を書かないように、記録の変数も除きます。
 // Windows では環境変数の名前の大文字と小文字を区別しないので、比べるときも区別しません。
 func environ(id int) []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if strings.EqualFold(name, instrument.EnvActive) {
+		if strings.EqualFold(name, instrument.EnvActive) || strings.EqualFold(name, instrument.EnvRecord) {
 			continue
 		}
 		env = append(env, kv)

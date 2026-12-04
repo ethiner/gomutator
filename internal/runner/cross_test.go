@@ -425,7 +425,14 @@ func TestRunCrossPackageReal(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkCross(t, "./...", rep, crossAll)
-	expectRuns(t, "./...", rep, 2, 2, 10)
+	// b.Pos の >→>= は、a.TestSign(Sign(5) と Sign(-5))では値が変わらないので a では実行せず、e2e.TestZero
+	// (Pos(0))で実行して検出する(前の方式なら 10 回)。
+	expectRuns(t, "./...", rep, 2, 2, 9)
+	for _, r := range rep.Results {
+		if crossKey(r) == "b/Pos:>→>=" && (r.Uninfected || r.Narrowed) {
+			t.Errorf("b.Pos >→>=: Uninfected %v、Narrowed %v(Killed には付けない)", r.Uninfected, r.Narrowed)
+		}
+	}
 }
 
 // TestRunCrossPackageBrokenSourceRecovers は、変異なしで落ちたテスト元(e2e)を外して判定したあと、ファイルを

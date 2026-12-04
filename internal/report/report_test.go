@@ -443,3 +443,72 @@ func TestJSONSample(t *testing.T) {
 		t.Errorf("判定ごとの数 = %v, want Survived 4、Killed 30", count)
 	}
 }
+
+// uninfectedResults は、wideResults の Survived に「感染しなかった」の印を付けたものです。
+func uninfectedResults(t *testing.T, dir string) []runner.MutantResult {
+	rs := wideResults(t, dir)
+	rs[1].Narrowed, rs[1].Uninfected = true, true
+	return rs
+}
+
+// TestTextUninfected は、どのテストでも値が変わらなかった Survived を、行の末尾と、最後の数の行に出すことを
+// 確かめます。
+func TestTextUninfected(t *testing.T) {
+	dir := t.TempDir()
+	rep := &runner.Report{Results: uninfectedResults(t, dir), TestRuns: 1}
+	var buf bytes.Buffer
+	Text(&buf, dir, rep)
+	out := buf.String()
+	for _, want := range []string{
+		"Survived     a.go:3:",
+		" ROR < → > (テスト 1 個。通るが、値を一度も変えない)",
+		"Survived 1 個のうち 1 個は、通るテストはあるが、どのテストでも変異の場所の値が一度も元と変わらないので、実行せずに Survived にしました(テストの入力が境界を通っていない)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("出力に %q がありません:\n%s", want, out)
+		}
+	}
+	// 印がなければ、数の行は出さない。
+	buf.Reset()
+	Text(&buf, dir, &runner.Report{Results: wideResults(t, dir)})
+	if strings.Contains(buf.String(), "値が一度も元と変わらない") || strings.Contains(buf.String(), "値を一度も変えない") {
+		t.Errorf("印がないのに出しました:\n%s", buf.String())
+	}
+}
+
+// TestJSONUninfected は、どのテストでも値が変わらなかった Survived の理由を statusReason に入れることを確かめます。
+func TestJSONUninfected(t *testing.T) {
+	dir := t.TempDir()
+	var buf bytes.Buffer
+	if err := JSON(&buf, dir, &runner.Report{Results: uninfectedResults(t, dir)}, "1.2.3"); err != nil {
+		t.Fatal(err)
+	}
+	if n := checkSchema(t, buf.Bytes()); n != 4 {
+		t.Errorf("ミュータント %d 個, want 4", n)
+	}
+	var got mteReport
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	m := got.Files["a.go"].Mutants[1]
+	if m.Status != "Survived" || m.StatusReason != uninfectedReason || !slices.Equal(m.CoveredBy, []string{"example.com/p.TestA"}) {
+		t.Errorf("Survived = %+v", m)
+	}
+	if r := got.Files["a.go"].Mutants[0].StatusReason; r != "" {
+		t.Errorf("Killed の statusReason = %q", r)
+	}
+}
+
+// TestGitHubUninfected は、どのテストでも値が変わらなかった Survived のアノテーションに、そのことを書くことを
+// 確かめます。
+func TestGitHubUninfected(t *testing.T) {
+	dir := t.TempDir()
+	var buf bytes.Buffer
+	if err := GitHub(&buf, dir, "", &runner.Report{Results: uninfectedResults(t, dir)}); err != nil {
+		t.Fatal(err)
+	}
+	want := ",title=gomutator Survived::ROR < → > が生き残りました(テスト 1 個が通りますが、どのテストでも値が一度も元と変わりません。テストの入力が境界を通っていません)"
+	if !strings.Contains(buf.String(), want) {
+		t.Errorf("出力に %q がありません:\n%s", want, buf.String())
+	}
+}

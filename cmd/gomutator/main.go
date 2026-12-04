@@ -76,6 +76,11 @@ run のフラグ:
   --cross-package=all  自分のテストで生き残ったミュータントも、ほかのパッケージのテストで判定する(全部の範囲)。
                        検出はさらに増えるが、生き残りを重いテスト(中で全体を動かす統合テストなど)で実行するので、
                        時間が大きく延びる(gomutator 自身では、付けないときの約 2 倍で、速い範囲より 54 個多く検出)
+  --no-infection       感染で選ばずに、通るテストをすべて実行する(前の方式。比べるときと、問題を切り分けるとき用)。
+                       既定では、通るテストを 1 つずつ記録のモードで実行して、変異の場所で値が元と変わる(感染する)
+                       テストだけでミュータントを判定し、どのテストも感染しないものは実行せずに Survived にする
+                       (通るが値を一度も変えない、と出す)。gomutator 自身では、全体の実行が約半分の時間になる。
+                       前回に感染で絞って出した Survived は、付けた回では使い回さずにやり直す
   --since <ref>        ref と HEAD の共通の祖先から作業ツリーまでの変更(コミットしていない変更と
                        未追跡のファイルを含む)と交差するミュータントだけを判定する
   --mutators <名前,…>  使う mutator をカンマ区切りで選ぶ(省略時はすべて)。大文字と小文字は区別しない
@@ -111,6 +116,7 @@ type runOptions struct {
 	noCache  bool
 	cross    bool // --cross-package
 	crossAll bool // --cross-package=all
+	noInf    bool // --no-infection
 	since    string
 	mutators []string      // nil ならすべて
 	format   string        // formats のどれか
@@ -165,6 +171,11 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, fmt.Errorf("--cross-package と --cross-package=all を一緒に指定しています。どちらか 1 つにしてください")
 			}
 			o.cross, o.crossAll = true, hasValue
+		case "no-infection":
+			if hasValue {
+				return o, fmt.Errorf("--no-infection は値を取りません: %s", a)
+			}
+			o.noInf = true
 		case "since":
 			if err := takeValue("main"); err != nil {
 				return o, err
@@ -256,6 +267,7 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		NoReuse:      opts.noCache,
 		CrossPackage: opts.cross,
 		CrossAll:     opts.crossAll,
+		NoInfection:  opts.noInf,
 		Since:        opts.since,
 		Mutators:     opts.mutators,
 		Timeout:      opts.timeout,

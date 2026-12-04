@@ -19,11 +19,15 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 	}
 	for _, r := range rep.Results {
 		tests := ""
+		note := ""
+		if r.Uninfected {
+			note = "。通るが、値を一度も変えない"
+		}
 		switch {
 		case r.AllTests:
-			tests = " (全テスト)"
+			tests = " (全テスト" + note + ")"
 		case len(r.Tests) > 0:
-			tests = fmt.Sprintf(" (テスト %d 個)", len(r.Tests))
+			tests = fmt.Sprintf(" (テスト %d 個%s)", len(r.Tests), note)
 		case r.Status == runner.CompileError:
 			tests = fmt.Sprintf(" (%s)", r.Reason)
 		}
@@ -34,6 +38,24 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 			r.Status, textPath(dir, r.Pos.Filename), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, tests)
 	}
 	fmt.Fprintf(w, "\n%s\n%s\n", scoreLine(rep), statsLine(rep))
+	if line := uninfectedLine(rep); line != "" {
+		fmt.Fprintln(w, line)
+	}
+}
+
+// uninfectedLine は、どのテストでも値が変わらなかった(感染しなかった)Survived の数の 1 行です。なければ空です。
+func uninfectedLine(rep *runner.Report) string {
+	n := 0
+	for _, r := range rep.Results {
+		if r.Uninfected {
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Survived %d 個のうち %d 個は、通るテストはあるが、どのテストでも変異の場所の値が一度も元と変わらないので、実行せずに Survived にしました(テストの入力が境界を通っていない)",
+		rep.Count(runner.Survived), n)
 }
 
 // noneLine は --since で判定するミュータントがなかったときの 1 行です。

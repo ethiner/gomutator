@@ -126,6 +126,9 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 			Status:       r.Status.String(),
 			StatusReason: r.Reason,
 		}
+		if r.Uninfected {
+			m.StatusReason = uninfectedReason
+		}
 		for _, t := range r.Tests {
 			m.CoveredBy = append(m.CoveredBy, testID(r.PkgPath, t))
 		}
@@ -150,6 +153,9 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 	enc.SetIndent("", "  ")
 	return enc.Encode(out)
 }
+
+// uninfectedReason は、どのテストでも値が変わらなかった(感染しなかった)Survived の statusReason です。
+const uninfectedReason = "通るテストはあるが、どのテストでも変異の場所の値が一度も元と変わらない(テストの入力が境界を通っていない)。実行せずに Survived にした"
 
 // relPathInside は、name を dir からの相対パスにして、区切りを / にします。dir の外なら絶対パスのままです。
 func relPathInside(dir, name string) string {

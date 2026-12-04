@@ -1,0 +1,557 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ethiner/gomutator/internal/cache"
+)
+
+// このファイルは、感染で選ぶ方式を、偽の toolchain の記録で確かめます。
+
+// infModule は、Pos と Neg の 2 つの関数のモジュールです(ROR だけで 10 個)。
+var infModule = map[string]string{
+	"go.mod": "module example.com/inf\n\ngo 1.22\n",
+	"inf.go": `package inf
+
+func Pos(x int) bool { return x > 0 }
+
+func Neg(x int) bool { return x < 0 }
+`,
+	"inf_test.go": `package inf
+
+import "testing"
+
+func TestA(t *testing.T) {}
+
+func TestB(t *testing.T) {}
+
+func TestC(t *testing.T) {}
+`,
+}
+
+// infWorld は、TestA と TestB が Pos を、TestC が Neg を通る世界です。TestA は Pos のどのミュータントも検出せず、
+// TestB と TestC は通る関数のミュータントをすべて検出します。感染の指定はテストが足します。
+func infWorld() map[string][]*fakeTest {
+	return map[string][]*fakeTest{
+		"example.com/inf": {
+			{name: "TestA", covers: []string{"Pos"}, weak: true},
+			{name: "TestB", covers: []string{"Pos"}},
+			{name: "TestC", covers: []string{"Neg"}},
+		},
+	}
+}
+
+// runsOf は、takeRuns の前に、実行したミュータントの「関数名 元→置換」→ 実行したテストを返します。
+func (f *fakeToolchain) runsOf() map[string]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]string{}
+	for _, r := range f.runs {
+		fn, rest, _ := strings.Cut(r.name, " ")
+		_, op, _ := strings.Cut(rest, ":")
+		out[fn+" "+op] = r.tests
+	}
+	return out
+}
+
+func byName(results map[string]MutantResult) map[string]MutantResult {
+	out := map[string]MutantResult{}
+	for _, r := range results {
+		out[mutantName(r.Mutant)] = r
+	}
+	return out
+}
+
+// TestRunInfectionSelect は、感染したテストだけを実行し、どのテストも感染しなければ実行せずに Survived にして
+// 印を付けることと、--no-infection では通るテストをすべて実行することを確かめます。
+func TestRunInfectionSelect(t *testing.T) {
+	parallelRun(t)
+	world := infWorld()
+	// TestB は Pos >→>= を実行すれば検出するが、感染しない(記録では値が変わらない)。TestA も感染しない。
+	// Pos >→< は TestA だけが感染しない。
+	world["example.com/inf"][0].uninfected = []string{"Pos >→>=", "Pos >→<"}
+	world["example.com/inf"][1].uninfected = []string{"Pos >→>="}
+	c := newFakeEnv(t, infModule, world)
+	c.cacheDir = ""
+
+	rep, got := c.run()
+	res := byName(got)
+	runs := c.f.runsOf()
+	if r := res["Pos >→>="]; r.Status != Survived || !r.Uninfected || !r.Narrowed || !slices.Equal(r.Tests, []string{"TestA", "TestB"}) {
+		t.Errorf("Pos >→>=: %s、Uninfected %v、Narrowed %v、Tests %v; want Survived、true、true、[TestA TestB]", r.Status, r.Uninfected, r.Narrowed, r.Tests)
+	}
+	if _, ran := runs["Pos >→>="]; ran {
+		t.Errorf("Pos >→>= を実行しました")
+	}
+	if r := res["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" || runs["Pos >→<"] != "TestB" || r.Uninfected || r.Narrowed {
+		t.Errorf("Pos >→<: %s(%s)、実行したテスト %q、Uninfected %v、Narrowed %v; want Killed(TestB)、TestB、false、false",
+			r.Status, r.KilledBy, runs["Pos >→<"], r.Uninfected, r.Narrowed)
+	}
+	if r := res["Pos >→<="]; r.Status != Killed || runs["Pos >→<="] != "TestA,TestB" {
+		t.Errorf("Pos >→<=: %s、実行したテスト %q; want Killed、TestA,TestB", r.Status, runs["Pos >→<="])
+	}
+	if r := res["Neg <→>"]; r.Status != Killed || runs["Neg <→>"] != "TestC" {
+		t.Errorf("Neg <→>: %s、実行したテスト %q; want Killed、TestC", r.Status, runs["Neg <→>"])
+	}
+	if rep.TestRuns != 9 {
+		t.Errorf("ミュータントの実行 %d 回, want 9", rep.TestRuns)
+	}
+	// 記録は、テストごとに 2 回だけ。
+	for _, test := range []string{"TestA", "TestB", "TestC"} {
+		if n := c.f.recordCalls["example.com/inf "+test]; n != 2 {
+			t.Errorf("%s の記録 %d 回, want 2", test, n)
+		}
+	}
+	c.f.takeRuns()
+
+	// --no-infection: 通るテストをすべて実行する。記録もしない。
+	c.f.records = nil
+	cfg := c.config()
+	cfg.NoInfection = true
+	rep, got = c.runConfig(cfg)
+	res = byName(got)
+	if r := res["Pos >→>="]; r.Status != Killed || r.KilledBy != "TestB" || r.Uninfected || r.Narrowed {
+		t.Errorf("--no-infection: Pos >→>=: %s(%s)、Uninfected %v、Narrowed %v; want Killed(TestB)", r.Status, r.KilledBy, r.Uninfected, r.Narrowed)
+	}
+	if rep.TestRuns != 10 || len(c.f.records) != 0 {
+		t.Errorf("--no-infection: 実行 %d 回、記録 %d 回; want 10 と 0", rep.TestRuns, len(c.f.records))
+	}
+}
+
+// TestRunInfectionUnnarrowed は、絞らない場合(記録が 2 回で食い違う、記録が落ちる、単独で落ちるテストがある)に、
+// 通るテストをすべて実行することを確かめます。
+func TestRunInfectionUnnarrowed(t *testing.T) {
+	parallelRun(t)
+	for _, tc := range []struct {
+		name    string
+		set     func(a, b *fakeTest)
+		want    string // Pos >→>= の実行したテスト。空なら実行しない
+		records bool   // 記録するか
+	}{
+		{"絞る", func(a, b *fakeTest) {}, "", true},
+		{"1 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.firstOnly = []string{"Pos >→>="} }, "TestA,TestB", true},
+		{"2 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.secondOnly = []string{"Pos >→>="} }, "TestA,TestB", true},
+		{"記録が落ちる", func(a, b *fakeTest) { a.recordFail = true }, "TestA,TestB", true},
+		{"単独で落ちるテストがある", func(a, b *fakeTest) { a.alone = true }, "*", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			world := infWorld()
+			a, b := world["example.com/inf"][0], world["example.com/inf"][1]
+			a.uninfected = []string{"Pos >→>="}
+			b.uninfected = []string{"Pos >→>="}
+			tc.set(a, b)
+			c := newFakeEnv(t, infModule, world)
+			c.cacheDir = ""
+			_, got := c.run()
+			r := byName(got)["Pos >→>="]
+			ran, ok := c.f.runsOf()["Pos >→>="]
+			if tc.want == "" {
+				if ok || r.Status != Survived || !r.Uninfected {
+					t.Errorf("実行 %q、%s、Uninfected %v; want 実行しない Survived(Uninfected)", ran, r.Status, r.Uninfected)
+				}
+			} else if ran != tc.want || r.Status != Killed || r.Uninfected || r.Narrowed {
+				t.Errorf("実行したテスト %q、%s、Uninfected %v、Narrowed %v; want %q、Killed", ran, r.Status, r.Uninfected, r.Narrowed, tc.want)
+			}
+			if got := len(c.f.records) > 0; got != tc.records {
+				t.Errorf("記録した: %v, want %v", got, tc.records)
+			}
+		})
+	}
+}
+
+// TestRunInfectionLimit は、上限を絞る前の単位で決めることを確かめます(絞った組で決めると短くなり、Timeout が
+// 増えて高く出る)。
+func TestRunInfectionLimit(t *testing.T) {
+	parallelRun(t)
+	world := infWorld()
+	a := world["example.com/inf"][0]
+	a.uninfected = []string{"Pos >→>="}
+	a.took = 10 * time.Second
+	c := newFakeEnv(t, infModule, world)
+	c.cacheDir = ""
+	c.run()
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	found := false
+	for _, r := range c.f.runs {
+		if !strings.HasSuffix(r.name, ":>→>=") {
+			continue
+		}
+		found = true
+		if r.tests != "TestB" || r.limit != 35*time.Second {
+			t.Errorf("Pos >→>=: 実行したテスト %q、上限 %v; want TestB、35s(3×10s+5s)", r.tests, r.limit)
+		}
+	}
+	if !found {
+		t.Error("Pos >→>= を実行していません")
+	}
+}
+
+// TestRunInfectionCache は、印を使い回した結果にも付けて保存し直すことと、--no-infection では絞って出した記録を
+// 1 段目でも 2 段目でも使わないことを確かめます。
+func TestRunInfectionCache(t *testing.T) {
+	parallelRun(t)
+	world := infWorld()
+	world["example.com/inf"][0].uninfected = []string{"Pos >→>="}
+	world["example.com/inf"][1].uninfected = []string{"Pos >→>="}
+	c := newFakeEnv(t, infModule, world)
+	snapPath := filepath.Join(c.cacheDir, cache.FileName)
+	saved := func(step string) cache.Entry {
+		t.Helper()
+		b, err := os.ReadFile(snapPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s cache.Snapshot
+		if err := json.Unmarshal(b, &s); err != nil {
+			t.Fatal(err)
+		}
+		if s.Format != 8 {
+			t.Errorf("%s: 形式の版 %d, want 8", step, s.Format)
+		}
+		for _, e := range s.Packages["example.com/inf"].Mutants {
+			if e.Uninfected {
+				return e
+			}
+		}
+		t.Fatalf("%s: 印の付いた記録がありません", step)
+		return cache.Entry{}
+	}
+	check := func(step string, got map[string]MutantResult, reused bool) {
+		t.Helper()
+		r := byName(got)["Pos >→>="]
+		if r.Status != Survived || !r.Uninfected || !r.Narrowed || r.Reused != reused {
+			t.Errorf("%s: Pos >→>= は %s、Uninfected %v、Narrowed %v、Reused %v; want Survived、true、true、%v", step, r.Status, r.Uninfected, r.Narrowed, r.Reused, reused)
+		}
+	}
+
+	_, got := c.run()
+	check("1 回目", got, false)
+	if e := saved("1 回目"); !e.Narrowed || e.Status != "Survived" {
+		t.Errorf("1 回目: 記録 %+v", e)
+	}
+	c.f.takeRuns()
+
+	// 何も変えない: 1 段目で全部を使い回し、印も残す。
+	rep, got := c.run()
+	check("2 回目", got, true)
+	saved("2 回目")
+	if rep.TestRuns != 0 || len(c.f.takeRuns()) != 0 {
+		t.Errorf("2 回目: 実行 %d 回, want 0", rep.TestRuns)
+	}
+
+	// Neg を書き換える: パッケージのハッシュが変わるので 2 段目。Pos の記録は 2 段目で使い回し、印も残す。
+	c.edit("inf.go", "x < 0", "x < 0 && true")
+	_, got = c.run()
+	check("Neg の書き換えのあと", got, true)
+	saved("Neg の書き換えのあと")
+	if runs := c.f.runsOf(); runs["Pos >→>="] != "" {
+		t.Errorf("Neg の書き換えのあと: Pos >→>= を実行しました")
+	}
+	c.f.takeRuns()
+
+	// --no-infection: 1 段目も 2 段目も、絞って出した Pos >→>= の記録を使わずに、通るテストをすべて実行する。
+	cfg := c.config()
+	cfg.NoInfection = true
+	rep, got = c.runConfig(cfg)
+	r := byName(got)["Pos >→>="]
+	if r.Status != Killed || r.KilledBy != "TestB" || r.Reused {
+		t.Errorf("--no-infection: Pos >→>= は %s(%s)、Reused %v; want Killed(TestB)、実行し直し", r.Status, r.KilledBy, r.Reused)
+	}
+	if runs := c.f.takeRuns(); len(runs) != 1 || rep.Reused != 9 {
+		t.Errorf("--no-infection: 実行 %v、使い回し %d; want Pos >→>= の 1 回と 9", runs, rep.Reused)
+	}
+	// 同じ --no-infection をもう一度: 全部を実行して出した記録なので、1 段目で使い回す。
+	if rep, _ = c.runConfig(cfg); rep.TestRuns != 0 || rep.Reused != 10 {
+		t.Errorf("--no-infection の 2 回目: 実行 %d 回、使い回し %d; want 0 と 10", rep.TestRuns, rep.Reused)
+	}
+	// 既定に戻す: 全部を実行して出した記録は使ってよい(印は付かない)。
+	if rep, _ = c.run(); rep.TestRuns != 0 || rep.Reused != 10 {
+		t.Errorf("既定に戻した回: 実行 %d 回、使い回し %d; want 0 と 10", rep.TestRuns, rep.Reused)
+	}
+}
+
+// TestRunInfectionCrossPackage は、ほかのテスト元でも感染で絞ることと、印はどのテスト元でも感染しなかったときだけ
+// 付くことを確かめます(--cross-package=all)。記録はテスト元のテストごとに 1 回の Run で 2 回だけです。
+func TestRunInfectionCrossPackage(t *testing.T) {
+	parallelRun(t)
+	for _, tc := range []struct {
+		name       string
+		zeroInfect bool // e2e.TestZero が b.Pos >→>= に感染する
+		want       Status
+		uninfected bool
+	}{
+		{"e2e だけが感染する", true, Killed, false},
+		{"どのテスト元でも感染しない", false, Survived, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			world := crossWorld()
+			world["example.com/cross/a"][0].uninfected = []string{"example.com/cross/b.Pos >→>="}
+			if !tc.zeroInfect {
+				world["example.com/cross/e2e"][0].uninfected = []string{"example.com/cross/b.Pos >→>="}
+			}
+			c := newFakeEnv(t, crossModule, world)
+			c.cacheDir = ""
+			c.f.list = realToolchain{}.listDeps
+			cfg := c.config()
+			cfg.Mutators = nil
+			cfg.CrossPackage, cfg.CrossAll = true, true
+			_, got := c.runConfig(cfg)
+			var r MutantResult
+			for _, x := range got {
+				if crossKey(x) == "b/Pos:>→>=" {
+					r = x
+				}
+			}
+			if r.Status != tc.want || r.Uninfected != tc.uninfected {
+				t.Errorf("b.Pos >→>=: %s、Uninfected %v; want %s、%v", r.Status, r.Uninfected, tc.want, tc.uninfected)
+			}
+			for _, run := range c.f.runs {
+				if strings.HasSuffix(run.name, ":>→>=") && strings.HasPrefix(run.name, "Pos ") && run.src == "example.com/cross/a" {
+					t.Errorf("感染しない a のテストで実行しました: %+v", run)
+				}
+			}
+			for k, n := range c.f.recordCalls {
+				if n != 2 {
+					t.Errorf("%s の記録 %d 回, want 2", k, n)
+				}
+			}
+		})
+	}
+}
+
+// infVarModule は、位置を含むブロックがない場所(パッケージ変数の初期化)のミュータントのあるモジュールです。
+var infVarModule = map[string]string{
+	"go.mod": "module example.com/infvar\n\ngo 1.22\n",
+	"v.go": `package infvar
+
+var limit = base() > 3
+
+func base() int { return 4 }
+`,
+	"v_test.go": `package infvar
+
+import "testing"
+
+func TestA(t *testing.T) {}
+
+func TestB(t *testing.T) {}
+`,
+}
+
+// TestRunInfectionUnknownPosition は、位置を含むブロックがない単位(全テストの u.all)も感染で絞ることを確かめます
+// (記録は位置によらないので)。Tests と AllTests は絞る前のままです。
+func TestRunInfectionUnknownPosition(t *testing.T) {
+	parallelRun(t)
+	world := map[string][]*fakeTest{
+		"example.com/infvar": {
+			{name: "TestA", covers: []string{"base"}, uninfected: []string{"limit >→>="}},
+			{name: "TestB", covers: []string{"base"}, uninfected: []string{"limit >→>="}},
+		},
+	}
+	c := newFakeEnv(t, infVarModule, world)
+	c.cacheDir = ""
+	_, got := c.run()
+	res := byName(got)
+	r, ok := res["limit >→>="]
+	if !ok {
+		t.Fatalf("limit >→>= がありません: %v", slices.Collect(func(yield func(string) bool) {
+			for k := range res {
+				if !yield(k) {
+					return
+				}
+			}
+		}))
+	}
+	if r.Status != Survived || !r.Uninfected || !r.AllTests || !slices.Equal(r.Tests, []string{"TestA", "TestB"}) {
+		t.Errorf("limit >→>=: %s、Uninfected %v、AllTests %v、Tests %v; want Survived、true、true、[TestA TestB]", r.Status, r.Uninfected, r.AllTests, r.Tests)
+	}
+	runs := c.f.runsOf()
+	if _, ran := runs["limit >→>="]; ran {
+		t.Error("limit >→>= を実行しました")
+	}
+	// ほかの位置のないミュータントは、両方のテストが感染して絞るものがないので、前と同じく全テストを実行する。
+	if got := runs["limit >→<"]; got != "*" {
+		t.Errorf("limit >→<: 実行したテスト %q, want *", got)
+	}
+}
+
+// TestEnvironRecord は、gomutator が起動するテストバイナリの環境から、記録の環境変数を除くことを確かめます
+// (gomutator を自分に当てたとき、runner のテストの中の gomutator が起動するテストバイナリが、外側の記録の
+// ファイルに違う ID を書かないため)。
+func TestEnvironRecord(t *testing.T) {
+	t.Setenv("GOMUTATOR_RECORD", "x.txt")
+	for _, kv := range environ(3) {
+		if strings.HasPrefix(strings.ToUpper(kv), "GOMUTATOR_RECORD=") {
+			t.Errorf("記録の環境変数が残っています: %s", kv)
+		}
+	}
+}
+
+// expectUninfected は、感染で選ぶ前のミュータントの実行の回数 before に対して、印の付いた(1 回も実行しなかった)
+// ミュータントがちょうど before - TestRuns 個あり、どれも Survived で Narrowed であることを確かめます
+// (印の付いたミュータントは、前の方式ならテスト元ごとに 1 回ずつ実行していた。テスト元が 1 つのとき)。
+func expectUninfected(t *testing.T, rep *Report, before int) {
+	t.Helper()
+	n := 0
+	for _, r := range rep.Results {
+		if r.Uninfected {
+			n++
+			if r.Status != Survived || !r.Narrowed {
+				t.Errorf("%s %s: 印が付いているのに %s、Narrowed %v", r.Scope, key(r), r.Status, r.Narrowed)
+			}
+		}
+	}
+	if rep.TestRuns+n != before {
+		t.Errorf("実行 %d 回と、実行しなかった %d 個の和が %d, want %d", rep.TestRuns, n, rep.TestRuns+n, before)
+	}
+}
+
+// infRealModule は、本物の go で感染の記録を確かめるモジュールです。パッケージ変数の初期化(位置を含むブロックが
+// ない)、tag のない switch の case の式、短絡評価、テストが自分を再実行した子プロセスの中だけで値が変わる場所
+// (Half。親は Half(0) で通るだけで、子が Half(9) を計算する)を含みます。
+var infRealModule = map[string]string{
+	"go.mod": "module example.com/rinf\n\ngo 1.22\n",
+	"rinf.go": `package rinf
+
+var Limit = threshold() > 3
+
+func threshold() int { return 4 }
+
+func Classify(x int) string {
+	switch {
+	case x < 0:
+		return "neg"
+	case x > 100:
+		return "big"
+	}
+	return "small"
+}
+
+func Both(a, b int) bool { return a > 0 && b > 0 }
+
+func Add(a, b int) int {
+	s := a + b
+	return s
+}
+
+func Half(x int) int { return x / 2 }
+`,
+	"rinf_test.go": `package rinf
+
+import (
+	"os"
+	"os/exec"
+	"strconv"
+	"testing"
+)
+
+func TestLimit(t *testing.T) {
+	if !Limit {
+		t.Fatal("Limit")
+	}
+}
+
+func TestClassify(t *testing.T) {
+	if Classify(-5) != "neg" || Classify(500) != "big" || Classify(50) != "small" {
+		t.Fatal("Classify")
+	}
+}
+
+func TestBoth(t *testing.T) {
+	if Both(-1, 5) || !Both(3, 4) {
+		t.Fatal("Both")
+	}
+}
+
+func TestAdd(t *testing.T) {
+	if Add(2, 3) != 5 {
+		t.Fatal("Add")
+	}
+}
+
+func TestChild(t *testing.T) {
+	if os.Getenv("RINF_CHILD") == "1" {
+		os.Stdout.WriteString(strconv.Itoa(Half(9)))
+		os.Exit(0)
+	}
+	if Half(0) != 0 {
+		t.Fatal("Half(0)")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestChild$")
+	cmd.Env = append(os.Environ(), "RINF_CHILD=1")
+	out, err := cmd.Output()
+	if err != nil || string(out) != "4" {
+		t.Fatalf("子: %q %v", out, err)
+	}
+}
+`,
+}
+
+// TestRunInfectionReal は、本物の go で、感染で選んだ判定が、通るテストをすべて実行した判定(--no-infection)と
+// すべてのミュータントで同じになることと、印が手で導いたミュータントにだけ付くことを確かめます。
+func TestRunInfectionReal(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go test -c を実行するので -short では飛ばす")
+	}
+	parallelRun(t)
+	dir := t.TempDir()
+	writeModule(t, dir, infRealModule)
+	run := func(noInf bool) *Report {
+		t.Helper()
+		rep, err := Run(context.Background(), Config{Parallel: testParallel, Dir: dir, NoInfection: noInf})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	inf, all := run(false), run(true)
+	if len(inf.Results) != len(all.Results) || len(inf.Results) == 0 {
+		t.Fatalf("ミュータントの数 %d と %d", len(inf.Results), len(all.Results))
+	}
+	var uninfected []string
+	for i, r := range inf.Results {
+		a := all.Results[i]
+		name := strings.TrimPrefix(r.Scope, "func ") + " " + key(r)
+		if r.Key != a.Key || r.Status != a.Status {
+			t.Errorf("%s: 感染で選ぶと %s、すべて実行すると %s", name, r.Status, a.Status)
+		}
+		if a.Narrowed || a.Uninfected {
+			t.Errorf("%s: --no-infection なのに印が付いています", name)
+		}
+		if r.Uninfected {
+			uninfected = append(uninfected, name)
+		}
+	}
+	slices.Sort(uninfected)
+	// 手で導いた、どのテストでも値が変わらないもの(「スコープ 行:元→置換」)。
+	//   - Limit(3 行目): threshold() は 4 なので、>= と != は > と同じ true。
+	//   - Classify: -5、500、50 は境界(0 と 100)を通らないので、x < 0 の <→<= と x > 100 の >→>= は同じ。
+	//     <→!= は 500 と 50 で、>→!= は 50 で値が変わる(-5 では x > 100 は評価されない)。
+	//   - Both(17 行目): a > 0 は a = -1、3 で >→>= が同じ(>→!= は -1 で違う)。b > 0 は a = 3 のときの b = 4 でしか
+	//     評価されない(-1 のときは短絡)ので、>→>= と >→!= が同じ。
+	//   - Add: s := a + b の + → - は 2-3 = -1 で違い、return s のゼロ値も 5 で違う。
+	//   - Half: 親の Half(0) では / → * は同じだが、子の Half(9) で違う(子の感染も同じファイルに足す)。
+	want := []string{
+		"Both 17:>→!=", "Both 17:>→>=", "Both 17:>→>=", "Classify 11:>→>=", "Classify 9:<→<=",
+		"var Limit 3:>→!=", "var Limit 3:>→>=",
+	}
+	if !slices.Equal(uninfected, want) {
+		t.Errorf("印の付いたミュータント:\n got %q\nwant %q", uninfected, want)
+	}
+	for _, r := range inf.Results {
+		if strings.HasSuffix(r.Scope, " Half") && r.Mutator == "AOR" && r.Status != Killed {
+			t.Errorf("Half の %s: %s, want Killed(子の感染を記録していない)", key(r), r.Status)
+		}
+	}
+	if inf.TestRuns >= all.TestRuns {
+		t.Errorf("実行 %d 回(すべて実行すると %d 回)。減っていない", inf.TestRuns, all.TestRuns)
+	}
+}

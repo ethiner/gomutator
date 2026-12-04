@@ -38,6 +38,17 @@ type toolchain interface {
 	// runMutant は、ミュータント m だけを有効にして、テストバイナリを引数 args で 1 回実行し、判定と、
 	// Killed のときは最初に失敗したトップレベルのテストの名前を返します。上限 timeout を過ぎたら Timeout です。
 	runMutant(ctx context.Context, bin, pkgDir string, m instrument.Mutant, args []string, timeout time.Duration) (Status, string, error)
+	// record は、切り替え用のバイナリ bin で、テスト test だけを記録のモードで 1 回実行し、値が元と変わった
+	// (感染した)ミュータントを返します。file は記録を書かせるファイルのパスです(呼び出しごとに違うもの)。
+	// テストが落ちたとき、上限 timeout を過ぎたとき、記録を読めないときは nil を返します(呼び出し側は、どの
+	// ミュータントにも感染したとみなす)。取り消されたときと、テストバイナリを起動できなかったときはエラーです。
+	// 1 回分の結果を返すだけで、2 回の突き合わせと選び方は runner がします(infection.go)。
+	record(ctx context.Context, bin, pkgDir, test, file string, timeout time.Duration) (infections, error)
+}
+
+// infections は、テスト 1 つを記録のモードで 1 回実行したときに、値が元と変わった(感染した)ミュータントです。
+type infections interface {
+	infects(m instrument.Mutant) bool
 }
 
 // realToolchain は、本物の go コマンドとテストバイナリを起動します。
@@ -92,6 +103,10 @@ func (realToolchain) measure(ctx context.Context, bin, pkgDir, workDir string, p
 
 func (realToolchain) baseline(ctx context.Context, bin, pkgDir string, args []string) (time.Duration, error) {
 	return Baseline(ctx, bin, pkgDir, args...)
+}
+
+func (realToolchain) record(ctx context.Context, bin, pkgDir, test, file string, timeout time.Duration) (infections, error) {
+	return recordTest(ctx, bin, pkgDir, test, file, timeout)
 }
 
 func (realToolchain) runMutant(ctx context.Context, bin, pkgDir string, m instrument.Mutant, args []string, timeout time.Duration) (Status, string, error) {

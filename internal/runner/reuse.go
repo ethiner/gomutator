@@ -257,10 +257,10 @@ func unreachedDeps(local map[string]*listedPkg, loaded map[string]*instrument.Pa
 }
 
 // reuseAll は、mutants の結果を前回の記録から作ります(1 段目)。どれか 1 つでも、記録がないか、
-// 記録のパッケージのハッシュが今回の fp と違うか、今回の上限 timeout が Timeout の記録の上限より長ければ、
-// ok は false です。
+// 記録のパッケージのハッシュが今回の fp と違うか、今回の上限 timeout が Timeout の記録の上限より長いか、
+// 感染で選ばない回(noInfection)で記録が感染で絞って出したもの(Narrowed)なら、ok は false です。
 // すでに外した変異の場所(excluded。前のパッケージのビルドで外したもの)は、記録を見ずに CompileError にします。
-func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int]string, fp string, timeout time.Duration) ([]MutantResult, bool) {
+func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int]string, fp string, timeout time.Duration, noInfection bool) ([]MutantResult, bool) {
 	results := make([]MutantResult, len(mutants))
 	for i, m := range mutants {
 		if reason, ok := excluded[m.Site]; ok {
@@ -268,7 +268,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 			continue
 		}
 		e, ok := prev.Mutants[m.Key]
-		if !ok || e.Fingerprint != fp || e.ScopeHash != m.ScopeHash || !e.WithinLimit(timeout) {
+		if !ok || e.Fingerprint != fp || e.ScopeHash != m.ScopeHash || !e.WithinLimit(timeout) || noInfection && e.Narrowed {
 			return nil, false
 		}
 		st, ok := statusFromString(e.Status)
@@ -278,6 +278,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 		results[i] = MutantResult{
 			Mutant: m, Status: st, Tests: e.Tests, AllTests: e.AllTests, KilledBy: e.KilledBy,
 			Reason: e.Reason, Reused: true, testHashes: e.TestHashes, limit: e.Limit, defaultLimit: e.DefaultLimit,
+			Narrowed: e.Narrowed, Uninfected: e.Uninfected,
 		}
 	}
 	return results, true
@@ -611,10 +612,11 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 		r.testHashes = subset(pr.testHashes, r.Tests)
 		if pr.prev != nil {
-			if ent, ok := pr.prev.Mutants[m.Key]; ok && ent.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, e.cfg.Timeout) {
+			if ent, ok := pr.prev.Mutants[m.Key]; ok && !(e.cfg.NoInfection && ent.Narrowed) && ent.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, e.cfg.Timeout) {
 				if st, ok := statusFromString(ent.Status); ok {
 					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
 					r.limit, r.defaultLimit = ent.Limit, ent.DefaultLimit
+					r.Narrowed, r.Uninfected = ent.Narrowed, ent.Uninfected
 					results[i] = r
 					continue
 				}
@@ -637,6 +639,9 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	for _, i := range pending {
 		results[i].Status = Survived
 	}
+	// ran は、どこかのテスト元で実行したミュータント、narrowed は、どこかのテスト元で記録で絞ってテストを
+	// 省いたミュータントです(最後に Survived の印を決める)。
+	ran, narrowed := map[int]bool{}, map[int]bool{}
 	for _, s := range sources {
 		var batch []int
 		for _, i := range pending {
@@ -690,11 +695,32 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			r.defaultLimit = defaultLimit(s, r.unit(s))
 			r.limit = cmp.Or(e.cfg.Timeout, r.defaultLimit)
 		}
+		// 感染で選ぶ: 記録して、単位を感染したテストに絞る。上限は上で、絞る前の単位で決めてある。
+		if !e.cfg.NoInfection {
+			if err := e.record(ctx, s, results, batch); err != nil {
+				return nil, nil, err
+			}
+			batch = slices.DeleteFunc(batch, func(i int) bool {
+				narrow(s, &results[i])
+				u := results[i].unit(s)
+				narrowed[i] = narrowed[i] || u.picked
+				return u.picked && len(u.pick) == 0
+			})
+		}
 		if err := runMutants(ctx, e.tc, s, results, batch, e.cfg.Parallel); err != nil {
 			return nil, nil, err
 		}
 		e.rep.TestRuns += len(batch)
+		for _, i := range batch {
+			ran[i] = true
+		}
 		pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
+	}
+	for _, i := range toRun {
+		if r := &results[i]; r.Status == Survived && !excluded(i) {
+			r.Narrowed = narrowed[i]
+			r.Uninfected = narrowed[i] && !ran[i]
+		}
 	}
 	return results, warnings, nil
 }
@@ -766,6 +792,8 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 			KilledBy:    r.KilledBy,
 			TestHashes:  r.testHashes,
 			Reason:      r.Reason,
+			Narrowed:    r.Narrowed,
+			Uninfected:  r.Uninfected,
 		}
 		if r.Status == Timeout {
 			// 使い回した Timeout も、前の記録の上限を引き継ぐ(0 にすると、次の実行で上限を比べられない)。

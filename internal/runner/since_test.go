@@ -97,9 +97,11 @@ func TestRunSince(t *testing.T) {
 			t.Errorf("対象でない %s %s が判定されました", r.Scope, key(r))
 		}
 	}
-	if rep.TestRuns != 5 {
-		t.Errorf("実行 %d 回, want 5(Big はテストがない)", rep.TestRuns)
+	// Big はテストがない。感染で選ぶので、テストが境界を通らない >→> は実行しない。
+	if rep.TestRuns != 4 {
+		t.Errorf("実行 %d 回, want 4(Big はテストがない。>→> は感染しない)", rep.TestRuns)
 	}
+	expectUninfected(t, rep, 5)
 
 	if _, err := Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir, Since: "no-such-ref"}); err == nil || !strings.Contains(err.Error(), "no-such-ref") {
 		t.Errorf("不明な ref: err = %v", err)

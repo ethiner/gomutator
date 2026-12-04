@@ -28,8 +28,10 @@ type testSource struct {
 	// covWarning はそのときにほかのパッケージの判定で出す警告です。
 	covErr     error
 	covWarning string
-	bin        string        // 切り替え用のバイナリ。ビルドしていなければ空
-	took       time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
+	// rec は、テストごとの感染の記録です(runEnv.record。記録したテストだけ。1 回の Run で 1 回)。
+	rec  map[string]*testRecord
+	bin  string        // 切り替え用のバイナリ。ビルドしていなければ空
+	took time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
 	// passedRuns は、変異なしの一部のテストの実行(runEnv.baselineTests)で、一緒に実行して通ったテストの組です。
 	// failedSets は、一緒に実行して落ちたテストの組(setKey)と、最初に失敗したテストの名前です。baselined なら使いません。
 	passedRuns []map[string]bool
@@ -160,6 +162,11 @@ type runUnit struct {
 	src   *testSource
 	tests []string // 実行するテストの名前(パッケージパスを付けない)
 	all   bool     // src の全テストを実行する(位置からテストがわからないか、単独で失敗するテストがある)
+	// pick は、記録で感染したテストに絞った、実行するテストです(narrow)。picked が false なら絞らずに、tests
+	// (all なら全テスト)を実行します。picked で pick が空なら、このテスト元では実行しません。上限、Tests、
+	// テストのハッシュは、絞る前の tests で決めます。
+	pick   []string
+	picked bool
 }
 
 // runsAll は、-test.run を付けずに全テストを実行するかを返します。正規表現が 16 KiB を超えるときも全テストです。

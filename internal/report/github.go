@@ -35,6 +35,10 @@ func GitHub(w io.Writer, dir, dirFromRoot string, rep *runner.Report) error {
 				tests = "全テスト"
 			}
 			msg = fmt.Sprintf("%s %s → %s が生き残りました(%sがすべて通りました)", r.Mutator, r.Original, r.Replacement, tests)
+			if r.Uninfected {
+				msg = fmt.Sprintf("%s %s → %s が生き残りました(%sが通りますが、どのテストでも値が一度も元と変わりません。テストの入力が境界を通っていません)",
+					r.Mutator, r.Original, r.Replacement, tests)
+			}
 		case runner.NoCoverage:
 			msg = fmt.Sprintf("%s %s → %s は、どのテストも通らない位置にあります", r.Mutator, r.Original, r.Replacement)
 		default:

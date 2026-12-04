@@ -395,7 +395,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	var warnings []string
 	done, dropped := false, false
 	if prev := snap.Packages[vPkgB]; prev != nil {
-		if rs, ok := reuseAll(selected, prev, b.excluded, fps[vPkgB], cfg.Timeout); ok {
+		if rs, ok := reuseAll(selected, prev, b.excluded, fps[vPkgB], cfg.Timeout, cfg.NoInfection); ok {
 			results, warnings, done = rs, prev.Warnings, true
 		}
 	}

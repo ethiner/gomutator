@@ -26,7 +26,7 @@ import (
 
 // FormatVersion はスナップショットの形式の版です。形式や再利用の条件を変えたら上げます。
 // gomutator のコードの変更は、ToolID(リリース版は版と sum、開発中のビルドは実行ファイルのハッシュ)で捨てます。
-const FormatVersion = 7
+const FormatVersion = 8
 
 // FileName はスナップショットのファイル名です。
 const FileName = "snapshot.json"
@@ -49,6 +49,11 @@ type Entry struct {
 	// DefaultLimit はその回のそのミュータントの既定の上限です。
 	Limit        time.Duration `json:",omitempty"`
 	DefaultLimit time.Duration `json:",omitempty"`
+	// Narrowed と Uninfected は Survived のときだけ付けます。Narrowed は、Tests の一部を、記録で値が変わらなかった
+	// (感染しなかった)ので実行しなかったこと、Uninfected は、どのテストも感染しなかったので 1 回も実行しなかった
+	// ことです。感染で選ばない回(--no-infection)は、Narrowed の記録を使いません。
+	Narrowed   bool `json:",omitempty"`
+	Uninfected bool `json:",omitempty"`
 }
 
 // Package は 1 つのパッケージの前回の結果です。

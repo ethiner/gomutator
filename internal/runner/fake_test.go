@@ -69,6 +69,8 @@ type fakeToolchain struct {
 	runs                      []fakeRun
 	measureParallel           []int // カバレッジの測定に渡された同時に実行する数
 	baselines                 []fakeBaseline
+	records                   []string       // 記録のモードの実行(「パッケージ テスト名」)
+	recordCalls               map[string]int // 「パッケージ テスト名」→ 記録した回数(1 回目と 2 回目を分ける)
 }
 
 // fakeBaseline は変異なしの実行 1 回の記録です。
@@ -95,6 +97,13 @@ type fakeTest struct {
 	weak    bool
 	survive []string // このテストが殺さないミュータント(「関数名 元→置換」)
 	hang    []string // このテストが止まらなくなるミュータント
+	// 記録のモード(感染)の指定です。何も指定しなければ、テストはどのミュータントにも感染します(通るテストを
+	// すべて実行する、前の方式と同じ実行になる)。ミュータントを有効にした実行の結果(survive、hang、weak)とは
+	// 独立です(「実行したら落ちるが、感染しないと記録されたテスト」も置ける)。
+	uninfected []string // 感染しないミュータント(「関数名 元→置換」。ほかのパッケージは「パッケージパス.関数名 元→置換」)
+	firstOnly  []string // 2 回の記録のうち、1 回目だけ感染するミュータント
+	secondOnly []string // 2 回の記録のうち、2 回目だけ感染するミュータント
+	recordFail bool     // 記録の実行が落ちる(時間切れや記録を読めないときと同じく、record は nil を返す)
 	// took は、カバレッジの測定で測ったことにする時間と、ミュータントを有効にした実行で足す時間です
 	// (待たない)。
 	took time.Duration
@@ -106,6 +115,7 @@ type fakeRun struct {
 	name  string // 「関数名 行:元→置換」
 	src   string // 実行したテストバイナリのパッケージ
 	tests string // 実行したテスト。全テストなら "*"
+	limit time.Duration
 }
 
 // fakeRunTime は、偽のテストバイナリの 1 回の実行にかかる時間です。上限がこれ以下なら Timeout にします。
@@ -419,6 +429,60 @@ const (
 	fakeHang
 )
 
+// fakeInfections は、偽のテスト 1 つの記録 1 回分です。
+type fakeInfections struct {
+	t    *fakeTest
+	src  string
+	pass int // 1 か 2
+}
+
+func (r fakeInfections) infects(m instrument.Mutant) bool {
+	name := mutantName(m)
+	if m.PkgPath != r.src {
+		name = m.PkgPath + "." + name
+	}
+	switch {
+	case slices.Contains(r.t.uninfected, name):
+		return false
+	case slices.Contains(r.t.firstOnly, name):
+		return r.pass == 1
+	case slices.Contains(r.t.secondOnly, name):
+		return r.pass == 2
+	}
+	return true
+}
+
+func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file string, _ time.Duration) (infections, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if file == "" {
+		return nil, fmt.Errorf("記録のファイルがありません")
+	}
+	src, ok := f.bins[bin]
+	if !ok {
+		return nil, fmt.Errorf("ビルドしていない切り替え用のバイナリです: %s", bin)
+	}
+	key := src + " " + test
+	f.records = append(f.records, key)
+	if f.recordCalls == nil {
+		f.recordCalls = map[string]int{}
+	}
+	f.recordCalls[key]++
+	for _, t := range f.pkgs[src].tests {
+		if t.name != test {
+			continue
+		}
+		if t.recordFail || t.broken {
+			return nil, nil
+		}
+		return fakeInfections{t: t, src: src, pass: f.recordCalls[key]}, nil
+	}
+	return nil, fmt.Errorf("偽のテストがありません: %s", key)
+}
+
 // mutantName は、規則に書く「関数名 元→置換」です。
 func mutantName(m instrument.Mutant) string {
 	return m.Scope[strings.LastIndex(m.Scope, " ")+1:] + " " + m.Original + "→" + m.Replacement
@@ -478,7 +542,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 			names = append(names, t.name)
 		}
 	}
-	rec := fakeRun{key: m.Key, name: fmt.Sprintf("%s %d:%s→%s", m.Scope[strings.LastIndex(m.Scope, " ")+1:], m.Pos.Line, m.Original, m.Replacement), src: src, tests: "*"}
+	rec := fakeRun{key: m.Key, name: fmt.Sprintf("%s %d:%s→%s", m.Scope[strings.LastIndex(m.Scope, " ")+1:], m.Pos.Line, m.Original, m.Replacement), src: src, tests: "*", limit: timeout}
 	if run != nil {
 		rec.tests = strings.Join(names, ",")
 	}
