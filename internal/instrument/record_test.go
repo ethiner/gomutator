@@ -1,6 +1,7 @@
 package instrument
 
 import (
+	"errors"
 	"go/token"
 	"os"
 	"os/exec"
@@ -200,5 +201,52 @@ func main() {
 	}
 	if m, _ := filepath.Glob(filepath.Join(dir, "*.txt")); len(m) > 0 {
 		t.Errorf("記録のファイルができました: %v", m)
+	}
+}
+
+// TestRecordFailExits は、記録のファイルを開けないとき、ランタイムが panic でなく終了コード 3 でプロセスを止めることを
+// 確かめます(panic だと対象のコードの recover が飲んで、書けなかった感染を「感染しない」と読ませる。止まったテストは、
+// runner が記録の落ちたテストとして扱い、絞らない)。
+func TestRecordFailExits(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go build を使う")
+	}
+	dir := t.TempDir()
+	main := `package main
+
+import "fmt"
+
+func main() {
+	func() {
+		defer func() { recover() }()
+		_gomutator_on(0)
+	}()
+	fmt.Println("続いた")
+}
+`
+	files := map[string]string{
+		"go.mod":        "module example.com/rec\n\ngo 1.18\n",
+		RuntimeFileName: string(RuntimeSource("main", 0, 1)),
+		"main.go":       main,
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(dir, "rec.exe")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	cmd := exec.Command(bin)
+	cmd.Dir = dir
+	// ディレクトリは書き込み用に開けない。
+	cmd.Env = append(os.Environ(), EnvRecord+"="+dir)
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 3 || strings.Contains(string(out), "続いた") {
+		t.Errorf("err = %v、出力 %q; want 終了コード 3 で止まる", err, out)
 	}
 }

@@ -19,8 +19,8 @@
 //   - Survived、Timeout: ScopeHash と、通るテストの集合とその内容が同じ。Timeout は、さらに今回の上限が
 //     記録の上限より長くない(Entry.WithinLimit。1 段目でも確かめる)
 //   - NoCoverage、CompileError: 実行せずに求め直せるので使わない
-//   - 感染で絞って出した Survived(Entry.Narrowed): 感染で選ばない回(--no-infection)では、1 段目でも 2 段目でも
-//     使わない(呼び出し側の internal/runner が確かめる)。感染で選ぶ回では、Survived と同じ条件で使う(同じコードと
+//   - 感染で絞って出した判定(Entry.Narrowed。Killed、Survived、Timeout): 感染で選ばない回(--no-infection)では、1 段目でも 2 段目でも
+//     使わない(呼び出し側の internal/runner が確かめる)。感染で選ぶ回では、それぞれの判定と同じ条件で使う(同じコードと
 //     同じテストなら、感染するテストの集合も同じとみなす)。使い回すときは、印(Narrowed と Uninfected)も引き継ぐ
 //
 // テストの内容には、テストファイルのほかの宣言(ヘルパー、TestMain など)、testdata の中身、
