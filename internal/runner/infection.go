@@ -5,7 +5,6 @@ package runner
 // 実行します。
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,27 +66,26 @@ func recordTest(ctx context.Context, bin, dir, test, file string, timeout time.D
 }
 
 // readRecord は、記録のファイル(感染したミュータントの ID が 1 行に 1 つ)を読みます。ファイルがなければ、どの
-// ミュータントにも感染していません。読めないときと、行が壊れているとき(書きかけで止まったなど)は nil です。
+// ミュータントにも感染していません。読めないときと、行が壊れているとき(書きかけで止まった最後の行は、改行で
+// 終わらない。短い数として読むと、本当の ID を落とす)は nil です。
 func readRecord(file string) infections {
-	f, err := os.Open(file)
+	data, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return idSet{}
 	}
-	if err != nil {
+	if err != nil || len(data) > 0 && data[len(data)-1] != '\n' {
 		return nil
 	}
-	defer f.Close()
 	var set idSet
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		id, err := strconv.Atoi(sc.Text())
+	if len(data) == 0 {
+		return set
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		id, err := strconv.Atoi(line)
 		if err != nil || id < 0 {
 			return nil
 		}
 		set.add(id)
-	}
-	if sc.Err() != nil {
-		return nil
 	}
 	return set
 }
@@ -155,6 +154,7 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%s: 感染の記録: %w", s.path, err)
 	}
+	e.rep.RecordRuns += 2 * len(tests)
 	if s.rec == nil {
 		s.rec = map[string]*testRecord{}
 	}
@@ -188,7 +188,8 @@ func narrow(s *testSource, r *MutantResult) {
 			pick = append(pick, t)
 		}
 	}
-	if len(pick) < len(cands) {
+	// 絞った組の正規表現が長すぎるときは、全テストを実行することになるので、絞らなかったことにする(印を付けない)。
+	if len(pick) < len(cands) && len(coverage.RunPattern(pick)) <= maxRunPattern {
 		u.pick, u.picked = pick, true
 	}
 }

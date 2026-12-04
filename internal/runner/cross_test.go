@@ -429,8 +429,8 @@ func TestRunCrossPackageReal(t *testing.T) {
 	// (Pos(0))で実行して検出する(前の方式なら 10 回)。
 	expectRuns(t, "./...", rep, 2, 2, 9)
 	for _, r := range rep.Results {
-		if crossKey(r) == "b/Pos:>→>=" && (r.Uninfected || r.Narrowed) {
-			t.Errorf("b.Pos >→>=: Uninfected %v、Narrowed %v(Killed には付けない)", r.Uninfected, r.Narrowed)
+		if crossKey(r) == "b/Pos:>→>=" && (r.Uninfected || !r.Narrowed) {
+			t.Errorf("b.Pos >→>=: Uninfected %v、Narrowed %v; want false、true(a のテストを省いて Killed)", r.Uninfected, r.Narrowed)
 		}
 	}
 }

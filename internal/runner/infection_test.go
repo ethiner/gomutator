@@ -3,7 +3,10 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
+	"github.com/ethiner/gomutator/internal/instrument"
 )
 
 // このファイルは、感染で選ぶ方式を、偽の toolchain の記録で確かめます。
@@ -90,8 +94,8 @@ func TestRunInfectionSelect(t *testing.T) {
 	if _, ran := runs["Pos >→>="]; ran {
 		t.Errorf("Pos >→>= を実行しました")
 	}
-	if r := res["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" || runs["Pos >→<"] != "TestB" || r.Uninfected || r.Narrowed {
-		t.Errorf("Pos >→<: %s(%s)、実行したテスト %q、Uninfected %v、Narrowed %v; want Killed(TestB)、TestB、false、false",
+	if r := res["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" || runs["Pos >→<"] != "TestB" || r.Uninfected || !r.Narrowed {
+		t.Errorf("Pos >→<: %s(%s)、実行したテスト %q、Uninfected %v、Narrowed %v; want Killed(TestB)、TestB、false、true",
 			r.Status, r.KilledBy, runs["Pos >→<"], r.Uninfected, r.Narrowed)
 	}
 	if r := res["Pos >→<="]; r.Status != Killed || runs["Pos >→<="] != "TestA,TestB" {
@@ -553,5 +557,178 @@ func TestRunInfectionReal(t *testing.T) {
 	}
 	if inf.TestRuns >= all.TestRuns {
 		t.Errorf("実行 %d 回(すべて実行すると %d 回)。減っていない", inf.TestRuns, all.TestRuns)
+	}
+}
+
+// TestRunInfectionMarkFirst は、パッケージの先頭のミュータントの印を、2 段目で使い回したあとも保つことと、
+// 感染で絞って出した Killed も --no-infection では使い回さないことを確かめます(実行の添字の配列を
+// 共有していて、ほかのミュータントが検出されると、先頭の印が消えていた)。
+func TestRunInfectionMarkFirst(t *testing.T) {
+	parallelRun(t)
+	world := infWorld()
+	// Pos >→< は Pos の最初のミュータントで、どちらのテストも感染しない。Pos >→<= は TestA だけが感染しない
+	// (TestB だけで実行して検出する)。
+	world["example.com/inf"][0].uninfected = []string{"Pos >→<", "Pos >→<="}
+	world["example.com/inf"][1].uninfected = []string{"Pos >→<"}
+	c := newFakeEnv(t, infModule, world)
+	_, got := c.run()
+	if r := byName(got)["Pos >→<"]; r.ID != 0 || !r.Uninfected {
+		t.Fatalf("1 回目: Pos >→< は ID %d、Uninfected %v; want 0、true", r.ID, r.Uninfected)
+	}
+	if r := byName(got)["Pos >→<="]; r.Status != Killed || !r.Narrowed || r.Uninfected {
+		t.Errorf("1 回目: Pos >→<= は %s、Narrowed %v、Uninfected %v; want Killed、true、false", r.Status, r.Narrowed, r.Uninfected)
+	}
+	// Neg を書き換えると、Neg のミュータントを実行して検出し、Pos は 2 段目で使い回す。
+	c.edit("inf.go", "x < 0", "x < 0 && true")
+	_, got = c.run()
+	if r := byName(got)["Pos >→<"]; r.Status != Survived || !r.Reused || !r.Uninfected || !r.Narrowed {
+		t.Errorf("Neg の書き換えのあと: Pos >→< は %s、Reused %v、Uninfected %v、Narrowed %v; want Survived、true、true、true", r.Status, r.Reused, r.Uninfected, r.Narrowed)
+	}
+	c.f.takeRuns()
+	cfg := c.config()
+	cfg.NoInfection = true
+	_, got = c.runConfig(cfg)
+	for _, name := range []string{"Pos >→<", "Pos >→<="} {
+		if r := byName(got)[name]; r.Status != Killed || r.KilledBy != "TestB" || r.Reused {
+			t.Errorf("--no-infection: %s は %s(%s)、Reused %v; want Killed(TestB)、実行し直し", name, r.Status, r.KilledBy, r.Reused)
+		}
+	}
+	if runs := c.f.runsOf(); runs["Pos >→<="] != "TestA,TestB" {
+		t.Errorf("--no-infection: Pos >→<= で実行したテスト %q, want TestA,TestB", runs["Pos >→<="])
+	}
+}
+
+// TestRunInfectionLongPattern は、絞った組の -test.run が長すぎるとき(全テストを実行する)は、絞らなかったことにする
+// (印を付けない)ことを確かめます。
+func TestRunInfectionLongPattern(t *testing.T) {
+	parallelRun(t)
+	var tests []*fakeTest
+	for i := 0; len(tests)*100 <= maxRunPattern+100; i++ {
+		tests = append(tests, &fakeTest{name: fmt.Sprintf("TestLess%095d", i), covers: []string{"Less"}, survive: []string{"Less <→<="}})
+	}
+	// 最初のテストだけが Less <→<= に感染しない。残りの組も長すぎる。
+	tests[0].uninfected = []string{"Less <→<="}
+	c := newFakeEnv(t, map[string]string{
+		"go.mod":    "module example.com/lp\n\ngo 1.22\n",
+		"a.go":      "package lp\n\nfunc Less(a, b int) bool { return a < b }\n",
+		"a_test.go": "package lp\n",
+	}, map[string][]*fakeTest{"example.com/lp": tests})
+	c.cacheDir = ""
+	_, got := c.run()
+	r := byName(got)["Less <→<="]
+	if r.Status != Survived || r.Narrowed || r.Uninfected {
+		t.Errorf("Less <→<=: %s、Narrowed %v、Uninfected %v; want Survived、false、false", r.Status, r.Narrowed, r.Uninfected)
+	}
+	if got := c.f.runsOf()["Less <→<="]; got != "*" {
+		t.Errorf("Less <→<=: 実行したテスト %q, want *(全テスト)", got)
+	}
+}
+
+// TestReadRecord は、記録のファイルの読み方を確かめます。ファイルがなければ、どのミュータントにも感染していない
+// (空の集合)。壊れた行と負の ID は読めない(nil。呼び出し側は絞らない)。
+func TestReadRecord(t *testing.T) {
+	dir := t.TempDir()
+	if r := readRecord(filepath.Join(dir, "none.txt")); r == nil || r.infects(instrumentMutant(0)) {
+		t.Errorf("ファイルがない: %v; want 空の集合", r)
+	}
+	for _, tc := range []struct {
+		name, data string
+		ok         bool
+		want       []int
+	}{
+		{"ok.txt", "3\n130\n64\n", true, []int{3, 64, 130}},
+		{"empty.txt", "", true, nil},
+		{"torn.txt", "3\n13", false, nil}, // 最後の行が改行で終わらない(書きかけ)
+		{"broken.txt", "3\n1x\n", false, nil},
+		{"neg.txt", "-1\n", false, nil},
+		{"blank.txt", "3\n\n", false, nil},
+	} {
+		p := filepath.Join(dir, tc.name)
+		if err := os.WriteFile(p, []byte(tc.data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r := readRecord(p)
+		if (r != nil) != tc.ok {
+			t.Errorf("%s: %v, want 読める %v", tc.name, r, tc.ok)
+			continue
+		}
+		for id := 0; id < 200 && r != nil; id++ {
+			if got := r.infects(instrumentMutant(id)); got != slices.Contains(tc.want, id) {
+				t.Errorf("%s: ID %d の感染 %v", tc.name, id, got)
+			}
+		}
+	}
+}
+
+func instrumentMutant(id int) instrument.Mutant { return instrument.Mutant{ID: id} }
+
+// TestRecordTestReal は、本物のテストバイナリで、記録の実行が落ちたときと時間切れのときに nil(どのミュータントにも
+// 感染したとみなす)を返し、通ったときは記録を読む(なければ空の集合)ことを確かめます。
+func TestRecordTestReal(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go test -c を実行するので -short では飛ばす")
+	}
+	parallelRun(t)
+	dir := t.TempDir()
+	writeModule(t, dir, map[string]string{
+		"go.mod": "module example.com/rec\n\ngo 1.22\n",
+		"rec_test.go": `package rec
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func TestWrite(t *testing.T) {
+	if err := os.WriteFile(os.Getenv("GOMUTATOR_RECORD"), []byte("5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNone(t *testing.T) {}
+
+func TestFail(t *testing.T) { t.Fatal("x") }
+
+func TestHang(t *testing.T) { time.Sleep(time.Hour) }
+`,
+	})
+	bin := filepath.Join(dir, "rec.test.exe")
+	cmd := exec.Command("go", "test", "-c", "-o", bin, ".")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		test string
+		ok   bool
+		id   int // 感染したはずの ID(-1 ならなし)
+	}{
+		{"TestWrite", true, 5},
+		{"TestNone", true, -1},
+		{"TestFail", false, -1},
+		{"TestHang", false, -1},
+	} {
+		file := filepath.Join(dir, tc.test+".txt")
+		r, err := recordTest(ctx, bin, dir, tc.test, file, 3*time.Second)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.test, err)
+		}
+		if (r != nil) != tc.ok {
+			t.Errorf("%s: %v, want 読める %v", tc.test, r, tc.ok)
+			continue
+		}
+		if r != nil && tc.id >= 0 && !r.infects(instrumentMutant(tc.id)) {
+			t.Errorf("%s: ID %d に感染していない", tc.test, tc.id)
+		}
+		if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: 記録のファイルが残っています", tc.test)
+		}
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := recordTest(cctx, bin, dir, "TestNone", filepath.Join(dir, "c.txt"), time.Minute); err == nil {
+		t.Error("取り消したのにエラーにならない")
 	}
 }

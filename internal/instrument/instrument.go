@@ -50,7 +50,7 @@ var runtimeIdents = []string{identActive, identOrdered, identCmp, identTable, id
 	identAOR, identIArith, identFArith, identCond, identOn, identZero, identIAssign, identFAssign,
 	// 記録のモード(RuntimeSource)の識別子と、import の別名
 	"_gomutator_recPath", "_gomutator_recOn", "_gomutator_recSeen", "_gomutator_recMu", "_gomutator_recFile",
-	"_gomutator_infect", "_gomutator_recDone", "_gomutator_cmpop", "_gomutator_recCmp", "_gomutator_iop",
+	"_gomutator_infect", "_gomutator_recFail", "_gomutator_recDone", "_gomutator_cmpop", "_gomutator_recCmp", "_gomutator_iop",
 	"_gomutator_recIArith", "_gomutator_fop", "_gomutator_recFArith", "_gomutator_fsame", "_gomutator_recZero",
 	"_gomutator_isZero", "_gomutator_math", "_gomutator_reflect", "_gomutator_sync", "_gomutator_atomic",
 	"_gomutator_unsafe"}

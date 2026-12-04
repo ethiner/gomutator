@@ -67,9 +67,9 @@ type MutantResult struct {
 	KilledBy string
 	// Reused は、実行せずに前回の結果を使ったことを表します。
 	Reused bool
-	// Narrowed は Survived のとき、通るテスト(Tests)の一部を、記録で値が変わらなかった(感染しなかった)ので
-	// 実行しなかったことを表します。Uninfected は、どのテストも感染しなかったので、1 回も実行しなかったことを
-	// 表します(Narrowed も true)。通るテストはあるが、どのテストでも値が一度も元と変わらない(テストの入力が
+	// Narrowed は、通るテスト(Tests)の一部を、記録で値が変わらなかった(感染しなかった)ので実行せずに判定した
+	// ことを表します(Killed、Survived、Timeout)。Uninfected は Survived のとき、どのテストも感染しなかったので、
+	// 1 回も実行しなかったことを表します(Narrowed も true)。通るテストはあるが、どのテストでも値が一度も元と変わらない(テストの入力が
 	// 境界を通っていない)ということです。
 	Narrowed, Uninfected bool
 
@@ -111,7 +111,7 @@ type Config struct {
 	// テストが通らないミュータント(フラグなしなら NoCoverage になるもの)だけです(速い範囲)。
 	CrossAll bool
 	// NoInfection は、感染で選ばずに、通るテストをすべて実行します(前の方式。比べるときと、問題を切り分けるとき用)。
-	// 記録で絞って出した Survived(Narrowed)の前回の結果は、1 段目でも 2 段目でも使いません。
+	// 記録で絞って出した判定(Narrowed)の前回の結果は、1 段目でも 2 段目でも使いません。
 	NoInfection bool
 
 	// tools は go コマンドとテストバイナリの代わりです(テストで偽の実装に差し替える)。
@@ -129,7 +129,8 @@ type Report struct {
 	// ビルドが失敗して原因の変異の場所を探したときの、やり直しや二分探索のビルドも含みます。
 	Builds      int
 	CoverBuilds int // カバレッジ用のテストバイナリをビルドした回数
-	TestRuns    int // ミュータントを判定するためにテストバイナリを起動した回数
+	TestRuns    int // ミュータントを判定するためにテストバイナリを起動した回数(感染の記録の起動は入れない)
+	RecordRuns  int // 感染を記録するためにテストバイナリを起動した回数(テストごとに 2 回)
 	Reused      int // 前回の結果を使ったミュータントの数
 	// Total は、--since で絞り込む前のミュータントの数です。Since は --since の値です。
 	Total int
@@ -551,10 +552,8 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 		args := []string{"-test.failfast"}
 		switch {
 		case u.picked:
-			// 記録で感染したテストに絞った(narrow)。長すぎるときは全テストを実行する。
-			if p := coverage.RunPattern(u.pick); len(p) <= maxRunPattern {
-				args = append(args, "-test.run="+p)
-			}
+			// 記録で感染したテストに絞った(narrow。長すぎる組は絞らない)。
+			args = append(args, "-test.run="+coverage.RunPattern(u.pick))
 		case !u.runsAll():
 			args = append(args, "-test.run="+coverage.RunPattern(u.tests))
 		}

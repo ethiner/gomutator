@@ -596,8 +596,9 @@ type verdict struct {
 //   - Survived: 判定に使うべきテストが 1 つ以上あり、Tests がちょうどそれで、どのテストもいまの内容で
 //     このミュータント(いまのスコープ)に対して実行されて通った。ただし、感染で絞った印(narrowed)があれば、
 //     実行しなかったテストは、いまの内容といまのスコープで記録して、このミュータントに感染しなかったこと(uninfected)で
-//     代えてよい。uninfected の印があれば、どのテストもそうである。--no-infection の回は、印を付けない。
-//   - 印(narrowed、uninfected)は Survived にだけ付き、uninfected なら narrowed でもある。
+//     代えてよい。uninfected の印があれば、どのテストもそうである。
+//   - uninfected の印は Survived にだけ付き、narrowed でもある。--no-infection の回は、どの判定にも narrowed の印が
+//     ない(感染で絞って出した判定を使い回さない)。
 //   - Killed: 失敗したテストが、いま判定に使うべきテストで、いまの内容で、このミュータントに対して失敗した。
 //   - Timeout: 判定に使うべきテストのどれかが、いまの内容で、いまの上限以上の時間、終わらなかった。
 //   - NoCoverage: 判定に使うべきテストがない。
@@ -609,8 +610,11 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 				e.result == result && e.ran >= least
 		})
 	}
-	if v.status != "Survived" && (v.narrowed || v.uninfected) {
-		return "印の裏付け", fmt.Sprintf("%s なのに、感染で絞った印(Narrowed %v、Uninfected %v)がある", v.status, v.narrowed, v.uninfected)
+	if v.status != "Survived" && v.uninfected {
+		return "印の裏付け", fmt.Sprintf("%s なのに Uninfected の印がある", v.status)
+	}
+	if v.narrowed && c.noInf {
+		return "印の裏付け", fmt.Sprintf("--no-infection の回に、感染で絞って出した %s(Narrowed)がある", v.status)
 	}
 	switch v.status {
 	case "Survived":
@@ -622,9 +626,6 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 		}
 		if v.uninfected && !v.narrowed {
 			return "印の裏付け", "Uninfected なのに Narrowed でない"
-		}
-		if v.narrowed && c.noInf {
-			return "Survived の裏付け", "--no-infection の回に、感染で絞った Survived を出した"
 		}
 		for _, t := range cand {
 			switch {
@@ -710,7 +711,11 @@ func check(steps []vStep, idle bool) map[string]string {
 				continue
 			}
 			v := verdict{id: id, status: e.Status, tests: e.Tests, killedBy: e.KilledBy, narrowed: e.Narrowed, uninfected: e.Uninfected}
-			if rule, why := backed(last.w, last.c, v, ledger); rule != "" {
+			// 保存した記録は、--no-infection の回でも Narrowed のものが残ってよい(--since の併合で、判定しなかった
+			// 記録をそのまま残す。--no-infection の回は、それを使わない)。
+			c := last.c
+			c.noInf = false
+			if rule, why := backed(last.w, c, v, ledger); rule != "" {
 				fail(rule, fmt.Sprintf("今回のハッシュで保存した M%d の記録 %s: %s", id, v.status, why))
 			}
 		}

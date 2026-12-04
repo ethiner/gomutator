@@ -635,12 +635,14 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		_, ex := e.b.excluded[results[i].Site]
 		return ex
 	}
-	pending := toRun
+	// pending は toRun と配列を分ける(slices.DeleteFunc が詰めて末尾を 0 にするので、共有すると、最後に toRun を
+	// 見るときに添字 0 のミュータントを触る)。
+	pending := slices.Clone(toRun)
 	for _, i := range pending {
 		results[i].Status = Survived
 	}
 	// ran は、どこかのテスト元で実行したミュータント、narrowed は、どこかのテスト元で記録で絞ってテストを
-	// 省いたミュータントです(最後に Survived の印を決める)。
+	// 省いたミュータントです(最後に印を決める)。
 	ran, narrowed := map[int]bool{}, map[int]bool{}
 	for _, s := range sources {
 		var batch []int
@@ -716,10 +718,12 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 		pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
 	}
+	// 印: Narrowed は、どの判定でも、通るテストの一部を感染しなかったので実行しなかったこと(--no-infection では
+	// 使い回さない)。Uninfected は、Survived で、1 回も実行しなかったこと。
 	for _, i := range toRun {
-		if r := &results[i]; r.Status == Survived && !excluded(i) {
+		if r := &results[i]; !excluded(i) && r.Status != NoCoverage {
 			r.Narrowed = narrowed[i]
-			r.Uninfected = narrowed[i] && !ran[i]
+			r.Uninfected = r.Status == Survived && narrowed[i] && !ran[i]
 		}
 	}
 	return results, warnings, nil

@@ -49,9 +49,9 @@ type Entry struct {
 	// DefaultLimit はその回のそのミュータントの既定の上限です。
 	Limit        time.Duration `json:",omitempty"`
 	DefaultLimit time.Duration `json:",omitempty"`
-	// Narrowed と Uninfected は Survived のときだけ付けます。Narrowed は、Tests の一部を、記録で値が変わらなかった
-	// (感染しなかった)ので実行しなかったこと、Uninfected は、どのテストも感染しなかったので 1 回も実行しなかった
-	// ことです。感染で選ばない回(--no-infection)は、Narrowed の記録を使いません。
+	// Narrowed は、Tests の一部を、記録で値が変わらなかった(感染しなかった)ので実行せずに判定したこと、Uninfected は
+	// Survived のとき、どのテストも感染しなかったので 1 回も実行しなかったことです。
+	// 感染で選ばない回(--no-infection)は、Narrowed の記録を使いません。
 	Narrowed   bool `json:",omitempty"`
 	Uninfected bool `json:",omitempty"`
 }

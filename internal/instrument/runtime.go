@@ -229,13 +229,21 @@ func _gomutator_infect(id int) {
 	if _gomutator_recFile == nil {
 		f, err := os.OpenFile(_gomutator_recPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
-			panic("gomutator: 記録のファイルを開けません: " + err.Error())
+			_gomutator_recFail(err)
 		}
 		_gomutator_recFile = f
 	}
 	if _, err := _gomutator_recFile.WriteString(strconv.Itoa(id) + "\n"); err != nil {
-		panic("gomutator: 記録のファイルに書けません: " + err.Error())
+		_gomutator_recFail(err)
 	}
+}
+
+// _gomutator_recFail は、記録を書けなかったときに、プロセスを 0 でない終了コードで止める(記録が落ちた扱いになり、
+// runner はそのテストで絞らない)。panic にすると、対象のコードの recover が飲んで、書けなかった感染を「感染しない」と
+// 読ませてしまう。
+func _gomutator_recFail(err error) {
+	os.Stderr.WriteString("gomutator: 感染の記録を書けません: " + err.Error() + "\n")
+	os.Exit(3)
 }
 
 func _gomutator_recDone(id, n int) bool {
