@@ -192,6 +192,7 @@ func (e *runEnv) checkPicks(ctx context.Context, s *testSource, results []Mutant
 		}
 		limits[p] = max(limits[p], r.limit)
 	}
+	e.rep.PickChecks += len(order)
 	ok := make([]bool, len(order))
 	errs := make([]error, len(order))
 	sem := make(chan struct{}, e.cfg.Parallel)

@@ -85,6 +85,9 @@ func statsLine(rep *runner.Report) string {
 	if rep.RecordRuns > 0 {
 		line += fmt.Sprintf("、感染の記録 %d 回", rep.RecordRuns)
 	}
+	if rep.PickChecks > 0 {
+		line += fmt.Sprintf("、絞った組の確かめ %d 回", rep.PickChecks)
+	}
 	return line
 }
 

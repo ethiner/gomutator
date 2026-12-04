@@ -91,6 +91,9 @@ func TestRunInfectionStatefulPick(t *testing.T) {
 	if checks != 1 {
 		t.Errorf("絞った組 {TestD, TestV} の変異なしの確かめ %d 回, want 1", checks)
 	}
+	if rep.PickChecks < checks {
+		t.Errorf("Report.PickChecks %d 回, want %d 回以上", rep.PickChecks, checks)
+	}
 	if rep.Count(Killed) != 0 {
 		t.Errorf("Killed %d 個, want 0", rep.Count(Killed))
 	}

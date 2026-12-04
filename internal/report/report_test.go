@@ -363,6 +363,24 @@ func TestGitHub(t *testing.T) {
 	}
 }
 
+// TestStatsLineInfection は、感染の記録と絞った組の確かめの回数を、あるときだけ統計の行に足すことを確かめます。
+func TestStatsLineInfection(t *testing.T) {
+	base := "ビルド 3 回(カバレッジ用 1 回)、ミュータントの実行 5 回、前回の結果を使ったミュータント 0 個"
+	for _, tc := range []struct {
+		records, checks int
+		want            string
+	}{
+		{0, 0, base},
+		{4, 0, base + "、感染の記録 4 回"},
+		{4, 2, base + "、感染の記録 4 回、絞った組の確かめ 2 回"},
+	} {
+		rep := &runner.Report{Builds: 3, CoverBuilds: 1, TestRuns: 5, RecordRuns: tc.records, PickChecks: tc.checks}
+		if got := statsLine(rep); got != tc.want {
+			t.Errorf("記録 %d 回、確かめ %d 回: %q, want %q", tc.records, tc.checks, got, tc.want)
+		}
+	}
+}
+
 // TestGitHubMultiline は、複数の行にわたる範囲(文の削除など)には列を付けないことを確かめます。
 func TestGitHubMultiline(t *testing.T) {
 	dir := t.TempDir()
