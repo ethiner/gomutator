@@ -80,8 +80,10 @@ func TestRunInfectionSelect(t *testing.T) {
 	world := infWorld()
 	// TestB は Pos >→>= を実行すれば検出するが、感染しない(記録では値が変わらない)。TestA も感染しない。
 	// Pos >→< は TestA だけが感染しない。
-	world["example.com/inf"][0].uninfected = []string{"Pos >→>=", "Pos >→<"}
+	// Pos >→!= は TestA だけが感染せず、TestB は感染するが検出しない(TestB だけを実行して Survived)。
+	world["example.com/inf"][0].uninfected = []string{"Pos >→>=", "Pos >→<", "Pos >→!="}
 	world["example.com/inf"][1].uninfected = []string{"Pos >→>="}
+	world["example.com/inf"][1].survive = []string{"Pos >→!="}
 	c := newFakeEnv(t, infModule, world)
 	c.cacheDir = ""
 
@@ -97,6 +99,10 @@ func TestRunInfectionSelect(t *testing.T) {
 	if r := res["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" || runs["Pos >→<"] != "TestB" || r.Uninfected || !r.Narrowed {
 		t.Errorf("Pos >→<: %s(%s)、実行したテスト %q、Uninfected %v、Narrowed %v; want Killed(TestB)、TestB、false、true",
 			r.Status, r.KilledBy, runs["Pos >→<"], r.Uninfected, r.Narrowed)
+	}
+	if r := res["Pos >→!="]; r.Status != Survived || runs["Pos >→!="] != "TestB" || !r.Narrowed || r.Uninfected {
+		t.Errorf("Pos >→!=: %s、実行したテスト %q、Narrowed %v、Uninfected %v; want Survived、TestB、true、false(一部を実行した)",
+			r.Status, runs["Pos >→!="], r.Narrowed, r.Uninfected)
 	}
 	if r := res["Pos >→<="]; r.Status != Killed || runs["Pos >→<="] != "TestA,TestB" {
 		t.Errorf("Pos >→<=: %s、実行したテスト %q; want Killed、TestA,TestB", r.Status, runs["Pos >→<="])
