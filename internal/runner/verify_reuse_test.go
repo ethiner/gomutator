@@ -10,7 +10,8 @@ package runner
 // 本物の fingerprints、sourceSet.linking、testHashesFor、reuseAll、pkgRun.run(selectTests、useUnits、runMutants、
 // defaultLimit、execTest)、cache.Entry.Reusable と WithinLimit、saveSnapshot、cache.Load と Save を使います。
 // テストバイナリは、外から与えた結果(合格、不合格、遅いが終わる、止まらない)を返す小さな偽物で、
-// 起動のたびに、実行されたミュータントとテストと、どこまで動いたかを記録に残します(台帳)。
+// 起動のたびに、実行されたミュータントとテストと、どこまで動いたかを記録に残します(台帳)。記録のモード
+// (感染で選ぶ)では、外から与えた感染(する、しない、1 回目だけ、2 回目だけ、記録が落ちる)を書き、それも台帳に残します。
 // 判定の結果と、保存した記録が、台帳で裏付けられるかを確かめます。
 
 import (
@@ -67,6 +68,24 @@ type vWorld struct {
 	bver int
 	// テストの結果: pass、fail、slow(上限を延ばせば終わる)、hang(止まらない)
 	out0B, out0A, out1A string
+	// 記録のモードでの感染(感染で選ぶ): ""(感染する)、no(感染しない)、first(2 回の記録の 1 回目だけ感染する)、
+	// second(2 回目だけ)、fail(そのテストの記録の実行が落ちる)。no なら、そのテストの結果は pass です(決定的な
+	// テストでは、感染しないならミュータントでも通る)。first と second は決定的でないテストの代わりで、結果は何でもよい。
+	inf0B, inf0A, inf1A string
+}
+
+// infFile は、テスト元のディレクトリに置く、偽のテストバイナリの記録のモードでの感染(「ID 感染」の行)です。
+func (w vWorld) infFile(test string) string {
+	mode := func(m string) string {
+		if m == "" {
+			return "yes"
+		}
+		return m
+	}
+	if test == vTestA {
+		return fmt.Sprintf("0 %s\n1 %s\n", mode(w.inf0A), mode(w.inf1A))
+	}
+	return fmt.Sprintf("0 %s\n", mode(w.inf0B))
 }
 
 // vConfig は 1 回の実行の設定です。
@@ -75,6 +94,7 @@ type vConfig struct {
 	all   bool // --cross-package=all(cross のときだけ)
 	short bool // --timeout 1s(false なら既定の上限)
 	only0 bool // --since などで M0 だけを判定する
+	noInf bool // --no-infection(感染で選ばない)
 }
 
 func (w vWorld) scopeHash(id int) string {
@@ -129,8 +149,18 @@ func (w vWorld) String() string {
 	if w.bver != 0 {
 		tb = "TestB は M0 を通らない"
 	}
-	return fmt.Sprintf("F0 は版 %d、B のテストは版 %d、%s、%s、%s。M0 は TestB で %s、TestA で %s。M1 は TestA で %s",
-		w.sv0, w.tvB, tb, a, g, w.out0B, w.out0A, w.out1A)
+	inf := ""
+	if w.inf0B != "" || w.inf0A != "" || w.inf1A != "" {
+		mode := func(m string) string {
+			if m == "" {
+				return "yes"
+			}
+			return m
+		}
+		inf = fmt.Sprintf("。感染は M0 が TestB で %s、TestA で %s、M1 が TestA で %s", mode(w.inf0B), mode(w.inf0A), mode(w.inf1A))
+	}
+	return fmt.Sprintf("F0 は版 %d、B のテストは版 %d、%s、%s、%s。M0 は TestB で %s、TestA で %s。M1 は TestA で %s%s",
+		w.sv0, w.tvB, tb, a, g, w.out0B, w.out0A, w.out1A, inf)
 }
 
 func (c vConfig) String() string {
@@ -145,6 +175,9 @@ func (c vConfig) String() string {
 	}
 	if c.only0 {
 		parts = append(parts, "M0 だけ")
+	}
+	if c.noInf {
+		parts = append(parts, "--no-infection")
 	}
 	if len(parts) == 0 {
 		return "フラグなし"
@@ -166,6 +199,12 @@ type vExec struct {
 	version string
 	result  string // pass、fail、timeout(終わる前に止められた)
 	ran     time.Duration
+	// rec は、記録のモードの起動(ミュータントを有効にしない)を表します。そのとき sv0 はその実行の F0 の版、
+	// infected は書いた(感染した)ミュータントの ID です。step は、何回目の実行の起動かです(check が入れる)。
+	rec      bool
+	sv0      int
+	infected []int
+	step     int
 }
 
 // vFake は偽のテストバイナリです。作業ディレクトリの outcome.txt(「ID 結果 テスト名」の行)で結果を決め、
@@ -186,6 +225,10 @@ func main() {
 		if v, ok := strings.CutPrefix(a, "-test.run="); ok {
 			run = v
 		}
+	}
+	if rec := os.Getenv("GOMUTATOR_RECORD"); rec != "" {
+		record(rec, run)
+		return
 	}
 	outcome, test := "pass", ""
 	data, _ := os.ReadFile("outcome.txt")
@@ -219,6 +262,57 @@ func main() {
 	}
 	fmt.Fprintln(log, "end pass")
 	log.Close()
+}
+
+// record は記録のモードです。infect.txt(「ID 感染」の行)の感染を rec に書きます。この実行の 1 回目の記録かどうかは、
+// 印のファイルを先に作れたかで決めます(2 回の記録は並んで動く)。
+func record(rec, run string) {
+	first := false
+	if f, err := os.OpenFile("recpass.mark", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644); err == nil {
+		f.Close()
+		first = true
+	}
+	log, err := os.Create(fmt.Sprintf("x-%d-%d.log", os.Getpid(), time.Now().UnixNano()))
+	if err != nil {
+		os.Exit(3)
+	}
+	defer log.Close()
+	fmt.Fprintf(log, "rec %s\n", run)
+	data, _ := os.ReadFile("infect.txt")
+	var ids []string
+	for _, line := range strings.Split(string(data), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		switch f[1] {
+		case "yes":
+			ids = append(ids, f[0])
+		case "first":
+			if first {
+				ids = append(ids, f[0])
+			}
+		case "second":
+			if !first {
+				ids = append(ids, f[0])
+			}
+		case "fail":
+			fmt.Println("--- FAIL: record (0.00s)")
+			fmt.Fprintln(log, "end fail")
+			log.Close()
+			os.Exit(1)
+		}
+	}
+	out, err := os.OpenFile(rec, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		os.Exit(3)
+	}
+	for _, x := range ids {
+		fmt.Fprintln(out, x)
+		fmt.Fprintf(log, "inf %s\n", x)
+	}
+	out.Close()
+	fmt.Fprintln(log, "end pass")
 }
 `
 
@@ -316,6 +410,8 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		filepath.Join(dirA, "a_test.go"):   fmt.Sprintf("package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { _ = %d }\n", w.tvA),
 		filepath.Join(dirB, "outcome.txt"): fmt.Sprintf("0 %s TestB\n", w.out0B),
 		filepath.Join(dirA, "outcome.txt"): fmt.Sprintf("0 %s TestA\n1 %s TestA\n", w.out0A, w.out1A),
+		filepath.Join(dirB, "infect.txt"):  w.infFile(vTestB),
+		filepath.Join(dirA, "infect.txt"):  w.infFile(vTestA),
 	}
 	for p, s := range files {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -385,7 +481,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		selected = mutants[:1]
 	}
 	partial := map[string]bool{vPkgB: len(selected) < len(mutants)}
-	cfg := Config{Parallel: 4, CrossPackage: c.cross, CrossAll: c.all}
+	cfg := Config{Parallel: 4, CrossPackage: c.cross, CrossAll: c.all, NoInfection: c.noInf}
 	if c.short {
 		cfg.Timeout = vShort
 	}
@@ -439,6 +535,17 @@ func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 			for _, line := range strings.Split(string(data), "\n") {
 				f := strings.Fields(line)
 				switch {
+				case len(f) == 2 && f[0] == "rec":
+					e.rec, e.sv0 = true, w.sv0
+					if f[1] != "^("+test[strings.LastIndex(test, ".")+1:]+")$" {
+						return nil, fmt.Errorf("%s: 記録で想定していない -test.run %q", p, f[1])
+					}
+				case len(f) == 2 && f[0] == "inf":
+					id, err := strconv.Atoi(f[1])
+					if err != nil {
+						return nil, fmt.Errorf("%s: %q", p, line)
+					}
+					e.infected = append(e.infected, id)
 				case len(f) == 3 && f[0] == "start":
 					e.id, _ = strconv.Atoi(f[1])
 					if f[2] != "*" && f[2] != "^("+test[strings.LastIndex(test, ".")+1:]+")$" {
@@ -451,6 +558,10 @@ func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 				case len(f) == 2 && f[0] == "end":
 					e.result = f[1]
 				}
+			}
+			if e.rec {
+				execs = append(execs, e)
+				continue
 			}
 			if e.id < 0 {
 				continue // 変異なしの起動(この検査ではしない)か、書く前に止められた起動
@@ -475,13 +586,18 @@ type verdict struct {
 	status   string
 	tests    []string
 	killedBy string
+	// narrowed と uninfected は、感染で絞った印(MutantResult.Narrowed と Uninfected)です。
+	narrowed, uninfected bool
 }
 
 // backed は、判定 v が、いまの w と c で、台帳 ledger に裏付けられるかを確かめます。裏付けられなければ、
 // 破れた性質の名前と説明を返します。
 //
 //   - Survived: 判定に使うべきテストが 1 つ以上あり、Tests がちょうどそれで、どのテストもいまの内容で
-//     このミュータント(いまのスコープ)に対して実行されて通った。
+//     このミュータント(いまのスコープ)に対して実行されて通った。ただし、感染で絞った印(narrowed)があれば、
+//     実行しなかったテストは、いまの内容といまのスコープで記録して、このミュータントに感染しなかったこと(uninfected)で
+//     代えてよい。uninfected の印があれば、どのテストもそうである。--no-infection の回は、印を付けない。
+//   - 印(narrowed、uninfected)は Survived にだけ付き、uninfected なら narrowed でもある。
 //   - Killed: 失敗したテストが、いま判定に使うべきテストで、いまの内容で、このミュータントに対して失敗した。
 //   - Timeout: 判定に使うべきテストのどれかが、いまの内容で、いまの上限以上の時間、終わらなかった。
 //   - NoCoverage: 判定に使うべきテストがない。
@@ -489,9 +605,12 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	cand := w.candidates(c, v.id)
 	ran := func(result, test string, least time.Duration) bool {
 		return slices.ContainsFunc(ledger, func(e vExec) bool {
-			return e.id == v.id && e.sv == w.sv(v.id) && e.test == test && e.version == w.version(test) &&
+			return !e.rec && e.id == v.id && e.sv == w.sv(v.id) && e.test == test && e.version == w.version(test) &&
 				e.result == result && e.ran >= least
 		})
+	}
+	if v.status != "Survived" && (v.narrowed || v.uninfected) {
+		return "印の裏付け", fmt.Sprintf("%s なのに、感染で絞った印(Narrowed %v、Uninfected %v)がある", v.status, v.narrowed, v.uninfected)
 	}
 	switch v.status {
 	case "Survived":
@@ -501,9 +620,22 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 		if !vSameSet(v.tests, cand) {
 			return "Survived の裏付け", fmt.Sprintf("Tests が %v で、判定に使うべきテスト %v と違う", v.tests, cand)
 		}
+		if v.uninfected && !v.narrowed {
+			return "印の裏付け", "Uninfected なのに Narrowed でない"
+		}
+		if v.narrowed && c.noInf {
+			return "Survived の裏付け", "--no-infection の回に、感染で絞った Survived を出した"
+		}
 		for _, t := range cand {
-			if !ran("pass", t, 0) {
-				return "Survived の裏付け", fmt.Sprintf("%s を、いまの内容で、このミュータントに対して通したことがない", t)
+			switch {
+			case v.uninfected:
+				if !uninfected(w, v.id, t, ledger) {
+					return "印の裏付け", fmt.Sprintf("Uninfected だが、%s を、いまの内容で 2 回記録して、このミュータントに感染しなかったことがない", t)
+				}
+			case ran("pass", t, 0):
+			case v.narrowed && uninfected(w, v.id, t, ledger):
+			default:
+				return "Survived の裏付け", fmt.Sprintf("%s を、いまの内容で、このミュータントに対して通したことがない(感染しなかった記録もない)", t)
 			}
 		}
 	case "Killed":
@@ -539,8 +671,11 @@ type vStep struct {
 func check(steps []vStep, idle bool) map[string]string {
 	last := steps[len(steps)-1]
 	var ledger []vExec
-	for _, s := range steps {
-		ledger = append(ledger, s.run.execs...)
+	for i, s := range steps {
+		for _, e := range s.run.execs {
+			e.step = i
+			ledger = append(ledger, e)
+		}
 	}
 	broken := map[string]string{}
 	fail := func(rule, why string) {
@@ -556,7 +691,7 @@ func check(steps []vStep, idle bool) map[string]string {
 		fail("判定の数", fmt.Sprintf("判定が %d 個(%d 個のはず)", len(last.run.results), want))
 	}
 	for _, r := range last.run.results {
-		v := verdict{id: r.ID, status: r.Status.String(), tests: r.Tests, killedBy: r.KilledBy}
+		v := verdict{id: r.ID, status: r.Status.String(), tests: r.Tests, killedBy: r.KilledBy, narrowed: r.Narrowed, uninfected: r.Uninfected}
 		if rule, why := backed(last.w, last.c, v, ledger); rule != "" {
 			fail(rule, fmt.Sprintf("報告した M%d の %s: %s", r.ID, v.status, why))
 		}
@@ -574,7 +709,7 @@ func check(steps []vStep, idle bool) map[string]string {
 			if !ok || e.Fingerprint != last.run.fp || e.ScopeHash != last.w.scopeHash(id) {
 				continue
 			}
-			v := verdict{id: id, status: e.Status, tests: e.Tests, killedBy: e.KilledBy}
+			v := verdict{id: id, status: e.Status, tests: e.Tests, killedBy: e.KilledBy, narrowed: e.Narrowed, uninfected: e.Uninfected}
 			if rule, why := backed(last.w, last.c, v, ledger); rule != "" {
 				fail(rule, fmt.Sprintf("今回のハッシュで保存した M%d の記録 %s: %s", id, v.status, why))
 			}
@@ -652,6 +787,11 @@ func changes(w vWorld) []vChange {
 // configs は、--cross-package のなし、速い範囲、全部の範囲(crosses が true のときの 2 つ)と、上限と、判定する
 // ミュータントの組み合わせです。
 func configs(crosses, shorts, only0s []bool) []vConfig {
+	return configsInf(crosses, shorts, only0s, offOnly)
+}
+
+// configsInf は configs に、--no-infection のあるなし(noInfs)を足したものです。
+func configsInf(crosses, shorts, only0s, noInfs []bool) []vConfig {
 	var cs []vConfig
 	for _, cr := range crosses {
 		alls := []bool{false}
@@ -661,7 +801,9 @@ func configs(crosses, shorts, only0s []bool) []vConfig {
 		for _, all := range alls {
 			for _, sh := range shorts {
 				for _, o := range only0s {
-					cs = append(cs, vConfig{cross: cr, all: all, short: sh, only0: o})
+					for _, ni := range noInfs {
+						cs = append(cs, vConfig{cross: cr, all: all, short: sh, only0: o, noInf: ni})
+					}
 				}
 			}
 		}
@@ -680,6 +822,8 @@ type vScope struct {
 	firstCfg []vConfig
 	change   func(vWorld) []vChange
 	second   []vConfig
+	// secondFor が nil でなければ、1 回目の設定 c と変更 ch での 2 回目の設定を、second の代わりに返します。
+	secondFor func(c vConfig, ch vChange) []vConfig
 }
 
 // timelessScope は、テストがすぐ終わる場合です。1 回目は M0 の B での結果、A のテストが変異なしで落ちるか、
@@ -744,6 +888,7 @@ func TestVerifyReuse(t *testing.T) {
 	}{
 		{"timeless", timelessScope()},
 		{"timeouts", timeoutScope()},
+		{"infection", infectionScope()},
 	} {
 		t.Run(sc.name, func(t *testing.T) {
 			verifyScope(t, h, sc.scope)
@@ -802,7 +947,11 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 				s1 := vStep{w, c, r1}
 				record([]vStep{s1}, []string{"キャッシュなしで実行"}, check([]vStep{s1}, false))
 				for _, ch := range sc.change(w) {
-					for _, c2 := range sc.second {
+					second := sc.second
+					if sc.secondFor != nil {
+						second = sc.secondFor(c, ch)
+					}
+					for _, c2 := range second {
 						firstWG.Add(1)
 						go func() {
 							jobs <- func() error {
@@ -838,6 +987,94 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 	for _, r := range rules {
 		t.Errorf("性質「%s」が破れました。最短ではないが、最初に見つかった例:%s", r, found[r])
 	}
+}
+
+// uninfected は、テスト t を、いまの内容といまのスコープで記録して、ミュータント id に感染しなかったことが、台帳で
+// 裏付けられるかを返します。同じ内容とスコープの記録がどれも落ちておらず、どれも id に感染しておらず、同じ実行の中で
+// 2 回以上記録している(守り: 2 回で食い違ったら絞らない)ときです。
+func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
+	perStep := map[int]int{}
+	for _, e := range ledger {
+		if !e.rec || e.test != t || e.version != w.version(t) || id == 0 && e.sv0 != w.sv0 {
+			continue
+		}
+		if e.result != "pass" || slices.Contains(e.infected, id) {
+			return false
+		}
+		perStep[e.step]++
+	}
+	for _, n := range perStep {
+		if n >= 2 {
+			return true
+		}
+	}
+	return false
+}
+
+// infectionScope は、感染で選ぶ場合です。M0 の TestB と TestA での、M1 の TestA での結果と感染(する、しない、
+// 1 回目だけ、2 回目だけ、記録が落ちる)の組み合わせと、A が変異なしで落ちる世界を、--cross-package の 3 つと
+// --no-infection のあるなしで 1 回目に実行します。変更は、なし、B のテストの書き換え、A のテストの書き換え、F0 の
+// 書き換え(感染も選び直す)、A が環境で直る、で、2 回目は、変更なしなら設定のすべて、それ以外は 1 回目と同じ
+// --cross-package で --no-infection のあるなしです(感染しない組は、結果が pass のものだけを作る)。
+func infectionScope() vScope {
+	type pair struct{ out, inf string }
+	bPairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}, {"fail", "first"}, {"fail", "second"}, {"pass", "fail"}}
+	a0Pairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}, {"fail", "first"}}
+	a1Pairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}}
+	simple := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}}
+	var ws []vWorld
+	for _, b := range bPairs {
+		for _, a0 := range a0Pairs {
+			for _, a1 := range a1Pairs {
+				ws = append(ws, vWorld{out0B: b.out, inf0B: b.inf, out0A: a0.out, inf0A: a0.inf, out1A: a1.out, inf1A: a1.inf})
+			}
+		}
+		for _, a0 := range []pair{{"pass", ""}, {"pass", "no"}} {
+			ws = append(ws, vWorld{brokenA: true, out0B: b.out, inf0B: b.inf, out0A: a0.out, inf0A: a0.inf, out1A: "pass"})
+		}
+	}
+	change := func(w vWorld) []vChange {
+		cs := []vChange{{"変更なし", w}}
+		for _, b := range bPairs {
+			n := w
+			n.tvB, n.out0B, n.inf0B = w.tvB+1, b.out, b.inf
+			cs = append(cs, vChange{"B のテストを書き換える", n})
+		}
+		for _, a0 := range a0Pairs {
+			for _, a1 := range a1Pairs {
+				n := w
+				n.tvA, n.out0A, n.inf0A, n.out1A, n.inf1A = w.tvA+1, a0.out, a0.inf, a1.out, a1.inf
+				cs = append(cs, vChange{"A のテストを書き換える", n})
+			}
+		}
+		for _, b := range simple {
+			for _, a0 := range simple {
+				n := w
+				n.sv0, n.out0B, n.inf0B, n.out0A, n.inf0A = 1-w.sv0, b.out, b.inf, a0.out, a0.inf
+				cs = append(cs, vChange{"F0 を書き換える", n})
+			}
+		}
+		if w.brokenA {
+			n := w
+			n.brokenA = false
+			cs = append(cs, vChange{"A が環境で直る", n})
+		}
+		return cs
+	}
+	first := configsInf(both, offOnly, offOnly, both)
+	secondFor := func(c vConfig, ch vChange) []vConfig {
+		if ch.name == "変更なし" {
+			return first
+		}
+		var cs []vConfig
+		for _, ni := range both {
+			c2 := c
+			c2.noInf = ni
+			cs = append(cs, c2)
+		}
+		return cs
+	}
+	return vScope{first: ws, firstCfg: first, change: change, secondFor: secondFor}
 }
 
 func vSameSet(a, b []string) bool {
