@@ -68,14 +68,16 @@ func usage(w io.Writer) {
 
 run のフラグ:
   --no-cache           前回の結果(.gomutator/)を使わずに全部やり直す。今回の結果は保存し直す
-  --cross-package      自分のパッケージのテストが通らないミュータント(付けなければ NoCoverage になるもの)を、
-                       指定したパッケージのうちそれをリンクするほかのパッケージのテスト(e2e のようなテストファイル
-                       だけのパッケージを含む)で判定する(速い範囲)。自分のテストが通るミュータントは、付けないときと
-                       同じく自分のテストだけで判定する。gomutator 自身では、付けないときの約 1.1 倍の時間で、
+  --cross-package      各ミュータントを、自分のパッケージのテストに加えて、指定したパッケージのうちそれをリンクする
+                       ほかのパッケージのテスト(e2e のようなテストファイルだけのパッケージを含む)でも判定する
+                       (全部の範囲。--cross-package=all と書いても同じ)。自分のテストで生き残ったミュータントも、
+                       ほかのパッケージのテストで実行する。gomutator 自身では、付けないときの約 1.2 倍の時間で、
                        NoCoverage が 294 個から 201 個に減る
-  --cross-package=all  自分のテストで生き残ったミュータントも、ほかのパッケージのテストで判定する(全部の範囲)。
-                       検出はさらに増えるが、生き残りを重いテスト(中で全体を動かす統合テストなど)で実行するので、
-                       時間が延びる(gomutator 自身では、付けないときの約 1.2 倍で、速い範囲より 40 個多く検出)
+  --cross-package=uncovered
+                       ほかのパッケージのテストで判定するのを、自分のパッケージのテストが通らないミュータント
+                       (付けなければ NoCoverage になるもの)だけにする(速い範囲)。--since で、ほかのパッケージの
+                       カバレッジの測定を省けることがある。gomutator 自身では、付けないときの約 1.1 倍の時間で、
+                       全部の範囲より 40 個少なく検出
   --no-infection       感染で選ばずに、通るテストをすべて実行する(前の方式。比べるときと、問題を切り分けるとき用)。
                        既定では、通るテストを 1 つずつ記録のモードで実行して、変異の場所で値が元と変わる(感染する)
                        テストだけでミュータントを判定し、どのテストも感染しないものは実行せずに Survived にする
@@ -112,18 +114,18 @@ var formats = []string{"text", "json", "github"}
 
 // runOptions は run サブコマンドの引数です。
 type runOptions struct {
-	patterns []string
-	noCache  bool
-	cross    bool // --cross-package
-	crossAll bool // --cross-package=all
-	noInf    bool // --no-infection
-	since    string
-	mutators []string      // nil ならすべて
-	format   string        // formats のどれか
-	output   string        // 空なら標準出力
-	minScore float64       // 0 から 100。スコアがこれを下回ったら終了コードを 1 にする(0 なら下回らない)
-	timeout  time.Duration // ミュータント 1 個の実行の上限。0 なら変異なしの実行時間から決める
-	parallel int           // 同時に実行する数。0 なら runner.DefaultParallel
+	patterns  []string
+	noCache   bool
+	cross     bool // --cross-package
+	uncovered bool // --cross-package=uncovered(速い範囲)
+	noInf     bool // --no-infection
+	since     string
+	mutators  []string      // nil ならすべて
+	format    string        // formats のどれか
+	output    string        // 空なら標準出力
+	minScore  float64       // 0 から 100。スコアがこれを下回ったら終了コードを 1 にする(0 なら下回らない)
+	timeout   time.Duration // ミュータント 1 個の実行の上限。0 なら変異なしの実行時間から決める
+	parallel  int           // 同時に実行する数。0 なら runner.DefaultParallel
 }
 
 // parseRunArgs は run の引数を読みます。flag パッケージのエラーは英語なので、自分で読みます。
@@ -159,18 +161,21 @@ func parseRunArgs(args []string) (runOptions, error) {
 			}
 			o.noCache = true
 		case "cross-package":
-			// 値は「--cross-package=all」の形だけで取る。「--cross-package all」は、all をパターンとして黙って読み込まず、
-			// エラーにして =all を案内する。範囲の食い違う指定(--cross-package=all と --cross-package)もエラーにする。
-			if hasValue && value != "all" {
-				return o, fmt.Errorf("--cross-package の値は all だけです(省略すると速い範囲): %s", a)
+			// 値は「--cross-package=uncovered」(速い範囲)と「--cross-package=all」(全部の範囲。省略したときと同じ)の形
+			// だけで取る。「--cross-package all」は、all をパターンとして黙って読み込まず、エラーにして = の形を案内する。
+			// 範囲の食い違う指定(--cross-package=uncovered と --cross-package)もエラーにする。
+			if hasValue && value != "all" && value != "uncovered" {
+				return o, fmt.Errorf("--cross-package の値は all か uncovered だけです(省略すると全部の範囲): %s", a)
 			}
-			if !hasValue && i+1 < len(args) && args[i+1] == "all" {
-				return o, fmt.Errorf("全部の範囲は --cross-package=all と書いてください(--cross-package all の all はパッケージのパターンになります)")
+			if !hasValue && i+1 < len(args) && (args[i+1] == "all" || args[i+1] == "uncovered") {
+				return o, fmt.Errorf("範囲は --cross-package=%s と書いてください(--cross-package %s の %s はパッケージのパターンになります)",
+					args[i+1], args[i+1], args[i+1])
 			}
-			if o.cross && o.crossAll != hasValue {
-				return o, fmt.Errorf("--cross-package と --cross-package=all を一緒に指定しています。どちらか 1 つにしてください")
+			uncovered := hasValue && value == "uncovered"
+			if o.cross && o.uncovered != uncovered {
+				return o, fmt.Errorf("--cross-package の範囲を 2 つ指定しています(全部の範囲と =uncovered)。どちらか 1 つにしてください")
 			}
-			o.cross, o.crossAll = true, hasValue
+			o.cross, o.uncovered = true, uncovered
 		case "no-infection":
 			if hasValue {
 				return o, fmt.Errorf("--no-infection は値を取りません: %s", a)
@@ -263,16 +268,16 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 	rep, err := runMutation(ctx, runner.Config{
 		Dir: dir, Patterns: opts.patterns,
 		// 前回の結果は、カレントディレクトリの .gomutator/ に置く。
-		CacheDir:     filepath.Join(dir, ".gomutator"),
-		NoReuse:      opts.noCache,
-		CrossPackage: opts.cross,
-		CrossAll:     opts.crossAll,
-		NoInfection:  opts.noInf,
-		Since:        opts.since,
-		Mutators:     opts.mutators,
-		Timeout:      opts.timeout,
-		Parallel:     opts.parallel,
-		ToolVersion:  version,
+		CacheDir:       filepath.Join(dir, ".gomutator"),
+		NoReuse:        opts.noCache,
+		CrossPackage:   opts.cross,
+		CrossUncovered: opts.uncovered,
+		NoInfection:    opts.noInf,
+		Since:          opts.since,
+		Mutators:       opts.mutators,
+		Timeout:        opts.timeout,
+		Parallel:       opts.parallel,
+		ToolVersion:    version,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "gomutator: %v\n", err)

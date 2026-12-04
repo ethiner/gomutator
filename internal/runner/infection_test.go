@@ -312,7 +312,7 @@ func TestRunInfectionCrossPackage(t *testing.T) {
 			c.f.list = realToolchain{}.listDeps
 			cfg := c.config()
 			cfg.Mutators = nil
-			cfg.CrossPackage, cfg.CrossAll = true, true
+			cfg.CrossPackage = true // 全部の範囲(既定)
 			_, got := c.runConfig(cfg)
 			var r MutantResult
 			for _, x := range got {

@@ -106,10 +106,11 @@ type Config struct {
 	// リンクするほかのパッケージのテスト(テストファイルだけのパッケージを含む)でも判定します。
 	// false なら、そのパッケージのテストだけで判定します。
 	CrossPackage bool
-	// CrossAll は、CrossPackage のとき、自分のパッケージのテストが通るミュータント(自分のテストで生き残ったもの)も、
-	// ほかのテスト元のテストで判定します(全部の範囲)。false なら、ほかのテスト元で判定するのは、自分のパッケージの
-	// テストが通らないミュータント(フラグなしなら NoCoverage になるもの)だけです(速い範囲)。
-	CrossAll bool
+	// CrossUncovered は、CrossPackage のとき、ほかのテスト元で判定するのを、自分のパッケージのテストが通らない
+	// ミュータント(フラグなしなら NoCoverage になるもの)だけにします(速い範囲。CLI の --cross-package=uncovered)。
+	// false(既定)なら、自分のパッケージのテストが通るミュータント(自分のテストで生き残ったもの)も、ほかのテスト元の
+	// テストで判定します(全部の範囲。CLI の --cross-package と --cross-package=all)。
+	CrossUncovered bool
 	// NoInfection は、感染で選ばずに、通るテストをすべて実行します(前の方式。比べるときと、問題を切り分けるとき用)。
 	// 記録で絞って出した判定(Narrowed)の前回の結果は、1 段目でも 2 段目でも使いません。
 	NoInfection bool
@@ -281,7 +282,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 	}
 	sources := sourcesFor(pkgs, deps, cfg.CrossPackage)
-	sources.all = cfg.CrossAll
+	sources.all = !cfg.CrossUncovered
 
 	// キャッシュ。保存先が空なら使わない。
 	var snap *cache.Snapshot

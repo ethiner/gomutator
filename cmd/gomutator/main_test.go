@@ -83,27 +83,32 @@ func TestParseRunArgs(t *testing.T) {
 			t.Errorf("parseRunArgs(%q) = %+v, %v", args, o, err)
 		}
 	}
-	if o, err := parseRunArgs([]string{"--cross-package=all", "./..."}); err != nil || !o.cross || !o.crossAll || len(o.patterns) != 1 {
-		t.Errorf("--cross-package=all: %+v, %v", o, err)
-	}
-	if o, err := parseRunArgs([]string{"--cross-package", "./..."}); err != nil || o.crossAll {
-		t.Errorf("--cross-package: 全部の範囲になった: %+v, %v", o, err)
-	}
-	for _, args := range [][]string{
-		{"--cross-package", "all"},
-		{"--cross-package", "all", "./..."},
-		{"--cross-package=all", "--cross-package", "./..."},
-		{"--cross-package", "--cross-package=all"},
-	} {
-		if o, err := parseRunArgs(args); err == nil || !strings.Contains(err.Error(), "--cross-package=all") {
-			t.Errorf("%q: %+v, %v; want --cross-package=all を案内するエラー", args, o, err)
+	// 既定は全部の範囲。=all も同じ(前の書き方)。速い範囲は =uncovered のときだけ。
+	for _, args := range [][]string{{"--cross-package", "./..."}, {"--cross-package=all", "./..."}, {"--cross-package=all", "--cross-package", "./..."},
+		{"--cross-package", "--cross-package", "./..."}} {
+		if o, err := parseRunArgs(args); err != nil || !o.cross || o.uncovered || len(o.patterns) != 1 {
+			t.Errorf("%q: %+v, %v; want 全部の範囲", args, o, err)
 		}
 	}
-	if o, err := parseRunArgs([]string{"--cross-package", "--cross-package", "./..."}); err != nil || !o.cross || o.crossAll {
-		t.Errorf("--cross-package を 2 回: %+v, %v", o, err)
+	if o, err := parseRunArgs([]string{"--cross-package=uncovered", "./..."}); err != nil || !o.cross || !o.uncovered || len(o.patterns) != 1 {
+		t.Errorf("--cross-package=uncovered: %+v, %v; want 速い範囲", o, err)
 	}
-	if _, err := parseRunArgs([]string{"--cross-package=true"}); err == nil || err.Error() != "--cross-package の値は all だけです(省略すると速い範囲): --cross-package=true" {
-		t.Errorf("--cross-package に all でない値を付けたときのエラー = %v", err)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--cross-package", "all"}, "--cross-package=all"},
+		{[]string{"--cross-package", "all", "./..."}, "--cross-package=all"},
+		{[]string{"--cross-package", "uncovered"}, "--cross-package=uncovered"},
+		{[]string{"--cross-package=uncovered", "--cross-package", "./..."}, "どちらか 1 つ"},
+		{[]string{"--cross-package=all", "--cross-package=uncovered"}, "どちらか 1 つ"},
+	} {
+		if o, err := parseRunArgs(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: %+v, %v; want %q を含むエラー", tc.args, o, err, tc.want)
+		}
+	}
+	if _, err := parseRunArgs([]string{"--cross-package=true"}); err == nil || err.Error() != "--cross-package の値は all か uncovered だけです(省略すると全部の範囲): --cross-package=true" {
+		t.Errorf("--cross-package に all と uncovered でない値を付けたときのエラー = %v", err)
 	}
 	if o, err := parseRunArgs([]string{"--no-infection", "./..."}); err != nil || !o.noInf || len(o.patterns) != 1 {
 		t.Errorf("--no-infection: %+v, %v", o, err)
@@ -421,11 +426,11 @@ func TestRunConfig(t *testing.T) {
 		strings.Join(got.Patterns, " ") != "./a ./b" || got.ToolVersion != version {
 		t.Errorf("Config = %+v", got)
 	}
-	if got.CrossAll {
-		t.Errorf("--cross-package: 全部の範囲になった: %+v", got)
+	if got.CrossUncovered {
+		t.Errorf("--cross-package: 速い範囲になった(既定は全部の範囲): %+v", got)
 	}
-	if code := run([]string{"run", "--cross-package=all"}, &stdout, &stderr, fake); code != 0 || !got.CrossPackage || !got.CrossAll {
-		t.Errorf("--cross-package=all: 終了コード %d、Config = %+v", code, got)
+	if code := run([]string{"run", "--cross-package=uncovered"}, &stdout, &stderr, fake); code != 0 || !got.CrossPackage || !got.CrossUncovered {
+		t.Errorf("--cross-package=uncovered: 終了コード %d、Config = %+v", code, got)
 	}
 	if code := run([]string{"run", "--no-infection"}, &stdout, &stderr, fake); code != 0 || !got.NoInfection {
 		t.Errorf("--no-infection: 終了コード %d、Config = %+v", code, got)

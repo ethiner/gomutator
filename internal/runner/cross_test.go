@@ -740,9 +740,10 @@ func scopeModule() (map[string]string, map[string][]*fakeTest) {
 	return module, world
 }
 
-// TestRunCrossPackageScope は、--cross-package の 2 つの範囲を確かめます。速い範囲(既定)では、自分のテストが
-// 通るミュータントは自分のテストだけで判定し(生き残ってもほかのテスト元で実行しない)、ほかのテスト元のカバレッジも
-// 測りません。全部の範囲(Config.CrossAll)では、自分のテストで生き残ったものも、ほかのテスト元で判定します。
+// TestRunCrossPackageScope は、--cross-package の 2 つの範囲を確かめます。全部の範囲(既定)では、自分のテストで
+// 生き残ったものも、ほかのテスト元で判定します。速い範囲(Config.CrossUncovered。--cross-package=uncovered)では、
+// 自分のテストが通るミュータントは自分のテストだけで判定し(生き残ってもほかのテスト元で実行しない)、ほかのテスト元の
+// カバレッジも測りません。
 // 範囲を付け替えたら、前の範囲の結果を黙って使いません(1 段目は範囲ごとに分け、2 段目は判定に使うテストの集合で
 // 確かめ直す)。
 func TestRunCrossPackageScope(t *testing.T) {
@@ -753,7 +754,8 @@ func TestRunCrossPackageScope(t *testing.T) {
 	run := func(all bool) *Report {
 		t.Helper()
 		cfg := c.config("./b", "./a", "./e2e")
-		cfg.Mutators, cfg.CrossPackage, cfg.CrossAll = nil, true, all
+		// 全部の範囲は既定(CrossUncovered を付けない)。
+		cfg.Mutators, cfg.CrossPackage, cfg.CrossUncovered = nil, true, !all
 		c.f.takeRuns()
 		rep, _ := c.runConfig(cfg)
 		return rep
@@ -781,7 +783,7 @@ func TestRunCrossPackageScope(t *testing.T) {
 	// 速い範囲で、自分のテストが全部を通るとき(ROR だけ。Pos のミュータントだけになる)は、ほかのテスト元の
 	// カバレッジを測らない(e2e は b の判定にしか使わない)。キャッシュは使わない。
 	cfg := c.crossConfig(true, "./b", "./e2e")
-	cfg.Mutators = []string{"ROR"}
+	cfg.Mutators, cfg.CrossUncovered = []string{"ROR"}, true
 	c.f.takeRuns()
 	c.runConfig(cfg)
 	if slices.Contains(c.f.coverBuilds, "example.com/cross/e2e") {

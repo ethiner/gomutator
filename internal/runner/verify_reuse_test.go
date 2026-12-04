@@ -166,9 +166,9 @@ func (w vWorld) String() string {
 func (c vConfig) String() string {
 	var parts []string
 	if c.cross && c.all {
-		parts = append(parts, "--cross-package=all")
-	} else if c.cross {
 		parts = append(parts, "--cross-package")
+	} else if c.cross {
+		parts = append(parts, "--cross-package=uncovered")
 	}
 	if c.short {
 		parts = append(parts, "--timeout 1s")
@@ -481,7 +481,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		selected = mutants[:1]
 	}
 	partial := map[string]bool{vPkgB: len(selected) < len(mutants)}
-	cfg := Config{Parallel: 4, CrossPackage: c.cross, CrossAll: c.all, NoInfection: c.noInf}
+	cfg := Config{Parallel: 4, CrossPackage: c.cross, CrossUncovered: c.cross && !c.all, NoInfection: c.noInf}
 	if c.short {
 		cfg.Timeout = vShort
 	}

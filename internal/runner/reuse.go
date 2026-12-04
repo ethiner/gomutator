@@ -562,18 +562,18 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 		return nil
 	}
-	// 速い範囲(Config.CrossAll でない)では、自分のテストが通るミュータントは、フラグなしと同じく自分のテストだけで
+	// 速い範囲(Config.CrossUncovered)では、自分のテストが通るミュータントは、フラグなしと同じく自分のテストだけで
 	// 判定する(byOwn)。ほかのテスト元のカバレッジは、自分のテストが通らないミュータントがあるときだけ測る。
 	rest := pr.sources
 	byOwn := make([]*MutantResult, len(pr.mutants))
-	needRest := e.cfg.CrossAll || own == nil
+	needRest := !e.cfg.CrossUncovered || own == nil
 	if own != nil {
 		if err := measure(pr.sources[:1]); err != nil {
 			return nil, nil, err
 		}
 		rest = pr.sources[1:]
 		for i, m := range pr.mutants {
-			if _, ex := excludedBeforeBuild[m.Site]; ex || e.cfg.CrossAll {
+			if _, ex := excludedBeforeBuild[m.Site]; ex || !e.cfg.CrossUncovered {
 				continue
 			}
 			if r := selectTests(m, []*testSource{own}); r.Status != NoCoverage {
