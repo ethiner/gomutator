@@ -22,6 +22,9 @@ import (
 // EnvActive は有効にするミュータントの ID を渡す環境変数の名前です。
 const EnvActive = "GOMUTATOR_ACTIVE"
 
+// EnvRecord は、記録のモード(感染したミュータントの ID を書くファイル)を渡す環境変数の名前です(RuntimeSource)。
+const EnvRecord = "GOMUTATOR_RECORD"
+
 // RuntimeFileName は overlay でパッケージに追加するランタイムファイルの名前です。
 const RuntimeFileName = "zz_gomutator_runtime.go"
 
@@ -44,7 +47,13 @@ const (
 )
 
 var runtimeIdents = []string{identActive, identOrdered, identCmp, identTable, identInt, identFloat,
-	identAOR, identIArith, identFArith, identCond, identOn, identZero, identIAssign, identFAssign}
+	identAOR, identIArith, identFArith, identCond, identOn, identZero, identIAssign, identFAssign,
+	// 記録のモード(RuntimeSource)の識別子と、import の別名
+	"_gomutator_recPath", "_gomutator_recOn", "_gomutator_recSeen", "_gomutator_recMu", "_gomutator_recFile",
+	"_gomutator_infect", "_gomutator_recDone", "_gomutator_cmpop", "_gomutator_recCmp", "_gomutator_iop",
+	"_gomutator_recIArith", "_gomutator_fop", "_gomutator_recFArith", "_gomutator_fsame", "_gomutator_recZero",
+	"_gomutator_isZero", "_gomutator_math", "_gomutator_reflect", "_gomutator_sync", "_gomutator_atomic",
+	"_gomutator_unsafe"}
 
 // minGoVersion は、ランタイムファイルがジェネリクスを使うために必要な言語のバージョンです。
 const minGoVersion = "go1.18"
@@ -211,6 +220,18 @@ func (s *span) inner(b *span) bool {
 // outDir は空のディレクトリにしてください(前の書き出しのファイルを残さないため)。
 func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output, error) {
 	out := &Output{Overlay: map[string]string{}, files: map[string]*outFile{}}
+	// パッケージごとのミュータントの ID の範囲(ランタイムの記録のモードの配列)。ID はパッケージの順に振るので連続する。
+	first, end := map[int]int{}, map[int]int{}
+	for _, f := range in.files {
+		for _, s := range f.sites {
+			for _, m := range s.Mutants {
+				if lo, ok := first[f.pkg]; !ok || m.ID < lo {
+					first[f.pkg] = m.ID
+				}
+				end[f.pkg] = max(end[f.pkg], m.ID+1)
+			}
+		}
+	}
 	runtimeDone := map[int]bool{}
 	for _, f := range in.files {
 		p := in.pkgs[f.pkg]
@@ -221,7 +242,7 @@ func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output,
 		if !runtimeDone[f.pkg] {
 			runtimeDone[f.pkg] = true
 			rt := filepath.Join(pkgOut, RuntimeFileName)
-			if err := os.WriteFile(rt, RuntimeSource(p.Name), 0o644); err != nil {
+			if err := os.WriteFile(rt, RuntimeSource(p.Name, first[f.pkg], end[f.pkg]-first[f.pkg]), 0o644); err != nil {
 				return nil, err
 			}
 			out.Overlay[filepath.Join(p.Dir, RuntimeFileName)] = rt

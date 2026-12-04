@@ -552,7 +552,7 @@ func G(m MyBool, x float64) (float64, error) {
 // TestRuntimeSource は、ランタイムファイルだけでも型検査を通ることを確かめます。
 // ここが通らないと、すべてのパッケージがビルドできなくなります。
 func TestRuntimeSource(t *testing.T) {
-	typeCheck(t, map[string][]byte{RuntimeFileName: RuntimeSource("p")})
+	typeCheck(t, map[string][]byte{RuntimeFileName: RuntimeSource("p", 0, 10)})
 }
 
 // TestInstrumentLoopAndAssign は、for の条件と代入演算子を包んだソースが型検査を通り、
