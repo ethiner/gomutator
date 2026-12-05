@@ -76,37 +76,37 @@ func TestRunAloneCancelHole(t *testing.T) {
 var fastModule = map[string]string{
 	"go.mod": "module example.com/fast\n\ngo 1.22\n",
 	"f.go":   "package fast\n\nfunc F(x int) bool { return x > 0 }\n",
-	"f_test.go": "package fast\n\nimport \"testing\"\n\nfunc TestSlow(t *testing.T) {}\n\nfunc TestMid(t *testing.T) {}\n\n" +
-		"func TestFast(t *testing.T) {}\n",
+	"f_test.go": "package fast\n\nimport \"testing\"\n\nfunc TestASlow(t *testing.T) {}\n\nfunc TestBMid(t *testing.T) {}\n\n" +
+		"func TestCFast(t *testing.T) {}\n",
 }
 
-// TestRunAloneFastestFirst は、感染したテストを、測った時間の短い順に 1 本ずつ実行し、最初に落ちたところで止める
-// ことと、どの起動の上限も、絞る前の単位で決めた上限(テスト 1 本の時間で決め直さない)であることを確かめます。
+// TestRunAloneFastestFirst は、感染したテストを、測った時間の短い順に(名前の順ではなく)1 本ずつ実行し、最初に
+// 落ちたところで止めることと、どの起動の上限も、絞る前の単位で決めた上限(テスト 1 本の時間で決め直さない)であることを確かめます。
 func TestRunAloneFastestFirst(t *testing.T) {
 	parallelRun(t)
 	world := map[string][]*fakeTest{
 		"example.com/fast": {
-			// TestSlow と TestFast は >→>= 以外を検出し、TestMid はどれも検出しない。
-			{name: "TestSlow", covers: []string{"F"}, took: 3 * time.Second, survive: []string{"F >→>="}},
-			{name: "TestMid", covers: []string{"F"}, took: 2 * time.Second, weak: true},
-			{name: "TestFast", covers: []string{"F"}, took: time.Second, survive: []string{"F >→>="}},
+			// TestASlow と TestCFast は >→>= 以外を検出し、TestBMid はどれも検出しない。
+			{name: "TestASlow", covers: []string{"F"}, took: 3 * time.Second, survive: []string{"F >→>="}},
+			{name: "TestBMid", covers: []string{"F"}, took: 2 * time.Second, weak: true},
+			{name: "TestCFast", covers: []string{"F"}, took: time.Second, survive: []string{"F >→>="}},
 		},
 	}
 	c := newFakeEnv(t, fastModule, world)
 	c.cacheDir = ""
 	_, got := c.run()
 	res := byName(got)
-	if r := res["F >→<"]; r.Status != Killed || r.KilledBy != "TestFast" {
-		t.Errorf("F >→<: %s(%s), want Killed(TestFast)", r.Status, r.KilledBy)
+	if r := res["F >→<"]; r.Status != Killed || r.KilledBy != "TestCFast" {
+		t.Errorf("F >→<: %s(%s), want Killed(TestCFast)", r.Status, r.KilledBy)
 	}
-	if l := c.f.launches("F >→<"); !slices.Equal(l, []string{"TestFast"}) {
-		t.Errorf("F >→< の起動 %v, want [TestFast](速いテストで落ちたら止める)", l)
+	if l := c.f.launches("F >→<"); !slices.Equal(l, []string{"TestCFast"}) {
+		t.Errorf("F >→< の起動 %v, want [TestCFast](速いテストで落ちたら止める)", l)
 	}
 	if r := res["F >→>="]; r.Status != Survived {
 		t.Errorf("F >→>=: %s, want Survived", r.Status)
 	}
-	if l := c.f.launches("F >→>="); !slices.Equal(l, []string{"TestFast", "TestMid", "TestSlow"}) {
-		t.Errorf("F >→>= の起動 %v, want [TestFast TestMid TestSlow](速い順に全部)", l)
+	if l := c.f.launches("F >→>="); !slices.Equal(l, []string{"TestCFast", "TestBMid", "TestASlow"}) {
+		t.Errorf("F >→>= の起動 %v, want [TestCFast TestBMid TestASlow](速い順に全部)", l)
 	}
 	// 上限は、絞る前の単位(3 本、合計 6 秒)で決めた 1 つの値で、どの起動も同じ。
 	want := 3*(6*time.Second) + 5*time.Second
@@ -149,28 +149,82 @@ func TestRunAloneRecordFailChecked(t *testing.T) {
 	}
 }
 
-// TestRunAloneSoloBroken は、記録が取れず、変異なしの単独の確かめでも落ちるテストを使う単位を、そのテストと一緒に
-// 1 つのプロセスで実行して判定することを確かめます(単独で落ちるテストと同じ扱い)。そのテストを
-// 使わない単位は、単独のままです。
+// TestRunAloneSoloBroken は、記録が取れず、変異なしの単独の確かめでも落ちるテストを使う単位を、テスト元の全テストを
+// 1 つのプロセスで一緒に実行して判定し、警告を出すことを確かめます(単独で落ちるテストと同じ扱い)。
+// そのテストを使わない単位は、単独のままです。
 func TestRunAloneSoloBroken(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
 	world["example.com/inf"][1].soloBroken = true // TestB: 単独でだけ落ちる
 	c := newFakeEnv(t, infModule, world)
 	c.cacheDir = ""
-	_, got := c.run()
+	rep, got := c.run()
 	res := byName(got)
 	if r := res["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" {
 		t.Errorf("Pos >→<: %s(%s), want Killed(TestB)", r.Status, r.KilledBy)
 	}
-	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"TestA,TestB"}) {
-		t.Errorf("Pos >→< の起動 %v, want [TestA,TestB](単位を一緒に 1 回)", l)
+	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"*"}) {
+		t.Errorf("Pos >→< の起動 %v, want [*](全テストを一緒に 1 回)", l)
 	}
 	if r := res["Pos >→<"]; r.Narrowed {
 		t.Errorf("Pos >→<: 一緒に実行したのに Narrowed")
 	}
 	if l := c.f.launches("Neg <→>"); !slices.Equal(l, []string{"TestC"}) {
 		t.Errorf("Neg <→> の起動 %v, want [TestC](TestB を使わない単位は単独のまま)", l)
+	}
+	if want := aloneFailureWarning("example.com/inf", []string{"TestB"}); !slices.Equal(rep.Warnings, []string{want}) {
+		t.Errorf("警告 = %q, want %q", rep.Warnings, want)
+	}
+}
+
+// TestRunAloneSoloBrokenOnly は、単独で不安定なテストだけが通るミュータントを、変異と関係なく Killed にしないことを
+// 確かめます(一緒に実行する組をそのテストだけにすると、変異なしの単独の確かめで落ちたのと
+// 同じ起動になる)。全テストを一緒に実行するので、変異なしの全テストの実行で裏付けられます。
+func TestRunAloneSoloBrokenOnly(t *testing.T) {
+	parallelRun(t)
+	world := infWorld()
+	world["example.com/inf"][2].soloBroken = true // TestC: 単独でだけ落ちる
+	world["example.com/inf"][2].weak = true       // Neg のどのミュータントも検出しない
+	c := newFakeEnv(t, infModule, world)
+	c.cacheDir = ""
+	_, got := c.run()
+	for name, r := range byName(got) {
+		if strings.HasPrefix(name, "Neg ") && r.Status != Survived {
+			t.Errorf("%s: %s(%s), want Survived(TestC は単独でだけ落ち、変異を検出しない)", name, r.Status, r.KilledBy)
+		}
+	}
+}
+
+// TestRunAloneCacheTogether は、全テストを一緒に実行して出した判定を、単独で判定する回で使い回さないことを確かめます
+// (Killed の意味が違う。キャッシュありと --no-cache が一致する)。TestE が単独で落ちる
+// あいだは、全テストを一緒に実行し、Pos >→>= で D が汚した状態で V が落ちて Killed(TestV)です。TestE を直すと
+// 単独で実行し、どのテストも単独では通るので Survived です。
+func TestRunAloneCacheTogether(t *testing.T) {
+	parallelRun(t)
+	world := func(broken bool) map[string][]*fakeTest {
+		return map[string][]*fakeTest{
+			"example.com/st": {
+				{name: "TestD", covers: []string{"Pos"}, weak: true, dirtiesUnder: []string{"Pos >→>="}},
+				{name: "TestE", covers: []string{"Pos"}, weak: true, alone: broken},
+				{name: "TestV", covers: []string{"Pos"}, weak: true, failsIfDirty: true},
+			},
+		}
+	}
+	c := newFakeEnv(t, stateModule, world(true))
+	_, got := c.run()
+	if r := byName(got)["Pos >→>="]; r.Status != Killed || r.KilledBy != "TestV" {
+		t.Fatalf("TestE が単独で落ちる: Pos >→>= は %s(%s), want Killed(TestV)(全テストを一緒に実行する)", r.Status, r.KilledBy)
+	}
+	// TestE の関数だけを直す(TestD と TestV の内容は変わらないので、2 段目で Killed(TestV) を使い回せる形)。
+	c.f.test("example.com/st", "TestE").alone = false
+	c.edit("st_test.go", "func TestE(t *testing.T) {}", "func TestE(t *testing.T) { _ = 1 }")
+	_, cached := c.run()
+	fresh := newFakeEnv(t, stateModule, world(false))
+	fresh.cacheDir = ""
+	_, want := fresh.run()
+	if g, w := byName(cached)["Pos >→>="], byName(want)["Pos >→>="]; g.Status != w.Status || g.Status != Survived {
+		t.Errorf("TestE を直したあと: キャッシュあり %s(%s、使い回し %v)、--no-cache %s; want どちらも Survived",
+			g.Status, g.KilledBy, g.Reused, w.Status)
 	}
 }
 

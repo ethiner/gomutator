@@ -76,6 +76,8 @@ type MutantResult struct {
 	Narrowed, Uninfected bool
 	// noInfection は、感染で選ばない回(Config.NoInfection)に判定したことです(Survived ならキャッシュに残す)。
 	noInfection bool
+	// together は、どれかのテスト元で、全テストを 1 つのプロセスで一緒に実行して判定したことです(cache.Entry.Together)。
+	together bool
 
 	units      []runUnit         // 実行するときの、テスト元ごとのテスト(Tests と同じ順)
 	testHashes map[string]string // 判定したときの Tests の各テストのハッシュ(キャッシュに保存する)
@@ -153,6 +155,14 @@ func isolatedFailureWarning(pkgPath string, tests []string, cross bool) string {
 			pkgPath, strings.Join(tests, "、"))
 	}
 	return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのミュータントはすべて、全テストを 1 つのプロセスで一緒に実行して判定します(ほかのパッケージのようにテストを 1 本ずつ単独で実行しないので、Killed の意味が、全テストを一緒に実行して落ちる、になります)",
+		pkgPath, strings.Join(tests, "、"))
+}
+
+// aloneFailureWarning は、テスト元 pkgPath のテスト tests が、感染の記録でも、変異なしの単独の確かめでも落ちた
+// ときの警告です(カバレッジの測定では単独で通ったが、単独では不安定なテスト)。そのテストを使うミュータントは、
+// テスト元の全テストを 1 つのプロセスで一緒に実行して判定します。
+func aloneFailureWarning(pkgPath string, tests []string) string {
+	return fmt.Sprintf("%s のテスト %s は、感染の記録でも、変異なしの単独の実行でも失敗しました。このテストを使うミュータントは、このパッケージの全テストを 1 つのプロセスで一緒に実行して判定します(Killed の意味が、全テストを一緒に実行して落ちる、になります)",
 		pkgPath, strings.Join(tests, "、"))
 }
 
@@ -563,11 +573,8 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 		u := r.unit(s)
 		var runs [][]string
 		if u.together {
-			args := []string{"-test.failfast"}
-			if !u.runsAll() {
-				args = append(args, "-test.run="+coverage.RunPattern(u.tests))
-			}
-			runs = append(runs, args)
+			// 全テストを一緒に実行する(全テストの変異なしの実行で裏付ける)。
+			runs = append(runs, []string{"-test.failfast"})
 		} else {
 			for _, t := range u.pick {
 				runs = append(runs, []string{"-test.run=" + coverage.RunPattern([]string{t})})
@@ -590,8 +597,10 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 					continue
 				}
 				r.Status = st
-				if name == "" && st == Killed && !u.together {
-					name = u.pick[k] // 単独の実行なので、落ちたのはこのテスト
+				if st == Killed && !u.together {
+					// 単独の実行なので、落ちたのはこのテスト(出力の「--- FAIL:」は、テストが起動した子プロセスの
+					// 出力が混ざると別の名前になりうるので使わない)。
+					name = u.pick[k]
 				}
 				if name != "" {
 					r.KilledBy = s.testName(r.PkgPath, name)

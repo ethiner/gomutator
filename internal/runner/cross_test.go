@@ -712,23 +712,29 @@ func TestRunCrossPackagePartialBaseline(t *testing.T) {
 	// 使うテストが落ちる: これまでどおり e2e を外す。
 	rep, _ = run("TestZero")
 	checkCross(t, "TestZero が落ちる", rep, withoutE2E())
-	if want := baselineFailureWarning("example.com/cross/e2e", "TestZero"); !slices.Equal(rep.Warnings, []string{want}) {
+	// TestZero は記録も単独の確かめも落ちるので、その警告も出る。
+	if want := []string{aloneFailureWarning("example.com/cross/e2e", []string{"TestZero"}), baselineFailureWarning("example.com/cross/e2e", "TestZero")}; !slices.Equal(rep.Warnings, want) {
 		t.Errorf("TestZero が落ちる: 警告 = %q, want %q", rep.Warnings, want)
 	}
 }
 
-// TestDefaultLimitPartialBaseline は、全テストの変異なしの実行をしていないテスト元では、上限の下限に、測った
-// 全テストの時間の合計を使うことを確かめます(全テストを 1 本だけ実行した時間より短くしないため)。
+// TestDefaultLimitPartialBaseline は、ほかのテスト元(判定するミュータントのパッケージ自身のテスト元でない)では、
+// 上限の下限に、全テストの変異なしの実行をしたかどうかによらず、測った全テストの時間の合計を使うことを確かめます
+// (全テストを 1 本だけ実行した時間より短くしないためと、同じミュータントの上限を Run の組み立てで変えないため)。
+// 自分のテスト元では、全テストの変異なしの実行の時間 T を使います。
 func TestDefaultLimitPartialBaseline(t *testing.T) {
 	s := &testSource{cov: &coverage.Map{Tests: []string{"TestA", "TestB", "TestC"},
 		Durations: map[string]time.Duration{"TestA": time.Second, "TestB": 2 * time.Second, "TestC": 4 * time.Second}}}
 	u := &runUnit{src: s, tests: []string{"TestA"}}
-	if got, want := defaultLimit(s, u), 3*7*time.Second+5*time.Second; got != want {
+	if got, want := defaultLimit(s, u, false), 3*7*time.Second+5*time.Second; got != want {
 		t.Errorf("全テストの実行なし: 上限 = %v, want %v(合計 7 秒の 3 倍に 5 秒)", got, want)
 	}
 	s.took, s.baselined = 3*time.Second, true
-	if got, want := defaultLimit(s, u), 3*3*time.Second+5*time.Second; got != want {
-		t.Errorf("全テストの実行あり: 上限 = %v, want %v(T の 3 倍に 5 秒)", got, want)
+	if got, want := defaultLimit(s, u, false), 3*7*time.Second+5*time.Second; got != want {
+		t.Errorf("ほかのテスト元、全テストの実行あり: 上限 = %v, want %v(実行したかによらず合計)", got, want)
+	}
+	if got, want := defaultLimit(s, u, true), 3*3*time.Second+5*time.Second; got != want {
+		t.Errorf("自分のテスト元: 上限 = %v, want %v(T の 3 倍に 5 秒)", got, want)
 	}
 }
 

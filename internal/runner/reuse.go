@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
@@ -278,7 +279,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 		results[i] = MutantResult{
 			Mutant: m, Status: st, Tests: e.Tests, AllTests: e.AllTests, KilledBy: e.KilledBy,
 			Reason: e.Reason, Reused: true, testHashes: e.TestHashes, limit: e.Limit, defaultLimit: e.DefaultLimit,
-			Narrowed: e.Narrowed, Uninfected: e.Uninfected, noInfection: e.NoInfection,
+			Narrowed: e.Narrowed, Uninfected: e.Uninfected, noInfection: e.NoInfection, together: e.Together,
 		}
 	}
 	return results, true
@@ -611,12 +612,21 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			continue
 		}
 		r.testHashes = subset(pr.testHashes, r.Tests)
+		// together は、選んだテスト元のどれかに単独で落ちるテストがあること(そのテスト元では全テストを一緒に実行
+		// する)と、あとで、単独の確かめでも落ちるテストのために一緒に実行したことです(あとで足す。Killed は、検出した
+		// テスト元のものだけにする)。変異なしで落ちて外したテスト元も入れる(次の回も同じテスト元を選ぶので、記録と
+		// 今回が同じ形かを、選んだ時点で比べられる)。
+		r.together = isolatedFailures(r.units)
 		if pr.prev != nil {
-			if ent, ok := pr.prev.Mutants[m.Key]; ok && ent.ReusableIn(e.cfg.NoInfection) && ent.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, e.cfg.Timeout) {
+			// 一緒に実行して出した判定(Together)は、今回も単独で落ちるテストのあるテスト元で判定するときだけ使い、
+			// 単独で出した判定は、そうでないときだけ使う(Killed の意味が違うため)。単独の確かめでも落ちるテストで
+			// 一緒に実行した判定は、今回それがわからないので使わずにやり直すことがある(実行しすぎるだけ)。
+			if ent, ok := pr.prev.Mutants[m.Key]; ok && ent.ReusableIn(e.cfg.NoInfection) && ent.Together == togetherFor(&r, ent) &&
+				ent.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, e.cfg.Timeout) {
 				if st, ok := statusFromString(ent.Status); ok {
 					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
 					r.limit, r.defaultLimit = ent.Limit, ent.DefaultLimit
-					r.Narrowed, r.Uninfected, r.noInfection = ent.Narrowed, ent.Uninfected, ent.NoInfection
+					r.Narrowed, r.Uninfected, r.noInfection, r.together = ent.Narrowed, ent.Uninfected, ent.NoInfection, ent.Together
 					results[i] = r
 					continue
 				}
@@ -697,13 +707,8 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
 			continue
 		}
-		for _, i := range batch {
-			r := &results[i]
-			r.defaultLimit = defaultLimit(s, r.unit(s))
-			r.limit = cmp.Or(e.cfg.Timeout, r.defaultLimit)
-		}
 		// 感染で選ぶ: 記録し、記録が取れなかったテスト(--no-infection ではすべて)を変異なしで単独に確かめ、
-		// ミュータントごとに実行するテストを決める。上限は上で、外す前の単位で決めてある。
+		// ミュータントごとに実行するテストを決める。上限は下で、外す前の単位で決める。
 		if !e.cfg.NoInfection {
 			if err := e.record(ctx, s, results, batch); err != nil {
 				return nil, nil, err
@@ -718,6 +723,10 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			u := results[i].unit(s)
 			if u.together {
 				together = append(together, i)
+				if len(s.cov.Failed) == 0 && !slices.Contains(warnings, s.aloneWarning) {
+					// 単独の確かめでも落ちたテストを使うので、一緒に実行する(Killed の意味が変わるので知らせる)。
+					warnings = append(warnings, s.aloneWarning)
+				}
 				return false
 			}
 			if len(u.pick) == 0 {
@@ -726,8 +735,9 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			}
 			return false
 		})
-		// ほかのテスト元で、単独の確かめでも落ちるテストを使う単位は一緒に実行するので、その組が変異なしで通るかを
-		// 確かめる(単独で落ちるテストのあるテスト元は、上で確かめてある)。
+		// ほかのテスト元で、単独の確かめでも落ちるテストを使う単位は、全テストを一緒に実行するので、全テストが
+		// 変異なしで通るかを確かめる(単独で落ちるテストのあるテスト元は、上で確かめてある。自分のテスト元は全テストの
+		// 実行が通っている)。
 		if s != own && len(s.cov.Failed) == 0 && len(together) > 0 {
 			bad, err := e.baselineTests(ctx, s, results, together)
 			if err != nil {
@@ -735,12 +745,23 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			}
 			drop(bad)
 		}
+		// 上限は、外す前の単位で決める(一緒に実行する単位は全テスト)。テスト 1 本ずつの起動にも、この値を使う。
+		for _, i := range batch {
+			r := &results[i]
+			r.defaultLimit = defaultLimit(s, r.unit(s), s == own)
+			r.limit = cmp.Or(e.cfg.Timeout, r.defaultLimit)
+		}
 		n, err := runMutants(ctx, e.tc, s, results, batch, e.cfg.Parallel)
 		if err != nil {
 			return nil, nil, err
 		}
 		e.rep.TestRuns += n
 		for _, i := range batch {
+			if r := &results[i]; r.Status == Killed {
+				r.together = r.unit(s).together // 検出したテスト元の実行の形
+			} else {
+				r.together = r.together || r.unit(s).together
+			}
 			ran[i] = true
 			narrowed[i] = narrowed[i] || results[i].unit(s).picked
 		}
@@ -758,6 +779,26 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	return results, warnings, nil
 }
 
+// isolatedFailures は、units のどれかのテスト元に、単独で落ちるテストがあるか(全テストを一緒に実行して判定する
+// テスト元か)を返します。
+func isolatedFailures(units []runUnit) bool {
+	return slices.ContainsFunc(units, func(u runUnit) bool { return len(u.src.cov.Failed) > 0 })
+}
+
+// togetherFor は、前回の記録 ent を使い回すために、記録の Together と一致すべき今回の値を返します。検出した
+// テストのわかる Killed は、そのテストのテスト元に単独で落ちるテストがあるか(検出の意味は、そのテスト元の実行の
+// 形だけで決まる)、それ以外は、選んだテスト元のどれかにあるか(r.together)です。
+func togetherFor(r *MutantResult, ent cache.Entry) bool {
+	if ent.Status != Killed.String() || ent.KilledBy == "" {
+		return r.together
+	}
+	path := r.PkgPath
+	if i := strings.LastIndex(ent.KilledBy, "."); i >= 0 {
+		path = ent.KilledBy[:i] // ほかのテスト元のテストは「パッケージパス.テスト名」(テスト名にドットはない)
+	}
+	return isolatedFailures(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src.path != path }))
+}
+
 // defaultLimit は、テスト元 s での単位 u の実行 1 回の既定の上限です。s.took は s の変異なしの全テストを 1 本だけ
 // 実行した時間です。s.cov.Durations はミュータントの実行と同じ数を同時に動かして測るので、並列の負荷による
 // 遅れが入ります。
@@ -766,7 +807,12 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 // baselineTests)では、s.took の代わりに、測った全テストの時間の合計を下限にします。1 つずつ別のプロセスで、
 // 並列の負荷の下で測った時間の合計なので、全テストを 1 本だけ実行した時間より長いとみなします(上限を、全テストを
 // 実行したときより短くしないため。短くすると、終わるはずのミュータントが Timeout になり、スコアが黙って上がる)。
-func defaultLimit(s *testSource, u *runUnit) time.Duration {
+//
+// 下限に s.took を使うのは、判定するミュータントのパッケージ自身のテスト元(own。全テストの変異なしの実行を、
+// 上限を決める前に必ずしている)だけです。ほかのテスト元では、全テストの実行をしたかどうかが、Run の組み立て
+// (先に処理したパッケージ、--since、一緒に実行する単位があったか)で変わるので、いつも測った全テストの時間の
+// 合計を使います(同じミュータントの上限を、一緒に判定するミュータントで変えないため)。
+func defaultLimit(s *testSource, u *runUnit, own bool) time.Duration {
 	tests := u.tests
 	if u.runsAll() {
 		tests = s.cov.Tests
@@ -776,7 +822,7 @@ func defaultLimit(s *testSource, u *runUnit) time.Duration {
 		sum += s.cov.Durations[t]
 	}
 	floor := s.took
-	if !s.baselined {
+	if !own {
 		floor = 0
 		for _, t := range s.cov.Tests {
 			floor += s.cov.Durations[t]
@@ -828,6 +874,7 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 			Narrowed:    r.Narrowed,
 			Uninfected:  r.Uninfected,
 			NoInfection: r.noInfection && r.Status == Survived,
+			Together:    r.together,
 		}
 		if r.Status == Timeout {
 			// 使い回した Timeout も、前の記録の上限を引き継ぐ(0 にすると、次の実行で上限を比べられない)。

@@ -1252,7 +1252,8 @@ func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
 // --cross-package で --no-infection のあるなしです(感染しない組は、結果が pass のものだけを作る)。
 func infectionScope() vScope {
 	type pair struct{ out, inf string }
-	bPairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}, {"fail", "first"}, {"fail", "second"}, {"pass", "fail"}}
+	// {"fail", "fail"} は、記録が落ち、変異なしの単独の確かめで通り、ミュータントで落ちるテスト(単独で通ることの裏付けを通る)。
+	bPairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}, {"fail", "first"}, {"fail", "second"}, {"pass", "fail"}, {"fail", "fail"}}
 	a0Pairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}, {"fail", "first"}}
 	a1Pairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}}
 	simple := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}}

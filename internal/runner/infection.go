@@ -232,8 +232,21 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 	if s.alone == nil {
 		s.alone = map[string]bool{}
 	}
+	var failed []string
 	for j, t := range tests {
 		s.alone[t] = ok[j]
+		if !ok[j] {
+			failed = append(failed, t)
+		}
+	}
+	if len(failed) > 0 {
+		for t, ok := range s.alone {
+			if !ok && !slices.Contains(failed, t) {
+				failed = append(failed, t)
+			}
+		}
+		slices.Sort(failed)
+		s.aloneWarning = aloneFailureWarning(s.path, failed)
 	}
 	return nil
 }

@@ -33,8 +33,11 @@ type testSource struct {
 	// alone は、テストを切り替え用のバイナリで変異なしに単独で実行して通ったかです(runEnv.checkAlone。記録が取れ
 	// なかったテストと、--no-infection で使うテストだけ。テストごとに 1 回の Run で 1 回)。
 	alone map[string]bool
-	bin   string        // 切り替え用のバイナリ。ビルドしていなければ空
-	took  time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
+	// aloneWarning は、単独の確かめで落ちたテストがあったときの警告です(checkAlone。そのテストを使う単位は、
+	// 全テストを一緒に実行する)。
+	aloneWarning string
+	bin          string        // 切り替え用のバイナリ。ビルドしていなければ空
+	took         time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
 	// passedRuns は、変異なしの一部のテストの実行(runEnv.baselineTests)で、一緒に実行して通ったテストの組です。
 	// failedSets は、一緒に実行して落ちたテストの組(setKey)と、最初に失敗したテストの名前です。baselined なら使いません。
 	passedRuns []map[string]bool
@@ -171,14 +174,17 @@ type runUnit struct {
 	// tests で決めます。
 	pick   []string
 	picked bool
-	// together は、単独でなく、tests(all なら全テスト)を 1 つのプロセスで一緒に実行することです(テストを
-	// 単独で実行する前と同じ実行)。単独で落ちるテストのあるテスト元と、記録が取れず単独の確かめでも落ちたテストを使う単位です。
+	// together は、単独でなく、テスト元の全テストを 1 つのプロセスで一緒に実行することです(単独で落ちるテストの
+	// あるテスト元の、テストを単独で実行する前と同じ実行)。単独で落ちるテストのあるテスト元と、記録が取れず単独の確かめでも落ちた
+	// テストを使う単位です。全テストの
+	// 変異なしの実行で裏付けます(一部の組にすると、単独で落ちるテストだけの組が変異と関係なく落ちる)。
 	together bool
 }
 
-// runsAll は、-test.run を付けずに全テストを実行するかを返します。正規表現が 16 KiB を超えるときも全テストです。
+// runsAll は、全テストを対象にするかを返します(上限と、ほかのテスト元の変異なしの確かめで使う)。一緒に実行する
+// 単位と、正規表現が 16 KiB を超えるときも全テストです。
 func (u *runUnit) runsAll() bool {
-	return u.all || len(coverage.RunPattern(u.tests)) > maxRunPattern
+	return u.all || u.together || len(coverage.RunPattern(u.tests)) > maxRunPattern
 }
 
 // unit は、ミュータント r のテスト元 s での実行の単位を返します。

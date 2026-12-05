@@ -59,6 +59,10 @@ type Entry struct {
 	// NoInfection は、感染で選ばない回(--no-infection)に判定した Survived に付けます。感染で選ぶ回は、この記録を
 	// 使いません(使い回すと、「記録では値が変わらない」の印が付かないまま残るため)。
 	NoInfection bool `json:",omitempty"`
+	// Together は、どれかのテスト元で、テストを 1 本ずつ単独でなく、全テストを 1 つのプロセスで一緒に実行して
+	// 判定したことです(単独で落ちるテストのあるテスト元など)。
+	// Killed の意味が単独の実行と違うので、2 段目では、今回も同じ形で判定するときだけ使います(runner が決める)。
+	Together bool `json:",omitempty"`
 }
 
 // ReusableIn は、記録 e を、感染で選ぶか(noInfection が false)選ばないか(true)の回で使えるかを返します。
