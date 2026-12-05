@@ -146,23 +146,26 @@ func (w vWorld) srcFiles(dir string, a bool) map[string]string {
 	return files
 }
 
-// truth は、ミュータント id を、判定に使うべきテストを宣言の順に全部(テスト元ごとに 1 つの実行で、failfast で)
-// 実行したときの判定です(感染で選ばない形。状態の影響を入れる)。遅いものと止まらないもののない世界でだけ使います。
+// truth は、ミュータント id を、判定に使うべきテストを 1 本ずつ単独で実行したときの判定です(感染で選ばない形。
+// 単独の実行なので、テストどうしの状態は入らない)。遅いものと
+// 止まらないもののない世界(timeless)でだけ使います。
 func (w vWorld) truth(c vConfig, id int) string {
-	dirty := false
 	for _, t := range w.candidates(c, id) {
-		fail := w.outcome(id, t) == "fail" || w.dirty && t == vTestBV && dirty
-		if w.dirty && t == vTestB {
-			dirty = true
-		}
-		if w.dirty && t == vTestBE {
-			dirty = false
-		}
-		if fail {
+		if w.outcome(id, t) == "fail" {
 			return "Killed"
 		}
 	}
 	return "Survived"
+}
+
+// timeless は、遅いものと止まらないもののない世界かを返します。
+func (w vWorld) timeless() bool {
+	for _, o := range []string{w.out0B, w.out0A, w.out1A, w.outBE, w.outBV} {
+		if o == "slow" || o == "hang" {
+			return false
+		}
+	}
+	return true
 }
 
 // vConfig は 1 回の実行の設定です。
@@ -282,6 +285,9 @@ type vExec struct {
 	version string
 	result  string // pass、fail、timeout(終わる前に止められた)
 	ran     time.Duration
+	// alone は、その起動の -test.run がテスト 1 本だけだったことです。base は、ミュータントを有効にしない、変異なしの
+	// 起動(単独の確かめ)です(id は -1)。
+	alone, base bool
 	// rec は、記録のモードの起動(ミュータントを有効にしない)を表します。そのとき sv0 はその実行の F0 の版、
 	// infected は書いた(感染した)ミュータントの ID です。step は、何回目の実行の起動かです(check が入れる)。
 	rec      bool
@@ -333,8 +339,11 @@ func main() {
 			selected = append(selected, f[0])
 		}
 	}
+	// broken.txt があれば、このテスト元のテストは変異なしで落ちる(記録でも、変異なしの起動でも)。
+	_, err := os.Stat("broken.txt")
+	broken := err == nil
 	if rec := os.Getenv("GOMUTATOR_RECORD"); rec != "" {
-		record(rec, selected)
+		record(rec, selected, broken)
 		return
 	}
 	outcomes := map[string]string{}
@@ -371,7 +380,7 @@ func main() {
 			fmt.Fprintf(log, "h %d\n", time.Since(start).Milliseconds())
 		}
 		res := "pass"
-		if outcome == "fail" || t == state["fails"] && dirty {
+		if outcome == "fail" || t == state["fails"] && dirty || broken && id == "" {
 			res = "fail"
 		}
 		if t == state["dirty"] {
@@ -400,11 +409,15 @@ func main() {
 
 // record は記録のモードです(テストは 1 つ)。infect.txt のそのテストの感染を rec に書きます。この実行の 1 回目の
 // 記録かどうかは、テストごとの印のファイルを先に作れたかで決めます。
-func record(rec string, selected []string) {
+func record(rec string, selected []string, broken bool) {
 	if len(selected) != 1 {
 		os.Exit(4)
 	}
 	test := selected[0]
+	if broken {
+		fmt.Println("--- FAIL: " + test + " (0.00s)")
+		os.Exit(1)
+	}
 	first := false
 	if f, err := os.OpenFile("recpass-"+test+".mark", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644); err == nil {
 		f.Close()
@@ -552,6 +565,9 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	}
 	maps.Copy(files, w.srcFiles(dirB, false))
 	maps.Copy(files, w.srcFiles(dirA, true))
+	if w.brokenA {
+		files[filepath.Join(dirA, "broken.txt")] = "1\n"
+	}
 	for p, s := range files {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return nil, err
@@ -662,8 +678,8 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 }
 
 // readLedger は、偽のテストバイナリが dirs(ディレクトリ → そのテスト元のテストの ID の接頭辞)に書いたログを読み、
-// ミュータントを有効にした実行のテスト 1 つずつと、記録のモードの起動 1 つずつを台帳の行にします。変異なしの起動
-// (絞った組の確かめ)は入れません。
+// ミュータントを有効にした実行のテスト 1 つずつと、記録のモードの起動 1 つずつと、変異なしでテスト 1 本だけを
+// 実行した起動(単独の確かめ)1 つずつを台帳の行にします。
 func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 	var execs []vExec
 	for dir, prefix := range dirs {
@@ -677,6 +693,7 @@ func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 				return nil, err
 			}
 			id := -1
+			alone := false
 			var cur *vExec
 			var rec *vExec
 			var got []vExec
@@ -699,8 +716,10 @@ func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 					if f[2] != "*" && !strings.HasPrefix(f[2], "^(") {
 						return nil, fmt.Errorf("%s: 想定していない -test.run %q", p, f[2])
 					}
+					alone = strings.HasPrefix(f[2], "^(") && !strings.Contains(f[2], "|")
 				case len(f) == 2 && f[0] == "start":
 					id = -1 // 変異なしの起動
+					alone = strings.HasPrefix(f[1], "^(") && !strings.Contains(f[1], "|")
 				case len(f) == 2 && f[0] == "b":
 					if cur != nil {
 						got = append(got, *cur)
@@ -725,10 +744,16 @@ func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 				continue
 			}
 			if id < 0 {
-				continue // 変異なしの起動か、書く前に止められた起動
+				// 変異なしの起動。テスト 1 本だけのもの(単独の確かめ)を台帳に入れる。
+				if alone && len(got) == 1 {
+					e := got[0]
+					e.base, e.alone = true, true
+					execs = append(execs, e)
+				}
+				continue
 			}
 			for _, e := range got {
-				e.sv = w.sv(e.id)
+				e.sv, e.alone = w.sv(e.id), alone
 				execs = append(execs, e)
 			}
 		}
@@ -751,26 +776,32 @@ type verdict struct {
 	killedBy string
 	// narrowed と uninfected は、感染で絞った印(MutantResult.Narrowed と Uninfected)です。
 	narrowed, uninfected bool
+	// fresh は、この実行で判定した(使い回していない)報告の判定です。
+	fresh bool
 }
 
 // backed は、判定 v が、いまの w と c で、台帳 ledger に裏付けられるかを確かめます。裏付けられなければ、
 // 破れた性質の名前と説明を返します。
 //
+//   - 判定は、単独の起動で裏付けます(判定もテストを 1 本ずつ単独で実行する。モデルには、単独で落ちるテストの
+//     あるテスト元はない)。遅いものと止まらないもののない世界では、Killed と Survived は、判定に使うべきテストを
+//     1 本ずつ単独で実行したときの判定(truth)と同じ。
 //   - Survived: 判定に使うべきテストが 1 つ以上あり、Tests がちょうどそれで、どのテストもいまの内容で
-//     このミュータント(いまのスコープ)に対して実行されて通った。ただし、感染で絞った印(narrowed)があれば、
+//     このミュータント(いまのスコープ)に対して単独で実行されて通った。ただし、感染で絞った印(narrowed)があれば、
 //     実行しなかったテストは、いまの内容といまのスコープで記録して、このミュータントに感染しなかったこと(uninfected)で
 //     代えてよい。uninfected の印があれば、どのテストもそうである。
 //   - uninfected の印は Survived にだけ付き、narrowed でもある。--no-infection の回は、どの判定にも narrowed の印が
 //     ない(感染で絞って出した判定を使い回さない)。
-//   - Killed: 失敗したテストが、いま判定に使うべきテストで、いまの内容で、このミュータントに対して失敗した。
+//   - Killed: 失敗したテストが、いま判定に使うべきテストで、いまの内容で、このミュータントに対して単独で失敗し、
+//     いまの内容で変異なしに単独で通ったことがある(2 回の記録か、単独の確かめ)。
 //   - Timeout: 判定に使うべきテストのどれかが、いまの内容で、いまの上限以上の時間、終わらなかった。
 //   - NoCoverage: 判定に使うべきテストがない。
 func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	cand := w.candidates(c, v.id)
 	ran := func(result, test string, least time.Duration) bool {
 		return slices.ContainsFunc(ledger, func(e vExec) bool {
-			return !e.rec && e.id == v.id && e.sv == w.sv(v.id) && e.test == test && e.version == w.version(test) &&
-				e.result == result && e.ran >= least
+			return !e.rec && !e.base && e.alone && e.id == v.id && e.sv == w.sv(v.id) && e.test == test &&
+				e.version == w.version(test) && e.result == result && e.ran >= least
 		})
 	}
 	if v.status != "Survived" && v.uninfected {
@@ -779,10 +810,13 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	if v.narrowed && c.noInf {
 		return "印の裏付け", fmt.Sprintf("--no-infection の回に、感染で絞って出した %s(Narrowed)がある", v.status)
 	}
-	// state の範囲(遅いものと止まらないものがない)では、判定は、判定に使うべきテストを宣言の順に全部実行したときと
-	// 同じでなければならない(絞った組だけが変異と関係なく落ちて Killed になる穴を捕まえる)。
-	if w.trio && (v.status == "Killed" || v.status == "Survived") && v.status != w.truth(c, v.id) {
-		return "全部の実行との一致", fmt.Sprintf("%s だが、判定に使うべきテスト %v を全部実行すると %s", v.status, cand, w.truth(c, v.id))
+	// 遅いものと止まらないものがない世界では、この実行で判定したものは、判定に使うべきテストを 1 本ずつ単独で
+	// 実行したときと同じでなければならない(絞った組だけが変異と関係なく落ちる穴と、感染しないテストが効き目を
+	// 打ち消す穴を捕まえる)。使い回したものと保存した記録は、前の実行の台帳で裏付ける(下)。モデルの変更は、import
+	// 先の B を書き換えたときに A の結果も選び直すが、A のテストのハッシュは import 先の編集を追わない近似なので、
+	// 使い回した判定は今の世界の結果と違ってよい。
+	if v.fresh && w.timeless() && (v.status == "Killed" || v.status == "Survived") && v.status != w.truth(c, v.id) {
+		return "単独の実行との一致", fmt.Sprintf("%s だが、判定に使うべきテスト %v を 1 本ずつ単独で実行すると %s", v.status, cand, w.truth(c, v.id))
 	}
 	switch v.status {
 	case "Survived":
@@ -812,7 +846,10 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 			return "Killed の裏付け", fmt.Sprintf("失敗したテスト %q が、いま判定に使うべきテスト %v にない", v.killedBy, cand)
 		}
 		if !ran("fail", v.killedBy, 0) {
-			return "Killed の裏付け", fmt.Sprintf("%s が、いまの内容で、このミュータントに対して失敗したことがない", v.killedBy)
+			return "Killed の裏付け", fmt.Sprintf("%s が、いまの内容で、このミュータントに対して単独で失敗したことがない", v.killedBy)
+		}
+		if !passedAlone(w, v.killedBy, ledger) {
+			return "単独で通ることの裏付け", fmt.Sprintf("%s が、いまの内容で、変異なしに単独で通ったことがない(2 回の記録も単独の確かめもない)", v.killedBy)
 		}
 	case "Timeout":
 		l := c.limit()
@@ -860,7 +897,7 @@ func check(steps []vStep, idle bool) map[string]string {
 		fail("判定の数", fmt.Sprintf("判定が %d 個(%d 個のはず)", len(last.run.results), want))
 	}
 	for _, r := range last.run.results {
-		v := verdict{id: r.ID, status: r.Status.String(), tests: r.Tests, killedBy: r.KilledBy, narrowed: r.Narrowed, uninfected: r.Uninfected}
+		v := verdict{id: r.ID, status: r.Status.String(), tests: r.Tests, killedBy: r.KilledBy, narrowed: r.Narrowed, uninfected: r.Uninfected, fresh: !r.Reused}
 		if rule, why := backed(last.w, last.c, v, ledger); rule != "" {
 			fail(rule, fmt.Sprintf("報告した M%d の %s: %s", r.ID, v.status, why))
 		}
@@ -1161,6 +1198,29 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 	for _, r := range rules {
 		t.Errorf("性質「%s」が破れました。最短ではないが、最初に見つかった例:%s", r, found[r])
 	}
+}
+
+// passedAlone は、テスト t が、いまの内容で、変異なしに単独で通ったことが台帳で裏付けられるかを返します。同じ実行の
+// 中で 2 回の記録がどちらも通ったか、変異なしの単独の確かめが通ったときです。
+func passedAlone(w vWorld, t string, ledger []vExec) bool {
+	recs := map[int]int{}
+	for _, e := range ledger {
+		if e.test != t || e.version != w.version(t) || e.result != "pass" {
+			continue
+		}
+		if e.base {
+			return true
+		}
+		if e.rec {
+			recs[e.step]++
+		}
+	}
+	for _, n := range recs {
+		if n >= 2 {
+			return true
+		}
+	}
+	return false
 }
 
 // uninfected は、テスト t を、いまの内容といまのスコープで記録して、ミュータント id に感染しなかったことが、台帳で
