@@ -50,8 +50,10 @@ type fakeToolchain struct {
 	noPos bool
 	// brokenRuntime なら、変異の場所を 1 つも埋め込まなくてもビルドが失敗します。
 	brokenRuntime bool
-	// onBaseline が nil でなければ、変異なしの実行の初めに、そのバイナリのパッケージを渡して呼びます。
+	// onBaseline が nil でなければ、変異なしの実行の初めに、そのバイナリのパッケージを渡して呼びます。onRecord は、
+	// 記録のモードの実行の初めに同じように呼びます。
 	onBaseline func(pkg string)
+	onRecord   func(pkg string)
 	// coverFail は、カバレッジ用のビルド("build")か、テストの一覧の取得("list")が失敗するパッケージです
 	// (go かテストバイナリが 0 でない終了コードで終わる)。"build-start" と "list-start" は、終了コードでない
 	// エラー(go やテストバイナリを起動できない)で失敗します。
@@ -97,6 +99,12 @@ type fakeTest struct {
 	// cleans のテストは戻し、failsIfDirty のテストは汚れていると落ちます(変異と関係なく。変異なしの実行でも、
 	// ミュータントの実行でも同じ)。単独と、宣言の順に全部を実行したときは通るように置きます。
 	dirties, cleans, failsIfDirty bool
+	// dirtiesUnder は、そのミュータント(「関数名 元→置換」)を有効にしたときだけ状態を汚すミュータントです(変異の効き目を、
+	// 感染しない cleans のテストが打ち消す形)。
+	dirtiesUnder []string
+	// soloBroken は、切り替え用のバイナリで、このテストだけを実行すると落ちます(カバレッジの測定と、ほかのテストと
+	// 一緒の実行では通る。単独で不安定なテストの代わり)。
+	soloBroken bool
 	// weak なら、通る関数のミュータントを 1 つも検出しません(カバレッジだけを持つ)。
 	weak    bool
 	survive []string // このテストが殺さないミュータント(「関数名 元→置換」)
@@ -151,9 +159,14 @@ func (f *fakeToolchain) test(pkg, name string) *fakeTest {
 func (f *fakeToolchain) takeRuns() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	// 判定はテスト 1 本ずつの起動になったので、ミュータントとテスト元の組ごとに 1 つにまとめる(実行したかどうかを見る)。
 	var out []string
+	seen := map[string]bool{}
 	for _, r := range f.runs {
-		out = append(out, r.name)
+		if k := r.key + " " + r.src; !seen[k] {
+			seen[k] = true
+			out = append(out, r.name)
+		}
 	}
 	sort.Strings(out)
 	f.runs = nil
@@ -406,11 +419,14 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 	if p := f.pkgs[f.bins[bin]]; p != nil {
 		ran := map[string]bool{}
 		dirty := false
+		var selected []*fakeTest
 		for _, t := range p.tests {
-			if run != nil && !run.MatchString(t.name) {
-				continue
+			if run == nil || run.MatchString(t.name) {
+				selected = append(selected, t)
 			}
-			if t.broken || t.baselineBroken || t.after != "" && ran[t.after] || t.failsIfDirty && dirty {
+		}
+		for _, t := range selected {
+			if t.broken || t.baselineBroken || t.soloBroken && len(selected) == 1 || t.after != "" && ran[t.after] || t.failsIfDirty && dirty {
 				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)%w", errBaselineFailed, t.name, fakeExit{})
 			}
 			ran[t.name] = true
@@ -459,6 +475,9 @@ func (r fakeInfections) infects(m instrument.Mutant) bool {
 }
 
 func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file string, _ time.Duration) (infections, error) {
+	if f.onRecord != nil {
+		f.onRecord(f.binPkg(bin))
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -481,7 +500,7 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file string, _
 		if t.name != test {
 			continue
 		}
-		if t.recordFail || t.broken {
+		if t.recordFail || t.broken || t.soloBroken || t.baselineBroken {
 			return nil, nil
 		}
 		return fakeInfections{t: t, src: src, pass: f.recordCalls[key]}, nil
@@ -564,13 +583,17 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 	killedBy := ""
 	ran := map[string]bool{}
 	dirty := false
+	name := mutantName(m)
+	if m.PkgPath != src {
+		name = m.PkgPath + "." + name
+	}
 	for _, t := range selected {
 		v := t.verdict(src, m)
-		if t.after != "" && ran[t.after] || t.failsIfDirty && dirty {
-			v = fakeFail // 順の依存か、汚れた状態で、変異と関係なく落ちる
+		if t.after != "" && ran[t.after] || t.failsIfDirty && dirty || t.soloBroken && len(selected) == 1 {
+			v = fakeFail // 順の依存か、汚れた状態か、単独で不安定で、変異と関係なく落ちる
 		}
 		ran[t.name] = true
-		dirty = (dirty || t.dirties) && !t.cleans
+		dirty = (dirty || t.dirties || slices.Contains(t.dirtiesUnder, name)) && !t.cleans
 		switch v {
 		case fakeHang:
 			return Timeout, "", nil

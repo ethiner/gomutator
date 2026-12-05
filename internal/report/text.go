@@ -80,13 +80,13 @@ func scoreLine(rep *runner.Report) string {
 
 // statsLine はビルドと実行の回数の 1 行です。
 func statsLine(rep *runner.Report) string {
-	line := fmt.Sprintf("ビルド %d 回(カバレッジ用 %d 回)、ミュータントの実行 %d 回、前回の結果を使ったミュータント %d 個",
+	line := fmt.Sprintf("ビルド %d 回(カバレッジ用 %d 回)、ミュータントを有効にした実行 %d 回、前回の結果を使ったミュータント %d 個",
 		rep.Builds, rep.CoverBuilds, rep.TestRuns, rep.Reused)
 	if rep.RecordRuns > 0 {
 		line += fmt.Sprintf("、感染の記録 %d 回", rep.RecordRuns)
 	}
-	if rep.PickChecks > 0 {
-		line += fmt.Sprintf("、絞った組の確かめ %d 回", rep.PickChecks)
+	if rep.AloneChecks > 0 {
+		line += fmt.Sprintf("、単独の確かめ %d 回", rep.AloneChecks)
 	}
 	return line
 }

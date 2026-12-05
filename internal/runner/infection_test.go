@@ -52,7 +52,9 @@ func infWorld() map[string][]*fakeTest {
 	}
 }
 
-// runsOf は、takeRuns の前に、実行したミュータントの「関数名 元→置換」→ 実行したテストを返します。
+// runsOf は、takeRuns の前に、実行したミュータントの「関数名 元→置換」→ 実行したテストを返します。起動ごとの
+// テストを起動の順に空白でつなぎます(1 回の起動で一緒に実行したテストはカンマでつなぐ)。ミュータント 1 個の起動は
+// 順に起こすので、順は決まります。
 func (f *fakeToolchain) runsOf() map[string]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -60,7 +62,11 @@ func (f *fakeToolchain) runsOf() map[string]string {
 	for _, r := range f.runs {
 		fn, rest, _ := strings.Cut(r.name, " ")
 		_, op, _ := strings.Cut(rest, ":")
-		out[fn+" "+op] = r.tests
+		k := fn + " " + op
+		if out[k] != "" {
+			out[k] += " "
+		}
+		out[k] += r.tests
 	}
 	return out
 }
@@ -104,14 +110,15 @@ func TestRunInfectionSelect(t *testing.T) {
 		t.Errorf("Pos >→!=: %s、実行したテスト %q、Narrowed %v、Uninfected %v; want Survived、TestB、true、false(一部を実行した)",
 			r.Status, runs["Pos >→!="], r.Narrowed, r.Uninfected)
 	}
-	if r := res["Pos >→<="]; r.Status != Killed || runs["Pos >→<="] != "TestA,TestB" {
-		t.Errorf("Pos >→<=: %s、実行したテスト %q; want Killed、TestA,TestB", r.Status, runs["Pos >→<="])
+	if r := res["Pos >→<="]; r.Status != Killed || runs["Pos >→<="] != "TestA TestB" {
+		t.Errorf("Pos >→<=: %s、実行したテスト %q; want Killed、TestA と TestB を 1 本ずつ", r.Status, runs["Pos >→<="])
 	}
 	if r := res["Neg <→>"]; r.Status != Killed || runs["Neg <→>"] != "TestC" {
 		t.Errorf("Neg <→>: %s、実行したテスト %q; want Killed、TestC", r.Status, runs["Neg <→>"])
 	}
-	if rep.TestRuns != 9 {
-		t.Errorf("ミュータントの実行 %d 回, want 9", rep.TestRuns)
+	// 起動はテスト 1 本ずつ: Pos >→< と >→!= が 1 回ずつ、>→<= と >→== が 2 回ずつ、Neg の 5 個が 1 回ずつ。
+	if rep.TestRuns != 11 {
+		t.Errorf("ミュータントを有効にした実行 %d 回, want 11", rep.TestRuns)
 	}
 	// 記録は、テストごとに 2 回だけ。
 	for _, test := range []string{"TestA", "TestB", "TestC"} {
@@ -121,7 +128,7 @@ func TestRunInfectionSelect(t *testing.T) {
 	}
 	c.f.takeRuns()
 
-	// --no-infection: 通るテストをすべて実行する。記録もしない。
+	// --no-infection: 通るテストをすべて、1 本ずつ実行する。記録はせず、テストごとに変異なしの単独の確かめをする。
 	c.f.records = nil
 	cfg := c.config()
 	cfg.NoInfection = true
@@ -130,26 +137,30 @@ func TestRunInfectionSelect(t *testing.T) {
 	if r := res["Pos >→>="]; r.Status != Killed || r.KilledBy != "TestB" || r.Uninfected || r.Narrowed {
 		t.Errorf("--no-infection: Pos >→>=: %s(%s)、Uninfected %v、Narrowed %v; want Killed(TestB)", r.Status, r.KilledBy, r.Uninfected, r.Narrowed)
 	}
-	if rep.TestRuns != 10 || len(c.f.records) != 0 {
-		t.Errorf("--no-infection: 実行 %d 回、記録 %d 回; want 10 と 0", rep.TestRuns, len(c.f.records))
+	if rep.TestRuns != 15 || len(c.f.records) != 0 || rep.AloneChecks != 3 {
+		t.Errorf("--no-infection: 実行 %d 回、記録 %d 回、単独の確かめ %d 回; want 15、0、3", rep.TestRuns, len(c.f.records), rep.AloneChecks)
 	}
 }
 
-// TestRunInfectionUnnarrowed は、絞らない場合(記録が 2 回で食い違う、記録が落ちる、単独で落ちるテストがある)に、
-// 通るテストをすべて実行することを確かめます。
+// TestRunInfectionUnnarrowed は、感染しなかったテストを外さない場合(記録が 2 回で食い違ったテスト、記録が落ちた
+// テスト、単独で落ちるテストのあるテスト元)を確かめます。食い違ったテストと、記録が落ちて単独の確かめで通った
+// テストは単独で実行し、単独で落ちるテストのあるテスト元では全テストを一緒に実行します。TestA と TestB は Pos >→>= に
+// 感染しないと記録され(TestB は実行すれば検出する)、TestA はどれも検出しません。
 func TestRunInfectionUnnarrowed(t *testing.T) {
 	parallelRun(t)
 	for _, tc := range []struct {
-		name    string
-		set     func(a, b *fakeTest)
-		want    string // Pos >→>= の実行したテスト。空なら実行しない
-		records bool   // 記録するか
+		name     string
+		set      func(a, b *fakeTest)
+		want     string // Pos >→>= の実行したテスト(起動ごとに空白で区切る)。空なら実行しない
+		status   Status
+		narrowed bool
+		records  bool // 記録するか
 	}{
-		{"絞る", func(a, b *fakeTest) {}, "", true},
-		{"1 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.firstOnly = []string{"Pos >→>="} }, "TestA,TestB", true},
-		{"2 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.secondOnly = []string{"Pos >→>="} }, "TestA,TestB", true},
-		{"記録が落ちる", func(a, b *fakeTest) { a.recordFail = true }, "TestA,TestB", true},
-		{"単独で落ちるテストがある", func(a, b *fakeTest) { a.alone = true }, "*", false},
+		{"絞る", func(a, b *fakeTest) {}, "", Survived, true, true},
+		{"1 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.firstOnly = []string{"Pos >→>="} }, "TestB", Killed, true, true},
+		{"2 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.secondOnly = []string{"Pos >→>="} }, "TestB", Killed, true, true},
+		{"記録が落ちる", func(a, b *fakeTest) { a.recordFail = true }, "TestA", Survived, true, true},
+		{"単独で落ちるテストがある", func(a, b *fakeTest) { a.alone = true }, "*", Killed, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			world := infWorld()
@@ -166,8 +177,9 @@ func TestRunInfectionUnnarrowed(t *testing.T) {
 				if ok || r.Status != Survived || !r.Uninfected {
 					t.Errorf("実行 %q、%s、Uninfected %v; want 実行しない Survived(Uninfected)", ran, r.Status, r.Uninfected)
 				}
-			} else if ran != tc.want || r.Status != Killed || r.Uninfected || r.Narrowed {
-				t.Errorf("実行したテスト %q、%s、Uninfected %v、Narrowed %v; want %q、Killed", ran, r.Status, r.Uninfected, r.Narrowed, tc.want)
+			} else if ran != tc.want || r.Status != tc.status || r.Uninfected || r.Narrowed != tc.narrowed {
+				t.Errorf("実行したテスト %q、%s、Uninfected %v、Narrowed %v; want %q、%s、Narrowed %v",
+					ran, r.Status, r.Uninfected, r.Narrowed, tc.want, tc.status, tc.narrowed)
 			}
 			if got := len(c.f.records) > 0; got != tc.records {
 				t.Errorf("記録した: %v, want %v", got, tc.records)
@@ -223,8 +235,8 @@ func TestRunInfectionCache(t *testing.T) {
 		if err := json.Unmarshal(b, &s); err != nil {
 			t.Fatal(err)
 		}
-		if s.Format != 8 {
-			t.Errorf("%s: 形式の版 %d, want 8", step, s.Format)
+		if s.Format != 9 {
+			t.Errorf("%s: 形式の版 %d, want 9", step, s.Format)
 		}
 		for _, e := range s.Packages["example.com/inf"].Mutants {
 			if e.Uninfected {
@@ -387,9 +399,9 @@ func TestRunInfectionUnknownPosition(t *testing.T) {
 	if _, ran := runs["limit >→>="]; ran {
 		t.Error("limit >→>= を実行しました")
 	}
-	// ほかの位置のないミュータントは、両方のテストが感染して絞るものがないので、前と同じく全テストを実行する。
-	if got := runs["limit >→<"]; got != "*" {
-		t.Errorf("limit >→<: 実行したテスト %q, want *", got)
+	// ほかの位置のないミュータントは、両方のテストが感染するので、1 本ずつ両方を実行する(どちらも検出しない)。
+	if got := runs["limit >→<"]; got != "TestA TestB" {
+		t.Errorf("limit >→<: 実行したテスト %q, want TestA と TestB を 1 本ずつ", got)
 	}
 }
 
@@ -405,22 +417,28 @@ func TestEnvironRecord(t *testing.T) {
 	}
 }
 
-// expectUninfected は、感染で選ぶ前のミュータントの実行の回数 before に対して、印の付いた(1 回も実行しなかった)
-// ミュータントがちょうど before - TestRuns 個あり、どれも Survived で Narrowed であることを確かめます
-// (印の付いたミュータントは、前の方式ならテスト元ごとに 1 回ずつ実行していた。テスト元が 1 つのとき)。
+// expectUninfected は、感染で選ぶ前に実行していたミュータントの数 before(テスト元が 1 つのとき)に対して、実行した
+// ミュータントと、印の付いた(1 回も実行しなかった)ミュータントの和が before で、印の付いたものはどれも Survived で
+// Narrowed であることを確かめます。起動の回数(TestRuns)はテスト 1 本ずつなので、ミュータントの数とは別です。
 func expectUninfected(t *testing.T, rep *Report, before int) {
 	t.Helper()
-	n := 0
+	n, ran := 0, 0
 	for _, r := range rep.Results {
-		if r.Uninfected {
+		switch {
+		case r.Uninfected:
 			n++
 			if r.Status != Survived || !r.Narrowed {
 				t.Errorf("%s %s: 印が付いているのに %s、Narrowed %v", r.Scope, key(r), r.Status, r.Narrowed)
 			}
+		case !r.Reused && r.Status != NoCoverage && r.Status != CompileError:
+			ran++
 		}
 	}
-	if rep.TestRuns+n != before {
-		t.Errorf("実行 %d 回と、実行しなかった %d 個の和が %d, want %d", rep.TestRuns, n, rep.TestRuns+n, before)
+	if ran+n != before {
+		t.Errorf("実行したミュータント %d 個と、実行しなかった %d 個の和が %d, want %d", ran, n, ran+n, before)
+	}
+	if rep.TestRuns < ran {
+		t.Errorf("起動 %d 回が、実行したミュータント %d 個より少ない", rep.TestRuns, ran)
 	}
 }
 
@@ -599,13 +617,14 @@ func TestRunInfectionMarkFirst(t *testing.T) {
 			t.Errorf("--no-infection: %s は %s(%s)、Reused %v; want Killed(TestB)、実行し直し", name, r.Status, r.KilledBy, r.Reused)
 		}
 	}
-	if runs := c.f.runsOf(); runs["Pos >→<="] != "TestA,TestB" {
-		t.Errorf("--no-infection: Pos >→<= で実行したテスト %q, want TestA,TestB", runs["Pos >→<="])
+	if runs := c.f.runsOf(); runs["Pos >→<="] != "TestA TestB" {
+		t.Errorf("--no-infection: Pos >→<= で実行したテスト %q, want TestA と TestB を 1 本ずつ", runs["Pos >→<="])
 	}
 }
 
-// TestRunInfectionLongPattern は、絞った組の -test.run が長すぎるとき(全テストを実行する)は、絞らなかったことにする
-// (印を付けない)ことを確かめます。
+// TestRunInfectionLongPattern は、単位のテストが多く、感染したテストを並べた -test.run が長すぎる場合も、1 本ずつ
+// 実行するので、感染しないテストを外せる(印を付ける)ことを確かめます(前の形では、組の正規表現が長すぎると全テストを
+// 実行することになるので、絞らなかった)。
 func TestRunInfectionLongPattern(t *testing.T) {
 	parallelRun(t)
 	var tests []*fakeTest
@@ -622,11 +641,13 @@ func TestRunInfectionLongPattern(t *testing.T) {
 	c.cacheDir = ""
 	_, got := c.run()
 	r := byName(got)["Less <→<="]
-	if r.Status != Survived || r.Narrowed || r.Uninfected {
-		t.Errorf("Less <→<=: %s、Narrowed %v、Uninfected %v; want Survived、false、false", r.Status, r.Narrowed, r.Uninfected)
+	if r.Status != Survived || !r.Narrowed || r.Uninfected {
+		t.Errorf("Less <→<=: %s、Narrowed %v、Uninfected %v; want Survived、true、false", r.Status, r.Narrowed, r.Uninfected)
 	}
-	if got := c.f.runsOf()["Less <→<="]; got != "*" {
-		t.Errorf("Less <→<=: 実行したテスト %q, want *(全テスト)", got)
+	l := c.f.launches("Less <→<=")
+	if len(l) != len(tests)-1 || slices.Contains(l, tests[0].name) {
+		t.Errorf("Less <→<=: 起動 %d 回(%s を含む: %v), want %d 回(感染しない %s を外して 1 本ずつ)",
+			len(l), tests[0].name, slices.Contains(l, tests[0].name), len(tests)-1, tests[0].name)
 	}
 }
 

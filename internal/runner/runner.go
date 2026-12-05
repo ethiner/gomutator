@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
@@ -133,9 +134,9 @@ type Report struct {
 	// ビルドが失敗して原因の変異の場所を探したときの、やり直しや二分探索のビルドも含みます。
 	Builds      int
 	CoverBuilds int // カバレッジ用のテストバイナリをビルドした回数
-	TestRuns    int // ミュータントを判定するためにテストバイナリを起動した回数(感染の記録と、絞った組の確かめの起動は入れない)
+	TestRuns    int // ミュータントを有効にしてテストバイナリを起動した回数(テスト 1 本ずつの実行ごとに 1 回。感染の記録と、単独の確かめの起動は入れない)
 	RecordRuns  int // 感染を記録するためにテストバイナリを起動した回数(テストごとに 2 回)
-	PickChecks  int // 絞った組を変異なしで確かめるためにテストバイナリを起動した回数(組の種類ごとに 1 回)
+	AloneChecks int // テストを変異なしで単独に確かめるためにテストバイナリを起動した回数(記録が取れなかったテストと、--no-infection で使うテスト。テストごとに 1 回)
 	Reused      int // 前回の結果を使ったミュータントの数
 	// Total は、--since で絞り込む前のミュータントの数です。Since は --since の値です。
 	Total int
@@ -148,10 +149,10 @@ type Report struct {
 // cross(Config.CrossPackage)なら、そのテストはほかのパッケージの判定にも使うので、文を変えます。
 func isolatedFailureWarning(pkgPath string, tests []string, cross bool) string {
 	if cross {
-		return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのテストを使うミュータントはすべて、このパッケージの全テストで判定します",
+		return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのテストを使うミュータントはすべて、このパッケージの全テストを 1 つのプロセスで一緒に実行して判定します(ほかのパッケージのテストのように 1 本ずつ単独で実行しないので、Killed の意味が、全テストを一緒に実行して落ちる、になります)",
 			pkgPath, strings.Join(tests, "、"))
 	}
-	return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのミュータントはすべて全テストで判定します",
+	return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのミュータントはすべて、全テストを 1 つのプロセスで一緒に実行して判定します(ほかのパッケージのようにテストを 1 本ずつ単独で実行しないので、Killed の意味が、全テストを一緒に実行して落ちる、になります)",
 		pkgPath, strings.Join(tests, "、"))
 }
 
@@ -545,37 +546,62 @@ func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
 }
 
 // runMutants は、results のうち添字が toRun にあるものを、テスト元 s のバイナリで並べて実行し、Status と KilledBy を
-// 埋めます。results[i] の s での単位(selectTests で決める)と、上限の limit は前もって決めておきます。
-// 通り抜けたもの(Survived)は Status を Survived にし、KilledBy は空のままです。
-func runMutants(ctx context.Context, tc toolchain, s *testSource, results []MutantResult, toRun []int, parallel int) error {
+// 埋め、ミュータントを有効にしてテストバイナリを起動した回数を返します。results[i] の s での単位(selectTests で
+// 決め、plan で実行するテストを決める)と、上限の limit は前もって決めておきます。
+//
+// ふつうの単位は、pick のテストを 1 本ずつ単独で(-test.run=^(TestX)$)、pick の順(測った時間の短い順)に実行し、
+// 最初に落ちたか時間切れになったところで止めます。どの起動の
+// 上限も、単位で決めた limit です。together の単位は、tests(all なら全テスト)を 1 つのプロセスで -test.failfast で
+// 一緒に実行します(テストを単独で実行する前と同じ実行)。通り抜けたもの(Survived)は Status を Survived にし、KilledBy は空のままです。
+func runMutants(ctx context.Context, tc toolchain, s *testSource, results []MutantResult, toRun []int, parallel int) (int, error) {
 	errs := make([]error, len(toRun))
+	var launches atomic.Int64
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	for j, i := range toRun {
 		r := &results[i]
 		u := r.unit(s)
-		args := []string{"-test.failfast"}
-		switch {
-		case u.picked:
-			// 記録で感染したテストに絞った(narrow。長すぎる組は絞らない)。
-			args = append(args, "-test.run="+coverage.RunPattern(u.pick))
-		case !u.runsAll():
-			args = append(args, "-test.run="+coverage.RunPattern(u.tests))
+		var runs [][]string
+		if u.together {
+			args := []string{"-test.failfast"}
+			if !u.runsAll() {
+				args = append(args, "-test.run="+coverage.RunPattern(u.tests))
+			}
+			runs = append(runs, args)
+		} else {
+			for _, t := range u.pick {
+				runs = append(runs, []string{"-test.run=" + coverage.RunPattern([]string{t})})
+			}
 		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			var name string
-			r.Status, name, errs[j] = tc.runMutant(ctx, s.bin, s.dir, r.Mutant, args, r.limit)
-			if name != "" {
-				r.KilledBy = s.testName(r.PkgPath, name)
+			r.Status, r.KilledBy = Survived, ""
+			for k, args := range runs {
+				launches.Add(1)
+				st, name, err := tc.runMutant(ctx, s.bin, s.dir, r.Mutant, args, r.limit)
+				if err != nil {
+					errs[j] = err
+					return
+				}
+				if st == Survived {
+					continue
+				}
+				r.Status = st
+				if name == "" && st == Killed && !u.together {
+					name = u.pick[k] // 単独の実行なので、落ちたのはこのテスト
+				}
+				if name != "" {
+					r.KilledBy = s.testName(r.PkgPath, name)
+				}
+				return
 			}
 		}()
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	return int(launches.Load()), errors.Join(errs...)
 }
 
 // execTest はテストバイナリを 1 回実行して判定します。Killed のときは、出力の

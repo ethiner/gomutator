@@ -534,18 +534,20 @@ func TestRunCrossPackageCanceled(t *testing.T) {
 	c := newCrossEnv(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	c.f.onBaseline = func(pkg string) {
+	// e2e は単独で実行するテスト元なので、変異なしの全テストの実行はなく、記録の起動で取り消す。
+	stop := func(pkg string) {
 		if pkg == "example.com/cross/e2e" {
 			cancel()
 		}
 	}
+	c.f.onBaseline, c.f.onRecord = stop, stop
 	cfg := c.config("./...")
 	cfg.Mutators, cfg.CrossPackage = nil, true
 	if _, err := Run(ctx, cfg); err == nil {
 		t.Fatal("取り消したのにエラーになりません")
 	}
 	// 何も保存していないので、次の実行は全部を判定し直し、e2e も使う。
-	c.f.onBaseline = nil
+	c.f.onBaseline, c.f.onRecord = nil, nil
 	c.f.takeRuns()
 	rep, _ := c.runConfig(cfg)
 	checkCross(t, "取り消しのあと", rep, crossAll)
@@ -668,9 +670,11 @@ func TestRunCrossPackageBrokenCover(t *testing.T) {
 	})
 }
 
-// TestRunCrossPackagePartialBaseline は、ほかのパッケージの判定に使うテスト元(e2e)の変異なしの実行を、
-// 判定に使うテストだけにすることを確かめます。使わないテスト(TestOther)が変異なしで落ちても、e2e は外さず、
-// 使うテスト(TestZero)が落ちるときだけ、これまでどおり外して警告を出します。
+// TestRunCrossPackagePartialBaseline は、ほかのパッケージの判定に使うテスト元(e2e)で、使わないテスト(TestOther)が
+// 変異なしで落ちても e2e を外さず、使うテスト(TestZero)が落ちるときだけ、これまでどおり外して警告を出すことを
+// 確かめます。e2e は単独で実行するテスト元なので、使うテストは記録で単独に通ることを裏付け、変異なしで一緒に実行
+// しません。TestZero が落ちるときは、記録も単独の確かめも落ちるので一緒に実行する単位になり、その組を変異なしで
+// 実行して落ちるので外します。
 func TestRunCrossPackagePartialBaseline(t *testing.T) {
 	parallelRun(t)
 	world := func(broken string) map[string][]*fakeTest {
@@ -689,7 +693,7 @@ func TestRunCrossPackagePartialBaseline(t *testing.T) {
 		return rep, c.f
 	}
 
-	// 使わないテストが落ちる: e2e は TestZero だけを変異なしで実行し、>→>= を検出する。
+	// 使わないテストが落ちる: e2e は変異なしで一緒に実行せず(TestZero は記録で単独に通る)、>→>= を検出する。
 	rep, f := run("TestOther")
 	checkCross(t, "TestOther が落ちる", rep, crossAll)
 	if len(rep.Warnings) != 0 {
@@ -701,8 +705,8 @@ func TestRunCrossPackagePartialBaseline(t *testing.T) {
 			e2e = append(e2e, b.args)
 		}
 	}
-	if !slices.Equal(e2e, []string{"-test.run=" + coverage.RunPattern([]string{"TestZero"})}) {
-		t.Errorf("e2e の変異なしの実行 = %q, want TestZero だけ", e2e)
+	if len(e2e) != 0 {
+		t.Errorf("e2e の変異なしの実行 = %q, want なし", e2e)
 	}
 
 	// 使うテストが落ちる: これまでどおり e2e を外す。
@@ -827,11 +831,11 @@ var orderModule = map[string]string{
 		"func TestSetup(t *testing.T) { b.Pos(1); c.Neg(1) }\n\nfunc TestUse(t *testing.T) { c.Neg(1) }\n\nfunc TestOther(t *testing.T) {}\n",
 }
 
-// TestRunCrossPackageOrderAcrossBatches は、ほかのテスト元の変異なしの実行を、束をまたいで貯めた「通ったテスト」で
-// 済ませず、束で使うテストを一緒に実行して確かめることを確かめます。
-// e2e の TestUse は、TestSetup のあとに動くと落ちます(どちらも単独では通る)。b の束は TestSetup だけを使い、
-// c の束は TestSetup と TestUse を使います。c のミュータントを、変異と関係なく TestUse で Killed にしてはいけません。
-// これまでと同じく、警告を出して、c の判定に e2e を使いません。
+// TestRunCrossPackageOrderAcrossBatches は、ほかのテスト元のテストどうしが順に依存していても、判定はテストを
+// 1 本ずつ単独で実行するので、順の依存で落ちないことを確かめます。e2e の
+// TestUse は、TestSetup のあとに動くと落ちます(どちらも単独では通る)。前の形(一緒に実行する)では、c の束で
+// TestUse が変異と関係なく落ちるので、警告を出して c の判定に e2e を使いませんでした。いまは TestUse を単独で実行し、
+// 変異で落ちたときだけ Killed にします(TestUse は c の変異をどれも検出する)。
 func TestRunCrossPackageOrderAcrossBatches(t *testing.T) {
 	parallelRun(t)
 	world := map[string][]*fakeTest{
@@ -846,14 +850,21 @@ func TestRunCrossPackageOrderAcrossBatches(t *testing.T) {
 	rep, _ := c.runConfig(c.crossConfig(true, "./..."))
 	for _, r := range rep.Results {
 		switch {
-		case r.PkgPath == "example.com/order/c" && r.Status != NoCoverage:
-			t.Errorf("c のミュータント %s: %s(%s)。変異なしで一緒に実行すると落ちるテストで判定した", crossKey(r), r.Status, r.KilledBy)
+		case r.PkgPath == "example.com/order/c" && (r.Status != Killed || r.KilledBy != "example.com/order/e2e.TestUse"):
+			t.Errorf("c のミュータント %s: %s(%s), want Killed(example.com/order/e2e.TestUse。単独で実行して変異で落ちる)", crossKey(r), r.Status, r.KilledBy)
 		case r.PkgPath == "example.com/order/b" && r.Status != Survived:
 			t.Errorf("b のミュータント %s: %s, want Survived(TestSetup は単独で通り、何も検出しない)", crossKey(r), r.Status)
 		}
 	}
-	if want := baselineFailureWarning("example.com/order/e2e", "TestUse"); !slices.Contains(rep.Warnings, want) {
-		t.Errorf("警告 = %q, want %q を含む", rep.Warnings, want)
+	if len(rep.Warnings) != 0 {
+		t.Errorf("警告 = %q, want なし(一緒に実行しない)", rep.Warnings)
+	}
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	for _, run := range c.f.runs {
+		if strings.Contains(run.tests, ",") || run.tests == "*" {
+			t.Errorf("%s をテスト %q と一緒に実行しました(1 本ずつのはず)", run.name, run.tests)
+		}
 	}
 }
 
@@ -861,7 +872,8 @@ func TestRunCrossPackageOrderAcrossBatches(t *testing.T) {
 // 判定が --no-cache と同じになることを確かめます。e2e の TestOrder は、
 // TestUnused のあとに動くと落ちます。1 回目は ROR だけ(Pos のミュータントだけで、束は TestZero だけを使う)、
 // 2 回目はファイルを変えずに全部を判定します。同じミュータントの判定が、一緒に判定するミュータントで変わっては
-// いけません(Pos のミュータントは TestZero で判定し、Unused のミュータントは警告を出して e2e を使わない)。
+// いけません(Pos のミュータントは TestZero で、Unused のミュータントは TestOrder と TestUnused を 1 本ずつ単独で
+// 実行して判定する。前の形では、Unused のミュータントは一緒に実行すると落ちるので、警告を出して e2e を使わなかった)。
 func TestRunCrossPackageOrderCacheMatchesNoCache(t *testing.T) {
 	parallelRun(t)
 	world := func() map[string][]*fakeTest {
@@ -898,14 +910,13 @@ func TestRunCrossPackageOrderCacheMatchesNoCache(t *testing.T) {
 		if strings.HasPrefix(crossKey(r), "b/Pos:") && r.Status != Killed {
 			t.Errorf("%s: %s, want Killed(TestZero だけなら変異なしで通る)", crossKey(r), r.Status)
 		}
-		if strings.HasPrefix(crossKey(r), "b/Unused:") && r.Status != NoCoverage {
-			t.Errorf("%s: %s, want NoCoverage(TestUnused と TestOrder を一緒に実行すると落ちる)", crossKey(r), r.Status)
+		if strings.HasPrefix(crossKey(r), "b/Unused:") && r.Status != Killed {
+			t.Errorf("%s: %s, want Killed(TestUnused と TestOrder は単独なら通り、変異で落ちる)", crossKey(r), r.Status)
 		}
 	}
-	want := baselineFailureWarning("example.com/cross/e2e", "TestOrder")
 	for _, rep := range []*Report{cached, fresh} {
-		if !slices.Contains(rep.Warnings, want) {
-			t.Errorf("警告 = %q, want %q を含む", rep.Warnings, want)
+		if len(rep.Warnings) != 0 {
+			t.Errorf("警告 = %q, want なし(一緒に実行しない)", rep.Warnings)
 		}
 	}
 }

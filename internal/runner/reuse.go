@@ -665,28 +665,33 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			s.bin = bin
 		}
 		batch = slices.DeleteFunc(batch, excluded)
-		// 変異なしの実行。自分のテスト元は全テストで、落ちたら止める。ほかのテスト元は使うテストだけで、落ちる組を
-		// 使うミュータントからは s を外す(drop)。
-		var drop []int
-		if s == own {
-			if err := e.baseline(ctx, s); err != nil {
-				return nil, nil, err
+		// drop は、ほかのテスト元 s で、一緒に実行する組が変異なしで落ちるミュータントから、s の単位を外します。
+		drop := func(bad []int) {
+			if len(bad) == 0 {
+				return
 			}
-		} else {
-			var err error
-			if drop, err = e.baselineTests(ctx, s, results, batch); err != nil {
-				return nil, nil, err
-			}
-		}
-		if len(drop) > 0 {
 			warnings = append(warnings, s.baselineWarning)
 			pr.dropped = true
-			for _, i := range drop {
+			for _, i := range bad {
 				r := &results[i]
 				r.useUnits(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src == s }))
 				r.testHashes = subset(pr.testHashes, r.Tests)
 			}
-			batch = slices.DeleteFunc(batch, func(i int) bool { return slices.Contains(drop, i) })
+			batch = slices.DeleteFunc(batch, func(i int) bool { return slices.Contains(bad, i) })
+		}
+		// 変異なしの実行。自分のテスト元は全テストで、落ちたら止める。ほかのテスト元で、単独で落ちるテストがあるもの
+		// (全テストを一緒に実行する)は、使うテストを一緒に実行して、落ちる組を使うミュータントからは s を外す。単独で
+		// 実行するテスト元では、単独で通ることを、記録と単独の確かめで裏付ける(下)。
+		if s == own {
+			if err := e.baseline(ctx, s); err != nil {
+				return nil, nil, err
+			}
+		} else if len(s.cov.Failed) > 0 {
+			bad, err := e.baselineTests(ctx, s, results, batch)
+			if err != nil {
+				return nil, nil, err
+			}
+			drop(bad)
 		}
 		if len(batch) == 0 {
 			pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
@@ -697,43 +702,44 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			r.defaultLimit = defaultLimit(s, r.unit(s))
 			r.limit = cmp.Or(e.cfg.Timeout, r.defaultLimit)
 		}
-		// 感染で選ぶ: 記録して、単位を感染したテストに絞る。上限は上で、絞る前の単位で決めてある。
+		// 感染で選ぶ: 記録し、記録が取れなかったテスト(--no-infection ではすべて)を変異なしで単独に確かめ、
+		// ミュータントごとに実行するテストを決める。上限は上で、外す前の単位で決めてある。
 		if !e.cfg.NoInfection {
 			if err := e.record(ctx, s, results, batch); err != nil {
 				return nil, nil, err
 			}
-			batch = slices.DeleteFunc(batch, func(i int) bool {
-				narrow(s, &results[i])
-				u := results[i].unit(s)
-				if u.picked && len(u.pick) == 0 {
-					narrowed[i] = true
-					return true
-				}
-				return false
-			})
 		}
-		if err := runMutants(ctx, e.tc, s, results, batch, e.cfg.Parallel); err != nil {
+		if err := e.checkAlone(ctx, s, results, batch); err != nil {
 			return nil, nil, err
 		}
-		e.rep.TestRuns += len(batch)
-		// 絞った組で検出したもの(Killed、Timeout)は、その組を変異なしで確かめる。組が変異なしでも落ちるなら
-		// (テストどうしの状態で、絞った組だけが落ちる)、その単位は絞らずに、通るテスト全部で判定し直す。
-		redo, err := e.checkPicks(ctx, s, results, batch)
+		var together []int
+		batch = slices.DeleteFunc(batch, func(i int) bool {
+			plan(s, &results[i], e.cfg.NoInfection)
+			u := results[i].unit(s)
+			if u.together {
+				together = append(together, i)
+				return false
+			}
+			if len(u.pick) == 0 {
+				narrowed[i] = true
+				return true
+			}
+			return false
+		})
+		// ほかのテスト元で、単独の確かめでも落ちるテストを使う単位は一緒に実行するので、その組が変異なしで通るかを
+		// 確かめる(単独で落ちるテストのあるテスト元は、上で確かめてある)。
+		if s != own && len(s.cov.Failed) == 0 && len(together) > 0 {
+			bad, err := e.baselineTests(ctx, s, results, together)
+			if err != nil {
+				return nil, nil, err
+			}
+			drop(bad)
+		}
+		n, err := runMutants(ctx, e.tc, s, results, batch, e.cfg.Parallel)
 		if err != nil {
 			return nil, nil, err
 		}
-		if len(redo) > 0 {
-			for _, i := range redo {
-				r := &results[i]
-				u := r.unit(s)
-				u.pick, u.picked = nil, false
-				r.Status, r.KilledBy = Survived, ""
-			}
-			if err := runMutants(ctx, e.tc, s, results, redo, e.cfg.Parallel); err != nil {
-				return nil, nil, err
-			}
-			e.rep.TestRuns += len(redo)
-		}
+		e.rep.TestRuns += n
 		for _, i := range batch {
 			ran[i] = true
 			narrowed[i] = narrowed[i] || results[i].unit(s).picked

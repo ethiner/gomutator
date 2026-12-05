@@ -7,9 +7,10 @@ import (
 )
 
 // このファイルは、絞った組だけが変異と関係なく落ちる場合を確かめます。
-// 汚すテスト D、戻すテスト E、汚れていると落ちるテスト V がどれも変異の位置を通り、E だけが感染しないと、絞った組
-// {D, V} は変異と関係なく落ちます。絞った組で Killed や Timeout になったら、その組を変異なしで実行して確かめ、
-// 変異なしでも落ちる組なら、その単位は絞らずに通るテスト全部で判定し直します。
+// 汚すテスト D、戻すテスト E、汚れていると落ちるテスト V がどれも変異の位置を通り、E だけが感染しないと、前の形
+// (感染したテストを 1 つのプロセスで一緒に実行する)では、絞った組 {D, V} が変異と関係なく落ちました。いまは判定も
+// テストを 1 本ずつ単独で実行するので、組というものがなく、
+// どのテストも汚れた状態を受け取りません。
 
 // stateModule は、Pos を D、E、V の 3 本のテストが通るモジュールです。
 var stateModule = map[string]string{
@@ -42,9 +43,9 @@ func stateWorld() map[string][]*fakeTest {
 	}
 }
 
-// TestRunInfectionStatefulPick は、絞った組だけが変異と関係なく落ちるとき、その組を変異なしで確かめて、絞らずに
-// 判定し直すことを確かめます。判定は --no-infection と同じ(どれも Survived)で、キャッシュありと --no-cache でも
-// 同じです。変異なしの確かめは、同じ組を 1 回だけ実行します。
+// TestRunInfectionStatefulPick は、前の形で絞った組だけが変異と関係なく落ちた世界で、どれも Survived になることを
+// 確かめます。判定は --no-infection と同じで、キャッシュありと --no-cache でも同じです。どの起動もテスト 1 本だけで、
+// 変異なしの確かめ(記録が取れたので要らない)もしません。
 func TestRunInfectionStatefulPick(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, stateModule, stateWorld())
@@ -75,24 +76,19 @@ func TestRunInfectionStatefulPick(t *testing.T) {
 		t.Errorf("既定(--no-cache): %v, want %v(--no-infection と同じ)", g, want)
 	}
 	for _, r := range got {
-		if n := mutantName(r.Mutant); (n == "Pos >→>=" || n == "Pos >→!=") && r.Narrowed {
-			t.Errorf("%s: 絞った組が変異なしで落ちるのに Narrowed", n)
+		if n := mutantName(r.Mutant); (n == "Pos >→>=" || n == "Pos >→!=") && !r.Narrowed {
+			t.Errorf("%s: 感染しない TestE を外したのに Narrowed でない", n)
 		}
 	}
-	// 絞った組 {D, V} を変異なしで確かめるのは 1 回だけ(Pos >→>= と Pos >→!= で同じ組)。
-	checks := 0
 	c.f.mu.Lock()
-	for _, b := range c.f.baselines {
-		if b.args == "-test.run=^(TestD|TestV)$" {
-			checks++
+	for _, run := range c.f.runs {
+		if strings.Contains(run.tests, ",") || run.tests == "*" {
+			t.Errorf("%s をテスト %q と一緒に実行しました(1 本ずつのはず)", run.name, run.tests)
 		}
 	}
 	c.f.mu.Unlock()
-	if checks != 1 {
-		t.Errorf("絞った組 {TestD, TestV} の変異なしの確かめ %d 回, want 1", checks)
-	}
-	if rep.PickChecks < checks {
-		t.Errorf("Report.PickChecks %d 回, want %d 回以上", rep.PickChecks, checks)
+	if rep.AloneChecks != 0 {
+		t.Errorf("Report.AloneChecks %d 回, want 0(記録がどれも取れた)", rep.AloneChecks)
 	}
 	if rep.Count(Killed) != 0 {
 		t.Errorf("Killed %d 個, want 0", rep.Count(Killed))
@@ -107,8 +103,8 @@ func TestRunInfectionStatefulPick(t *testing.T) {
 	}
 }
 
-// TestRunInfectionStatefulPickGenuine は、絞った組の変異なしの確かめが通るときは(落ちたのが変異のせい)、絞った組の
-// Killed をそのまま使うことを確かめます。
+// TestRunInfectionStatefulPickGenuine は、変異で落ちるテスト V を単独で実行して Killed にし、感染しない E は
+// 実行しないことを確かめます。
 func TestRunInfectionStatefulPickGenuine(t *testing.T) {
 	parallelRun(t)
 	world := stateWorld()
@@ -125,8 +121,8 @@ func TestRunInfectionStatefulPickGenuine(t *testing.T) {
 	if r.Status != Killed || r.KilledBy != "TestV" || !r.Narrowed {
 		t.Errorf("Pos >→>=: %s(%s)、Narrowed %v; want Killed(TestV)、true", r.Status, r.KilledBy, r.Narrowed)
 	}
-	if runs := c.f.runsOf(); runs["Pos >→>="] != "TestD,TestV" {
-		t.Errorf("Pos >→>=: 実行したテスト %q, want TestD,TestV だけ(確かめが通るので、絞らずに実行し直さない)", runs["Pos >→>="])
+	if runs := c.f.runsOf(); runs["Pos >→>="] != "TestD TestV" {
+		t.Errorf("Pos >→>=: 実行したテスト %q, want TestD と TestV を 1 本ずつ(感染しない TestE は実行しない)", runs["Pos >→>="])
 	}
 }
 
@@ -140,8 +136,8 @@ var stateCrossModule = map[string]string{
 		"func TestD(t *testing.T) {}\n\nfunc TestE(t *testing.T) {}\n\nfunc TestV(t *testing.T) {}\n",
 }
 
-// TestRunInfectionStatefulPickCrossPackage は、ほかのテスト元(e2e)で絞った組だけが変異と関係なく落ちるときも、
-// 絞らずに判定し直すことを確かめます(全部の範囲。--no-infection と同じ判定)。
+// TestRunInfectionStatefulPickCrossPackage は、ほかのテスト元(e2e)で、前の形なら絞った組だけが変異と関係なく
+// 落ちた世界でも、Killed にしないことを確かめます(全部の範囲。--no-infection と同じ判定)。
 func TestRunInfectionStatefulPickCrossPackage(t *testing.T) {
 	parallelRun(t)
 	const pos = "example.com/stx/b.Pos"

@@ -1,10 +1,11 @@
 package runner
 
 // 感染で選ぶ方式です。テスト元の切り替え用のバイナリで、通るテストを 1 つずつ
-// 記録のモード(instrument.EnvRecord)で 2 回実行し、ミュータントごとに、値が元と変わった(感染した)テストだけを
-// 実行します。
+// 記録のモード(instrument.EnvRecord)で 2 回実行し、ミュータントごとに、値が元と変わった(感染した)テストだけを、
+// 1 本ずつ単独で実行します(「判定もテストを単独で実行する」)。
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -166,46 +168,49 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 	return nil
 }
 
-// checkPicks は、テスト元 s で、束 batch(results の添字)のうち、絞った組(u.picked)で検出した(Killed か Timeout)
-// ミュータントについて、その組を変異なしで実行して確かめ、組が変異なしでも落ちたものの添字を返します(呼び出し側が
-// 絞らずに実行し直す)。
-//
-// 絞った組は、変異なしで一緒に実行したことのない組です。汚すテスト、戻すテスト、汚れていると落ちるテストがあり、
-// 戻すテストだけが感染しないと、絞った組だけが変異と関係なく落ちて、通るテスト全部なら Survived のものが Killed に
-// なります(高く出る向き)。組の結果は s.pickChecks に覚え、同じ組は 1 回だけ実行します。
-// 上限は、その組を使うミュータントの上限の最大で、超えたら落ちたとみなします。取り消しと起動の失敗はエラーです。
-func (e *runEnv) checkPicks(ctx context.Context, s *testSource, results []MutantResult, batch []int) ([]int, error) {
-	limits := map[string]time.Duration{}
-	var order []string
-	for _, i := range batch {
-		r := &results[i]
-		u := r.unit(s)
-		if !u.picked || r.Status != Killed && r.Status != Timeout {
-			continue
-		}
-		p := coverage.RunPattern(u.pick)
-		if _, done := s.pickChecks[p]; done {
-			continue
-		}
-		if _, seen := limits[p]; !seen {
-			order = append(order, p)
-		}
-		limits[p] = max(limits[p], r.limit)
+// recordedAlone は、テスト元 s のテスト t の 2 回の記録が、どちらも通ったかを返します(記録は、切り替え用の
+// バイナリで変異なしに t だけを実行するので、単独で通ることの裏付けになる)。
+func (s *testSource) recordedAlone(t string) bool {
+	rec := s.rec[t]
+	return rec != nil && rec.runs[0] != nil && rec.runs[1] != nil
+}
+
+// checkAlone は、テスト元 s で、束 batch(results の添字)の単位のテストのうち、単独で通ることがまだ裏付けられて
+// いないもの(記録が落ちたか、時間切れか、読めなかったテストと、記録しない --no-infection ではすべて)を、切り替え用の
+// バイナリで変異なしに 1 本ずつ単独で実行して確かめ、s.alone に覚えます
+// (テストごとに 1 回の Run で 1 回)。単独で落ちるテストのあるテスト元では、一緒に実行するので何もしません。
+// 上限は記録と同じで(recordTimeout)、超えたら落ちたとみなします。取り消しと起動の失敗はエラーです。
+func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
+	if len(s.cov.Failed) > 0 {
+		return nil
 	}
-	e.rep.PickChecks += len(order)
-	ok := make([]bool, len(order))
-	errs := make([]error, len(order))
+	var tests []string
+	seen := map[string]bool{}
+	for _, i := range batch {
+		for _, t := range results[i].unit(s).candidates() {
+			if _, done := s.alone[t]; done || seen[t] || s.recordedAlone(t) {
+				continue
+			}
+			seen[t] = true
+			tests = append(tests, t)
+		}
+	}
+	if len(tests) == 0 {
+		return nil
+	}
+	ok := make([]bool, len(tests))
+	errs := make([]error, len(tests))
 	sem := make(chan struct{}, e.cfg.Parallel)
 	var wg sync.WaitGroup
-	for j, p := range order {
+	for j, t := range tests {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			tctx, cancel := context.WithTimeout(ctx, limits[p])
+			tctx, cancel := context.WithTimeout(ctx, recordTimeout(s.cov.Durations[t]))
 			defer cancel()
-			_, err := e.tc.baseline(tctx, s.bin, s.dir, []string{"-test.run=" + p})
+			_, err := e.tc.baseline(tctx, s.bin, s.dir, []string{"-test.run=" + coverage.RunPattern([]string{t})})
 			var exitErr *exec.ExitError
 			switch {
 			case ctx.Err() != nil:
@@ -215,57 +220,56 @@ func (e *runEnv) checkPicks(ctx context.Context, s *testSource, results []Mutant
 			case tctx.Err() != nil, errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr):
 				// 時間切れか、落ちた。
 			default:
-				errs[j] = fmt.Errorf("%s: 絞った組の変異なしの確かめ: %w", s.path, err)
+				errs[j] = fmt.Errorf("%s: テスト %s の単独の確かめ: %w", s.path, t, err)
 			}
 		}()
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
-		return nil, err
+		return err
 	}
-	if s.pickChecks == nil {
-		s.pickChecks = map[string]bool{}
+	e.rep.AloneChecks += len(tests)
+	if s.alone == nil {
+		s.alone = map[string]bool{}
 	}
-	for j, p := range order {
-		s.pickChecks[p] = ok[j]
+	for j, t := range tests {
+		s.alone[t] = ok[j]
 	}
-	var redo []int
-	for _, i := range batch {
-		r := &results[i]
-		u := r.unit(s)
-		if u.picked && (r.Status == Killed || r.Status == Timeout) && !s.pickChecks[coverage.RunPattern(u.pick)] {
-			redo = append(redo, i)
-		}
-	}
-	return redo, nil
+	return nil
 }
 
-// narrow は、テスト元 s でのミュータント r の単位を、記録で感染したテストに絞ります(u.pick)。絞れないとき
-// (単独で落ちるテストがある、単位のテストの記録が落ちたか時間切れか読めない、2 回の記録で感染が食い違った)と、
-// どのテストも外れないときは、絞りません(u.picked が false。通るテストをすべて実行する)。
-func narrow(s *testSource, r *MutantResult) {
+// plan は、テスト元 s でのミュータント r の単位で、実行するテストを決めます(u.pick、u.picked、u.together)。
+//
+//   - 単独で落ちるテストのあるテスト元か、単独で通ることを裏付けられないテスト(記録も単独の確かめも落ちた)を
+//     使う単位は、together(単位のテストを 1 つのプロセスで一緒に実行する。テストを単独で実行する前と同じ実行)にします。
+//   - それ以外は、通るテストのうち、2 回の記録がどちらも r に感染しなかったものを外し(noInf なら外さない)、残りを
+//     カバレッジの測定で測った時間の短い順に(同じなら名前の順に)pick に並べます。2 回の記録が食い違ったテストは
+//     外しません(守り)。外したものがあれば picked です。
+//
+// 外すかどうかは、そのテスト自身の記録と確かめだけで決めます(同じミュータントの判定が、一緒に判定するミュータントで
+// 変わらないように)。
+func plan(s *testSource, r *MutantResult, noInf bool) {
 	u := r.unit(s)
-	u.pick, u.picked = nil, false
+	u.pick, u.picked, u.together = nil, false, false
 	if len(s.cov.Failed) > 0 {
+		u.together = true
 		return
 	}
 	cands := u.candidates()
 	var pick []string
 	for _, t := range cands {
-		rec := s.rec[t]
-		if rec == nil || rec.runs[0] == nil || rec.runs[1] == nil {
+		recorded := s.recordedAlone(t)
+		if !recorded && !s.alone[t] {
+			u.together = true
 			return
 		}
-		inf := rec.runs[0].infects(r.Mutant)
-		if inf != rec.runs[1].infects(r.Mutant) {
-			return // 守り: 2 回の記録で食い違った
+		if !noInf && recorded && !s.rec[t].runs[0].infects(r.Mutant) && !s.rec[t].runs[1].infects(r.Mutant) {
+			continue // 2 回とも感染しなかった
 		}
-		if inf {
-			pick = append(pick, t)
-		}
+		pick = append(pick, t)
 	}
-	// 絞った組の正規表現が長すぎるときは、全テストを実行することになるので、絞らなかったことにする(印を付けない)。
-	if len(pick) < len(cands) && len(coverage.RunPattern(pick)) <= maxRunPattern {
-		u.pick, u.picked = pick, true
-	}
+	slices.SortStableFunc(pick, func(a, b string) int {
+		return cmp.Or(cmp.Compare(s.cov.Durations[a], s.cov.Durations[b]), strings.Compare(a, b))
+	})
+	u.pick, u.picked = pick, len(pick) < len(cands)
 }

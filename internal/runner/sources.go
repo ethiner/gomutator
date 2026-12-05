@@ -30,11 +30,11 @@ type testSource struct {
 	covWarning string
 	// rec は、テストごとの感染の記録です(runEnv.record。記録したテストだけ。1 回の Run で 1 回)。
 	rec map[string]*testRecord
-	// pickChecks は、絞った組(-test.run の正規表現)を変異なしで実行して通ったかです(runEnv.checkPicks。組ごとに
-	// 1 回の Run で 1 回)。
-	pickChecks map[string]bool
-	bin        string        // 切り替え用のバイナリ。ビルドしていなければ空
-	took       time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
+	// alone は、テストを切り替え用のバイナリで変異なしに単独で実行して通ったかです(runEnv.checkAlone。記録が取れ
+	// なかったテストと、--no-infection で使うテストだけ。テストごとに 1 回の Run で 1 回)。
+	alone map[string]bool
+	bin   string        // 切り替え用のバイナリ。ビルドしていなければ空
+	took  time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
 	// passedRuns は、変異なしの一部のテストの実行(runEnv.baselineTests)で、一緒に実行して通ったテストの組です。
 	// failedSets は、一緒に実行して落ちたテストの組(setKey)と、最初に失敗したテストの名前です。baselined なら使いません。
 	passedRuns []map[string]bool
@@ -165,11 +165,15 @@ type runUnit struct {
 	src   *testSource
 	tests []string // 実行するテストの名前(パッケージパスを付けない)
 	all   bool     // src の全テストを実行する(位置からテストがわからないか、単独で失敗するテストがある)
-	// pick は、記録で感染したテストに絞った、実行するテストです(narrow)。picked が false なら絞らずに、tests
-	// (all なら全テスト)を実行します。picked で pick が空なら、このテスト元では実行しません。上限、Tests、
-	// テストのハッシュは、絞る前の tests で決めます。
+	// pick は、1 本ずつ単独で実行するテストを、実行する順(測った時間の短い順)に並べたものです(plan)。記録で
+	// 感染しなかったテストは入りません。picked は、通るテストのどれかを感染しなかったので外したことです(Narrowed の印)。
+	// pick が空で together でなければ、このテスト元では実行しません。上限、Tests、テストのハッシュは、外す前の
+	// tests で決めます。
 	pick   []string
 	picked bool
+	// together は、単独でなく、tests(all なら全テスト)を 1 つのプロセスで一緒に実行することです(テストを
+	// 単独で実行する前と同じ実行)。単独で落ちるテストのあるテスト元と、記録が取れず単独の確かめでも落ちたテストを使う単位です。
+	together bool
 }
 
 // runsAll は、-test.run を付けずに全テストを実行するかを返します。正規表現が 16 KiB を超えるときも全テストです。

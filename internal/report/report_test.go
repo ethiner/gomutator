@@ -51,7 +51,7 @@ func TestText(t *testing.T) {
 		"CompileError a.go:5:3 ROR < → <= (cannot use x)\n",
 		// CompileError は分母に入れないので、2 / 4 = 50%。
 		"ミュータント 5 個: Killed 2、Survived 1、Timeout 0、NoCoverage 1、CompileError 1、スコア 50.0%(CompileError を除く 4 個に対して)",
-		"ミュータントの実行 3 回、前回の結果を使ったミュータント 1 個",
+		"ミュータントを有効にした実行 3 回、前回の結果を使ったミュータント 1 個",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("出力に %q がありません:\n%s", want, out)
@@ -356,25 +356,25 @@ func TestGitHub(t *testing.T) {
 		"::warning file=sub/a.go,line=3,col=" + strconv.Itoa(wantCol) + ",endLine=3,endColumn=" + strconv.Itoa(wantCol+1) +
 			",title=gomutator NoCoverage::ROR < → >= は、どのテストも通らない位置にあります",
 		"::notice title=gomutator::ミュータント 4 個: Killed 1、Survived 1、Timeout 0、NoCoverage 1、CompileError 1、スコア 33.3%25(CompileError を除く 3 個に対して)",
-		"ビルド 1 回(カバレッジ用 1 回)、ミュータントの実行 2 回、前回の結果を使ったミュータント 0 個",
+		"ビルド 1 回(カバレッジ用 1 回)、ミュータントを有効にした実行 2 回、前回の結果を使ったミュータント 0 個",
 	}
 	if !slices.Equal(lines, want) {
 		t.Errorf("出力 =\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }
 
-// TestStatsLineInfection は、感染の記録と絞った組の確かめの回数を、あるときだけ統計の行に足すことを確かめます。
+// TestStatsLineInfection は、感染の記録と単独の確かめの回数を、あるときだけ統計の行に足すことを確かめます。
 func TestStatsLineInfection(t *testing.T) {
-	base := "ビルド 3 回(カバレッジ用 1 回)、ミュータントの実行 5 回、前回の結果を使ったミュータント 0 個"
+	base := "ビルド 3 回(カバレッジ用 1 回)、ミュータントを有効にした実行 5 回、前回の結果を使ったミュータント 0 個"
 	for _, tc := range []struct {
 		records, checks int
 		want            string
 	}{
 		{0, 0, base},
 		{4, 0, base + "、感染の記録 4 回"},
-		{4, 2, base + "、感染の記録 4 回、絞った組の確かめ 2 回"},
+		{4, 2, base + "、感染の記録 4 回、単独の確かめ 2 回"},
 	} {
-		rep := &runner.Report{Builds: 3, CoverBuilds: 1, TestRuns: 5, RecordRuns: tc.records, PickChecks: tc.checks}
+		rep := &runner.Report{Builds: 3, CoverBuilds: 1, TestRuns: 5, RecordRuns: tc.records, AloneChecks: tc.checks}
 		if got := statsLine(rep); got != tc.want {
 			t.Errorf("記録 %d 回、確かめ %d 回: %q, want %q", tc.records, tc.checks, got, tc.want)
 		}
