@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -105,6 +106,9 @@ type fakeTest struct {
 	// soloBroken は、切り替え用のバイナリで、このテストだけを実行すると落ちます(カバレッジの測定と、ほかのテストと
 	// 一緒の実行では通る。単独で不安定なテストの代わり)。
 	soloBroken bool
+	// failName が空でなければ、このテストが落ちたときの出力の最初の「--- FAIL:」の名前です(テストが起動した子プロセスの
+	// go test の出力が混ざる形)。
+	failName string
 	// weak なら、通る関数のミュータントを 1 つも検出しません(カバレッジだけを持つ)。
 	weak    bool
 	survive []string // このテストが殺さないミュータント(「関数名 元→置換」)
@@ -599,7 +603,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 			return Timeout, "", nil
 		case fakeFail:
 			if killedBy == "" {
-				killedBy = t.name
+				killedBy = cmp.Or(t.failName, t.name)
 			}
 			if failfast {
 				return Killed, killedBy, nil

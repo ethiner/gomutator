@@ -269,3 +269,18 @@ func TestRunAloneNoInfection(t *testing.T) {
 		t.Errorf("記録 %d 回、単独の確かめ %d 回, want 0 と 3(テストごとに 1 回)", rep.RecordRuns, rep.AloneChecks)
 	}
 }
+
+// TestRunAloneKilledByLaunched は、単独の起動で落ちたら、出力の最初の「--- FAIL:」の名前によらず、実行したテストを
+// KilledBy にすることを確かめます(テストが起動した子プロセスの go test の出力が混ざると、
+// 別のテストの名前が出る)。
+func TestRunAloneKilledByLaunched(t *testing.T) {
+	parallelRun(t)
+	world := infWorld()
+	world["example.com/inf"][1].failName = "TestChild" // TestB が落ちると、子プロセスの TestChild の失敗が先に出る
+	c := newFakeEnv(t, infModule, world)
+	c.cacheDir = ""
+	_, got := c.run()
+	if r := byName(got)["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" {
+		t.Errorf("Pos >→<: %s(%s), want Killed(TestB)", r.Status, r.KilledBy)
+	}
+}
