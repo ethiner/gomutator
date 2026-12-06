@@ -52,7 +52,8 @@ type Entry struct {
 	Limit        time.Duration `json:",omitempty"`
 	DefaultLimit time.Duration `json:",omitempty"`
 	// Narrowed は、Tests の一部を、記録で値が変わらなかった(感染しなかった)ので実行せずに判定したこと、Uninfected は
-	// Survived のとき、どのテストも感染しなかったので 1 回も実行しなかったことです。
+	// Survived のとき、記録でどのテストも感染しなかったことです(遅いテストは実行せず、
+	// 速いテストは実行して通った)。
 	// 感染で選ばない回(--no-infection)は、Narrowed の記録を使いません。
 	Narrowed   bool `json:",omitempty"`
 	Uninfected bool `json:",omitempty"`

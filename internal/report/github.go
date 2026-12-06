@@ -37,11 +37,11 @@ func GitHub(w io.Writer, dir, dirFromRoot string, rep *runner.Report) error {
 			msg = fmt.Sprintf("%s %s → %s が生き残りました(%sがすべて通りました)", r.Mutator, r.Original, r.Replacement, tests)
 			if r.Narrowed {
 				// 一部のテストは実行していないので、「すべて通った」とは書かない。
-				msg = fmt.Sprintf("%s %s → %s が生き残りました(%sのうち、記録で値が変わったものを実行して、どれも通りました。ほかは記録で値が変わらなかったので実行していません)",
+				msg = fmt.Sprintf("%s %s → %s が生き残りました(%sのうち、記録で値が変わったものと速いものを実行して、どれも通りました。ほかは記録で値が変わらなかったので実行していません)",
 					r.Mutator, r.Original, r.Replacement, tests)
 			}
 			if r.Uninfected {
-				msg = fmt.Sprintf("%s %s → %s が生き残りました(%sが通りますが、記録した 2 回の実行では、どのテストでも値が元と変わりませんでした。%s)",
+				msg = fmt.Sprintf("%s %s → %s が生き残りました(%sが通りますが、記録した実行では、どのテストでも値が元と変わりませんでした。%s)",
 					r.Mutator, r.Original, r.Replacement, tests, uninfectedHint)
 			}
 		case runner.NoCoverage:

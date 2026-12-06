@@ -69,10 +69,11 @@ type MutantResult struct {
 	// Reused は、実行せずに前回の結果を使ったことを表します。
 	Reused bool
 	// Narrowed は、通るテスト(Tests)の一部を、記録で値が変わらなかった(感染しなかった)ので実行せずに判定した
-	// ことを表します(Killed、Survived、Timeout)。Uninfected は Survived のとき、どのテストも感染しなかったので、
-	// 1 回も実行しなかったことを表します(Narrowed も true)。通るテストはあるが、記録した 2 回の実行では、どのテストでも
-	// 値が元と変わらなかった、ということです(値を変える入力がテストにないか、その式が評価されていないかもしれない。
-	// 記録しなかった実行で値が変わらないとは限らない)。
+	// ことを表します(Killed、Survived、Timeout)。Uninfected は Survived のとき、記録でどのテストも感染しなかった
+	// ことを表します(遅いテストは実行せず、速いテストは実行して通った。速いテストだけなら Narrowed でない)。通るテストは
+	// あるが、記録した実行では、どのテストでも値が元と変わらなかった、ということです(値を変える入力がテストにないか、
+	// その式が評価されていないかもしれない。記録しなかった実行で値が変わらないとは
+	// 限らない)。
 	Narrowed, Uninfected bool
 	// noInfection は、感染で選ばない回(Config.NoInfection)に判定したことです(Survived ならキャッシュに残す)。
 	noInfection bool
@@ -130,6 +131,9 @@ type Config struct {
 	// aloneTimeout は、変異なしの単独の確かめ 1 回の上限です(checkAlone)。0 ならカバレッジの測定で測った時間から
 	// 決めます(recordTimeout。テストと verify の検査で、止まらないテストを短く止めるために小さくする)。
 	aloneTimeout time.Duration
+	// keepFast は、記録で感染しなくても外さないテストの時間の上限です(plan)。0 なら fastTestLimit、負なら外さない
+	// テストを作りません(本物の go のテストで、外す道を確かめるために切る)。
+	keepFast time.Duration
 }
 
 // Report は Run の結果です。

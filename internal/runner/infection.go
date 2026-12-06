@@ -251,7 +251,7 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 //
 // 外すかどうかは、単位のテストの記録と確かめだけで決めます(同じミュータントの判定が、一緒に判定するミュータントで
 // 変わらないように)。
-func plan(s *testSource, r *MutantResult, noInf bool) {
+func plan(s *testSource, r *MutantResult, noInf bool, keepFast time.Duration) {
 	u := r.unit(s)
 	u.pick, u.picked, u.together = nil, false, false
 	if len(s.cov.Failed) > 0 {
@@ -270,15 +270,32 @@ func plan(s *testSource, r *MutantResult, noInf bool) {
 			mixed = true
 		}
 	}
-	var pick []string
+	var pick, kept []string
 	for _, t := range cands {
 		if !noInf && !mixed && s.recordedAlone(t) && !s.rec[t].runs[0].infects(r.Mutant) && !s.rec[t].runs[1].infects(r.Mutant) {
-			continue // 2 回とも感染しなかった
+			// 記録でどの回も感染しなかった。速いテストは外さずに、感染したテストのあとで実行する(fastTestLimit)。
+			if d := s.cov.Durations[t]; d > 0 && d < keepFast {
+				kept = append(kept, t)
+			}
+			continue
 		}
 		pick = append(pick, t)
 	}
-	slices.SortStableFunc(pick, func(a, b string) int {
+	byTime := func(a, b string) int {
 		return cmp.Or(cmp.Compare(s.cov.Durations[a], s.cov.Durations[b]), strings.Compare(a, b))
-	})
+	}
+	slices.SortStableFunc(pick, byTime)
+	slices.SortStableFunc(kept, byTime)
+	// 記録で感染したテストがない(noInf でも、守りで外さなかったのでもない)なら uninfected。
+	u.uninfected = !noInf && len(pick) == 0
+	pick = append(pick, kept...)
 	u.pick, u.picked = pick, len(pick) < len(cands)
 }
+
+// fastTestLimit は、記録で感染しなくても外さないテストの、カバレッジの測定で測った時間の上限です(これより短い
+// テストは、感染したテストのあとに 1 本ずつ実行する)。map の順や時刻で決まる場所では、2 回の記録がどちらも感染を
+// 見落とし、判定の起動では感染して落ちることがあるので、起動 1 回の費用が小さいテストは、
+// 外さずに確かめます。0.5 秒にした根拠は、gomutator 自身のテストの時間です
+// (テストの中の時間が 50 ミリ秒未満か 1 秒以上かに分かれ、測った時間には起動の
+// 費用も入る)。測っていない時間(0。偽の世界と verify の模型)は速いとみなしません。
+const fastTestLimit = 500 * time.Millisecond

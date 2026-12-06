@@ -480,7 +480,7 @@ func TestTextUninfected(t *testing.T) {
 	for _, want := range []string{
 		"Survived     a.go:3:",
 		" ROR < → > (テスト 1 個。記録では値が変わらない)",
-		"Survived 1 個のうち 1 個は、通るテストはあるが、記録した 2 回の実行では、どのテストでも変異の場所の値が元と変わらなかったので、実行せずに Survived にしました(値を変える入力がテストにないか、その式が評価されていないかもしれません。map の順や時刻で値が変わる場所では、記録しなかった実行で変わることもあります)",
+		"Survived 1 個のうち 1 個は、通るテストはあるが、記録した実行では、どのテストでも変異の場所の値が元と変わらなかったものです(遅いテストは実行せず、速いテストは実行して通りました。値を変える入力がテストにないか、その式が評価されていないかもしれません。map の順や時刻で値が変わる場所では、記録しなかった実行で変わることもあります)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("出力に %q がありません:\n%s", want, out)
@@ -525,7 +525,7 @@ func TestGitHubUninfected(t *testing.T) {
 	if err := GitHub(&buf, dir, "", &runner.Report{Results: uninfectedResults(t, dir)}); err != nil {
 		t.Fatal(err)
 	}
-	want := ",title=gomutator Survived::ROR < → > が生き残りました(テスト 1 個が通りますが、記録した 2 回の実行では、どのテストでも値が元と変わりませんでした。値を変える入力がテストにないか、その式が評価されていないかもしれません。map の順や時刻で値が変わる場所では、記録しなかった実行で変わることもあります)"
+	want := ",title=gomutator Survived::ROR < → > が生き残りました(テスト 1 個が通りますが、記録した実行では、どのテストでも値が元と変わりませんでした。値を変える入力がテストにないか、その式が評価されていないかもしれません。map の順や時刻で値が変わる場所では、記録しなかった実行で変わることもあります)"
 	if !strings.Contains(buf.String(), want) {
 		t.Errorf("出力に %q がありません:\n%s", want, buf.String())
 	}
@@ -542,13 +542,13 @@ func TestNarrowedSurvived(t *testing.T) {
 	if err := GitHub(&gh, dir, "", rep); err != nil {
 		t.Fatal(err)
 	}
-	want := "ROR < → > が生き残りました(テスト 1 個のうち、記録で値が変わったものを実行して、どれも通りました。ほかは記録で値が変わらなかったので実行していません)"
+	want := "ROR < → > が生き残りました(テスト 1 個のうち、記録で値が変わったものと速いものを実行して、どれも通りました。ほかは記録で値が変わらなかったので実行していません)"
 	if !strings.Contains(gh.String(), want) {
 		t.Errorf("GitHub の出力に %q がありません:\n%s", want, gh.String())
 	}
 	var txt bytes.Buffer
 	Text(&txt, dir, rep)
-	if want := " ROR < → > (テスト 1 個。値が変わるものだけ実行)"; !strings.Contains(txt.String(), want) {
+	if want := " ROR < → > (テスト 1 個。値が変わるものと速いものだけ実行)"; !strings.Contains(txt.String(), want) {
 		t.Errorf("テキストの出力に %q がありません:\n%s", want, txt.String())
 	}
 	var js bytes.Buffer

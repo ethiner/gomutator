@@ -565,6 +565,9 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	// 省いたミュータントです(最後に印を決める)。
 	// ranTogether は、どこかのテスト元で、全テストを一緒に実行する単位で実行したミュータントです(印 together)。
 	ran, narrowed, ranTogether := map[int]bool{}, map[int]bool{}, map[int]bool{}
+	// planned は、どこかのテスト元で実行するテストを決めたミュータント、infected は、そのうち、記録で感染したテスト
+	// (か、記録で決められないテスト)がある単位があったミュータントです(Uninfected の印)。
+	planned, infected := map[int]bool{}, map[int]bool{}
 	for _, s := range sources {
 		var batch []int
 		for _, i := range pending {
@@ -634,8 +637,10 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		var together []int
 		batch = slices.DeleteFunc(batch, func(i int) bool {
 			r := &results[i]
-			plan(s, r, e.cfg.NoInfection)
+			plan(s, r, e.cfg.NoInfection, cmp.Or(e.cfg.keepFast, fastTestLimit))
 			u := r.unit(s)
+			planned[i] = true
+			infected[i] = infected[i] || u.together || !u.uninfected
 			if u.together {
 				together = append(together, i)
 				if len(s.cov.Failed) == 0 {
@@ -689,12 +694,13 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
 	}
 	// 印: Narrowed は、どの判定でも、通るテストの一部を感染しなかったので実行しなかったこと(--no-infection では
-	// 使い回さない)。Uninfected は、Survived で、1 回も実行しなかったこと。
+	// 使い回さない)。Uninfected は、Survived で、記録でどのテストも感染しなかったこと(遅いテストは実行せず、速い
+	// テストは実行して通った。fastTestLimit)。
 	for _, i := range toRun {
 		if r := &results[i]; !excluded(i) && r.Status != NoCoverage {
 			r.noInfection = e.cfg.NoInfection
 			r.Narrowed = narrowed[i]
-			r.Uninfected = r.Status == Survived && narrowed[i] && !ran[i]
+			r.Uninfected = r.Status == Survived && planned[i] && !infected[i]
 		}
 	}
 	return results, warnings, nil

@@ -24,7 +24,7 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 		case r.Uninfected:
 			note = "。記録では値が変わらない"
 		case r.Narrowed && r.Status == runner.Survived:
-			note = "。値が変わるものだけ実行"
+			note = "。値が変わるものと速いものだけ実行"
 		}
 		switch {
 		case r.AllTests:
@@ -57,7 +57,7 @@ func uninfectedLine(rep *runner.Report) string {
 	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Survived %d 個のうち %d 個は、通るテストはあるが、記録した 2 回の実行では、どのテストでも変異の場所の値が元と変わらなかったので、実行せずに Survived にしました(%s)",
+	return fmt.Sprintf("Survived %d 個のうち %d 個は、通るテストはあるが、記録した実行では、どのテストでも変異の場所の値が元と変わらなかったものです(遅いテストは実行せず、速いテストは実行して通りました。%s)",
 		rep.Count(runner.Survived), n, uninfectedHint)
 }
 

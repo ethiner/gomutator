@@ -420,7 +420,8 @@ func TestRunCrossPackageReal(t *testing.T) {
 	parallelRun(t)
 	dir := t.TempDir()
 	writeModule(t, dir, crossModule)
-	rep, err := Run(context.Background(), Config{Parallel: testParallel, Dir: dir, CrossPackage: true})
+	// 本物のテストはどれも速いので、速いテストを外さない決まり(fastTestLimit)を切り、外す道を確かめる。
+	rep, err := Run(context.Background(), Config{Parallel: testParallel, Dir: dir, CrossPackage: true, keepFast: -1})
 	if err != nil {
 		t.Fatal(err)
 	}

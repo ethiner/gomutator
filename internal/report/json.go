@@ -165,11 +165,11 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 const uninfectedHint = "値を変える入力がテストにないか、その式が評価されていないかもしれません。map の順や時刻で値が変わる場所では、記録しなかった実行で変わることもあります"
 
 // uninfectedReason は、どのテストでも値が変わらなかった(感染しなかった)Survived の statusReason です。
-const uninfectedReason = "通るテストはあるが、記録した 2 回の実行では、どのテストでも変異の場所の値が元と変わらなかったので、実行せずに Survived にした(" + uninfectedHint + ")"
+const uninfectedReason = "通るテストはあるが、記録した実行では、どのテストでも変異の場所の値が元と変わらなかった(遅いテストは実行せず、速いテストは実行して通った。" + uninfectedHint + ")"
 
 // narrowedReason は、通るテストの一部を、記録で値が変わらなかったので実行せずに出した Survived(Narrowed で、
 // Uninfected でない)の statusReason です(実行していないテストがあるので、「すべて通った」とは書かない)。
-const narrowedReason = "通るテストのうち、記録した 2 回の実行で変異の場所の値が元と変わったものだけを 1 本ずつ実行し、どれも通った(ほかのテストは値が変わらなかったので実行していない)"
+const narrowedReason = "通るテストのうち、記録した実行で変異の場所の値が元と変わったものと、速いものだけを 1 本ずつ実行し、どれも通った(ほかのテストは値が変わらなかったので実行していない)"
 
 // relPathInside は、name を dir からの相対パスにして、区切りを / にします。dir の外なら絶対パスのままです。
 func relPathInside(dir, name string) string {
