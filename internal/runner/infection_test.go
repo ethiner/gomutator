@@ -142,9 +142,10 @@ func TestRunInfectionSelect(t *testing.T) {
 	}
 }
 
-// TestRunInfectionUnnarrowed は、感染しなかったテストを外さない場合(記録が 2 回で食い違ったテスト、記録が落ちた
-// テスト、単独で落ちるテストのあるテスト元)を確かめます。食い違ったテストと、記録が落ちて単独の確かめで通った
-// テストは単独で実行し、単独で落ちるテストのあるテスト元では全テストを一緒に実行します。TestA と TestB は Pos >→>= に
+// TestRunInfectionUnnarrowed は、感染しなかったテストを外さない場合(記録が 2 回で食い違ったテストのある単位、記録が
+// 落ちたテスト、単独で落ちるテストのあるテスト元)を確かめます。食い違ったテストのある単位では全部のテストを、記録が
+// 落ちて単独の確かめで通ったテストはそのテストを単独で実行し、単独で落ちるテストのあるテスト元では全テストを一緒に
+// 実行します。TestA と TestB は Pos >→>= に
 // 感染しないと記録され(TestB は実行すれば検出する)、TestA はどれも検出しません。
 func TestRunInfectionUnnarrowed(t *testing.T) {
 	parallelRun(t)
@@ -157,8 +158,13 @@ func TestRunInfectionUnnarrowed(t *testing.T) {
 		records  bool // 記録するか
 	}{
 		{"絞る", func(a, b *fakeTest) {}, "", Survived, true, true},
-		{"1 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.firstOnly = []string{"Pos >→>="} }, "TestB", Killed, true, true},
-		{"2 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.secondOnly = []string{"Pos >→>="} }, "TestB", Killed, true, true},
+		// 食い違ったテストがあれば、単位では何も外さない(2 回とも感染しなかった TestA も実行する)。
+		{"1 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.firstOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true},
+		{"2 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.secondOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true},
+		// 単位のどれかのテストの記録が食い違えば、その位置は決定的でないかもしれないので、単位では何も外さない
+		// (2 回とも感染しなかった TestB も実行する。map の順で決まる位置で、2 回とも感染しなかったテストが判定の
+		// 起動では落ちることがある。2026-12-06 の計測)。
+		{"別のテストの記録が食い違う", func(a, b *fakeTest) { a.uninfected = nil; a.firstOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true},
 		{"記録が落ちる", func(a, b *fakeTest) { a.recordFail = true }, "TestA", Survived, true, true},
 		{"単独で落ちるテストがある", func(a, b *fakeTest) { a.alone = true }, "*", Killed, false, false},
 	} {

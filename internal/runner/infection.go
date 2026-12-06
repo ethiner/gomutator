@@ -256,10 +256,12 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 //   - 単独で落ちるテストのあるテスト元か、単独で通ることを裏付けられないテスト(記録も単独の確かめも落ちた)を
 //     使う単位は、together(単位のテストを 1 つのプロセスで一緒に実行する。テストを単独で実行する前と同じ実行)にします。
 //   - それ以外は、通るテストのうち、2 回の記録がどちらも r に感染しなかったものを外し(noInf なら外さない)、残りを
-//     カバレッジの測定で測った時間の短い順に(同じなら名前の順に)pick に並べます。2 回の記録が食い違ったテストは
-//     外しません(守り)。外したものがあれば picked です。
+//     カバレッジの測定で測った時間の短い順に(同じなら名前の順に)pick に並べます。外したものがあれば picked です。
+//   - 守り: 単位のどれかのテストで 2 回の記録が r について食い違ったら、その単位では何も外しません。食い違いは、
+//     その位置の値が map の順や時刻で変わる印で、2 回とも感染しなかったテストも、判定の起動では感染して落ちることが
+//     あるためです(2026-12-06 の計測で、そのテストだけを残す形では、map の順で決まる sort の変異の検出が減った)。
 //
-// 外すかどうかは、そのテスト自身の記録と確かめだけで決めます(同じミュータントの判定が、一緒に判定するミュータントで
+// 外すかどうかは、単位のテストの記録と確かめだけで決めます(同じミュータントの判定が、一緒に判定するミュータントで
 // 変わらないように)。
 func plan(s *testSource, r *MutantResult, noInf bool) {
 	u := r.unit(s)
@@ -269,14 +271,20 @@ func plan(s *testSource, r *MutantResult, noInf bool) {
 		return
 	}
 	cands := u.candidates()
-	var pick []string
+	mixed := false
 	for _, t := range cands {
 		recorded := s.recordedAlone(t)
 		if !recorded && !s.alone[t] {
 			u.together = true
 			return
 		}
-		if !noInf && recorded && !s.rec[t].runs[0].infects(r.Mutant) && !s.rec[t].runs[1].infects(r.Mutant) {
+		if recorded && s.rec[t].runs[0].infects(r.Mutant) != s.rec[t].runs[1].infects(r.Mutant) {
+			mixed = true
+		}
+	}
+	var pick []string
+	for _, t := range cands {
+		if !noInf && !mixed && s.recordedAlone(t) && !s.rec[t].runs[0].infects(r.Mutant) && !s.rec[t].runs[1].infects(r.Mutant) {
 			continue // 2 回とも感染しなかった
 		}
 		pick = append(pick, t)
