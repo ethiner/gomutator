@@ -850,9 +850,6 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 		if !vSameSet(v.tests, cand) {
 			return "Survived の裏付け", fmt.Sprintf("Tests が %v で、判定に使うべきテスト %v と違う", v.tests, cand)
 		}
-		if v.uninfected && !v.narrowed {
-			return "印の裏付け", "Uninfected なのに Narrowed でない"
-		}
 		for _, t := range cand {
 			switch {
 			case v.uninfected:

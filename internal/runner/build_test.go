@@ -150,7 +150,7 @@ func TestRunNamedBoolDefault(t *testing.T) {
 	if rep.Builds != 1 {
 		t.Errorf("ビルドの回数 = %d, want 1", rep.Builds)
 	}
-	// 感染で選ぶので、どのテストでも値が変わらない Survived は実行しない(前の方式なら 20 回)。
+	// 感染で選ぶので、どのテストでも値が変わらない Survived は、遅いテストを実行しない(前の方式なら 20 回)。
 	expectUninfected(t, rep, 20)
 	// テストは F(1, 2) だけ、K は (1, 2)、(2, 1)、(2, 2)。手で導いた Survived は次の 4 個で、ほかは Killed。
 	survived := map[string]bool{

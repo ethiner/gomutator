@@ -427,9 +427,9 @@ func TestEnvironRecord(t *testing.T) {
 	}
 }
 
-// expectUninfected は、感染で選ぶ前に実行していたミュータントの数 before(テスト元が 1 つのとき)に対して、実行した
-// ミュータントと、印の付いた(1 回も実行しなかった)ミュータントの和が before で、印の付いたものはどれも Survived で
-// Narrowed であることを確かめます。起動の回数(TestRuns)はテスト 1 本ずつなので、ミュータントの数とは別です。
+// expectUninfected は、感染で選ぶ前に実行していたミュータントの数 before(テスト元が 1 つのとき)に対して、印のない
+// 実行したミュータントと、印の付いた(記録でどのテストも感染しなかった。速いテストは実行したかもしれない)ミュータントの
+// 和が before で、印の付いたものはどれも Survived であることを確かめます。起動の回数(TestRuns)はテスト 1 本ずつなので、ミュータントの数とは別です。
 func expectUninfected(t *testing.T, rep *Report, before int) {
 	t.Helper()
 	n, ran := 0, 0
@@ -437,8 +437,9 @@ func expectUninfected(t *testing.T, rep *Report, before int) {
 		switch {
 		case r.Uninfected:
 			n++
-			if r.Status != Survived || !r.Narrowed {
-				t.Errorf("%s %s: 印が付いているのに %s、Narrowed %v", r.Scope, key(r), r.Status, r.Narrowed)
+			// 速いテストは感染しなくても実行するので、Narrowed とは限らない(plan)。
+			if r.Status != Survived {
+				t.Errorf("%s %s: 印が付いているのに %s", r.Scope, key(r), r.Status)
 			}
 		case !r.Reused && r.Status != NoCoverage && r.Status != CompileError:
 			ran++
