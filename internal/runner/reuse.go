@@ -359,16 +359,31 @@ func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 // ためのもの)のせいかを確かめます。s のパッケージの包みを外して s のバイナリをビルドし直し、もう一度実行します。
 // それでも落ちたら、どのパッケージの包みも外して、もう一度だけ試します(s のバイナリは、s がリンクするほかの
 // パッケージの包みも含む)。通ったら警告を残し、外す包みがないか、外しても落ちたら、落ちた実行のエラーを返します
-// (s.baselineErr と s.baselineWarning は、最後の実行のもの)。包みは、AllocsPerRun のように割り当てを数えるテストや、
+// (s.baselineErr と s.baselineWarning は、最後の実行のもの)。外しても落ちたときは、包みのせいではないので、外した
+// 包みと s のバイナリを戻します(あとでビルドするパッケージの包みを、黙って消したままにしないため)。包みは、AllocsPerRun のように割り当てを数えるテストや、
 // 呼び出し元の関数の名前を見るテスト(包んだ range の本体は関数になる)を変えることがあります。
 func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed error) (time.Duration, error) {
 	if e.b == nil || e.b.in == nil {
 		return 0, failed
 	}
+	orig := s.bin
+	var restores []func()
+	undo := func() error {
+		if len(restores) == 0 {
+			return nil
+		}
+		for _, r := range restores {
+			r()
+		}
+		s.bin = orig
+		return e.b.regenerate()
+	}
 	for i, pkg := range []string{s.path, ""} {
-		if !e.b.in.DropMapRanges(pkg) {
+		restore := e.b.in.DropMapRanges(pkg)
+		if restore == nil {
 			continue
 		}
+		restores = append(restores, restore)
 		if err := e.b.regenerate(); err != nil {
 			return 0, err
 		}
@@ -383,9 +398,12 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 			return took, nil
 		}
 		if s.baselineErr == nil {
-			return 0, err // 取り消しか、起動の失敗
+			return 0, errors.Join(err, undo()) // 取り消しか、起動の失敗
 		}
 		failed = err
+	}
+	if err := undo(); err != nil {
+		return 0, err
 	}
 	return 0, failed
 }

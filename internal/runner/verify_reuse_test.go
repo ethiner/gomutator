@@ -297,10 +297,11 @@ type vExec struct {
 	alone, base bool
 	// rec は、記録のモードの起動(ミュータントを有効にしない)を表します。そのとき sv0 はその実行の F0 の版、
 	// infected は書いた(感染した)ミュータントの ID です。step は、何回目の実行の起動かです(check が入れる)。
-	rec      bool
-	sv0      int
-	infected []int
-	step     int
+	// reordered は、map の順を変えた記録の回(GOMUTATOR_MAPORDER がある)です。
+	rec, reordered bool
+	sv0            int
+	infected       []int
+	step           int
 }
 
 // vFake は偽のテストバイナリです。作業ディレクトリの tests.txt のテストのうち -test.run に合うものを宣言の順に実行し、
@@ -443,7 +444,11 @@ func record(rec string, selected []string, broken bool) {
 		os.Exit(3)
 	}
 	defer log.Close()
-	fmt.Fprintf(log, "rec %s\n", test)
+	order := os.Getenv("GOMUTATOR_MAPORDER")
+	if order == "" {
+		order = "-"
+	}
+	fmt.Fprintf(log, "rec %s %s\n", test, order)
 	var ids []string
 	for _, f := range lines("infect.txt") {
 		if len(f) != 3 || f[2] != test {
@@ -726,9 +731,9 @@ func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 			for _, line := range strings.Split(string(data), "\n") {
 				f := strings.Fields(line)
 				switch {
-				case len(f) == 2 && f[0] == "rec":
+				case len(f) == 3 && f[0] == "rec":
 					test := prefix + f[1]
-					rec = &vExec{id: -1, test: test, version: w.version(test), result: "timeout", rec: true, sv0: w.sv0}
+					rec = &vExec{id: -1, test: test, version: w.version(test), result: "timeout", rec: true, reordered: f[2] != "-", sv0: w.sv0}
 				case len(f) == 2 && f[0] == "inf" && rec != nil:
 					x, err := strconv.Atoi(f[1])
 					if err != nil {
@@ -1240,8 +1245,8 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 }
 
 // passedAlone は、テスト t が、いまの内容で、変異なしに単独で通ったことが台帳で裏付けられるかを返します。同じ実行の
-// 中で 2 回以上の記録が通ったか(自然の順の 2 回。模型の記録の落ち方は、どの回も落ちるか、1 回目だけ落ちるか)、
-// 変異なしの単独の確かめが通ったときです。
+// 中で自然の順の 2 回の記録が通ったか(map の順を変えた回は、判定の起動と同じ実行ではないので数えない。fail1 の
+// 世界で、順を変えた回だけで裏付けたとみなす壊し方を捕まえる)、変異なしの単独の確かめが通ったときです。
 func passedAlone(w vWorld, t string, ledger []vExec) bool {
 	recs := map[int]int{}
 	for _, e := range ledger {
@@ -1251,7 +1256,7 @@ func passedAlone(w vWorld, t string, ledger []vExec) bool {
 		if e.base {
 			return true
 		}
-		if e.rec {
+		if e.rec && !e.reordered {
 			recs[e.step]++
 		}
 	}

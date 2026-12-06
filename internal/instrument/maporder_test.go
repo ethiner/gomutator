@@ -129,14 +129,20 @@ func TestMapRanges(t *testing.T) {
 		t.Errorf("包みの場所がミュータントの場所 %d になりました", s.ID)
 	}
 
-	if in.DropMapRanges("example.com/other") || in.MapRanges() != 5 {
+	if in.DropMapRanges("example.com/other") != nil || in.MapRanges() != 5 {
 		t.Errorf("ほかのパッケージの包みを外したのに、このパッケージの包みが %d になりました", in.MapRanges())
 	}
-	if !in.DropMapRanges("example.com/p") || in.MapRanges() != 0 || in.DropMapRanges("") {
-		t.Errorf("包みを外せません(残り %d)", in.MapRanges())
+	restore := in.DropMapRanges("example.com/p")
+	if restore == nil || in.MapRanges() != 0 || in.DropMapRanges("") != nil {
+		t.Fatalf("包みを外せません(残り %d)", in.MapRanges())
 	}
 	if src := write(in); strings.Contains(src, identSeq+"(") {
 		t.Errorf("包みを外したのに包んでいます:\n%s", src)
+	}
+	// 外しても直らなかったときは戻せる。
+	restore()
+	if in.MapRanges() != 5 || !strings.Contains(write(in), "range _gomutator_seq(m2)") {
+		t.Errorf("戻したのに包みが %d です", in.MapRanges())
 	}
 }
 
@@ -161,6 +167,35 @@ func sum(m map[int]int) int {
 	n := 0
 	for k, v := range _gomutator_seq(m) {
 		n += k * v
+	}
+	return n
+}
+
+// longest は、本体が大きく、break と continue と return があり、キーが文字列の range です。
+func longest(m map[string]int, limit int) (string, int) {
+	best, n := "", 0
+	for k, v := range _gomutator_seq(m) {
+		if v < 0 {
+			continue
+		}
+		if len(k) > limit {
+			return k, -1
+		}
+		if len(k) > len(best) || len(k) == len(best) && k < best {
+			best = k
+		}
+		n += v
+		if n > 1000 {
+			break
+		}
+	}
+	return best, n
+}
+
+func structKeys(m map[key]int) int {
+	n := 0
+	for k, v := range _gomutator_seq(m) {
+		n += int(k.a) + len(k.b) + v
 	}
 	return n
 }
@@ -219,7 +254,10 @@ func main() {
 	fmt.Println("edit", line(s...))
 
 	m = map[int]int{1: 2, 3: 4}
-	fmt.Println("allocs", testing.AllocsPerRun(100, func() { sum(m) }))
+	ms := map[string]int{"ab": 1, "c": 2, "def": 3}
+	mk := map[key]int{{1, "a"}: 1, {2, "b"}: 2}
+	fmt.Println("allocs", testing.AllocsPerRun(100, func() { sum(m) }), testing.AllocsPerRun(100, func() { longest(ms, 10) }),
+		testing.AllocsPerRun(100, func() { structKeys(mk) }))
 }
 `
 
@@ -299,7 +337,7 @@ func TestMapOrderRuntime(t *testing.T) {
 		t.Errorf("自然の順: %v", got)
 	}
 	// 自然の順では、包んだ range は割り当てを増やさない(_gomutator_seq と返す関数がインライン化される)。
-	if got["allocs"] != "0" {
+	if got["allocs"] != "0 0 0" {
 		t.Errorf("自然の順で、包んだ range 1 回の割り当て = %s, want 0", got["allocs"])
 	}
 }

@@ -156,28 +156,31 @@ func TestRunInfectionUnnarrowed(t *testing.T) {
 		status   Status
 		narrowed bool
 		records  bool // 記録するか
+		// checks は、変異なしの単独の確かめの起動の回数です(-1 なら確かめない)。自然の順の記録が 1 回でも落ちた
+		// テストは、単独で通ることを確かめる(順を変えた回だけが落ちたテストは確かめない)。
+		checks int
 	}{
-		{"絞る", func(a, b *fakeTest) {}, "", Survived, true, true},
+		{"絞る", func(a, b *fakeTest) {}, "", Survived, true, true, 0},
 		// 食い違ったテストがあれば、単位では何も外さない(2 回とも感染しなかった TestA も実行する)。
-		{"1 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.firstOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true},
-		{"2 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.secondOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true},
+		{"1 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.firstOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
+		{"2 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.secondOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
 		// 単位のどれかのテストの記録が食い違えば、その位置は決定的でないかもしれないので、単位では何も外さない
 		// (2 回とも感染しなかった TestB も実行する。map の順で決まる位置で、2 回とも感染しなかったテストが判定の
 		// 起動では落ちることがある。2026-12-06 の計測)。
-		{"別のテストの記録が食い違う", func(a, b *fakeTest) { a.uninfected = nil; a.firstOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true},
-		{"記録が落ちる", func(a, b *fakeTest) { a.recordFail = true }, "TestA", Survived, true, true},
+		{"別のテストの記録が食い違う", func(a, b *fakeTest) { a.uninfected = nil; a.firstOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
+		{"記録が落ちる", func(a, b *fakeTest) { a.recordFail = true }, "TestA", Survived, true, true, 1},
 		// 2 回の記録の片方だけが落ちたテストは、通ったほうの 1 回で「感染しない」とみなさない(単独の確かめをして
 		// 実行する)。
-		{"1 回目の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 1 }, "TestB", Killed, true, true},
-		{"2 回目の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 2 }, "TestB", Killed, true, true},
+		{"1 回目の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 1 }, "TestB", Killed, true, true, 1},
+		{"2 回目の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 2 }, "TestB", Killed, true, true, 1},
 		// map の順を変えた回(昇順と降順)だけで感染したテストがあれば、自然の順の 2 回がそろっていても、その位置は
 		// map の順で決まるので、単位では何も外さない。
-		{"順を変えた回だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.orderOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true},
-		{"別のテストが順を変えた回だけ感染", func(a, b *fakeTest) { a.uninfected = nil; a.orderOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true},
+		{"順を変えた回だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.orderOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
+		{"別のテストが順を変えた回だけ感染", func(a, b *fakeTest) { a.uninfected = nil; a.orderOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
 		// 順を変えた回の記録が落ちたテストは、そろっていないので外さない(自然の順の 2 回で単独で通ることは裏付けた)。
-		{"昇順の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 3 }, "TestB", Killed, true, true},
-		{"降順の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 4 }, "TestB", Killed, true, true},
-		{"単独で落ちるテストがある", func(a, b *fakeTest) { a.alone = true }, "*", Killed, false, false},
+		{"昇順の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 3 }, "TestB", Killed, true, true, 0},
+		{"降順の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 4 }, "TestB", Killed, true, true, 0},
+		{"単独で落ちるテストがある", func(a, b *fakeTest) { a.alone = true }, "*", Killed, false, false, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			world := infWorld()
@@ -187,7 +190,7 @@ func TestRunInfectionUnnarrowed(t *testing.T) {
 			tc.set(a, b)
 			c := newFakeEnv(t, infModule, world)
 			c.cacheDir = ""
-			_, got := c.run()
+			rep, got := c.run()
 			r := byName(got)["Pos >→>="]
 			ran, ok := c.f.runsOf()["Pos >→>="]
 			if tc.want == "" {
@@ -200,6 +203,9 @@ func TestRunInfectionUnnarrowed(t *testing.T) {
 			}
 			if got := len(c.f.records) > 0; got != tc.records {
 				t.Errorf("記録した: %v, want %v", got, tc.records)
+			}
+			if tc.checks >= 0 && rep.AloneChecks != tc.checks {
+				t.Errorf("単独の確かめ %d 回, want %d", rep.AloneChecks, tc.checks)
 			}
 		})
 	}

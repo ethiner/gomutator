@@ -25,8 +25,9 @@ const reasonBisect = "エラーの位置から特定できなかったので、�
 //  2. 位置で特定できなければ、変異の場所を半分ずつ埋め込んでビルドし、原因を絞り込む(二分探索)
 //
 // どの変異の場所も埋め込まず、ランタイムファイルだけを足したビルドも失敗するなら、ミュータントのせいではないので、
-// 探さずにエラーで止めます。ただし、map の range の包み(記録で map の順を変えるためのもの)が残っていれば、先に包みを
-// 全部外してやり直します(包みはミュータントでないので、場所としては外せない)。
+// 探さずにエラーで止めます。ただし、map の range の包み(記録で map の順を変えるためのもの)が残っていれば、包みを
+// 全部外してやり直します(包みはミュータントでないので、場所としては外せない)。そのとき、この呼び出しでエラーの位置から
+// 外した変異の場所は戻します(包みが原因のエラーの位置を含む場所を、CompileError のまま残さないため)。
 type builder struct {
 	dir      string // go コマンドを実行するディレクトリ
 	tmp      string
@@ -91,6 +92,7 @@ func (b *builder) tryBuild(ctx context.Context, pkgPath, overlay, bin string) (o
 // build はパッケージ pkgPath の切り替え用のテストバイナリを bin に作ります。
 // ビルドが失敗したら原因の変異の場所を外し、通るまでやり直します。
 func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
+	var added []int // この呼び出しで外した変異の場所
 	for {
 		ok, output, err := b.tryBuild(ctx, pkgPath, b.overlay, bin)
 		if err != nil {
@@ -102,6 +104,7 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 		if found := b.attribute(output); len(found) > 0 {
 			for id, msg := range found {
 				b.excluded[id] = msg
+				added = append(added, id)
 			}
 			if err := b.regenerate(); err != nil {
 				return err
@@ -127,7 +130,11 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 		if err != nil {
 			return err
 		}
-		if !ok && b.in.DropMapRanges("") {
+		if !ok && b.in.DropMapRanges("") != nil {
+			for _, id := range added {
+				delete(b.excluded, id)
+			}
+			added = nil
 			b.mapWarnings = append(b.mapWarnings, mapRangeBuildWarning(pkgPath))
 			if err := b.regenerate(); err != nil {
 				return err
@@ -155,6 +162,7 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 		}
 		for _, s := range bad {
 			b.excluded[s.ID] = reasonBisect
+			added = append(added, s.ID)
 		}
 		if err := b.regenerate(); err != nil {
 			return err

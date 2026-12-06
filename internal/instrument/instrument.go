@@ -162,29 +162,42 @@ type srcFile struct {
 	src   []byte
 	sites []*Site
 	// ranges は、map の range の式を _gomutator_seq で包む書き換えです(ミュータントを持たない。mapRanges)。
-	ranges []wrap
+	// rangesOff なら、Write で包みません(DropMapRanges)。
+	ranges    []wrap
+	rangesOff bool
 }
 
 // MapRanges は、いま包む map の range の数です。
 func (in *Instrumenter) MapRanges() int {
 	n := 0
 	for _, f := range in.files {
-		n += len(f.ranges)
+		if !f.rangesOff {
+			n += len(f.ranges)
+		}
 	}
 	return n
 }
 
-// DropMapRanges は、パッケージ pkgPath(空なら全部)の map の range を、これからの Write で包まないようにし、包みを
-// 外したかを返します。包んだビルドが失敗したときや、変異なしの実行が包んだときだけ落ちたときに、包みを外してビルド
-// し直すために使います(runner)。
-func (in *Instrumenter) DropMapRanges(pkgPath string) bool {
-	dropped := false
+// DropMapRanges は、パッケージ pkgPath(空なら全部)の map の range を、これからの Write で包まないようにします。
+// 包んだビルドが失敗したときや、変異なしの実行が包んだときだけ落ちたときに、包みを外してビルドし直すために使います
+// (runner)。外したものがなければ nil を、あれば、この呼び出しで外した包みを戻す関数を返します(外しても直らなかった
+// ときに戻すため)。
+func (in *Instrumenter) DropMapRanges(pkgPath string) (restore func()) {
+	var off []*srcFile
 	for _, f := range in.files {
-		if len(f.ranges) > 0 && (pkgPath == "" || in.pkgs[f.pkg].PkgPath == pkgPath) {
-			f.ranges, dropped = nil, true
+		if len(f.ranges) > 0 && !f.rangesOff && (pkgPath == "" || in.pkgs[f.pkg].PkgPath == pkgPath) {
+			f.rangesOff = true
+			off = append(off, f)
 		}
 	}
-	return dropped
+	if len(off) == 0 {
+		return nil
+	}
+	return func() {
+		for _, f := range off {
+			f.rangesOff = false
+		}
+	}
 }
 
 // New は pkgs のすべての変異の場所を調べて、ミュータントの ID を 0 から順に振ります。
@@ -357,10 +370,14 @@ func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output,
 				sites = append(sites, s)
 			}
 		}
-		if len(sites) == 0 && len(f.ranges) == 0 {
+		var ranges []wrap
+		if !f.rangesOff {
+			ranges = f.ranges
+		}
+		if len(sites) == 0 && len(ranges) == 0 {
 			continue
 		}
-		content, spans := applySites(f.src, sites, f.ranges)
+		content, spans := applySites(f.src, sites, ranges)
 		dst := filepath.Join(pkgOut, fmt.Sprintf("f%d_%s", f.index, filepath.Base(f.path)))
 		if err := os.WriteFile(dst, content, 0o644); err != nil {
 			return nil, err

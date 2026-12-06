@@ -73,7 +73,8 @@ type fakeToolchain struct {
 	measureParallel           []int // カバレッジの測定に渡された同時に実行する数
 	baselines                 []fakeBaseline
 	records                   []string       // 記録のモードの実行(「パッケージ テスト名」)
-	recordCalls               map[string]int // 「パッケージ テスト名」→ 記録した回数(1 回目と 2 回目を分ける)
+	recordCalls               map[string]int // 「パッケージ テスト名」→ 記録した回数(Run をまたいで数える)
+	naturalCalls              map[string]int // 「パッケージ テスト名」→ 自然の順で記録した回数(1 回目と 2 回目を分ける)
 }
 
 // fakeBaseline は変異なしの実行 1 回の記録です。
@@ -527,16 +528,20 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 		f.recordCalls = map[string]int{}
 	}
 	f.recordCalls[key]++
-	// 回ごとの順は passOrders のとおり(自然の順の 1 回目を全部終えてから残りを始めるので、2 回目以降は同じテストの
-	// 回どうしの順が入れ替わりうる。順で回を決める)。
-	pass := f.recordCalls[key]
-	switch {
-	case pass > recordPasses:
-		return nil, fmt.Errorf("%s を %d 回記録しました", key, pass)
-	case order == "asc", order == "desc":
+	// 回は順で決める(passOrders)。自然の順の 1 回目を全部終えてから残りを始めるので、2 回目以降は同じテストの回
+	// どうしの順が入れ替わりうる。自然の順の 2 回は、自然の順の呼び出しの数で分ける(Run をまたいで交互)。
+	var pass int
+	switch order {
+	case "asc", "desc":
 		pass = slices.Index(passOrders[:], order) + 1
-	case pass > 2:
-		pass = 2 // 自然の順の 2 回目が、昇順か降順の回のあとに来た
+	case "":
+		if f.naturalCalls == nil {
+			f.naturalCalls = map[string]int{}
+		}
+		f.naturalCalls[key]++
+		pass = (f.naturalCalls[key]-1)%2 + 1
+	default:
+		return nil, fmt.Errorf("不明な map の順 %q です", order)
 	}
 	for _, t := range f.pkgs[src].tests {
 		if t.name != test {
