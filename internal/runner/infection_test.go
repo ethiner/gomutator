@@ -558,9 +558,12 @@ func TestRunInfectionReal(t *testing.T) {
 	parallelRun(t)
 	dir := t.TempDir()
 	writeModule(t, dir, infRealModule)
+	// 速いテストを外さない線引き(fastTestLimit)は切る。切らないと、テストの時間が線引きの前後のどちらになるかで、
+	// 下の「実行が減る」が機械の速さと負荷で揺れる(2026-12-07 に、gomutator 自身に当てた実行で、カバレッジの
+	// 測定と記録の中でこのテストが落ち、runner の全ミュータントを一緒の実行にした)。
 	run := func(noInf bool) *Report {
 		t.Helper()
-		rep, err := Run(context.Background(), Config{Parallel: testParallel, Dir: dir, NoInfection: noInf})
+		rep, err := Run(context.Background(), Config{Parallel: testParallel, Dir: dir, NoInfection: noInf, keepFast: -1})
 		if err != nil {
 			t.Fatal(err)
 		}

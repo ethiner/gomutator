@@ -394,9 +394,11 @@ func TestRunTimeoutFlag(t *testing.T) {
 	if got := run([]string{"run", "--mutators", "ROR", "--timeout", "1ns", "--parallel", "1", "--no-cache"}, &stdout, &stderr, runner.Run); got != 0 {
 		t.Fatalf("終了コード = %d\nstderr:\n%s", got, stderr.String())
 	}
-	// >= → > は記録で感染しないが、テストが速いので外さずに実行し(fastTestLimit)、短い上限で Timeout になる。
-	if !strings.Contains(stdout.String(), "Timeout 5、") {
-		t.Errorf("5 個とも Timeout になるはず(感染しない >= → > も、速いテストなので実行する):\n%s", stdout.String())
+	// >= → > は記録で感染しない。測った時間が fastTestLimit より短ければ、外さずに実行して短い上限で Timeout になり、
+	// 機械が混んで長ければ、実行せずに Survived(印)になる(どちらになるかは機械の速さで決まるので、両方を受け入れる。
+	// 2026-12-07 に、機械の負荷でこのテストの期待が揺れうることに気づいた)。ほかの 4 個は Timeout。
+	if out := stdout.String(); !strings.Contains(out, "Survived 0、Timeout 5、") && !strings.Contains(out, "Survived 1、Timeout 4、") {
+		t.Errorf("4 個か 5 個が Timeout になるはず(感染しない >= → > は、速いテストなら実行する):\n%s", out)
 	}
 	stdout.Reset()
 	if got := run([]string{"run", "--mutators", "ROR", "--timeout", "1ns", "--parallel", "1", "--no-infection"}, &stdout, &stderr, runner.Run); got != 0 {
