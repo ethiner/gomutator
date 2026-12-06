@@ -56,7 +56,7 @@ const (
 	vShort   = 1000 * time.Millisecond // --timeout を付けたときの上限
 	vSlow    = 2500 * time.Millisecond // 「遅いが終わる」の実行時間。--timeout の上限を超え、既定の上限には収まる
 	// vAloneTimeout は、変異なしの単独の確かめ 1 回の上限です(止まらないテスト failhang を早く止める)。
-	vAloneTimeout = 1500 * time.Millisecond
+	vAloneTimeout = 800 * time.Millisecond
 )
 
 // vWorld は、1 回の実行のときの対象のソースとテストと、テストの結果です。
@@ -1322,7 +1322,14 @@ func infectionScope() vScope {
 	}
 	change := func(w vWorld) []vChange {
 		cs := []vChange{{"変更なし", w}}
+		if w.inf0B == "failhang" {
+			// 止まらないテストのある世界は、単独の確かめのたびに上限まで待つので、変更なしだけにする(時間のため)。
+			return cs
+		}
 		for _, b := range bPairs {
+			if b.inf == "failhang" {
+				continue // 変更の先には入れない(同じ理由)
+			}
 			n := w
 			n.tvB, n.out0B, n.inf0B = w.tvB+1, b.out, b.inf
 			cs = append(cs, vChange{"B のテストを書き換える", n})
