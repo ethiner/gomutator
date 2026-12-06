@@ -5,7 +5,7 @@ package runner
 // このファイルは、判定と前回の結果の使い回しを、決めた範囲のすべての場合で確かめる検査です。
 // 次のように使います。
 //
-//	go test -tags verify -run TestVerifyReuse -count=1 -timeout 30m ./internal/runner
+//	go test -tags verify -run TestVerifyReuse -count=1 -timeout 60m ./internal/runner
 //
 // 本物の fingerprints、sourceSet.linking、testHashesFor、reuseAll、pkgRun.run(selectTests、useUnits、runMutants、
 // defaultLimit、execTest)、cache.Entry.Reusable と WithinLimit、saveSnapshot、cache.Load と Save を使います。
@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,6 +55,8 @@ const (
 	vDefault = 5 * time.Second
 	vShort   = 1000 * time.Millisecond // --timeout を付けたときの上限
 	vSlow    = 2500 * time.Millisecond // 「遅いが終わる」の実行時間。--timeout の上限を超え、既定の上限には収まる
+	// vAloneTimeout は、変異なしの単独の確かめ 1 回の上限です(止まらないテスト failhang を早く止める)。
+	vAloneTimeout = 1500 * time.Millisecond
 )
 
 // vWorld は、1 回の実行のときの対象のソースとテストと、テストの結果です。
@@ -74,8 +77,10 @@ type vWorld struct {
 	// テストの結果: pass、fail、slow(上限を延ばせば終わる)、hang(止まらない)
 	out0B, out0A, out1A string
 	// 記録のモードでの感染(感染で選ぶ): ""(感染する)、no(感染しない)、first(2 回の記録の 1 回目だけ感染する)、
-	// second(2 回目だけ)、fail(そのテストの記録の実行が落ちる)。no なら、そのテストの結果は pass です(決定的な
-	// テストでは、感染しないならミュータントでも通る)。first と second は決定的でないテストの代わりで、結果は何でもよい。
+	// second(2 回目だけ)、fail(そのテストの記録の実行が落ちる)、fail1(2 回の記録の 1 回目だけが落ち、2 回目は
+	// 感染しない)、failhang(記録が落ち、変異なしで単独に実行すると止まらない。単独の確かめが時間切れになる)。no なら、
+	// そのテストの結果は pass です(決定的なテストでは、感染しないならミュータントでも通る)。first、second、fail1 は
+	// 決定的でないテストの代わりで、結果は何でもよい。
 	inf0B, inf0A, inf1A string
 	// trio は、B に TestB のほかに TestBE と TestBV がある世界です(state の範囲)。3 本とも M0 を通り、M0 の結果と
 	// 感染は outBE、infBE と outBV、infBV です。dirty なら、TestB が状態を汚し、TestBE が戻し、TestBV は汚れていると
@@ -352,6 +357,14 @@ func main() {
 			outcomes[f[2]] = f[1]
 		}
 	}
+	// failhang のテストは、変異なしでそのテストだけを実行すると止まらない(単独の確かめの時間切れ)。
+	if id == "" && len(selected) == 1 {
+		for _, f := range lines("infect.txt") {
+			if len(f) == 3 && f[1] == "failhang" && f[2] == selected[0] {
+				outcomes[selected[0]] = "hang"
+			}
+		}
+	}
 	state := map[string]string{}
 	for _, f := range lines("state.txt") {
 		if len(f) == 2 {
@@ -445,11 +458,18 @@ func record(rec string, selected []string, broken bool) {
 			if !first {
 				ids = append(ids, f[0])
 			}
-		case "fail":
+		case "fail", "failhang":
 			fmt.Println("--- FAIL: " + test + " (0.00s)")
 			fmt.Fprintln(log, "end fail")
 			log.Close()
 			os.Exit(1)
+		case "fail1":
+			if first {
+				fmt.Println("--- FAIL: " + test + " (0.00s)")
+				fmt.Fprintln(log, "end fail")
+				log.Close()
+				os.Exit(1)
+		}
 		}
 	}
 	out, err := os.OpenFile(rec, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
@@ -640,7 +660,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		selected = mutants[:1]
 	}
 	partial := map[string]bool{vPkgB: len(selected) < len(mutants)}
-	cfg := Config{Parallel: 4, CrossPackage: c.cross, CrossUncovered: c.cross && !c.all, NoInfection: c.noInf}
+	cfg := Config{Parallel: 4, CrossPackage: c.cross, CrossUncovered: c.cross && !c.all, NoInfection: c.noInf, aloneTimeout: vAloneTimeout}
 	if c.short {
 		cfg.Timeout = vShort
 	}
@@ -794,13 +814,17 @@ type verdict struct {
 //     ない(感染で絞って出した判定を使い回さない)。
 //   - Killed: 失敗したテストが、いま判定に使うべきテストで、いまの内容で、このミュータントに対して単独で失敗し、
 //     いまの内容で変異なしに単独で通ったことがある(2 回の記録か、単独の確かめ)。
+//   - 単独で通ることを裏付けられなかったテスト(記録が落ち、変異なしの単独の確かめも落ちたか時間切れ。aloneFailed)は、
+//     単独の起動の代わりに、テスト元の全テストを一緒に実行した起動で裏付けてよい(そのテストを
+//     単独で通ったとみなして使うと、単独で通ることの裏付けが破れる)。
 //   - Timeout: 判定に使うべきテストのどれかが、いまの内容で、いまの上限以上の時間、終わらなかった。
 //   - NoCoverage: 判定に使うべきテストがない。
 func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	cand := w.candidates(c, v.id)
 	ran := func(result, test string, least time.Duration) bool {
+		together := aloneFailed(w, test, ledger)
 		return slices.ContainsFunc(ledger, func(e vExec) bool {
-			return !e.rec && !e.base && e.alone && e.id == v.id && e.sv == w.sv(v.id) && e.test == test &&
+			return !e.rec && !e.base && (e.alone || together) && e.id == v.id && e.sv == w.sv(v.id) && e.test == test &&
 				e.version == w.version(test) && e.result == result && e.ran >= least
 		})
 	}
@@ -848,7 +872,7 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 		if !ran("fail", v.killedBy, 0) {
 			return "Killed の裏付け", fmt.Sprintf("%s が、いまの内容で、このミュータントに対して単独で失敗したことがない", v.killedBy)
 		}
-		if !passedAlone(w, v.killedBy, ledger) {
+		if !passedAlone(w, v.killedBy, ledger) && !aloneFailed(w, v.killedBy, ledger) {
 			return "単独で通ることの裏付け", fmt.Sprintf("%s が、いまの内容で、変異なしに単独で通ったことがない(2 回の記録も単独の確かめもない)", v.killedBy)
 		}
 	case "Timeout":
@@ -1116,6 +1140,9 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 	var errs []error
 	found := map[string]string{} // 破れた性質 → 最初の反例
 	transitions := 0
+	// GOMUTATOR_VERIFY_FAST があれば、最初に性質が破れたところで、残りの実行をやめる(壊し方を確かめるとき用)。
+	fast := os.Getenv("GOMUTATOR_VERIFY_FAST") != ""
+	var stopped atomic.Bool
 	for range workers {
 		wg.Add(1)
 		go func() {
@@ -1134,6 +1161,9 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 		defer mu.Unlock()
 		transitions++
 		for rule, why := range broken {
+			if fast {
+				stopped.Store(true)
+			}
 			if _, ok := found[rule]; ok {
 				continue
 			}
@@ -1151,6 +1181,9 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 			firstWG.Add(1)
 			jobs <- func() error {
 				defer firstWG.Done()
+				if stopped.Load() {
+					return nil
+				}
 				r1, err := h.run(w, c, nil)
 				if err != nil {
 					return fmt.Errorf("1 回目(%s。%s): %w", c, w, err)
@@ -1167,6 +1200,9 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 						go func() {
 							jobs <- func() error {
 								defer firstWG.Done()
+								if stopped.Load() {
+									return nil
+								}
 								r2, err := h.run(ch.w, c2, r1.snap)
 								if err != nil {
 									return fmt.Errorf("2 回目(%s → %s。%s): %w", c, ch.name, c2, err)
@@ -1223,6 +1259,18 @@ func passedAlone(w vWorld, t string, ledger []vExec) bool {
 	return false
 }
 
+// aloneFailed は、テスト t が、いまの内容で、単独で通ることを裏付けられなかった(記録がどれも落ちず通ったことがなく、
+// 変異なしの単独の確かめが落ちたか時間切れになった)ことが台帳でわかるかを返します。そのテストを使う単位は、テスト元の
+// 全テストを一緒に実行して判定します。
+func aloneFailed(w vWorld, t string, ledger []vExec) bool {
+	if passedAlone(w, t, ledger) {
+		return false
+	}
+	return slices.ContainsFunc(ledger, func(e vExec) bool {
+		return e.base && e.test == t && e.version == w.version(t) && e.result != "pass"
+	})
+}
+
 // uninfected は、テスト t を、いまの内容といまのスコープで記録して、ミュータント id に感染しなかったことが、台帳で
 // 裏付けられるかを返します。同じ内容とスコープの記録がどれも落ちておらず、どれも id に感染しておらず、同じ実行の中で
 // 2 回以上記録している(守り: 2 回で食い違ったら絞らない)ときです。
@@ -1253,7 +1301,11 @@ func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
 func infectionScope() vScope {
 	type pair struct{ out, inf string }
 	// {"fail", "fail"} は、記録が落ち、変異なしの単独の確かめで通り、ミュータントで落ちるテスト(単独で通ることの裏付けを通る)。
-	bPairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}, {"fail", "first"}, {"fail", "second"}, {"pass", "fail"}, {"fail", "fail"}}
+	// fail1 は、記録の 1 回目だけが落ち、2 回目は感染しないテスト(片方の記録だけで単独で通る・感染しないとみなすと、
+	// 守りと単独の確かめを素通りする)。failhang は、記録が落ち、変異なしの単独の確かめが
+	// 時間切れになるテスト(時間切れを通ったとみなすと、止まらないテストを単独で使う)。
+	bPairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}, {"fail", "first"}, {"fail", "second"}, {"pass", "fail"}, {"fail", "fail"},
+		{"pass", "fail1"}, {"fail", "fail1"}, {"pass", "failhang"}, {"fail", "failhang"}}
 	a0Pairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}, {"fail", "first"}}
 	a1Pairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}}
 	simple := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}}

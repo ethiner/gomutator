@@ -172,7 +172,7 @@ func TestRunAloneSoloBroken(t *testing.T) {
 	if l := c.f.launches("Neg <→>"); !slices.Equal(l, []string{"TestC"}) {
 		t.Errorf("Neg <→> の起動 %v, want [TestC](TestB を使わない単位は単独のまま)", l)
 	}
-	if want := aloneFailureWarning("example.com/inf", []string{"TestB"}); !slices.Equal(rep.Warnings, []string{want}) {
+	if want := aloneFailureWarning("example.com/inf", "TestB", false); !slices.Equal(rep.Warnings, []string{want}) {
 		t.Errorf("警告 = %q, want %q", rep.Warnings, want)
 	}
 }

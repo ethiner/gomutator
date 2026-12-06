@@ -127,6 +127,9 @@ type Config struct {
 	// coverPkgLimit は、-coverpkg に渡す値の長さの上限です(coverPkgs)。0 なら maxCoverPkg です
 	// (テストで小さくする)。
 	coverPkgLimit int
+	// aloneTimeout は、変異なしの単独の確かめ 1 回の上限です(checkAlone)。0 ならカバレッジの測定で測った時間から
+	// 決めます(recordTimeout。テストと verify の検査で、止まらないテストを短く止めるために小さくする)。
+	aloneTimeout time.Duration
 }
 
 // Report は Run の結果です。
@@ -158,12 +161,26 @@ func isolatedFailureWarning(pkgPath string, tests []string, cross bool) string {
 		pkgPath, strings.Join(tests, "、"))
 }
 
-// aloneFailureWarning は、テスト元 pkgPath のテスト tests が、感染の記録でも、変異なしの単独の確かめでも落ちた
+// aloneFailureWarning は、テスト元 pkgPath のテスト test が、感染の記録でも、変異なしの単独の確かめでも落ちた
 // ときの警告です(カバレッジの測定では単独で通ったが、単独では不安定なテスト)。そのテストを使うミュータントは、
-// テスト元の全テストを 1 つのプロセスで一緒に実行して判定します。
-func aloneFailureWarning(pkgPath string, tests []string) string {
-	return fmt.Sprintf("%s のテスト %s は、感染の記録でも、変異なしの単独の実行でも失敗しました。このテストを使うミュータントは、このパッケージの全テストを 1 つのプロセスで一緒に実行して判定します(Killed の意味が、全テストを一緒に実行して落ちる、になります)",
-		pkgPath, strings.Join(tests, "、"))
+// テスト元の全テストを 1 つのプロセスで一緒に実行して判定します。noInf
+// (--no-infection)では記録しないので、単独の確かめだけに触れます。テストごとに 1 つにするのは、パッケージの束を
+// またいで同じテストの警告を 1 回にするためです。
+func aloneFailureWarning(pkgPath, test string, noInf bool) string {
+	how := "感染の記録でも、変異なしの単独の実行でも"
+	if noInf {
+		how = "変異なしの単独の実行で"
+	}
+	return fmt.Sprintf("%s のテスト %s は、%s失敗しました。このテストを使うミュータントは、このパッケージの全テストを 1 つのプロセスで一緒に実行して判定します(Killed の意味が、全テストを一緒に実行して落ちる、になります)",
+		pkgPath, test, how)
+}
+
+// recheckWarning は、テスト元 pkgPath のテスト test が、感染の記録のモードでは落ちたが、変異なしの単独の確かめでは
+// 通ったので、1 本ずつ単独で実行して判定に使ったときの知らせです(記録のモードでだけ落ちるテストなら問題ないが、
+// 単独でときどき落ちるテストなら、変異と関係なく Killed になりうるので、名前を出す)。
+func recheckWarning(pkgPath, test string) string {
+	return fmt.Sprintf("%s のテスト %s は、感染の記録のモードでは失敗しましたが、変異なしの単独の実行では通ったので、1 本ずつ単独で実行して判定に使いました(単独でときどき落ちるテストなら、変異と関係なく Killed になることがあります)",
+		pkgPath, test)
 }
 
 // baselineFailureWarning は、テスト元 pkgPath の変異なしの全テストが失敗したので、ほかのパッケージの判定に
@@ -269,6 +286,11 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
+	// TMP(TMPDIR)が相対パスだと、MkdirTemp も相対パスを返す。テストバイナリはパッケージのディレクトリで動くので、
+	// 記録のファイル(GOMUTATOR_RECORD)などのパスがずれないよう、絶対パスにする。
+	if tmp, err = filepath.Abs(tmp); err != nil {
+		return nil, err
+	}
 
 	var use []string // nil ならすべて
 	if cfg.Mutators != nil {
@@ -561,7 +583,7 @@ func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
 //
 // ふつうの単位は、pick のテストを 1 本ずつ単独で(-test.run=^(TestX)$)、pick の順(測った時間の短い順)に実行し、
 // 最初に落ちたか時間切れになったところで止めます。どの起動の
-// 上限も、単位で決めた limit です。together の単位は、tests(all なら全テスト)を 1 つのプロセスで -test.failfast で
+// 上限も、単位で決めた limit です。together の単位は、テスト元の全テストを 1 つのプロセスで -test.failfast で
 // 一緒に実行します(テストを単独で実行する前と同じ実行)。通り抜けたもの(Survived)は Status を Survived にし、KilledBy は空のままです。
 func runMutants(ctx context.Context, tc toolchain, s *testSource, results []MutantResult, toRun []int, parallel int) (int, error) {
 	errs := make([]error, len(toRun))

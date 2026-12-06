@@ -120,6 +120,11 @@ type fakeTest struct {
 	firstOnly  []string // 2 回の記録のうち、1 回目だけ感染するミュータント
 	secondOnly []string // 2 回の記録のうち、2 回目だけ感染するミュータント
 	recordFail bool     // 記録の実行が落ちる(時間切れや記録を読めないときと同じく、record は nil を返す)
+	// recordFailPass が 1 か 2 なら、2 回の記録のうちその回だけが落ちます(もう 1 回は感染の指定どおり)。
+	recordFailPass int
+	// aloneHang は、切り替え用のバイナリで、変異なしにこのテストだけを実行すると止まらないことです(上限まで待って
+	// 止められる。単独の確かめの時間切れの代わり)。
+	aloneHang bool
 	// took は、カバレッジの測定で測ったことにする時間と、ミュータントを有効にした実行で足す時間です
 	// (待たない)。
 	took time.Duration
@@ -420,6 +425,22 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 		}
 	}
 	f.baselines = append(f.baselines, fakeBaseline{pkg: f.bins[bin], args: strings.Join(args, " ")})
+	if p := f.pkgs[f.bins[bin]]; p != nil && run != nil {
+		var only *fakeTest
+		n := 0
+		for _, t := range p.tests {
+			if run.MatchString(t.name) {
+				only, n = t, n+1
+			}
+		}
+		if n == 1 && only.aloneHang {
+			// 止まらない。上限(ctx)まで待つあいだは、ほかの偽の実行を止めないよう鍵を外す。
+			f.mu.Unlock()
+			<-ctx.Done()
+			f.mu.Lock()
+			return 0, fmt.Errorf("%w: exit status 1%w", errBaselineFailed, fakeExit{})
+		}
+	}
 	if p := f.pkgs[f.bins[bin]]; p != nil {
 		ran := map[string]bool{}
 		dirty := false
@@ -504,7 +525,7 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file string, _
 		if t.name != test {
 			continue
 		}
-		if t.recordFail || t.broken || t.soloBroken || t.baselineBroken {
+		if t.recordFail || t.broken || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == f.recordCalls[key] {
 			return nil, nil
 		}
 		return fakeInfections{t: t, src: src, pass: f.recordCalls[key]}, nil

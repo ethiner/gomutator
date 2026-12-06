@@ -712,8 +712,9 @@ func TestRunCrossPackagePartialBaseline(t *testing.T) {
 	// 使うテストが落ちる: これまでどおり e2e を外す。
 	rep, _ = run("TestZero")
 	checkCross(t, "TestZero が落ちる", rep, withoutE2E())
-	// TestZero は記録も単独の確かめも落ちるので、その警告も出る。
-	if want := []string{aloneFailureWarning("example.com/cross/e2e", []string{"TestZero"}), baselineFailureWarning("example.com/cross/e2e", "TestZero")}; !slices.Equal(rep.Warnings, want) {
+	// TestZero は記録も単独の確かめも落ちるが、e2e は外したので、一緒に実行する警告は出さない
+	// (外す警告と食い違う)。
+	if want := []string{baselineFailureWarning("example.com/cross/e2e", "TestZero")}; !slices.Equal(rep.Warnings, want) {
 		t.Errorf("TestZero が落ちる: 警告 = %q, want %q", rep.Warnings, want)
 	}
 }

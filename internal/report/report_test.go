@@ -480,7 +480,7 @@ func TestTextUninfected(t *testing.T) {
 	for _, want := range []string{
 		"Survived     a.go:3:",
 		" ROR < → > (テスト 1 個。記録では値が変わらない)",
-		"Survived 1 個のうち 1 個は、通るテストはあるが、記録した 2 回の実行では、どのテストでも変異の場所の値が元と変わらなかったので、実行せずに Survived にしました(値を変える入力がテストにないか、その式が評価されていないかもしれません)",
+		"Survived 1 個のうち 1 個は、通るテストはあるが、記録した 2 回の実行では、どのテストでも変異の場所の値が元と変わらなかったので、実行せずに Survived にしました(値を変える入力がテストにないか、その式が評価されていないかもしれません。map の順や時刻で値が変わる場所では、記録しなかった実行で変わることもあります)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("出力に %q がありません:\n%s", want, out)
@@ -525,8 +525,41 @@ func TestGitHubUninfected(t *testing.T) {
 	if err := GitHub(&buf, dir, "", &runner.Report{Results: uninfectedResults(t, dir)}); err != nil {
 		t.Fatal(err)
 	}
-	want := ",title=gomutator Survived::ROR < → > が生き残りました(テスト 1 個が通りますが、記録した 2 回の実行では、どのテストでも値が元と変わりませんでした。値を変える入力がテストにないか、その式が評価されていないかもしれません)"
+	want := ",title=gomutator Survived::ROR < → > が生き残りました(テスト 1 個が通りますが、記録した 2 回の実行では、どのテストでも値が元と変わりませんでした。値を変える入力がテストにないか、その式が評価されていないかもしれません。map の順や時刻で値が変わる場所では、記録しなかった実行で変わることもあります)"
 	if !strings.Contains(buf.String(), want) {
 		t.Errorf("出力に %q がありません:\n%s", want, buf.String())
+	}
+}
+
+// TestNarrowedSurvived は、通るテストの一部を、記録で値が変わらなかったので実行せずに出した Survived(Narrowed で、
+// Uninfected でない)を、「テストがすべて通った」と書かないことを確かめます。
+func TestNarrowedSurvived(t *testing.T) {
+	dir := t.TempDir()
+	rs := wideResults(t, dir)
+	rs[1].Narrowed = true
+	rep := &runner.Report{Results: rs, TestRuns: 1}
+	var gh bytes.Buffer
+	if err := GitHub(&gh, dir, "", rep); err != nil {
+		t.Fatal(err)
+	}
+	want := "ROR < → > が生き残りました(テスト 1 個のうち、記録で値が変わったものを実行して、どれも通りました。ほかは記録で値が変わらなかったので実行していません)"
+	if !strings.Contains(gh.String(), want) {
+		t.Errorf("GitHub の出力に %q がありません:\n%s", want, gh.String())
+	}
+	var txt bytes.Buffer
+	Text(&txt, dir, rep)
+	if want := " ROR < → > (テスト 1 個。値が変わるものだけ実行)"; !strings.Contains(txt.String(), want) {
+		t.Errorf("テキストの出力に %q がありません:\n%s", want, txt.String())
+	}
+	var js bytes.Buffer
+	if err := JSON(&js, dir, rep, "1.2.3"); err != nil {
+		t.Fatal(err)
+	}
+	var got mteReport
+	if err := json.Unmarshal(js.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if m := got.Files["a.go"].Mutants[1]; m.StatusReason != narrowedReason {
+		t.Errorf("statusReason = %q, want %q", m.StatusReason, narrowedReason)
 	}
 }

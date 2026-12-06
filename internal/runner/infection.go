@@ -113,8 +113,8 @@ func (u *runUnit) candidates() []string {
 }
 
 // record は、テスト元 s で束 batch(results の添字)のミュータントを絞るために、単位の和集合のテストのうち、まだ
-// 記録していないものを 1 つずつ記録のモードで 2 回実行します(テストごとに 1 回の Run で 1 回。2 回分を一緒に
-// 並べる)。s に単独で落ちるテストがあるなら絞らないので、記録しません。
+// 記録していないものを 1 つずつ記録のモードで 2 回実行します(テストごとに 1 回の Run で 1 回。1 回目を全部
+// 終えてから 2 回目を始める)。s に単独で落ちるテストがあるなら絞らないので、記録しません。
 func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
 	if len(s.cov.Failed) > 0 {
 		return nil
@@ -208,7 +208,7 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			tctx, cancel := context.WithTimeout(ctx, recordTimeout(s.cov.Durations[t]))
+			tctx, cancel := context.WithTimeout(ctx, cmp.Or(e.cfg.aloneTimeout, recordTimeout(s.cov.Durations[t])))
 			defer cancel()
 			_, err := e.tc.baseline(tctx, s.bin, s.dir, []string{"-test.run=" + coverage.RunPattern([]string{t})})
 			var exitErr *exec.ExitError
@@ -232,21 +232,8 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 	if s.alone == nil {
 		s.alone = map[string]bool{}
 	}
-	var failed []string
 	for j, t := range tests {
 		s.alone[t] = ok[j]
-		if !ok[j] {
-			failed = append(failed, t)
-		}
-	}
-	if len(failed) > 0 {
-		for t, ok := range s.alone {
-			if !ok && !slices.Contains(failed, t) {
-				failed = append(failed, t)
-			}
-		}
-		slices.Sort(failed)
-		s.aloneWarning = aloneFailureWarning(s.path, failed)
 	}
 	return nil
 }
@@ -254,7 +241,7 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 // plan は、テスト元 s でのミュータント r の単位で、実行するテストを決めます(u.pick、u.picked、u.together)。
 //
 //   - 単独で落ちるテストのあるテスト元か、単独で通ることを裏付けられないテスト(記録も単独の確かめも落ちた)を
-//     使う単位は、together(単位のテストを 1 つのプロセスで一緒に実行する。テストを単独で実行する前と同じ実行)にします。
+//     使う単位は、together(テスト元の全テストを 1 つのプロセスで一緒に実行する。テストを単独で実行する前と同じ実行)にします。
 //   - それ以外は、通るテストのうち、2 回の記録がどちらも r に感染しなかったものを外し(noInf なら外さない)、残りを
 //     カバレッジの測定で測った時間の短い順に(同じなら名前の順に)pick に並べます。外したものがあれば picked です。
 //   - 守り: 単位のどれかのテストで 2 回の記録が r について食い違ったら、その単位では何も外しません。食い違いは、

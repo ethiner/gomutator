@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
-	"github.com/ethiner/gomutator/internal/coverage"
 	"github.com/ethiner/gomutator/internal/identity"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
@@ -352,121 +351,28 @@ func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 	return nil
 }
 
-// baselineTests は、ほかのパッケージの判定に使うテスト元 s で、束 batch(results の添字)のミュータントが使うテストが
-// 変異なしで通ることを確かめ、s を使えないミュータントの添字を返します。全テストの実行(baseline)が済んでいれば
-// 何もしません。
+// baselineTests は、ほかのパッケージの判定に使うテスト元 s で、全テストを一緒に実行する単位(単独で落ちるテストの
+// あるテスト元と、単独の確かめでも落ちたテストを使う単位)を使う束 batch(results の添字)のために、s の全テストを
+// 変異なしで一緒に実行し(baseline。1 回の Run で 1 回)、落ちたら batch の全部を、s を使えないミュータントとして
+// 返します。全テストの実行が済んでいれば何もしません。
 //
-//  1. 束で使うテストの和集合を、一緒に変異なしで実行します(-test.run)。それが s の全テストになるときと、正規表現が
-//     長すぎるときは、全テストの実行(baseline)にします。前に一緒に通った組が和集合を含むなら、実行しません。
-//  2. 和集合が落ちたら、ミュータントごとに、そのミュータントが使うテストの組を一緒に実行して確かめ直し、落ちる組を
-//     使うミュータントだけを返します(組ごとに 1 回の Run で 1 回)。
+// 単独で実行する単位は、記録と単独の確かめで単独で通ることを裏付けるので、ここでは扱いません(全テストを変異なしで
+// 一緒に実行するのは、一緒に実行して判定する単位の裏付けだけ)。前は、束で使うテストの和集合と、ミュータントごとの
+// 組を一部だけ実行していましたが、判定もテストを単独で実行する形にしてからは、呼ぶのは全テストの単位だけで、一部の組の
+// 道は通らなくなったので消しました(2026-12-07)。
 //
-// 全テストでなく、使うテストだけを実行するのは、ほかのパッケージの判定では、--since で 1 個を数本のテストで判定する
-// ために、重いテスト元(runner なら 30 秒近い)の全テストを実行していたためです。束をまたいで「通ったテスト」を貯めて
-// 足りない分だけを実行すると、一緒に実行したことのない組でミュータントを実行し、順に依存するテストが変異と関係なく
-// 落ちて Killed になります。和集合が落ちたときにミュータントごとに確かめ直すのは、同じ
-// ミュータントの判定が、一緒に判定するミュータント(束の中身)で変わらないようにするためです(変わると、キャッシュ
-// ありと --no-cache で判定が食い違う)。和集合が通れば、その部分の組も通るとみなします(全テストが通ればどの部分も
-// 通るとみなす、自分のテスト元の変異なしの実行と同じ近似)。上限の下限は、全テストを実行していないときは、測った
-// テストごとの時間の合計を使います(defaultLimit)。
-//
-// 落ちた組の最初の失敗したテストは、s.baselineWarning に入れます(警告)。取り消しと起動の失敗はエラーで返します。
-func (e *runEnv) baselineTests(ctx context.Context, s *testSource, results []MutantResult, batch []int) ([]int, error) {
-	if s.baselined {
+// 落ちたときの最初の失敗したテストは、s.baselineWarning に入れます(警告)。取り消しと起動の失敗はエラーで返します。
+func (e *runEnv) baselineTests(ctx context.Context, s *testSource, batch []int) ([]int, error) {
+	if s.baselined || len(batch) == 0 {
 		return nil, nil
 	}
-	setOf := func(i int) []string {
-		u := results[i].unit(s)
-		if u.runsAll() {
-			return s.cov.Tests
+	if err := e.baseline(ctx, s); err != nil {
+		if s.baselineErr == nil {
+			return nil, err // 取り消しか、起動の失敗
 		}
-		return u.tests
+		return slices.Clone(batch), nil
 	}
-	var union []string
-	seen := map[string]bool{}
-	for _, i := range batch {
-		for _, t := range setOf(i) {
-			if !seen[t] {
-				seen[t] = true
-				union = append(union, t)
-			}
-		}
-	}
-	ok, err := e.checkSet(ctx, s, union)
-	if err != nil || ok {
-		return nil, err
-	}
-	var bad []int
-	for _, i := range batch {
-		ok, err := e.checkSet(ctx, s, setOf(i))
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			bad = append(bad, i)
-		}
-	}
-	return bad, nil
-}
-
-// checkSet は、テスト元 s のテスト tests を一緒に変異なしで実行して通るかを返します。結果は s に覚えます。
-// tests が全テストになるときと、正規表現が長すぎるときは全テストの実行(baseline)です。
-func (e *runEnv) checkSet(ctx context.Context, s *testSource, tests []string) (bool, error) {
-	if len(tests) == 0 || s.baselined {
-		return true, nil
-	}
-	set := map[string]bool{}
-	for _, t := range tests {
-		set[t] = true
-	}
-	for _, run := range s.passedRuns {
-		if containsAll(run, set) {
-			return true, nil
-		}
-	}
-	pattern := coverage.RunPattern(slices.Sorted(maps.Keys(set)))
-	if len(set) >= len(s.cov.Tests) || len(pattern) > maxRunPattern {
-		if s.baselineErr != nil {
-			return false, nil
-		}
-		err := e.baseline(ctx, s)
-		if err != nil && s.baselineErr == nil {
-			return false, err // 取り消しか、起動の失敗
-		}
-		return err == nil, nil
-	}
-	key := pattern
-	if _, failed := s.failedSets[key]; failed {
-		return false, nil
-	}
-	_, err := e.tc.baseline(ctx, s.bin, s.dir, []string{"-test.run=" + pattern})
-	var exitErr *exec.ExitError
-	if errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr) && ctx.Err() == nil {
-		fw := &failWatcher{}
-		fmt.Fprintln(fw, err.Error())
-		if s.failedSets == nil {
-			s.failedSets = map[string]string{}
-		}
-		s.failedSets[key] = fw.name()
-		if s.baselineWarning == "" {
-			s.baselineWarning = baselineFailureWarning(s.path, fw.name())
-		}
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("%s: %w", s.path, err)
-	}
-	s.passedRuns = append(s.passedRuns, set)
-	return true, nil
-}
-
-func containsAll(run, set map[string]bool) bool {
-	for t := range set {
-		if !run[t] {
-			return false
-		}
-	}
-	return true
+	return nil, nil
 }
 
 // runBaseline は、変異なしの実行を 1 回します。テストが落ちたら s.baselineErr と s.baselineWarning に覚えます
@@ -507,12 +413,16 @@ type pkgRun struct {
 //
 // 実行は、テスト元を pr.sources の順に 1 つずつ処理します。テスト元 s では、まだ検出されていない(Killed でも
 // Timeout でもない)ミュータントのうち、s に通るテストがあるものだけを集め、s のバイナリをビルドして(1 回の Run で
-// 1 回)、変異なしで全テストを実行し、並べて実行します。1 つもなければ s のバイナリはビルドしません。すべての
-// テスト元のあとで残ったものは Survived です。builder は並列に使えないので、ビルドはテスト元のあいだにだけ入ります。
+// 1 回)、記録と単独の確かめで実行するテストを決め、ミュータントを並べて実行します。1 つもなければ s のバイナリは
+// ビルドしません。すべてのテスト元のあとで残ったものは Survived です。builder は並列に使えないので、ビルドはテスト元の
+// あいだにだけ入ります。
 //
-// ほかのパッケージのテスト元 s で変異なしの全テストが失敗したら、止めずに警告を出し、s をこのパッケージの判定に
-// 使いません。集めたミュータントの Tests とテストのハッシュから s のテストを除き(除かないと、s が直ったあとも、
-// 実行していないテストで判定した記録を使い回す)、ほかに実行するテスト元がなければ NoCoverage にします。
+// 変異なしで全テストを実行するのは、自分のテスト元(s がこのパッケージ)と、ほかのテスト元のうち、全テストを一緒に
+// 実行する単位(単独で落ちるテストのあるテスト元と、単独の確かめでも落ちたテストを使う単位)があるときだけです。
+// 単独で実行するテストは、記録と単独の確かめで、単独で通ることを裏付けます。ほかのパッケージのテスト元 s で、
+// その全テストの実行が失敗したら、止めずに警告を出し、一緒に実行する単位を使うミュータントの判定に s を使いません。
+// 集めたミュータントの Tests とテストのハッシュから s のテストを除き(除かないと、s が直ったあとも、実行していない
+// テストで判定した記録を使い回す)、ほかに実行するテスト元がなければ NoCoverage にします。
 // s のカバレッジ用のビルドか測定が失敗したときも、同じく警告を出して、s を初めから使いません。
 // s がこのパッケージなら、どちらもエラーで止めます。外したときは、記録にこのパッケージのハッシュを付けません
 // (pr.dropped。saveSnapshot)。
@@ -653,7 +563,8 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	}
 	// ran は、どこかのテスト元で実行したミュータント、narrowed は、どこかのテスト元で記録で絞ってテストを
 	// 省いたミュータントです(最後に印を決める)。
-	ran, narrowed := map[int]bool{}, map[int]bool{}
+	// ranTogether は、どこかのテスト元で、全テストを一緒に実行する単位で実行したミュータントです(印 together)。
+	ran, narrowed, ranTogether := map[int]bool{}, map[int]bool{}, map[int]bool{}
 	for _, s := range sources {
 		var batch []int
 		for _, i := range pending {
@@ -686,6 +597,9 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 				r := &results[i]
 				r.useUnits(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src == s }))
 				r.testHashes = subset(pr.testHashes, r.Tests)
+				// 外したテスト元では一緒に実行しないので、残った単位と、実行した形から決め直す(外したテスト元のために、
+				// 一緒に実行していない判定に印を残さない)。
+				r.together = isolatedFailures(r.units) || ranTogether[i]
 			}
 			batch = slices.DeleteFunc(batch, func(i int) bool { return slices.Contains(bad, i) })
 		}
@@ -697,7 +611,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 				return nil, nil, err
 			}
 		} else if len(s.cov.Failed) > 0 {
-			bad, err := e.baselineTests(ctx, s, results, batch)
+			bad, err := e.baselineTests(ctx, s, batch)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -719,13 +633,18 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 		var together []int
 		batch = slices.DeleteFunc(batch, func(i int) bool {
-			plan(s, &results[i], e.cfg.NoInfection)
-			u := results[i].unit(s)
+			r := &results[i]
+			plan(s, r, e.cfg.NoInfection)
+			u := r.unit(s)
 			if u.together {
 				together = append(together, i)
-				if len(s.cov.Failed) == 0 && !slices.Contains(warnings, s.aloneWarning) {
-					// 単独の確かめでも落ちたテストを使うので、一緒に実行する(Killed の意味が変わるので知らせる)。
-					warnings = append(warnings, s.aloneWarning)
+				if len(s.cov.Failed) == 0 {
+					// 単独の確かめでも落ちたテストを使うので、テスト元の全テストを一緒に実行する。Tests、AllTests、
+					// テストのハッシュも、実際に実行する全テストにする(表示の数と JSON の coveredBy が KilledBy を含み、
+					// キャッシュも実行した集合で確かめる)。
+					u.tests, u.all = s.cov.Tests, true
+					r.useUnits(r.units)
+					r.testHashes = subset(pr.testHashes, r.Tests)
 				}
 				return false
 			}
@@ -739,12 +658,13 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		// 変異なしで通るかを確かめる(単独で落ちるテストのあるテスト元は、上で確かめてある。自分のテスト元は全テストの
 		// 実行が通っている)。
 		if s != own && len(s.cov.Failed) == 0 && len(together) > 0 {
-			bad, err := e.baselineTests(ctx, s, results, together)
+			bad, err := e.baselineTests(ctx, s, together)
 			if err != nil {
 				return nil, nil, err
 			}
 			drop(bad)
 		}
+		warnings = appendNew(warnings, aloneWarnings(s, results, batch, e.cfg.NoInfection)...)
 		// 上限は、外す前の単位で決める(一緒に実行する単位は全テスト)。テスト 1 本ずつの起動にも、この値を使う。
 		for _, i := range batch {
 			r := &results[i]
@@ -762,6 +682,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			} else {
 				r.together = r.together || r.unit(s).together
 			}
+			ranTogether[i] = ranTogether[i] || results[i].unit(s).together
 			ran[i] = true
 			narrowed[i] = narrowed[i] || results[i].unit(s).picked
 		}
@@ -777,6 +698,57 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 	}
 	return results, warnings, nil
+}
+
+// aloneWarnings は、テスト元 s で束 batch(外したあとの results の添字)の判定に使う、単独で通ることを記録で
+// 裏付けられなかったテストの警告を、テストごとに返します(名前の順)。
+//
+//   - 単独の確かめでも落ちたテスト(一緒に実行する単位で使う): aloneFailureWarning。外したテスト元のものは出さない
+//     (外す警告と食い違う)。
+//   - 記録のモードでは落ちたが、単独の確かめで通ったので、1 本ずつ単独で実行するテスト: recheckWarning。
+//     --no-infection では記録しないので出しません。
+func aloneWarnings(s *testSource, results []MutantResult, batch []int, noInf bool) []string {
+	if len(s.cov.Failed) > 0 {
+		return nil
+	}
+	failed, rechecked := map[string]bool{}, map[string]bool{}
+	for _, i := range batch {
+		u := results[i].unit(s)
+		if u == nil {
+			continue
+		}
+		if u.together {
+			for _, t := range u.candidates() {
+				if ok, done := s.alone[t]; done && !ok {
+					failed[t] = true
+				}
+			}
+			continue
+		}
+		for _, t := range u.pick {
+			if !noInf && !s.recordedAlone(t) && s.alone[t] {
+				rechecked[t] = true
+			}
+		}
+	}
+	var out []string
+	for _, t := range slices.Sorted(maps.Keys(failed)) {
+		out = append(out, aloneFailureWarning(s.path, t, noInf))
+	}
+	for _, t := range slices.Sorted(maps.Keys(rechecked)) {
+		out = append(out, recheckWarning(s.path, t))
+	}
+	return out
+}
+
+// appendNew は、ws にない警告だけを足します。
+func appendNew(ws []string, add ...string) []string {
+	for _, w := range add {
+		if !slices.Contains(ws, w) {
+			ws = append(ws, w)
+		}
+	}
+	return ws
 }
 
 // isolatedFailures は、units のどれかのテスト元に、単独で落ちるテストがあるか(全テストを一緒に実行して判定する

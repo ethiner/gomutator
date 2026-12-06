@@ -166,6 +166,10 @@ func TestRunInfectionUnnarrowed(t *testing.T) {
 		// 起動では落ちることがある。2026-12-06 の計測)。
 		{"別のテストの記録が食い違う", func(a, b *fakeTest) { a.uninfected = nil; a.firstOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true},
 		{"記録が落ちる", func(a, b *fakeTest) { a.recordFail = true }, "TestA", Survived, true, true},
+		// 2 回の記録の片方だけが落ちたテストは、通ったほうの 1 回で「感染しない」とみなさない(単独の確かめをして
+		// 実行する)。
+		{"1 回目の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 1 }, "TestB", Killed, true, true},
+		{"2 回目の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 2 }, "TestB", Killed, true, true},
 		{"単独で落ちるテストがある", func(a, b *fakeTest) { a.alone = true }, "*", Killed, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

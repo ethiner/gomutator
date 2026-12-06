@@ -20,8 +20,11 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 	for _, r := range rep.Results {
 		tests := ""
 		note := ""
-		if r.Uninfected {
+		switch {
+		case r.Uninfected:
 			note = "。記録では値が変わらない"
+		case r.Narrowed && r.Status == runner.Survived:
+			note = "。値が変わるものだけ実行"
 		}
 		switch {
 		case r.AllTests:
