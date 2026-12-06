@@ -815,8 +815,8 @@ type verdict struct {
 //   - Killed: 失敗したテストが、いま判定に使うべきテストで、いまの内容で、このミュータントに対して単独で失敗し、
 //     いまの内容で変異なしに単独で通ったことがある(2 回の記録か、単独の確かめ)。
 //   - 単独で通ることを裏付けられなかったテスト(記録が落ち、変異なしの単独の確かめも落ちたか時間切れ。aloneFailed)は、
-//     単独の起動の代わりに、テスト元の全テストを一緒に実行した起動で裏付けてよい(そのテストを
-//     単独で通ったとみなして使うと、単独で通ることの裏付けが破れる)。
+//     単独の起動でなく、テスト元の全テストを一緒に実行した起動で裏付ける(そのテストを単独で
+//     通ったとみなして単独で使う壊し方を捕まえる)。
 //   - Timeout: 判定に使うべきテストのどれかが、いまの内容で、いまの上限以上の時間、終わらなかった。
 //   - NoCoverage: 判定に使うべきテストがない。
 func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
@@ -824,7 +824,7 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	ran := func(result, test string, least time.Duration) bool {
 		together := aloneFailed(w, test, ledger)
 		return slices.ContainsFunc(ledger, func(e vExec) bool {
-			return !e.rec && !e.base && (e.alone || together) && e.id == v.id && e.sv == w.sv(v.id) && e.test == test &&
+			return !e.rec && !e.base && e.alone != together && e.id == v.id && e.sv == w.sv(v.id) && e.test == test &&
 				e.version == w.version(test) && e.result == result && e.ran >= least
 		})
 	}
