@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -51,6 +52,16 @@ func G[K comparable, V any, MM ~map[K]V](mm MM, m2 map[K]V) int {
 	}
 	return n
 }
+
+func H(m map[int]int) func() int {
+	return func() int {
+		n := 0
+		for k := range m {
+			n += k
+		}
+		return n
+	}
+}
 `
 
 // TestMapRanges は、言語のバージョンが go1.23 以上のファイルで、map の range の式だけを _gomutator_seq で包むことを
@@ -97,8 +108,8 @@ func TestMapRanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := in.MapRanges(); n != 5 {
-		t.Errorf("包んだ range = %d, want 5", n)
+	if n := in.MapRanges(); n != 6 {
+		t.Errorf("包んだ range = %d, want 6", n)
 	}
 	src := write(in)
 	for _, want := range []string{
@@ -129,7 +140,7 @@ func TestMapRanges(t *testing.T) {
 		t.Errorf("包みの場所がミュータントの場所 %d になりました", s.ID)
 	}
 
-	if in.DropMapRanges("example.com/other") != nil || in.MapRanges() != 5 {
+	if in.DropMapRanges("example.com/other") != nil || in.MapRanges() != 6 {
 		t.Errorf("ほかのパッケージの包みを外したのに、このパッケージの包みが %d になりました", in.MapRanges())
 	}
 	restore := in.DropMapRanges("example.com/p")
@@ -139,9 +150,25 @@ func TestMapRanges(t *testing.T) {
 	if src := write(in); strings.Contains(src, identSeq+"(") {
 		t.Errorf("包みを外したのに包んでいます:\n%s", src)
 	}
+	// 包みの中の位置は、包みを囲むミュータントの場所(H の return の関数リテラルのゼロ値)を指す(包みを範囲に
+	// 入れると、一番内側の範囲が場所のない包みになり、ビルドのエラーの位置から場所を引けない)。
+	all, err := New([]*Package{p}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allLines := strings.Split(write(all), "\n")
+	ln := slices.IndexFunc(allLines, func(l string) bool {
+		return strings.Contains(l, "range _gomutator_seq(m) {") && strings.HasPrefix(l, "\t\t")
+	})
+	if ln < 0 {
+		t.Fatalf("H の包みがありません")
+	}
+	if s := out.SiteAt(out.Overlay[orig], ln+1, strings.Index(allLines[ln], identSeq)+1); s == nil {
+		t.Errorf("包みの中の位置で、囲む場所が見つかりません: %q", allLines[ln])
+	}
 	// 外しても直らなかったときは戻せる。
 	restore()
-	if in.MapRanges() != 5 || !strings.Contains(write(in), "range _gomutator_seq(m2)") {
+	if in.MapRanges() != 6 || !strings.Contains(write(in), "range _gomutator_seq(m2)") {
 		t.Errorf("戻したのに包みが %d です", in.MapRanges())
 	}
 }
