@@ -336,6 +336,7 @@ func (e *runEnv) measure(ctx context.Context, s *testSource) error {
 // 1 回の Run で 1 回だけです。テストが落ちたら(テストバイナリが 0 でない終了コードで終わった)s.baselineErr と
 // s.baselineWarning に覚え、次からは試さずに同じエラーを返します。取り消されたときと、テストバイナリを起動できな
 // かったときは、覚えずにエラーを返します(テストが落ちたと取り違えて、テスト元を外した結果を保存しないため)。
+// 落ちたときは、map の range の包みのせいでないかを確かめます(unwrapMapRanges)。
 func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 	if s.baselined {
 		return nil
@@ -344,11 +345,60 @@ func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 		return s.baselineErr
 	}
 	took, err := e.runBaseline(ctx, s, nil)
+	if err != nil && s.baselineErr != nil {
+		took, err = e.unwrapMapRanges(ctx, s, err)
+	}
 	if err != nil {
 		return err
 	}
 	s.took, s.baselined = took, true
 	return nil
+}
+
+// unwrapMapRanges は、テスト元 s の変異なしの実行が落ちたとき(failed)、map の range の包み(記録で map の順を変える
+// ためのもの)のせいかを確かめます。s のパッケージの包みを外して s のバイナリをビルドし直し、もう一度実行します。
+// それでも落ちたら、どのパッケージの包みも外して、もう一度だけ試します(s のバイナリは、s がリンクするほかの
+// パッケージの包みも含む)。通ったら警告を残し、外す包みがないか、外しても落ちたら、落ちた実行のエラーを返します
+// (s.baselineErr と s.baselineWarning は、最後の実行のもの)。包みは、AllocsPerRun のように割り当てを数えるテストや、
+// 呼び出し元の関数の名前を見るテスト(包んだ range の本体は関数になる)を変えることがあります。
+func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed error) (time.Duration, error) {
+	if e.b == nil || e.b.in == nil {
+		return 0, failed
+	}
+	for i, pkg := range []string{s.path, ""} {
+		if !e.b.in.DropMapRanges(pkg) {
+			continue
+		}
+		if err := e.b.regenerate(); err != nil {
+			return 0, err
+		}
+		bin := s.binPath(e.tmp, "nomap"+strconv.Itoa(i))
+		if err := e.b.build(ctx, s.path, bin); err != nil {
+			return 0, err
+		}
+		s.bin, s.baselineErr, s.baselineWarning = bin, nil, ""
+		took, err := e.runBaseline(ctx, s, nil)
+		if err == nil {
+			e.b.mapWarnings = append(e.b.mapWarnings, mapRangeBaselineWarning(s.path, pkg))
+			return took, nil
+		}
+		if s.baselineErr == nil {
+			return 0, err // 取り消しか、起動の失敗
+		}
+		failed = err
+	}
+	return 0, failed
+}
+
+// mapRangeBaselineWarning は、変異なしの実行が map の range を包んだときだけ落ちたので、包みを外したときの警告です。
+// pkg は外したパッケージです(空なら全部)。
+func mapRangeBaselineWarning(source, pkg string) string {
+	what := pkg + " の map の range を"
+	if pkg == "" {
+		what = "どのパッケージの map の range も"
+	}
+	return fmt.Sprintf("%s のテストは、map の range を包むと変異なしの実行で落ちたので、%s包まずにビルドし直しました"+
+		"(感染の記録で map の順を変える回は、そこでは自然の順と同じになります)", source, what)
 }
 
 // baselineTests は、ほかのパッケージの判定に使うテスト元 s で、全テストを一緒に実行する単位(単独で落ちるテストの

@@ -1,8 +1,9 @@
 package runner
 
 // 感染で選ぶ方式です。テスト元の切り替え用のバイナリで、通るテストを 1 つずつ
-// 記録のモード(instrument.EnvRecord)で 2 回実行し、ミュータントごとに、値が元と変わった(感染した)テストだけを、
-// 1 本ずつ単独で実行します(「判定もテストを単独で実行する」)。
+// 記録のモード(instrument.EnvRecord)で 4 回(map の range を自然の順で 2 回と、キーの昇順と降順で 1 回ずつ)実行し、
+// ミュータントごとに、値が元と変わった(感染した)テストだけを、1 本ずつ単独で実行します(「判定もテストを単独で
+// 実行する」)。
 
 import (
 	"cmp"
@@ -39,8 +40,9 @@ func (s idSet) infects(m instrument.Mutant) bool {
 }
 
 // recordTest は、切り替え用のバイナリ bin で、テスト test だけを記録のモードで 1 回実行し、感染したミュータントを
-// 返します(toolchain.record の本物)。テストが落ちたとき、上限 timeout を過ぎたとき、記録を読めないときは nil です。
-func recordTest(ctx context.Context, bin, dir, test, file string, timeout time.Duration) (infections, error) {
+// 返します(toolchain.record の本物)。order が空でなければ、map の range をその順(asc か desc)で回します
+// (instrument.EnvMapOrder)。テストが落ちたとき、上限 timeout を過ぎたとき、記録を読めないときは nil です。
+func recordTest(ctx context.Context, bin, dir, test, file, order string, timeout time.Duration) (infections, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -53,6 +55,9 @@ func recordTest(ctx context.Context, bin, dir, test, file string, timeout time.D
 	cmd := exec.CommandContext(tctx, bin, "-test.run="+coverage.RunPattern([]string{test}))
 	cmd.Dir = dir
 	cmd.Env = append(environ(-1), instrument.EnvRecord+"="+file)
+	if order != "" {
+		cmd.Env = append(cmd.Env, instrument.EnvMapOrder+"="+order)
+	}
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	err := proctree.Run(cmd)
 	var exitErr *exec.ExitError
@@ -92,10 +97,47 @@ func readRecord(file string) infections {
 	return set
 }
 
-// testRecord は、テスト元のテスト 1 つの記録です(記録のモードで 2 回実行した結果)。runs のどちらかが nil なら、
-// その回は落ちたか、時間切れか、記録を読めませんでした。
+// recordPasses は、テスト 1 つを記録する回数です。passOrders は回ごとの map の range の順です(空は自然の順)。
+//
+// 自然の順の 2 回は、時刻やゴルーチンで分かれる場所の守りです(2 回で食い違ったら絞らない)。小さな map の range は
+// 入れた順の輪をどこから始めるかだけが乱数で決まるので、自然の順の 2 回はほとんど同じ順しか見ません。昇順と降順の
+// 2 回で、2 要素の順で決まる感染は
+// 必ず見えます。判定の起動は自然の順のままです。
+const recordPasses = 4
+
+var passOrders = [recordPasses]string{"", "", "asc", "desc"}
+
+// testRecord は、テスト元のテスト 1 つの記録です(記録のモードで recordPasses 回実行した結果)。runs のどれかが
+// nil なら、その回は落ちたか、時間切れか、記録を読めませんでした。
 type testRecord struct {
-	runs [2]infections
+	runs [recordPasses]infections
+}
+
+// clean は、どの回の記録もそろっていて(落ちていない)、どの回もミュータント m に感染しなかったかを返します
+// (テストを外してよい)。
+func (rec *testRecord) clean(m instrument.Mutant) bool {
+	for _, r := range rec.runs {
+		if r == nil || r.infects(m) {
+			return false
+		}
+	}
+	return true
+}
+
+// mixed は、そろった回の記録のあいだで、m に感染したかが食い違うかを返します(plan の守り)。
+func (rec *testRecord) mixed(m instrument.Mutant) bool {
+	seen, inf := false, false
+	for _, r := range rec.runs {
+		if r == nil {
+			continue
+		}
+		if i := r.infects(m); !seen {
+			seen, inf = true, i
+		} else if i != inf {
+			return true
+		}
+	}
+	return false
 }
 
 // recordTimeout は、テスト 1 つの記録の上限です。カバレッジの測定で測った時間 took から決めます。超えたら、
@@ -113,8 +155,8 @@ func (u *runUnit) candidates() []string {
 }
 
 // record は、テスト元 s で束 batch(results の添字)のミュータントを絞るために、単位の和集合のテストのうち、まだ
-// 記録していないものを 1 つずつ記録のモードで 2 回実行します(テストごとに 1 回の Run で 1 回。1 回目を全部
-// 終えてから 2 回目を始める)。s に単独で落ちるテストがあるなら絞らないので、記録しません。
+// 記録していないものを 1 つずつ記録のモードで recordPasses 回実行します(テストごとに 1 回の Run で 1 回。自然の順の
+// 1 回目を全部終えてから、残りの回を始める)。s に単独で落ちるテストがあるなら絞らないので、記録しません。
 func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
 	if len(s.cov.Failed) > 0 {
 		return nil
@@ -137,28 +179,30 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 		return err
 	}
 	recs := make([]testRecord, len(tests))
-	errs := make([]error, 2*len(tests))
+	errs := make([]error, recordPasses*len(tests))
 	sem := make(chan struct{}, e.cfg.Parallel)
-	// 1 回目を全部終えてから 2 回目を始める。同じテストの 2 回を同時に走らせると、時刻で分かれるテストが 2 回とも
-	// 同じ向きにそろいやすく、守りが効かない。
-	for pass := 0; pass < 2; pass++ {
+	// 自然の順の 1 回目を全部終えてから、残りの回を始める。同じテストの自然の順の 2 回を同時に走らせると、時刻で
+	// 分かれるテストが 2 回とも同じ向きにそろいやすく、守りが効かない。
+	for _, passes := range [][]int{{0}, {1, 2, 3}} {
 		var wg sync.WaitGroup
-		for i, t := range tests {
-			wg.Add(1)
-			sem <- struct{}{}
-			go func() {
-				defer wg.Done()
-				defer func() { <-sem }()
-				file := filepath.Join(work, fmt.Sprintf("%d.%d.txt", len(s.rec)+i, pass))
-				recs[i].runs[pass], errs[2*i+pass] = e.tc.record(ctx, s.bin, s.dir, t, file, recordTimeout(s.cov.Durations[t]))
-			}()
+		for _, pass := range passes {
+			for i, t := range tests {
+				wg.Add(1)
+				sem <- struct{}{}
+				go func() {
+					defer wg.Done()
+					defer func() { <-sem }()
+					file := filepath.Join(work, fmt.Sprintf("%d.%d.txt", len(s.rec)+i, pass))
+					recs[i].runs[pass], errs[recordPasses*i+pass] = e.tc.record(ctx, s.bin, s.dir, t, file, passOrders[pass], recordTimeout(s.cov.Durations[t]))
+				}()
+			}
 		}
 		wg.Wait()
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%s: 感染の記録: %w", s.path, err)
 	}
-	e.rep.RecordRuns += 2 * len(tests)
+	e.rep.RecordRuns += recordPasses * len(tests)
 	if s.rec == nil {
 		s.rec = map[string]*testRecord{}
 	}
@@ -168,8 +212,9 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 	return nil
 }
 
-// recordedAlone は、テスト元 s のテスト t の 2 回の記録が、どちらも通ったかを返します(記録は、切り替え用の
-// バイナリで変異なしに t だけを実行するので、単独で通ることの裏付けになる)。
+// recordedAlone は、テスト元 s のテスト t の自然の順の 2 回の記録が、どちらも通ったかを返します(記録は、切り替え用の
+// バイナリで変異なしに t だけを実行するので、単独で通ることの裏付けになる。順を変えた回は、判定の起動と同じ実行では
+// ないので使わない)。
 func (s *testSource) recordedAlone(t string) bool {
 	rec := s.rec[t]
 	return rec != nil && rec.runs[0] != nil && rec.runs[1] != nil
@@ -242,10 +287,11 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 //
 //   - 単独で落ちるテストのあるテスト元か、単独で通ることを裏付けられないテスト(記録も単独の確かめも落ちた)を
 //     使う単位は、together(テスト元の全テストを 1 つのプロセスで一緒に実行する。テストを単独で実行する前と同じ実行)にします。
-//   - それ以外は、通るテストのうち、2 回の記録がどちらも r に感染しなかったものを外し(noInf なら外さない)、残りを
-//     カバレッジの測定で測った時間の短い順に(同じなら名前の順に)pick に並べます。外したものがあれば picked です。
-//   - 守り: 単位のどれかのテストで 2 回の記録が r について食い違ったら、その単位では何も外しません。食い違いは、
-//     その位置の値が map の順や時刻で変わる印で、2 回とも感染しなかったテストも、判定の起動では感染して落ちることが
+//   - それ以外は、通るテストのうち、記録の 4 回がそろっていて、どの回も r に感染しなかったものを外し(noInf なら
+//     外さない。速いテストは外さずに後ろに回す)、残りをカバレッジの測定で測った時間の短い順に(同じなら名前の順に)
+//     pick に並べます。外したものがあれば picked です。
+//   - 守り: 単位のどれかのテストで、そろった回の記録が r について食い違ったら、その単位では何も外しません。食い違いは、
+//     その位置の値が map の順や時刻で変わる印で、どの回も感染しなかったテストも、判定の起動では感染して落ちることが
 //     あるためです(2026-12-06 の計測で、そのテストだけを残す形では、map の順で決まる sort の変異を、テストを
 //     外した回に取りこぼすことがあった)。
 //
@@ -266,13 +312,13 @@ func plan(s *testSource, r *MutantResult, noInf bool, keepFast time.Duration) {
 			u.together = true
 			return
 		}
-		if recorded && s.rec[t].runs[0].infects(r.Mutant) != s.rec[t].runs[1].infects(r.Mutant) {
+		if rec := s.rec[t]; rec != nil && rec.mixed(r.Mutant) {
 			mixed = true
 		}
 	}
 	var pick, kept []string
 	for _, t := range cands {
-		if !noInf && !mixed && s.recordedAlone(t) && !s.rec[t].runs[0].infects(r.Mutant) && !s.rec[t].runs[1].infects(r.Mutant) {
+		if !noInf && !mixed && s.recordedAlone(t) && s.rec[t].clean(r.Mutant) {
 			// 記録でどの回も感染しなかった。速いテストは外さずに、感染したテストのあとで実行する(fastTestLimit)。
 			if d := s.cov.Durations[t]; d > 0 && d < keepFast {
 				kept = append(kept, t)
@@ -293,7 +339,7 @@ func plan(s *testSource, r *MutantResult, noInf bool, keepFast time.Duration) {
 }
 
 // fastTestLimit は、記録で感染しなくても外さないテストの、カバレッジの測定で測った時間の上限です(これより短い
-// テストは、感染したテストのあとに 1 本ずつ実行する)。map の順や時刻で決まる場所では、2 回の記録がどちらも感染を
+// テストは、感染したテストのあとに 1 本ずつ実行する)。map の順や時刻で決まる場所では、記録がどの回も感染を
 // 見落とし、判定の起動では感染して落ちることがあるので、起動 1 回の費用が小さいテストは、
 // 外さずに確かめます。0.5 秒にした根拠は、gomutator 自身のテストの時間です
 // (テストの中の時間が 50 ミリ秒未満か 1 秒以上かに分かれ、測った時間には起動の

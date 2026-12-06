@@ -1,0 +1,305 @@
+package instrument
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// mapRangeSrc は、包む range と包まない range を並べたパッケージです。x < 0 はミュータントの場所(ファイルを残すため)。
+const mapRangeSrc = `package p
+
+type M map[string]int
+
+func F(m map[int]int, n M, s []int, a [2]int) (x int) {
+	for k, v := range m {
+		x += k * v
+	}
+	for k := range n {
+		x += len(k)
+	}
+	for range m {
+		x++
+	}
+	for _, v := range s {
+		x += v
+	}
+	for range a {
+	}
+	for k := range m {
+		defer func() { x += k }()
+	}
+	for k := range m {
+		func() { defer func() {}() }()
+		x += k
+	}
+	if x < 0 {
+		return 0
+	}
+	return x
+}
+
+func G[K comparable, V any, MM ~map[K]V](mm MM, m2 map[K]V) int {
+	n := 0
+	for range mm {
+		n++
+	}
+	for range m2 {
+		n++
+	}
+	return n
+}
+`
+
+// TestMapRanges は、言語のバージョンが go1.23 以上のファイルで、map の range の式だけを _gomutator_seq で包むことを
+// 確かめます。スライス、配列、型パラメーターの range と、本体に defer がある range は包みません(関数リテラルの中の
+// defer は数えない)。DropMapRanges のあとは包みません。包んだソースは、ランタイムファイルと合わせて型検査を通ります。
+func TestMapRanges(t *testing.T) {
+	dir := t.TempDir()
+	p := checkPkg(t, dir, mapRangeSrc)
+	orig := filepath.Join(dir, "p.go")
+	var out *Output
+	write := func(in *Instrumenter) string {
+		t.Helper()
+		var err error
+		out, err = in.Write(t.TempDir(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := os.ReadFile(out.Overlay[orig])
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt, err := os.ReadFile(out.Overlay[filepath.Join(dir, RuntimeFileName)])
+		if err != nil {
+			t.Fatal(err)
+		}
+		typeCheck(t, map[string][]byte{"p.go": src, RuntimeFileName: rt})
+		return string(src)
+	}
+
+	p.GoVersion = "1.22"
+	in, err := New([]*Package{p}, Options{Mutators: rorOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := in.MapRanges(); n != 0 {
+		t.Errorf("go 1.22 で包んだ range = %d, want 0", n)
+	}
+	if src := write(in); strings.Contains(src, identSeq) {
+		t.Errorf("go 1.22 なのに包んでいます:\n%s", src)
+	}
+
+	p.GoVersion = "1.23"
+	in, err = New([]*Package{p}, Options{Mutators: rorOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := in.MapRanges(); n != 5 {
+		t.Errorf("包んだ range = %d, want 5", n)
+	}
+	src := write(in)
+	for _, want := range []string{
+		"for k, v := range _gomutator_seq(m) {",
+		"for k := range _gomutator_seq(n) {",
+		"for range _gomutator_seq(m) {",
+		"for _, v := range s {",
+		"for range a {",
+		"for k := range m {\n\t\tdefer",
+		"for k := range _gomutator_seq(m) {\n\t\tfunc()",
+		"for range mm {",
+		"for range _gomutator_seq(m2) {",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("変換後のソースに %q がありません:\n%s", want, src)
+		}
+	}
+	// 行番号は変わらない。
+	if strings.Count(src, "\n") != strings.Count(mapRangeSrc, "\n") {
+		t.Errorf("行の数が変わりました")
+	}
+	// ミュータントの場所は包みがあっても引け、包みの場所はミュータントの場所にならない。
+	lines := strings.Split(src, "\n")
+	if s := out.SiteAt(out.Overlay[orig], 27, strings.Index(lines[26], "x ")+1); s == nil {
+		t.Errorf("x < 0 の場所が見つかりません: %q", lines[26])
+	}
+	if s := out.SiteAt(out.Overlay[orig], 6, strings.Index(lines[5], identSeq)+1); s != nil {
+		t.Errorf("包みの場所がミュータントの場所 %d になりました", s.ID)
+	}
+
+	if in.DropMapRanges("example.com/other") || in.MapRanges() != 5 {
+		t.Errorf("ほかのパッケージの包みを外したのに、このパッケージの包みが %d になりました", in.MapRanges())
+	}
+	if !in.DropMapRanges("example.com/p") || in.MapRanges() != 0 || in.DropMapRanges("") {
+		t.Errorf("包みを外せません(残り %d)", in.MapRanges())
+	}
+	if src := write(in); strings.Contains(src, identSeq+"(") {
+		t.Errorf("包みを外したのに包んでいます:\n%s", src)
+	}
+}
+
+// mapOrderProgram は、_gomutator_seq で回した順を 1 行ずつ出す main です。
+const mapOrderProgram = `package main
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"testing"
+)
+
+type key struct {
+	a int8
+	b string
+}
+
+type M map[int]string
+
+func sum(m map[int]int) int {
+	n := 0
+	for k, v := range _gomutator_seq(m) {
+		n += k * v
+	}
+	return n
+}
+
+func line(parts ...any) string { return strings.TrimSpace(fmt.Sprintln(parts...)) }
+
+func main() {
+	ints := map[int]bool{}
+	for i := 0; i < 13; i++ {
+		ints[(i*7)%13-4] = true
+	}
+	var s []any
+	for k := range _gomutator_seq(ints) {
+		s = append(s, k)
+	}
+	fmt.Println("ints", line(s...))
+
+	s = nil
+	for k, v := range _gomutator_seq(M{2: "b", 1: "a", 3: "c"}) {
+		s = append(s, fmt.Sprint(k, v))
+	}
+	fmt.Println("named", line(s...))
+
+	s = nil
+	for k := range _gomutator_seq(map[key]int{{1, "b"}: 0, {1, "a"}: 0, {-1, "z"}: 0}) {
+		s = append(s, fmt.Sprint(k.a, k.b))
+	}
+	fmt.Println("struct", line(s...))
+
+	s = nil
+	for k := range _gomutator_seq(map[any]int{nil: 0, 2: 0, 1: 0, "x": 0}) {
+		s = append(s, fmt.Sprint(k))
+	}
+	fmt.Println("any", line(s...))
+
+	fl := map[float64]int{1: 1, math.NaN(): 2, -2: 3}
+	fl[math.NaN()] = 4
+	s = nil
+	for k, v := range _gomutator_seq(fl) {
+		s = append(s, fmt.Sprint(k, v))
+	}
+	fmt.Println("float", line(s...))
+
+	m := map[int]int{1: 1, 2: 2, 3: 3, 4: 4, 5: 5}
+	s = nil
+	for k, v := range _gomutator_seq(m) {
+		if k == 1 {
+			delete(m, 3)
+			m[2] = 20
+		}
+		s = append(s, fmt.Sprint(k, v))
+		if k == 4 {
+			break
+		}
+	}
+	fmt.Println("edit", line(s...))
+
+	m = map[int]int{1: 2, 3: 4}
+	fmt.Println("allocs", testing.AllocsPerRun(100, func() { sum(m) }))
+}
+`
+
+// TestMapOrderRuntime は、_gomutator_seq が、環境変数 EnvMapOrder がなければ map をそのまま回し、asc ならキーの昇順、
+// desc なら降順に回すことを確かめます。キーは整数、名前付きの map、構造体、interface(nil を含む)、NaN を含む浮動小数点数
+// です。回すあいだに消したキーは飛ばし、書き換えた値はその値で回します。
+func TestMapOrderRuntime(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go build を使う")
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":        "module example.com/order\n\ngo 1.23\n",
+		RuntimeFileName: string(RuntimeSource("main", 0, 1)),
+		"main.go":       mapOrderProgram,
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(dir, "order.exe")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	run := func(order string) map[string]string {
+		t.Helper()
+		cmd := exec.Command(bin)
+		cmd.Env = os.Environ()
+		if order != "" {
+			cmd.Env = append(cmd.Env, EnvMapOrder+"="+order)
+		}
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s で実行: %v", order, err)
+		}
+		got := map[string]string{}
+		for _, l := range strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n") {
+			name, rest, _ := strings.Cut(l, " ")
+			got[name] = rest
+		}
+		return got
+	}
+	want := map[string]map[string]string{
+		"asc": {
+			"ints":   "-4 -3 -2 -1 0 1 2 3 4 5 6 7 8",
+			"named":  "1a 2b 3c",
+			"struct": "-1z 1a 1b",
+			"any":    "<nil> 1 2 x",
+			"float":  "NaN NaN -2 3 1 1", // NaN の 2 つの順は写した順(決まらない)なので、値を外して比べる
+			"edit":   "1 1 2 20 4 4",
+		},
+		"desc": {
+			"ints":   "8 7 6 5 4 3 2 1 0 -1 -2 -3 -4",
+			"named":  "3c 2b 1a",
+			"struct": "1b 1a -1z",
+			"any":    "x 2 1 <nil>",
+			"float":  "1 1 -2 3 NaN NaN",
+			"edit":   "5 5 4 4",
+		},
+	}
+	for _, order := range []string{"asc", "desc"} {
+		got := run(order)
+		got["float"] = strings.NewReplacer("NaN 2", "NaN", "NaN 4", "NaN").Replace(got["float"])
+		for name, w := range want[order] {
+			if got[name] != w {
+				t.Errorf("%s の %s = %q, want %q", order, name, got[name], w)
+			}
+		}
+	}
+	// 自然の順は並べないが、同じキーを回す。
+	got := run("")
+	fields := strings.Fields(got["ints"])
+	if len(fields) != 13 || got["named"] == "" {
+		t.Errorf("自然の順: %v", got)
+	}
+	// 自然の順では、包んだ range は割り当てを増やさない(_gomutator_seq と返す関数がインライン化される)。
+	if got["allocs"] != "0" {
+		t.Errorf("自然の順で、包んだ range 1 回の割り当て = %s, want 0", got["allocs"])
+	}
+}

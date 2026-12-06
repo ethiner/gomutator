@@ -144,7 +144,7 @@ type Report struct {
 	Builds      int
 	CoverBuilds int // カバレッジ用のテストバイナリをビルドした回数
 	TestRuns    int // ミュータントを有効にしてテストバイナリを起動した回数(テスト 1 本ずつの実行ごとに 1 回。感染の記録と、単独の確かめの起動は入れない)
-	RecordRuns  int // 感染を記録するためにテストバイナリを起動した回数(テストごとに 2 回)
+	RecordRuns  int // 感染を記録するためにテストバイナリを起動した回数(テストごとに 4 回。recordPasses)
 	AloneChecks int // テストを変異なしで単独に確かめるためにテストバイナリを起動した回数(記録が取れなかったテストと、--no-infection で使うテスト。テストごとに 1 回)
 	Reused      int // 前回の結果を使ったミュータントの数
 	// Total は、--since で絞り込む前のミュータントの数です。Since は --since の値です。
@@ -444,6 +444,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		pkgWarnings[p.PkgPath] = warnings
 		unstamped[p.PkgPath] = pr.dropped
 	}
+	// map の range の包みを外したこと(build と unwrapMapRanges)。キャッシュには残さない(使い回す回はビルドしない)。
+	rep.warn(b.mapWarnings...)
 	// 外した変異の場所のミュータントは、実行したかどうかによらず CompileError にする。
 	// (テストのないパッケージの場所が、それを import するパッケージのビルドで外れることがある)
 	for i := range rep.Results {
@@ -714,15 +716,17 @@ func (w *failWatcher) name() string {
 	return w.first
 }
 
-// environ は親の環境変数から GOMUTATOR_ACTIVE と GOMUTATOR_RECORD(記録のモード)を除き、id が 0 以上なら
-// その ID を設定して返します。gomutator を自分に当てたとき、runner のテストの中の gomutator が起動するテストバイナリが、
-// 外側の記録のファイルに違う ID を書かないように、記録の変数も除きます。
+// environ は親の環境変数から GOMUTATOR_ACTIVE と GOMUTATOR_RECORD(記録のモード)と GOMUTATOR_MAPORDER(記録の
+// map の順)を除き、id が 0 以上ならその ID を設定して返します。gomutator を自分に当てたとき、runner のテストの中の
+// gomutator が起動するテストバイナリが、外側の記録のファイルに違う ID を書かず、外側の順を継がないように、記録の
+// 変数も除きます。
 // Windows では環境変数の名前の大文字と小文字を区別しないので、比べるときも区別しません。
 func environ(id int) []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if strings.EqualFold(name, instrument.EnvActive) || strings.EqualFold(name, instrument.EnvRecord) {
+		if strings.EqualFold(name, instrument.EnvActive) || strings.EqualFold(name, instrument.EnvRecord) ||
+			strings.EqualFold(name, instrument.EnvMapOrder) {
 			continue
 		}
 		env = append(env, kv)

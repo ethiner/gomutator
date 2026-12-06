@@ -120,10 +120,10 @@ func TestRunInfectionSelect(t *testing.T) {
 	if rep.TestRuns != 11 {
 		t.Errorf("ミュータントを有効にした実行 %d 回, want 11", rep.TestRuns)
 	}
-	// 記録は、テストごとに 2 回だけ。
+	// 記録は、テストごとに 4 回だけ(自然の順 2 回と、昇順と降順)。
 	for _, test := range []string{"TestA", "TestB", "TestC"} {
-		if n := c.f.recordCalls["example.com/inf "+test]; n != 2 {
-			t.Errorf("%s の記録 %d 回, want 2", test, n)
+		if n := c.f.recordCalls["example.com/inf "+test]; n != recordPasses {
+			t.Errorf("%s の記録 %d 回, want %d", test, n, recordPasses)
 		}
 	}
 	c.f.takeRuns()
@@ -142,8 +142,8 @@ func TestRunInfectionSelect(t *testing.T) {
 	}
 }
 
-// TestRunInfectionUnnarrowed は、感染しなかったテストを外さない場合(記録が 2 回で食い違ったテストのある単位、記録が
-// 落ちたテスト、単独で落ちるテストのあるテスト元)を確かめます。食い違ったテストのある単位では全部のテストを、記録が
+// TestRunInfectionUnnarrowed は、感染しなかったテストを外さない場合(記録の回どうしで食い違ったテストのある単位、
+// 記録が落ちたテスト、単独で落ちるテストのあるテスト元)を確かめます。食い違ったテストのある単位では全部のテストを、記録が
 // 落ちて単独の確かめで通ったテストはそのテストを単独で実行し、単独で落ちるテストのあるテスト元では全テストを一緒に
 // 実行します。TestA と TestB は Pos >→>= に
 // 感染しないと記録され(TestB は実行すれば検出する)、TestA はどれも検出しません。
@@ -170,6 +170,13 @@ func TestRunInfectionUnnarrowed(t *testing.T) {
 		// 実行する)。
 		{"1 回目の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 1 }, "TestB", Killed, true, true},
 		{"2 回目の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 2 }, "TestB", Killed, true, true},
+		// map の順を変えた回(昇順と降順)だけで感染したテストがあれば、自然の順の 2 回がそろっていても、その位置は
+		// map の順で決まるので、単位では何も外さない。
+		{"順を変えた回だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.orderOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true},
+		{"別のテストが順を変えた回だけ感染", func(a, b *fakeTest) { a.uninfected = nil; a.orderOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true},
+		// 順を変えた回の記録が落ちたテストは、そろっていないので外さない(自然の順の 2 回で単独で通ることは裏付けた)。
+		{"昇順の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 3 }, "TestB", Killed, true, true},
+		{"降順の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 4 }, "TestB", Killed, true, true},
 		{"単独で落ちるテストがある", func(a, b *fakeTest) { a.alone = true }, "*", Killed, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -351,8 +358,8 @@ func TestRunInfectionCrossPackage(t *testing.T) {
 				}
 			}
 			for k, n := range c.f.recordCalls {
-				if n != 2 {
-					t.Errorf("%s の記録 %d 回, want 2", k, n)
+				if n != recordPasses {
+					t.Errorf("%s の記録 %d 回, want %d", k, n, recordPasses)
 				}
 			}
 		})
@@ -415,13 +422,14 @@ func TestRunInfectionUnknownPosition(t *testing.T) {
 	}
 }
 
-// TestEnvironRecord は、gomutator が起動するテストバイナリの環境から、記録の環境変数を除くことを確かめます
-// (gomutator を自分に当てたとき、runner のテストの中の gomutator が起動するテストバイナリが、外側の記録の
-// ファイルに違う ID を書かないため)。
+// TestEnvironRecord は、gomutator が起動するテストバイナリの環境から、記録の環境変数(記録のファイルと map の順)を
+// 除くことを確かめます(gomutator を自分に当てたとき、runner のテストの中の gomutator が起動するテストバイナリが、
+// 外側の記録のファイルに違う ID を書かず、外側の順を継がないため)。
 func TestEnvironRecord(t *testing.T) {
 	t.Setenv("GOMUTATOR_RECORD", "x.txt")
+	t.Setenv("GOMUTATOR_MAPORDER", "asc")
 	for _, kv := range environ(3) {
-		if strings.HasPrefix(strings.ToUpper(kv), "GOMUTATOR_RECORD=") {
+		if u := strings.ToUpper(kv); strings.HasPrefix(u, "GOMUTATOR_RECORD=") || strings.HasPrefix(u, "GOMUTATOR_MAPORDER=") {
 			t.Errorf("記録の環境変数が残っています: %s", kv)
 		}
 	}
@@ -429,7 +437,8 @@ func TestEnvironRecord(t *testing.T) {
 
 // expectUninfected は、感染で選ぶ前に実行していたミュータントの数 before(テスト元が 1 つのとき)に対して、印のない
 // 実行したミュータントと、印の付いた(記録でどのテストも感染しなかった。速いテストは実行したかもしれない)ミュータントの
-// 和が before で、印の付いたものはどれも Survived であることを確かめます。起動の回数(TestRuns)はテスト 1 本ずつなので、ミュータントの数とは別です。
+// 和が before で、印の付いたものはどれも Survived であることを確かめます。起動の回数(TestRuns)はテスト 1 本ずつ
+// なので、ミュータントの数とは別です。
 func expectUninfected(t *testing.T, rep *Report, before int) {
 	t.Helper()
 	n, ran := 0, 0
@@ -701,7 +710,8 @@ func TestReadRecord(t *testing.T) {
 func instrumentMutant(id int) instrument.Mutant { return instrument.Mutant{ID: id} }
 
 // TestRecordTestReal は、本物のテストバイナリで、記録の実行が落ちたときと時間切れのときに nil(どのミュータントにも
-// 感染したとみなす)を返し、通ったときは記録を読む(なければ空の集合)ことを確かめます。
+// 感染したとみなす)を返し、通ったときは記録を読む(なければ空の集合)ことを確かめます。map の順(order)は、
+// GOMUTATOR_MAPORDER で渡します(TestOrder は、それを見て書く)。
 func TestRecordTestReal(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -726,6 +736,15 @@ func TestWrite(t *testing.T) {
 
 func TestNone(t *testing.T) {}
 
+func TestOrder(t *testing.T) {
+	if os.Getenv("GOMUTATOR_MAPORDER") != "desc" {
+		return
+	}
+	if err := os.WriteFile(os.Getenv("GOMUTATOR_RECORD"), []byte("7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFail(t *testing.T) { t.Fatal("x") }
 
 func TestHang(t *testing.T) { time.Sleep(time.Hour) }
@@ -739,17 +758,21 @@ func TestHang(t *testing.T) { time.Sleep(time.Hour) }
 	}
 	ctx := context.Background()
 	for _, tc := range []struct {
-		test string
-		ok   bool
-		id   int // 感染したはずの ID(-1 ならなし)
+		test  string
+		order string
+		ok    bool
+		id    int // 感染したはずの ID(-1 ならなし)
 	}{
-		{"TestWrite", true, 5},
-		{"TestNone", true, -1},
-		{"TestFail", false, -1},
-		{"TestHang", false, -1},
+		{"TestWrite", "", true, 5},
+		{"TestNone", "", true, -1},
+		{"TestOrder", "", true, -1},
+		{"TestOrder", "asc", true, -1},
+		{"TestOrder", "desc", true, 7},
+		{"TestFail", "", false, -1},
+		{"TestHang", "", false, -1},
 	} {
 		file := filepath.Join(dir, tc.test+".txt")
-		r, err := recordTest(ctx, bin, dir, tc.test, file, 3*time.Second)
+		r, err := recordTest(ctx, bin, dir, tc.test, file, tc.order, 3*time.Second)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.test, err)
 		}
@@ -758,7 +781,10 @@ func TestHang(t *testing.T) { time.Sleep(time.Hour) }
 			continue
 		}
 		if r != nil && tc.id >= 0 && !r.infects(instrumentMutant(tc.id)) {
-			t.Errorf("%s: ID %d に感染していない", tc.test, tc.id)
+			t.Errorf("%s(%q): ID %d に感染していない", tc.test, tc.order, tc.id)
+		}
+		if r != nil && tc.id < 0 && r.infects(instrumentMutant(7)) {
+			t.Errorf("%s(%q): ID 7 に感染した", tc.test, tc.order)
 		}
 		if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: 記録のファイルが残っています", tc.test)
@@ -766,7 +792,7 @@ func TestHang(t *testing.T) { time.Sleep(time.Hour) }
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := recordTest(cctx, bin, dir, "TestNone", filepath.Join(dir, "c.txt"), time.Minute); err == nil {
+	if _, err := recordTest(cctx, bin, dir, "TestNone", filepath.Join(dir, "c.txt"), "", time.Minute); err == nil {
 		t.Error("取り消したのにエラーにならない")
 	}
 }

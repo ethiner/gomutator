@@ -42,8 +42,9 @@ type toolchain interface {
 	// (感染した)ミュータントを返します。file は記録を書かせるファイルのパスです(呼び出しごとに違うもの)。
 	// テストが落ちたとき、上限 timeout を過ぎたとき、記録を読めないときは nil を返します(呼び出し側は、どの
 	// ミュータントにも感染したとみなす)。取り消されたときと、テストバイナリを起動できなかったときはエラーです。
-	// 1 回分の結果を返すだけで、2 回の突き合わせと選び方は runner がします(infection.go)。
-	record(ctx context.Context, bin, pkgDir, test, file string, timeout time.Duration) (infections, error)
+	// 1 回分の結果を返すだけで、回どうしの突き合わせと選び方は runner がします(infection.go)。order は map の
+	// range の順です(空は自然の順。passOrders)。
+	record(ctx context.Context, bin, pkgDir, test, file, order string, timeout time.Duration) (infections, error)
 }
 
 // infections は、テスト 1 つを記録のモードで 1 回実行したときに、値が元と変わった(感染した)ミュータントです。
@@ -105,8 +106,8 @@ func (realToolchain) baseline(ctx context.Context, bin, pkgDir string, args []st
 	return Baseline(ctx, bin, pkgDir, args...)
 }
 
-func (realToolchain) record(ctx context.Context, bin, pkgDir, test, file string, timeout time.Duration) (infections, error) {
-	return recordTest(ctx, bin, pkgDir, test, file, timeout)
+func (realToolchain) record(ctx context.Context, bin, pkgDir, test, file, order string, timeout time.Duration) (infections, error) {
+	return recordTest(ctx, bin, pkgDir, test, file, order, timeout)
 }
 
 func (realToolchain) runMutant(ctx context.Context, bin, pkgDir string, m instrument.Mutant, args []string, timeout time.Duration) (Status, string, error) {

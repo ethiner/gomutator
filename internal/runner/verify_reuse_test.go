@@ -11,7 +11,8 @@ package runner
 // defaultLimit、execTest)、cache.Entry.Reusable と WithinLimit、saveSnapshot、cache.Load と Save を使います。
 // テストバイナリは、外から与えた結果(合格、不合格、遅いが終わる、止まらない)を返す小さな偽物で、
 // 起動のたびに、実行されたミュータントとテストと、どこまで動いたかを記録に残します(台帳)。記録のモード
-// (感染で選ぶ)では、外から与えた感染(する、しない、1 回目だけ、2 回目だけ、記録が落ちる)を書き、それも台帳に残します。
+// (感染で選ぶ)では、外から与えた感染(する、しない、1 回目だけ、2 回目以降だけ、map の順を変えた回だけ、記録が
+// 落ちる)を書き、それも台帳に残します。
 // 判定の結果と、保存した記録が、台帳で裏付けられるかを確かめます。
 
 import (
@@ -76,11 +77,12 @@ type vWorld struct {
 	bver int
 	// テストの結果: pass、fail、slow(上限を延ばせば終わる)、hang(止まらない)
 	out0B, out0A, out1A string
-	// 記録のモードでの感染(感染で選ぶ): ""(感染する)、no(感染しない)、first(2 回の記録の 1 回目だけ感染する)、
-	// second(2 回目だけ)、fail(そのテストの記録の実行が落ちる)、fail1(2 回の記録の 1 回目だけが落ち、2 回目は
-	// 感染しない)、failhang(記録が落ち、変異なしで単独に実行すると止まらない。単独の確かめが時間切れになる)。no なら、
-	// そのテストの結果は pass です(決定的なテストでは、感染しないならミュータントでも通る)。first、second、fail1 は
-	// 決定的でないテストの代わりで、結果は何でもよい。
+	// 記録のモードでの感染(感染で選ぶ): ""(感染する)、no(感染しない)、first(記録の 1 回目だけ感染する)、
+	// second(2 回目以降だけ)、order(map の順を変えた回(GOMUTATOR_MAPORDER がある)だけ感染する)、fail(そのテストの
+	// 記録の実行が落ちる)、fail1(記録の 1 回目だけが落ち、ほかの回は感染しない)、failhang(記録が落ち、変異なしで
+	// 単独に実行すると止まらない。単独の確かめが時間切れになる)。no なら、そのテストの結果は pass です(決定的な
+	// テストでは、感染しないならミュータントでも通る)。first、second、order、fail1 は決定的でないテストの代わりで、
+	// 結果は何でもよい。
 	inf0B, inf0A, inf1A string
 	// trio は、B に TestB のほかに TestBE と TestBV がある世界です(state の範囲)。3 本とも M0 を通り、M0 の結果と
 	// 感染は outBE、infBE と outBV、infBV です。dirty なら、TestB が状態を汚し、TestBE が戻し、TestBV は汚れていると
@@ -458,6 +460,10 @@ func record(rec string, selected []string, broken bool) {
 			if !first {
 				ids = append(ids, f[0])
 			}
+		case "order":
+			if os.Getenv("GOMUTATOR_MAPORDER") != "" {
+				ids = append(ids, f[0])
+			}
 		case "fail", "failhang":
 			fmt.Println("--- FAIL: " + test + " (0.00s)")
 			fmt.Fprintln(log, "end fail")
@@ -810,10 +816,10 @@ type verdict struct {
 //     このミュータント(いまのスコープ)に対して単独で実行されて通った。ただし、感染で絞った印(narrowed)があれば、
 //     実行しなかったテストは、いまの内容といまのスコープで記録して、このミュータントに感染しなかったこと(uninfected)で
 //     代えてよい。uninfected の印があれば、どのテストもそうである。
-//   - uninfected の印は Survived にだけ付き、narrowed でもある。--no-infection の回は、どの判定にも narrowed の印が
-//     ない(感染で絞って出した判定を使い回さない)。
+//   - uninfected の印は Survived にだけ付く(速いテストは感染しなくても実行するので、narrowed とは限らない)。
+//     --no-infection の回は、どの判定にも narrowed の印がない(感染で絞って出した判定を使い回さない)。
 //   - Killed: 失敗したテストが、いま判定に使うべきテストで、いまの内容で、このミュータントに対して単独で失敗し、
-//     いまの内容で変異なしに単独で通ったことがある(2 回の記録か、単独の確かめ)。
+//     いまの内容で変異なしに単独で通ったことがある(自然の順の 2 回の記録か、単独の確かめ)。
 //   - 単独で通ることを裏付けられなかったテスト(記録が落ち、変異なしの単独の確かめも落ちたか時間切れ。aloneFailed)は、
 //     単独の起動でなく、テスト元の全テストを一緒に実行した起動で裏付ける(そのテストを単独で
 //     通ったとみなして単独で使う壊し方を捕まえる)。
@@ -854,7 +860,7 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 			switch {
 			case v.uninfected:
 				if !uninfected(w, v.id, t, ledger) {
-					return "印の裏付け", fmt.Sprintf("Uninfected だが、%s を、いまの内容で 2 回記録して、このミュータントに感染しなかったことがない", t)
+					return "印の裏付け", fmt.Sprintf("Uninfected だが、%s を、いまの内容で 4 回記録して、このミュータントに感染しなかったことがない", t)
 				}
 			case ran("pass", t, 0):
 			case v.narrowed && uninfected(w, v.id, t, ledger):
@@ -1234,7 +1240,8 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 }
 
 // passedAlone は、テスト t が、いまの内容で、変異なしに単独で通ったことが台帳で裏付けられるかを返します。同じ実行の
-// 中で 2 回の記録がどちらも通ったか、変異なしの単独の確かめが通ったときです。
+// 中で 2 回以上の記録が通ったか(自然の順の 2 回。模型の記録の落ち方は、どの回も落ちるか、1 回目だけ落ちるか)、
+// 変異なしの単独の確かめが通ったときです。
 func passedAlone(w vWorld, t string, ledger []vExec) bool {
 	recs := map[int]int{}
 	for _, e := range ledger {
@@ -1270,7 +1277,8 @@ func aloneFailed(w vWorld, t string, ledger []vExec) bool {
 
 // uninfected は、テスト t を、いまの内容といまのスコープで記録して、ミュータント id に感染しなかったことが、台帳で
 // 裏付けられるかを返します。同じ内容とスコープの記録がどれも落ちておらず、どれも id に感染しておらず、同じ実行の中で
-// 2 回以上記録している(守り: 2 回で食い違ったら絞らない)ときです。
+// recordPasses 回(自然の順の 2 回と、map の順を変えた 2 回)記録しているときです(守り: 回どうしで食い違ったら
+// 絞らない。順を変えた回だけの感染も、ここで感染に数える)。
 func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
 	perStep := map[int]int{}
 	for _, e := range ledger {
@@ -1283,7 +1291,7 @@ func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
 		perStep[e.step]++
 	}
 	for _, n := range perStep {
-		if n >= 2 {
+		if n >= recordPasses {
 			return true
 		}
 	}
@@ -1291,7 +1299,7 @@ func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
 }
 
 // infectionScope は、感染で選ぶ場合です。M0 の TestB と TestA での、M1 の TestA での結果と感染(する、しない、
-// 1 回目だけ、2 回目だけ、記録が落ちる)の組み合わせと、A が変異なしで落ちる世界を、--cross-package の 3 つと
+// 1 回目だけ、2 回目以降だけ、map の順を変えた回だけ、記録が落ちる)の組み合わせと、A が変異なしで落ちる世界を、--cross-package の 3 つと
 // --no-infection のあるなしで 1 回目に実行します。変更は、なし、B のテストの書き換え、A のテストの書き換え、F0 の
 // 書き換え(感染も選び直す)、A が環境で直る、で、2 回目は、変更なしなら設定のすべて、それ以外は 1 回目と同じ
 // --cross-package で --no-infection のあるなしです(感染しない組は、結果が pass のものだけを作る)。
@@ -1300,9 +1308,11 @@ func infectionScope() vScope {
 	// {"fail", "fail"} は、記録が落ち、変異なしの単独の確かめで通り、ミュータントで落ちるテスト(単独で通ることの裏付けを通る)。
 	// fail1 は、記録の 1 回目だけが落ち、2 回目は感染しないテスト(片方の記録だけで単独で通る・感染しないとみなすと、
 	// 守りと単独の確かめを素通りする)。failhang は、記録が落ち、変異なしの単独の確かめが
-	// 時間切れになるテスト(時間切れを通ったとみなすと、止まらないテストを単独で使う)。
-	bPairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}, {"fail", "first"}, {"fail", "second"}, {"pass", "fail"}, {"fail", "fail"},
-		{"pass", "fail1"}, {"fail", "fail1"}, {"pass", "failhang"}, {"fail", "failhang"}}
+	// 時間切れになるテスト(時間切れを通ったとみなすと、止まらないテストを単独で使う)。{"fail", "order"} は、
+	// 自然の順の記録では感染せず、map の順を変えた回だけで感染し、判定の起動では落ちるテスト(FirstBig の形。順を変えた
+	// 回を見ないと、感染しなかったとみなして外す)。
+	bPairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}, {"fail", "first"}, {"fail", "second"}, {"fail", "order"}, {"pass", "fail"},
+		{"fail", "fail"}, {"pass", "fail1"}, {"fail", "fail1"}, {"pass", "failhang"}, {"fail", "failhang"}}
 	a0Pairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}, {"fail", "first"}}
 	a1Pairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}}
 	simple := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}}

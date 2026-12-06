@@ -117,10 +117,14 @@ type fakeTest struct {
 	// すべて実行する、前の方式と同じ実行になる)。ミュータントを有効にした実行の結果(survive、hang、weak)とは
 	// 独立です(「実行したら落ちるが、感染しないと記録されたテスト」も置ける)。
 	uninfected []string // 感染しないミュータント(「関数名 元→置換」。ほかのパッケージは「パッケージパス.関数名 元→置換」)
-	firstOnly  []string // 2 回の記録のうち、1 回目だけ感染するミュータント
-	secondOnly []string // 2 回の記録のうち、2 回目だけ感染するミュータント
-	recordFail bool     // 記録の実行が落ちる(時間切れや記録を読めないときと同じく、record は nil を返す)
-	// recordFailPass が 1 か 2 なら、2 回の記録のうちその回だけが落ちます(もう 1 回は感染の指定どおり)。
+	firstOnly  []string // 記録のうち、自然の順の 1 回目だけ感染するミュータント
+	secondOnly []string // 記録のうち、自然の順の 2 回目だけ感染するミュータント
+	// orderOnly は、記録のうち、map の順を変えた回(昇順と降順)だけ感染するミュータントです(2 要素の map の順で
+	// 決まる場所の代わり。自然の順の 2 回はたまたま同じ順を見た)。
+	orderOnly  []string
+	recordFail bool // 記録の実行が落ちる(時間切れや記録を読めないときと同じく、record は nil を返す)
+	// recordFailPass が 1 から 4 なら、記録のうちその回だけが落ちます(ほかの回は感染の指定どおり。3 と 4 は昇順と
+	// 降順の回)。
 	recordFailPass int
 	// aloneHang は、切り替え用のバイナリで、変異なしにこのテストだけを実行すると止まらないことです(上限まで待って
 	// 止められる。単独の確かめの時間切れの代わり)。
@@ -480,7 +484,7 @@ const (
 type fakeInfections struct {
 	t    *fakeTest
 	src  string
-	pass int // 1 か 2
+	pass int // 1 から 4(passOrders の順)
 }
 
 func (r fakeInfections) infects(m instrument.Mutant) bool {
@@ -495,11 +499,13 @@ func (r fakeInfections) infects(m instrument.Mutant) bool {
 		return r.pass == 1
 	case slices.Contains(r.t.secondOnly, name):
 		return r.pass == 2
+	case slices.Contains(r.t.orderOnly, name):
+		return r.pass > 2
 	}
 	return true
 }
 
-func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file string, _ time.Duration) (infections, error) {
+func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order string, _ time.Duration) (infections, error) {
 	if f.onRecord != nil {
 		f.onRecord(f.binPkg(bin))
 	}
@@ -521,14 +527,25 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file string, _
 		f.recordCalls = map[string]int{}
 	}
 	f.recordCalls[key]++
+	// 回ごとの順は passOrders のとおり(自然の順の 1 回目を全部終えてから残りを始めるので、2 回目以降は同じテストの
+	// 回どうしの順が入れ替わりうる。順で回を決める)。
+	pass := f.recordCalls[key]
+	switch {
+	case pass > recordPasses:
+		return nil, fmt.Errorf("%s を %d 回記録しました", key, pass)
+	case order == "asc", order == "desc":
+		pass = slices.Index(passOrders[:], order) + 1
+	case pass > 2:
+		pass = 2 // 自然の順の 2 回目が、昇順か降順の回のあとに来た
+	}
 	for _, t := range f.pkgs[src].tests {
 		if t.name != test {
 			continue
 		}
-		if t.recordFail || t.broken || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == f.recordCalls[key] {
+		if t.recordFail || t.broken || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == pass {
 			return nil, nil
 		}
-		return fakeInfections{t: t, src: src, pass: f.recordCalls[key]}, nil
+		return fakeInfections{t: t, src: src, pass: pass}, nil
 	}
 	return nil, fmt.Errorf("偽のテストがありません: %s", key)
 }

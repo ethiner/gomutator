@@ -24,8 +24,9 @@ const reasonBisect = "エラーの位置から特定できなかったので、�
 //  1. エラーの位置(変換後のファイルの行と列)を含む変異の場所を外す
 //  2. 位置で特定できなければ、変異の場所を半分ずつ埋め込んでビルドし、原因を絞り込む(二分探索)
 //
-// どの変異の場所も埋め込まず、ランタイムファイルだけを足したビルドも失敗するなら、
-// ミュータントのせいではないので、探さずにエラーで止めます。
+// どの変異の場所も埋め込まず、ランタイムファイルだけを足したビルドも失敗するなら、ミュータントのせいではないので、
+// 探さずにエラーで止めます。ただし、map の range の包み(記録で map の順を変えるためのもの)が残っていれば、先に包みを
+// 全部外してやり直します(包みはミュータントでないので、場所としては外せない)。
 type builder struct {
 	dir      string // go コマンドを実行するディレクトリ
 	tmp      string
@@ -37,6 +38,14 @@ type builder struct {
 	overlay string             // いまの overlay.json のパス
 	gen     int                // 書き出した回数(書き出し先のディレクトリを毎回分ける)
 	builds  int
+	// mapWarnings は、map の range の包みを外したときの警告です(runner が報告に入れる)。
+	mapWarnings []string
+}
+
+// mapRangeBuildWarning は、map の range の包みのせいでビルドが失敗したので、包みを全部外したときの警告です。
+func mapRangeBuildWarning(pkgPath string) string {
+	return fmt.Sprintf("%s のテストバイナリは、map の range を包むとビルドできなかったので、どのパッケージの map の range も包まずにビルドしました"+
+		"(感染の記録で map の順を変える回は、自然の順と同じになります)", pkgPath)
 }
 
 // regenerate は、外していない変異の場所をすべて埋め込んだ overlay を作り直します。
@@ -117,6 +126,13 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 		ok, err = test(nil)
 		if err != nil {
 			return err
+		}
+		if !ok && b.in.DropMapRanges("") {
+			b.mapWarnings = append(b.mapWarnings, mapRangeBuildWarning(pkgPath))
+			if err := b.regenerate(); err != nil {
+				return err
+			}
+			continue
 		}
 		if !ok {
 			return fmt.Errorf("%s: ミュータントを 1 つも埋め込まず、ランタイムファイル(%s)を足しただけでもビルドが失敗します。"+

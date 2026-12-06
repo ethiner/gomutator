@@ -74,6 +74,7 @@ import (
 
 	_gomutator_math "math"
 	_gomutator_reflect "reflect"
+	_gomutator_sort "sort"
 	_gomutator_sync "sync"
 	_gomutator_atomic "sync/atomic"
 	_gomutator_unsafe "unsafe"
@@ -191,9 +192,164 @@ func %[23]s[T %[12]s](id, op int, p *T, v T) {
 		identCond, identOn, identZero, identIAssign, identFAssign)
 	// _gomutator_iop は結果と panic したかの 2 つを返す。
 	iopCases := strings.ReplaceAll(arithCases(true), " b\n", " b, false\n")
-	return fmt.Appendf(src, recordSource, EnvRecord, first, n, cases.String(), identTable, len(mutators.Comparisons)-1,
+	src = fmt.Appendf(src, recordSource, EnvRecord, first, n, cases.String(), identTable, len(mutators.Comparisons)-1,
 		identInt, iopCases, identAOR, identFloat, arithCases(false))
+	return fmt.Appendf(src, mapOrderSource, identSeq, EnvMapOrder)
 }
+
+// mapOrderSource は、ランタイムファイルの map の range の包みの
+// 部分です(RuntimeSource)。
+//
+//   - _gomutator_seq(m): range の式の map m を包みます(range _gomutator_seq(m))。環境変数 EnvMapOrder がなければ、m を
+//     そのまま range で回すだけです(判定の起動と、自然の順の記録)。asc か desc なら、キーの昇順か降順に回します
+//     (記録のモードの 2 回)。
+//   - _gomutator_seqSorted: キーと値を写し、キーを並べて回します。回すときにキーを m で引き直し、回すあいだに消された
+//     キーは飛ばし、書き換えられた値はその値にします(map の range の決まりのとおり。足されたキーは回さない)。NaN の
+//     ように自分と等しくないキーは引けないので、写した値を使います。
+//   - _gomutator_keyCmp: reflect でキーを比べます。比べられない種類(関数を含むものはキーにならないので、ふつうは
+//     ない)なら panic し、_gomutator_seqSorted が recover して写した順のまま回します。
+//
+// 返す関数を 1 つにして、自然の順の分かれ道を小さく保ちます。_gomutator_seq と返す関数がインライン化され、range の
+// 本体の関数がヒープに逃げないので、包んだ range は自然の順で割り当てを増やしません(go1.27.1 の -gcflags=-m と
+// testing.AllocsPerRun で確かめた。TestMapOrderRuntime)。返す関数を分かれ道ごとに 2 つにすると、どちらを呼ぶかが
+// 決まらず、本体の関数と、本体が書き換える変数がヒープに逃げて、range 1 回に 2 個割り当てます。
+const mapOrderSource = `
+var _gomutator_mapOrder = func() int {
+	switch os.Getenv(%[2]q) {
+	case "asc":
+		return 1
+	case "desc":
+		return 2
+	}
+	return 0
+}()
+
+func %[1]s[M ~map[K]V, K comparable, V any](m M) func(func(K, V) bool) {
+	return func(yield func(K, V) bool) {
+		if _gomutator_mapOrder != 0 {
+			_gomutator_seqSorted(map[K]V(m), yield)
+			return
+		}
+		for k, v := range m {
+			if !yield(k, v) {
+				return
+			}
+		}
+	}
+}
+
+func _gomutator_seqSorted[K comparable, V any](m map[K]V, yield func(K, V) bool) {
+	keys := make([]K, 0, len(m))
+	vals := make([]V, 0, len(m))
+	for k, v := range m {
+		keys = append(keys, k)
+		vals = append(vals, v)
+	}
+	idx := make([]int, len(keys))
+	for i := range idx {
+		idx[i] = i
+	}
+	func() {
+		defer func() { recover() }()
+		_gomutator_sort.SliceStable(idx, func(i, j int) bool {
+			a := _gomutator_reflect.ValueOf(&keys[idx[i]]).Elem()
+			b := _gomutator_reflect.ValueOf(&keys[idx[j]]).Elem()
+			return _gomutator_keyCmp(a, b) < 0
+		})
+	}()
+	if _gomutator_mapOrder == 2 {
+		for i, j := 0, len(idx)-1; i < j; i, j = i+1, j-1 {
+			idx[i], idx[j] = idx[j], idx[i]
+		}
+	}
+	for _, i := range idx {
+		k, v := keys[i], vals[i]
+		if k == k {
+			var ok bool
+			if v, ok = m[k]; !ok {
+				continue
+			}
+		}
+		if !yield(k, v) {
+			return
+		}
+	}
+}
+
+func _gomutator_cmp3[T ~int64 | ~uint64 | ~float64 | ~string](a, b T) int {
+	switch {
+	case a != a && b != b:
+		return 0
+	case a != a || a < b:
+		return -1
+	case b != b || a > b:
+		return 1
+	}
+	return 0
+}
+
+func _gomutator_keyCmp(a, b _gomutator_reflect.Value) int {
+	switch a.Kind() {
+	case _gomutator_reflect.Int, _gomutator_reflect.Int8, _gomutator_reflect.Int16, _gomutator_reflect.Int32, _gomutator_reflect.Int64:
+		return _gomutator_cmp3(a.Int(), b.Int())
+	case _gomutator_reflect.Uint, _gomutator_reflect.Uint8, _gomutator_reflect.Uint16, _gomutator_reflect.Uint32,
+		_gomutator_reflect.Uint64, _gomutator_reflect.Uintptr:
+		return _gomutator_cmp3(a.Uint(), b.Uint())
+	case _gomutator_reflect.Float32, _gomutator_reflect.Float64:
+		return _gomutator_cmp3(a.Float(), b.Float())
+	case _gomutator_reflect.Complex64, _gomutator_reflect.Complex128:
+		if c := _gomutator_cmp3(real(a.Complex()), real(b.Complex())); c != 0 {
+			return c
+		}
+		return _gomutator_cmp3(imag(a.Complex()), imag(b.Complex()))
+	case _gomutator_reflect.String:
+		return _gomutator_cmp3(a.String(), b.String())
+	case _gomutator_reflect.Bool:
+		if a.Bool() == b.Bool() {
+			return 0
+		}
+		if b.Bool() {
+			return -1
+		}
+		return 1
+	case _gomutator_reflect.Ptr, _gomutator_reflect.Chan, _gomutator_reflect.UnsafePointer:
+		return _gomutator_cmp3(uint64(a.Pointer()), uint64(b.Pointer()))
+	case _gomutator_reflect.Array:
+		for i := 0; i < a.Len(); i++ {
+			if c := _gomutator_keyCmp(a.Index(i), b.Index(i)); c != 0 {
+				return c
+			}
+		}
+		return 0
+	case _gomutator_reflect.Struct:
+		for i := 0; i < a.NumField(); i++ {
+			if c := _gomutator_keyCmp(a.Field(i), b.Field(i)); c != 0 {
+				return c
+			}
+		}
+		return 0
+	case _gomutator_reflect.Interface:
+		if a.IsNil() || b.IsNil() {
+			switch {
+			case a.IsNil() == b.IsNil():
+				return 0
+			case a.IsNil():
+				return -1
+			}
+			return 1
+		}
+		ta, tb := a.Elem().Type(), b.Elem().Type()
+		if ta != tb {
+			if c := _gomutator_cmp3(ta.PkgPath()+"."+ta.String(), tb.PkgPath()+"."+tb.String()); c != 0 {
+				return c
+			}
+			return 0
+		}
+		return _gomutator_keyCmp(a.Elem(), b.Elem())
+	}
+	panic("gomutator: 比べられないキーです")
+}
+`
 
 // recordSource は、ランタイムファイルの記録のモードの部分です(RuntimeSource)。
 //
