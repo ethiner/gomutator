@@ -1402,11 +1402,14 @@ func infectionScope() vScope {
 	// 順を別の順で代える壊し方、map2 は、順を変えた回を自然の順の 1 回目だけで決めて省く壊し方と、3 つ目の波を記録しない
 	// 壊し方、fail2 は、単独で通ることを自然の順の 1 回目の記録だけで裏付ける壊し方、fast は、速いテストを外す壊し方と、
 	// --no-infection の回に Uninfected の印を出す壊し方(速いテストだけで決めた Survived は Narrowed でないので使い回す)。
+	// 先に並べる(GOMUTATOR_VERIFY_FAST で壊し方を確かめるとき、早く当たるように)。
 	limited := []pair{{"fail", "asc"}, {"fail", "desc"}, {"fail", "map2"}, {"fail", "fail2"}}
+	var lws []vWorld
 	for _, b := range limited {
-		ws = append(ws, vWorld{out0B: b.out, inf0B: b.inf, out0A: "pass", inf0A: "no", out1A: "pass", inf1A: "no"})
+		lws = append(lws, vWorld{out0B: b.out, inf0B: b.inf, out0A: "pass", inf0A: "no", out1A: "pass", inf1A: "no"})
 	}
-	ws = append(ws, vWorld{fast: true, out0B: "pass", inf0B: "no", out0A: "pass", inf0A: "no", out1A: "pass", inf1A: "no"})
+	lws = append(lws, vWorld{fast: true, out0B: "pass", inf0B: "no", out0A: "pass", inf0A: "no", out1A: "pass", inf1A: "no"})
+	ws = append(lws, ws...)
 	change := func(w vWorld) []vChange {
 		cs := []vChange{{"変更なし", w}}
 		if w.inf0B == "failhang" || w.fast || slices.ContainsFunc(limited, func(b pair) bool { return b.inf == w.inf0B }) {
