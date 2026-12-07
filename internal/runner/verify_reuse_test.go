@@ -80,10 +80,15 @@ type vWorld struct {
 	// 記録のモードでの感染(感染で選ぶ): ""(感染する)、no(感染しない)、first(記録の 1 回目だけ感染する)、
 	// second(2 回目以降だけ)、order(map の順を変えた回(GOMUTATOR_MAPORDER がある)だけ感染する)、fail(そのテストの
 	// 記録の実行が落ちる)、fail1(記録の 1 回目だけが落ち、ほかの回は感染しない)、failhang(記録が落ち、変異なしで
-	// 単独に実行すると止まらない。単独の確かめが時間切れになる)。no なら、そのテストの結果は pass です(決定的な
-	// テストでは、感染しないならミュータントでも通る)。first、second、order、fail1 は決定的でないテストの代わりで、
-	// 結果は何でもよい。
+	// 単独に実行すると止まらない。単独の確かめが時間切れになる)、asc と desc(map の順を変えた回のうち、昇順か降順の
+	// 回だけ感染する)、map2(自然の順の 1 回目は包んだ map の range に来ず、2 回目と順を変えた回でだけ来て、順を変えた
+	// 回だけ感染する。runner は 2 回目を見てから順を変えた回を記録する)、fail2(自然の順の 2 回目の記録だけが落ち、
+	// ほかの回は感染しない)。no なら、そのテストの結果は pass です(決定的なテストでは、感染しないならミュータントでも
+	// 通る)。first、second、order、fail1 ほかは決定的でないテストの代わりで、結果は何でもよい。
 	inf0B, inf0A, inf1A string
+	// fast は、TestB をカバレッジの測定で速い(fastTestLimit より短い)と測ったことです。記録で感染しなくても、外さずに
+	// 実行します(速いテストは外さない、の 1 段目)。
+	fast bool
 	// trio は、B に TestB のほかに TestBE と TestBV がある世界です(state の範囲)。3 本とも M0 を通り、M0 の結果と
 	// 感染は outBE、infBE と outBV、infBV です。dirty なら、TestB が状態を汚し、TestBE が戻し、TestBV は汚れていると
 	// 変異と関係なく落ちます(同じ実行の中で。単独と、宣言の順の全部では通る)。
@@ -252,6 +257,9 @@ func (w vWorld) String() string {
 			inf += "。TestB が汚し、TestBE が戻し、TestBV は汚れていると落ちる"
 		}
 	}
+	if w.fast {
+		inf += "。TestB は速い(記録で感染しなくても実行する)"
+	}
 	return fmt.Sprintf("F0 は版 %d、B のテストは版 %d、%s、%s、%s。M0 は TestB で %s、TestA で %s。M1 は TestA で %s%s",
 		w.sv0, w.tvB, tb, a, g, w.out0B, w.out0A, w.out1A, inf)
 }
@@ -297,9 +305,10 @@ type vExec struct {
 	alone, base bool
 	// rec は、記録のモードの起動(ミュータントを有効にしない)を表します。そのとき sv0 はその実行の F0 の版、
 	// infected は書いた(感染した)ミュータントの ID です。step は、何回目の実行の起動かです(check が入れる)。
-	// reordered は、map の順を変えた記録の回(GOMUTATOR_MAPORDER がある)です。
+	// reordered は、map の順を変えた記録の回(GOMUTATOR_MAPORDER がある)で、order はその順(asc か desc)です。
 	// maps は、その記録の回で包んだ map の range に来たか(偽のバイナリの map の行)です。
 	rec, reordered, maps bool
+	order                string
 	sv0                  int
 	infected             []int
 	step                 int
@@ -457,11 +466,28 @@ func record(rec string, selected []string, broken bool) {
 			continue
 		}
 		// 感染しない(no)ほかは、包んだ map の range に来るテストとみなす(順を変えた回だけ感染する order は、来なければ
-		// ありえない。来ないテストは、runner が順を変えた回を省く)。
-		if f[1] != "no" {
+		// ありえない。来ないテストは、runner が順を変えた回を省く)。map2 は、自然の順の 2 回目と順を変えた回でだけ来る
+		// (自然の順の 1 回目は来ない)。順を変えた回は、自然の順の 1 回目のあとなので、first にならない。
+		reordered := os.Getenv("GOMUTATOR_MAPORDER") != ""
+		if f[1] != "no" && (f[1] != "map2" || !first) {
 			maps = true
 		}
 		switch f[1] {
+		case "asc", "desc":
+			if os.Getenv("GOMUTATOR_MAPORDER") == f[1] {
+				ids = append(ids, f[0])
+			}
+		case "map2":
+			if reordered {
+				ids = append(ids, f[0])
+			}
+		case "fail2":
+			if !first && !reordered {
+				fmt.Println("--- FAIL: " + test + " (0.00s)")
+				fmt.Fprintln(log, "end fail")
+				log.Close()
+				os.Exit(1)
+			}
 		case "yes":
 			ids = append(ids, f[0])
 		case "first":
@@ -666,6 +692,9 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		bProfiles[t] = []coverage.Block{covBlock(3, covB0), covBlock(4, 0)}
 	}
 	sb.cov = coverage.NewMap(w.bTests(), bProfiles)
+	if w.fast {
+		sb.cov.Durations = map[string]time.Duration{vTestB: 10 * time.Millisecond}
+	}
 	sa.cov = coverage.NewMap([]string{"TestA"}, map[string][]coverage.Block{"TestA": {covBlock(3, covA0), covBlock(4, 1)}})
 	sb.bin, sb.baselined = h.fake, true
 	sa.bin = h.fake
@@ -708,6 +737,11 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	if err := snap.Save(snapPath); err != nil {
 		return nil, err
 	}
+	if c.noInf {
+		for i := range results {
+			results[i].Uninfected = false
+		}
+	}
 	saved, err := os.ReadFile(snapPath)
 	if err != nil {
 		return nil, err
@@ -744,7 +778,7 @@ func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 				switch {
 				case len(f) == 3 && f[0] == "rec":
 					test := prefix + f[1]
-					rec = &vExec{id: -1, test: test, version: w.version(test), result: "timeout", rec: true, reordered: f[2] != "-", sv0: w.sv0}
+					rec = &vExec{id: -1, test: test, version: w.version(test), result: "timeout", rec: true, reordered: f[2] != "-", order: f[2], sv0: w.sv0}
 				case len(f) == 1 && f[0] == "map" && rec != nil:
 					rec.maps = true
 				case len(f) == 2 && f[0] == "inf" && rec != nil:
@@ -858,6 +892,9 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	if v.narrowed && c.noInf {
 		return "印の裏付け", fmt.Sprintf("--no-infection の回に、感染で絞って出した %s(Narrowed)がある", v.status)
 	}
+	if v.uninfected && c.noInf {
+		return "印の裏付け", fmt.Sprintf("--no-infection の回に、記録の印 Uninfected のある %s がある", v.status)
+	}
 	// 遅いものと止まらないものがない世界では、この実行で判定したものは、判定に使うべきテストを 1 本ずつ単独で
 	// 実行したときと同じでなければならない(絞った組だけが変異と関係なく落ちる穴と、感染しないテストが効き目を
 	// 打ち消す穴を捕まえる)。使い回したものと保存した記録は、前の実行の台帳で裏付ける(下)。モデルの変更は、import
@@ -873,6 +910,9 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 		}
 		if !vSameSet(v.tests, cand) {
 			return "Survived の裏付け", fmt.Sprintf("Tests が %v で、判定に使うべきテスト %v と違う", v.tests, cand)
+		}
+		if w.fast && slices.Contains(cand, vTestB) && !ran("pass", vTestB, 0) {
+			return "速いテストの実行", fmt.Sprintf("%s は速いのに、いまの内容で、このミュータントに対して実行して通したことがない", vTestB)
 		}
 		for _, t := range cand {
 			switch {
@@ -1295,11 +1335,14 @@ func aloneFailed(w vWorld, t string, ledger []vExec) bool {
 
 // uninfected は、テスト t を、いまの内容といまのスコープで記録して、ミュータント id に感染しなかったことが、台帳で
 // 裏付けられるかを返します。同じ内容とスコープの記録がどれも落ちておらず、どれも id に感染しておらず、同じ実行の中で
-// recordPasses 回(自然の順の 2 回と、map の順を変えた 2 回)記録しているときです(守り: 回どうしで食い違ったら
-// 絞らない。順を変えた回だけの感染も、ここで感染に数える)。自然の順の 2 回がどちらも包んだ map の range に来なかった
-// なら、順を変えた回はなくてよい(順を変えても同じなので、runner は省く)。
+// recordPasses 回(自然の順の 2 回と、map の順を変えた昇順と降順の 2 回)記録しているときです(守り: 回どうしで
+// 食い違ったら絞らない。順を変えた回だけの感染も、ここで感染に数える)。自然の順の 2 回がどちらも包んだ map の range に
+// 来なかったなら、順を変えた回はなくてよい(順を変えても同じなので、runner は省く)。どちらか 1 回でも来たなら、昇順と
+// 降順の両方が要る(片方の順を別の順で代える壊し方と、片方の自然の回だけを見て省く
+// 壊し方を捕まえる)。
 func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
-	natural, reordered, maps := map[int]int{}, map[int]int{}, map[int]bool{}
+	natural, maps := map[int]int{}, map[int]bool{}
+	reordered := map[int]map[string]bool{}
 	for _, e := range ledger {
 		if !e.rec || e.test != t || e.version != w.version(t) || id == 0 && e.sv0 != w.sv0 {
 			continue
@@ -1308,14 +1351,17 @@ func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
 			return false
 		}
 		if e.reordered {
-			reordered[e.step]++
+			if reordered[e.step] == nil {
+				reordered[e.step] = map[string]bool{}
+			}
+			reordered[e.step][e.order] = true
 		} else {
 			natural[e.step]++
 			maps[e.step] = maps[e.step] || e.maps
 		}
 	}
 	for step, n := range natural {
-		if n >= 2 && (!maps[step] || reordered[step] >= recordPasses-2) {
+		if n >= 2 && (!maps[step] || reordered[step]["asc"] && reordered[step]["desc"]) {
 			return true
 		}
 	}
@@ -1351,10 +1397,21 @@ func infectionScope() vScope {
 			ws = append(ws, vWorld{brokenA: true, out0B: b.out, inf0B: b.inf, out0A: a0.out, inf0A: a0.inf, out1A: "pass"})
 		}
 	}
+	// 限った組(時間のため、A は感染しない合格だけで、変更は「変更なし」だけ)。どれも、ほかの世界では捕まえられない
+	// 壊し方と対にしてある。asc と desc は、片方の
+	// 順を別の順で代える壊し方、map2 は、順を変えた回を自然の順の 1 回目だけで決めて省く壊し方と、3 つ目の波を記録しない
+	// 壊し方、fail2 は、単独で通ることを自然の順の 1 回目の記録だけで裏付ける壊し方、fast は、速いテストを外す壊し方と、
+	// --no-infection の回に Uninfected の印を出す壊し方(速いテストだけで決めた Survived は Narrowed でないので使い回す)。
+	limited := []pair{{"fail", "asc"}, {"fail", "desc"}, {"fail", "map2"}, {"fail", "fail2"}}
+	for _, b := range limited {
+		ws = append(ws, vWorld{out0B: b.out, inf0B: b.inf, out0A: "pass", inf0A: "no", out1A: "pass", inf1A: "no"})
+	}
+	ws = append(ws, vWorld{fast: true, out0B: "pass", inf0B: "no", out0A: "pass", inf0A: "no", out1A: "pass", inf1A: "no"})
 	change := func(w vWorld) []vChange {
 		cs := []vChange{{"変更なし", w}}
-		if w.inf0B == "failhang" {
+		if w.inf0B == "failhang" || w.fast || slices.ContainsFunc(limited, func(b pair) bool { return b.inf == w.inf0B }) {
 			// 止まらないテストのある世界は、単独の確かめのたびに上限まで待つので、変更なしだけにする(時間のため)。
+			// 限った組も同じ。
 			return cs
 		}
 		for _, b := range bPairs {
