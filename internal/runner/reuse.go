@@ -428,7 +428,8 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 		if s.baselineErr == nil {
 			return abort(err)
 		}
-		s.bin, s.baselineErr, s.baselineWarning = bin, nil, ""
+		// 包んだバイナリでの記録と単独の確かめは、包みのせいで落ちたかもしれないので捨てる(使うときに記録し直す)。
+		s.bin, s.baselineErr, s.baselineWarning, s.rec, s.alone = bin, nil, "", nil, nil
 		if restore != nil {
 			e.b.mapDrops++
 		}
@@ -728,21 +729,40 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 		// 感染で選ぶ: 記録し、記録が取れなかったテスト(--no-infection ではすべて)を変異なしで単独に確かめ、
 		// ミュータントごとに実行するテストを決める。上限は下で、外す前の単位で決める。
-		if !e.cfg.NoInfection {
-			if err := e.record(ctx, s, results, batch); err != nil {
+		for {
+			if !e.cfg.NoInfection {
+				if err := e.record(ctx, s, results, batch); err != nil {
+					return nil, nil, err
+				}
+			}
+			if err := e.checkAlone(ctx, s, results, batch); err != nil {
 				return nil, nil, err
 			}
-		}
-		if err := e.checkAlone(ctx, s, results, batch); err != nil {
-			return nil, nil, err
+			// ほかのテスト元で、単独で通ることを裏付けられないテストがあれば、それを使う単位は全テストを一緒に実行する
+			// ので、実行するテストを決める前に、全テストを変異なしで実行する(下の baselineTests と同じ 1 回)。その実行が
+			// map の range の包みのせいで落ちて、包みを外してビルドし直したら(unwrapMapRanges が s.rec と s.alone を
+			// 捨てる)、外したバイナリで記録と単独の確かめをやり直す。包んだバイナリの結果で決めると、単独でも落ちると
+			// 取り違えて一緒に実行する。
+			if s == own || len(s.cov.Failed) > 0 || s.baselined || s.baselineErr != nil || !failsAlone(s, results, batch) {
+				break
+			}
+			bin := s.bin
+			if err := e.baseline(ctx, s); err != nil && s.baselineErr == nil {
+				return nil, nil, err // 取り消しか、起動の失敗
+			}
+			if s.bin == bin {
+				break
+			}
 		}
 		var together []int
+		// inf は、実行するテストを決めたミュータントで、感染したテストか、記録で決められないテストがあったかです(外した
+		// テスト元の分を印に入れないよう、外したあとで planned と infected に足す)。
+		inf := map[int]bool{}
 		batch = slices.DeleteFunc(batch, func(i int) bool {
 			r := &results[i]
 			plan(s, r, e.cfg.NoInfection, cmp.Or(e.cfg.keepFast, fastTestLimit))
 			u := r.unit(s)
-			planned[i] = true
-			infected[i] = infected[i] || u.together || !u.uninfected
+			inf[i] = u.together || !u.uninfected
 			if u.together {
 				together = append(together, i)
 				if len(s.cov.Failed) == 0 {
@@ -770,6 +790,12 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 				return nil, nil, err
 			}
 			drop(bad)
+		}
+		for i, v := range inf {
+			if results[i].unit(s) != nil {
+				planned[i] = true
+				infected[i] = infected[i] || v
+			}
 		}
 		warnings = appendNew(warnings, aloneWarnings(s, results, batch, e.cfg.NoInfection)...)
 		// 上限は、外す前の単位で決める(一緒に実行する単位は全テスト)。テスト 1 本ずつの起動にも、この値を使う。
@@ -806,6 +832,19 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 	}
 	return results, warnings, nil
+}
+
+// failsAlone は、テスト元 s で、束 batch(results の添字)の単位のテストに、単独で通ることを記録でも単独の確かめでも
+// 裏付けられなかったものがあるかを返します(plan は、その単位を全テストを一緒に実行する単位にする)。
+func failsAlone(s *testSource, results []MutantResult, batch []int) bool {
+	for _, i := range batch {
+		for _, t := range results[i].unit(s).candidates() {
+			if !s.recordedAlone(t) && !s.alone[t] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // aloneWarnings は、テスト元 s で束 batch(外したあとの results の添字)の判定に使う、単独で通ることを記録で

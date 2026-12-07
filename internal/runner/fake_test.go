@@ -63,6 +63,7 @@ type fakeToolchain struct {
 	onCover func(ctx context.Context, pkg string)
 
 	bins     map[string]string   // 切り替え用のバイナリのパス → パッケージのパス
+	wrapped  map[string]bool     // 切り替え用のバイナリのパス → map の range を包んだ overlay でビルドしたか
 	covPkgs  map[string]string   // カバレッジ用のバイナリのパス → パッケージのパス
 	covLinks map[string][]string // カバレッジ用のバイナリのパス → 計測するパッケージ(-coverpkg)
 	dirs     map[string]string   // 読み込んだパッケージのパス → ディレクトリ
@@ -134,6 +135,9 @@ type fakeTest struct {
 	// aloneHang は、切り替え用のバイナリで、変異なしにこのテストだけを実行すると止まらないことです(上限まで待って
 	// 止められる。単独の確かめの時間切れの代わり)。
 	aloneHang bool
+	// wrapBroken は、map の range を包んだ overlay でビルドした切り替え用のバイナリでは、変異なしの実行でも、記録でも、
+	// 単独の確かめでも、ミュータントの実行でも落ちることです(呼び出し元の関数の名前を見るテストの代わり)。
+	wrapBroken bool
 	// took は、カバレッジの測定で測ったことにする時間と、ミュータントを有効にした実行で足す時間です
 	// (待たない)。
 	took time.Duration
@@ -274,11 +278,13 @@ func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out 
 		dsts = append(dsts, dst)
 	}
 	sort.Strings(dsts)
+	seq := false
 	for _, dst := range dsts {
 		src, err := os.ReadFile(dst)
 		if err != nil {
 			return "", err
 		}
+		seq = seq || strings.Contains(string(src), "_gomutator_seq(")
 		for _, m := range siteRE.FindAllSubmatchIndex(src, -1) {
 			var id int
 			fmt.Sscan(string(src[m[2]:m[3]]), &id)
@@ -296,6 +302,10 @@ func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out 
 	}
 	if len(errs) == 0 {
 		f.bins[out] = pkgPath
+		if f.wrapped == nil {
+			f.wrapped = map[string]bool{}
+		}
+		f.wrapped[out] = seq
 		return "", nil
 	}
 	if f.noPos {
@@ -460,7 +470,8 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 			}
 		}
 		for _, t := range selected {
-			if t.broken || t.baselineBroken || t.soloBroken && len(selected) == 1 || t.after != "" && ran[t.after] || t.failsIfDirty && dirty {
+			if t.broken || t.baselineBroken || t.soloBroken && len(selected) == 1 || t.after != "" && ran[t.after] || t.failsIfDirty && dirty ||
+				t.wrapBroken && f.wrapped[bin] {
 				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)%w", errBaselineFailed, t.name, fakeExit{})
 			}
 			ran[t.name] = true
@@ -561,7 +572,7 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 		if t.name != test {
 			continue
 		}
-		if t.recordFail || t.broken || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == pass {
+		if t.recordFail || t.broken || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == pass || t.wrapBroken && f.wrapped[bin] {
 			return nil, nil
 		}
 		return fakeInfections{t: t, src: src, pass: pass}, nil
@@ -650,8 +661,8 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 	}
 	for _, t := range selected {
 		v := t.verdict(src, m)
-		if t.after != "" && ran[t.after] || t.failsIfDirty && dirty || t.soloBroken && len(selected) == 1 {
-			v = fakeFail // 順の依存か、汚れた状態か、単独で不安定で、変異と関係なく落ちる
+		if t.after != "" && ran[t.after] || t.failsIfDirty && dirty || t.soloBroken && len(selected) == 1 || t.wrapBroken && f.wrapped[bin] {
+			v = fakeFail // 順の依存か、汚れた状態か、単独で不安定か、包みのせいで、変異と関係なく落ちる
 		}
 		ran[t.name] = true
 		dirty = (dirty || t.dirties || slices.Contains(t.dirtiesUnder, name)) && !t.cleans
