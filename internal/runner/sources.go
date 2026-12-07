@@ -22,8 +22,10 @@ type testSource struct {
 	goVersion string   // 読み込んでいないテスト元のモジュールの言語の版(go list の Module.GoVersion)
 	code      string   // 自分のテストでないコードのハッシュ(import 先を含めない。--cross-package で、キャッシュを使うとき。fingerprints が入れる)
 
-	cov     *coverage.Map // カバレッジ。測っていなければ nil
-	warning string        // 単独で実行すると失敗するテストがあったときの警告
+	cov *coverage.Map // カバレッジ。測っていなければ nil
+	// warnings は、カバレッジの測定で単独で実行すると失敗したテスト(確かめ直しでも失敗したもの)と、確かめ直しで
+	// 通ったテストの警告です(runEnv.measure)。
+	warnings []string
 	// covErr は、カバレッジ用のビルドか、テストの一覧の取得が失敗したときのエラーで(1 回の Run で 1 回だけ試す)、
 	// covWarning はそのときにほかのパッケージの判定で出す警告です。
 	covErr     error

@@ -91,9 +91,14 @@ func parseLine(line string) (Block, error) {
 // それらのブロックをすべて含みます。
 type Map struct {
 	Tests []string // テストバイナリのトップレベルのテスト(Test、Example、Fuzz)
-	// Failed は単独で実行すると失敗したテストです。空でなければ、テストどうしが依存している
-	// かもしれず、カバレッジから選んだテストだけで判定すると結果を誤るおそれがあります。
+	// Failed は、単独で実行すると、測定でも、測定のあとの確かめ直しでも失敗したテストです(Measure の順)。
+	// 空でなければ、テストどうしが依存しているかもしれず、カバレッジから選んだテストだけで判定すると結果を誤る
+	// おそれがあります。
 	Failed []string
+	// Retried は、測定では失敗したが、測定のあとで単独にもう一度だけ実行すると通ったテストです(Measure の順)。
+	// カバレッジと時間は、その確かめ直しの回のものです。負荷で揺れたテストの代わりで、
+	// Failed には入れません。
+	Retried []string
 	// Durations は、テストを 1 つずつ実行して測ったときの、テストごとの時間です。Measure は、同時に
 	// parallel 個まで動かした負荷の下で測ります(起動の時間と、カバレッジの計測の分も入る)。
 	Durations map[string]time.Duration
@@ -242,6 +247,8 @@ func ListTests(ctx context.Context, bin, pkgDir string, env []string) ([]string,
 
 // Measure は、テストを 1 つずつ実行してカバレッジを測り、Map を返します。
 // プロファイルは workDir に書き出します。同時に parallel(1 以上)個まで実行します。
+// 落ちたテストは、全部の測定のあとで、1 本ずつ単独にもう一度だけ実行し、通ったものは Retried、もう一度でも
+// 落ちたものは Failed に入れます。
 func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, parallel int) (*Map, error) {
 	tests, err := ListTests(ctx, bin, pkgDir, env)
 	if err != nil {
@@ -268,18 +275,39 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
+	// 落ちたテストは、全部の測定のあとで、1 本ずつ(同時に 1 つだけ)単独にもう一度だけ実行し、通ったら、その回の
+	// カバレッジと時間を使います(並列の測定の負荷で揺れたテストを、
+	// 単独で落ちるテストとみなさないため)。
+	retried := make([]bool, len(tests))
+	for i, t := range tests {
+		if !failed[i] {
+			continue
+		}
+		start := time.Now()
+		blocks, again, err := measureOne(ctx, bin, pkgDir, filepath.Join(workDir, strconv.Itoa(i)+"-retry"), t, env)
+		if err != nil {
+			return nil, err
+		}
+		if !again {
+			profiles[i], took[i], failed[i], retried[i] = blocks, time.Since(start), false, true
+		}
+	}
 	byTest := map[string][]Block{}
 	durations := make(map[string]time.Duration, len(tests))
-	var failedTests []string
+	var failedTests, retriedTests []string
 	for i, t := range tests {
 		byTest[t] = profiles[i]
 		durations[t] = took[i]
 		if failed[i] {
 			failedTests = append(failedTests, t)
 		}
+		if retried[i] {
+			retriedTests = append(retriedTests, t)
+		}
 	}
 	m := NewMap(tests, byTest)
 	m.Failed = failedTests
+	m.Retried = retriedTests
 	m.Durations = durations
 	return m, nil
 }

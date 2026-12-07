@@ -327,7 +327,10 @@ func (e *runEnv) measure(ctx context.Context, s *testSource) error {
 	}
 	s.cov = cov
 	if len(cov.Failed) > 0 {
-		s.warning = isolatedFailureWarning(s.path, cov.Failed, e.cfg.CrossPackage)
+		s.warnings = append(s.warnings, isolatedFailureWarning(s.path, cov.Failed, e.cfg.CrossPackage))
+	}
+	for _, t := range cov.Retried {
+		s.warnings = append(s.warnings, coverRetryWarning(s.path, t))
 	}
 	return nil
 }
@@ -572,9 +575,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 				continue
 			}
 			sources = append(sources, s)
-			if s.warning != "" {
-				warnings = append(warnings, s.warning)
-			}
+			warnings = append(warnings, s.warnings...)
 		}
 		return nil
 	}

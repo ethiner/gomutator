@@ -108,6 +108,9 @@ type fakeTest struct {
 	// soloBroken は、切り替え用のバイナリで、このテストだけを実行すると落ちます(カバレッジの測定と、ほかのテストと
 	// 一緒の実行では通る。単独で不安定なテストの代わり)。
 	soloBroken bool
+	// coverFlaky は、カバレッジの測定の 1 回目だけ落ち、測定のあとの確かめ直しでは通ることです(並列の測定の負荷で
+	// 揺れたテストの代わり。coverage.Map.Retried に入り、カバレッジは普通に持つ)。
+	coverFlaky bool
 	// failName が空でなければ、このテストが落ちたときの出力の最初の「--- FAIL:」の名前です(テストが起動した子プロセスの
 	// go test の出力が混ざる形)。
 	failName string
@@ -360,7 +363,7 @@ func (f *fakeToolchain) measure(_ context.Context, bin, pkgDir, _ string, parall
 		}
 		funcs = append(funcs, fs...)
 	}
-	var names, failed []string
+	var names, failed, retried []string
 	profiles := map[string][]coverage.Block{}
 	durations := map[string]time.Duration{}
 	for _, t := range p.tests {
@@ -369,6 +372,9 @@ func (f *fakeToolchain) measure(_ context.Context, bin, pkgDir, _ string, parall
 		if t.alone || t.broken {
 			failed = append(failed, t.name)
 			continue
+		}
+		if t.coverFlaky {
+			retried = append(retried, t.name)
 		}
 		for _, fn := range funcs {
 			b := fn.block
@@ -380,6 +386,7 @@ func (f *fakeToolchain) measure(_ context.Context, bin, pkgDir, _ string, parall
 	}
 	m := coverage.NewMap(names, profiles)
 	m.Failed = failed
+	m.Retried = retried
 	m.Durations = durations
 	return m, nil
 }

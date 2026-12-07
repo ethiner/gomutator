@@ -155,7 +155,8 @@ type Report struct {
 	Warnings []string
 }
 
-// isolatedFailureWarning は、テスト元 pkgPath に単独で実行すると失敗するテストがあったときの警告です。
+// isolatedFailureWarning は、テスト元 pkgPath に、カバレッジの測定で単独で実行すると失敗し、測定のあとの確かめ直しでも
+// 失敗したテスト(coverage.Map.Failed)があったときの警告です。
 // cross(Config.CrossPackage)なら、そのテストはほかのパッケージの判定にも使うので、文を変えます。
 func isolatedFailureWarning(pkgPath string, tests []string, cross bool) string {
 	if cross {
@@ -164,6 +165,16 @@ func isolatedFailureWarning(pkgPath string, tests []string, cross bool) string {
 	}
 	return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのミュータントはすべて、全テストを 1 つのプロセスで一緒に実行して判定します(ほかのパッケージのようにテストを 1 本ずつ単独で実行しないので、Killed の意味が、全テストを一緒に実行して落ちる、になります)",
 		pkgPath, strings.Join(tests, "、"))
+}
+
+// coverRetryWarning は、テスト元 pkgPath のテスト test が、カバレッジの測定では単独で失敗したが、測定のあとで単独に
+// もう一度だけ実行すると通ったので(coverage.Map.Retried)、単独で失敗するテストとみなさず、ほかのテストと同じく使った
+// ときの知らせです。並列の測定の負荷で揺れたテストの
+// 代わりですが、単独でときどき落ちるテストなら、変異と関係なく Killed になることがあるので、名前を出します
+// (recheckWarning と同じ)。実行のたびに変わるもの(出力や時間)は入れません(キャッシュに残し、1 段目で出し直すため)。
+func coverRetryWarning(pkgPath, test string) string {
+	return fmt.Sprintf("%s のテスト %s は、カバレッジの測定では単独で実行すると失敗しましたが、測定のあとで単独にもう一度実行すると通ったので、単独で失敗するテストとみなさず、ほかのテストと同じく 1 本ずつ単独で実行して判定に使いました(単独でときどき落ちるテストなら、変異と関係なく Killed になることがあります)",
+		pkgPath, test)
 }
 
 // aloneFailureWarning は、テスト元 pkgPath のテスト test が、感染の記録でも、変異なしの単独の確かめでも落ちた
