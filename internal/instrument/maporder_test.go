@@ -315,7 +315,14 @@ func TestMapOrderRuntime(t *testing.T) {
 	run := func(order string) map[string]string {
 		t.Helper()
 		cmd := exec.Command(bin)
-		cmd.Env = os.Environ()
+		// 外の gomutator の変数は継がない(gomutator を自分に当てた記録の回で、外の GOMUTATOR_MAPORDER を継ぐと、自然の
+		// 順の行が並んだ順になって落ちた。2026-12-07 の全体の実行)。
+		for _, kv := range os.Environ() {
+			if name, _, _ := strings.Cut(kv, "="); !strings.EqualFold(name, EnvMapOrder) && !strings.EqualFold(name, EnvRecord) &&
+				!strings.EqualFold(name, EnvActive) {
+				cmd.Env = append(cmd.Env, kv)
+			}
+		}
 		if order != "" {
 			cmd.Env = append(cmd.Env, EnvMapOrder+"="+order)
 		}
