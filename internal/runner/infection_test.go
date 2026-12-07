@@ -698,6 +698,8 @@ func TestReadRecord(t *testing.T) {
 		{"broken.txt", "3\n1x\n", false, nil},
 		{"neg.txt", "-1\n", false, nil},
 		{"blank.txt", "3\n\n", false, nil},
+		{"map.txt", "3\nmap\n64\n", true, []int{3, 64}}, // map の行は、包んだ map の range に来たこと
+		{"maptorn.txt", "3\nma", false, nil},
 	} {
 		p := filepath.Join(dir, tc.name)
 		if err := os.WriteFile(p, []byte(tc.data), 0o644); err != nil {
@@ -713,6 +715,12 @@ func TestReadRecord(t *testing.T) {
 				t.Errorf("%s: ID %d の感染 %v", tc.name, id, got)
 			}
 		}
+		if r != nil && r.reachedMap() != (tc.name == "map.txt") {
+			t.Errorf("%s: 包んだ range に来た %v", tc.name, r.reachedMap())
+		}
+	}
+	if r := readRecord(filepath.Join(dir, "none.txt")); r == nil || r.reachedMap() {
+		t.Errorf("ファイルがない: 包んだ range に来たことになっています")
 	}
 }
 

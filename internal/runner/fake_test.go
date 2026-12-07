@@ -127,6 +127,10 @@ type fakeTest struct {
 	// recordFailPass が 1 から 4 なら、記録のうちその回だけが落ちます(ほかの回は感染の指定どおり。3 と 4 は昇順と
 	// 降順の回)。
 	recordFailPass int
+	// noMap なら、記録のどの回でも包んだ map の range に来ません(map の行を書かない)。mapOnly が 1 か 2 なら、自然の順の
+	// その回だけ来ます(順を変えた回は来る)。どちらもなければ、どの回でも来ます。
+	noMap   bool
+	mapOnly int
 	// aloneHang は、切り替え用のバイナリで、変異なしにこのテストだけを実行すると止まらないことです(上限まで待って
 	// 止められる。単独の確かめの時間切れの代わり)。
 	aloneHang bool
@@ -486,6 +490,16 @@ type fakeInfections struct {
 	t    *fakeTest
 	src  string
 	pass int // 1 から 4(passOrders の順)
+}
+
+func (r fakeInfections) reachedMap() bool {
+	switch {
+	case r.t.noMap:
+		return false
+	case r.t.mapOnly != 0:
+		return r.pass == r.t.mapOnly || r.pass > 2
+	}
+	return true
 }
 
 func (r fakeInfections) infects(m instrument.Mutant) bool {

@@ -367,14 +367,15 @@ func TestGitHub(t *testing.T) {
 func TestStatsLineInfection(t *testing.T) {
 	base := "ビルド 3 回(カバレッジ用 1 回)、ミュータントを有効にした実行 5 回、前回の結果を使ったミュータント 0 個"
 	for _, tc := range []struct {
-		records, checks int
-		want            string
+		records, skips, checks int
+		want                   string
 	}{
-		{0, 0, base},
-		{4, 0, base + "、感染の記録 4 回"},
-		{4, 2, base + "、感染の記録 4 回、単独の確かめ 2 回"},
+		{0, 0, 0, base},
+		{4, 0, 0, base + "、感染の記録 4 回"},
+		{4, 0, 2, base + "、感染の記録 4 回、単独の確かめ 2 回"},
+		{6, 2, 0, base + "、感染の記録 6 回(map の順を変えた回を 2 回省いた)"},
 	} {
-		rep := &runner.Report{Builds: 3, CoverBuilds: 1, TestRuns: 5, RecordRuns: tc.records, AloneChecks: tc.checks}
+		rep := &runner.Report{Builds: 3, CoverBuilds: 1, TestRuns: 5, RecordRuns: tc.records, RecordSkips: tc.skips, AloneChecks: tc.checks}
 		if got := statsLine(rep); got != tc.want {
 			t.Errorf("記録 %d 回、確かめ %d 回: %q, want %q", tc.records, tc.checks, got, tc.want)
 		}

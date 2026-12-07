@@ -72,27 +72,42 @@ func recordTest(ctx context.Context, bin, dir, test, file, order string, timeout
 	return readRecord(file), nil
 }
 
-// readRecord は、記録のファイル(感染したミュータントの ID が 1 行に 1 つ)を読みます。ファイルがなければ、どの
-// ミュータントにも感染していません。読めないときと、行が壊れているとき(書きかけで止まった最後の行は、改行で
-// 終わらない。短い数として読むと、本当の ID を落とす)は nil です。
+// recordSet は、本物の記録 1 回分です。ids は感染したミュータントの ID、maps は包んだ map の range に来たか
+// (記録のファイルの map の行)です。
+type recordSet struct {
+	ids  idSet
+	maps bool
+}
+
+func (r recordSet) infects(m instrument.Mutant) bool { return r.ids.infects(m) }
+
+func (r recordSet) reachedMap() bool { return r.maps }
+
+// readRecord は、記録のファイル(感染したミュータントの ID が 1 行に 1 つと、包んだ map の range に来たら map の行)を
+// 読みます。ファイルがなければ、どのミュータントにも感染せず、包んだ range にも来ていません。読めないときと、行が
+// 壊れているとき(書きかけで止まった最後の行は、改行で終わらない。短い数として読むと、本当の ID を落とす)は nil です。
 func readRecord(file string) infections {
 	data, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
-		return idSet{}
+		return recordSet{}
 	}
 	if err != nil || len(data) > 0 && data[len(data)-1] != '\n' {
 		return nil
 	}
-	var set idSet
+	var set recordSet
 	if len(data) == 0 {
 		return set
 	}
 	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		if line == "map" {
+			set.maps = true
+			continue
+		}
 		id, err := strconv.Atoi(line)
 		if err != nil || id < 0 {
 			return nil
 		}
-		set.add(id)
+		set.ids.add(id)
 	}
 	return set
 }
@@ -108,15 +123,32 @@ const recordPasses = 4
 var passOrders = [recordPasses]string{"", "", "asc", "desc"}
 
 // testRecord は、テスト元のテスト 1 つの記録です(記録のモードで recordPasses 回実行した結果)。runs のどれかが
-// nil なら、その回は落ちたか、時間切れか、記録を読めませんでした。
+// nil なら、その回は落ちたか、時間切れか、記録を読めませんでした。orderSkipped なら、map の順を変えた回を省きました
+// (自然の順の 2 回がどちらも通り、どちらも包んだ map の range に来なかった。runs[2:] は nil)。
 type testRecord struct {
-	runs [recordPasses]infections
+	runs         [recordPasses]infections
+	orderSkipped bool
 }
 
-// clean は、どの回の記録もそろっていて(落ちていない)、どの回もミュータント m に感染しなかったかを返します
+// passes は、判定に使う回の記録です(順を変えた回を省いたなら、自然の順の 2 回だけ)。
+func (rec *testRecord) passes() []infections {
+	if rec.orderSkipped {
+		return rec.runs[:2]
+	}
+	return rec.runs[:]
+}
+
+// skipOrder は、map の順を変えた回を省いてよいかを返します。自然の順の 2 回 a、b がどちらも通り、どちらも包んだ
+// map の range に来なかったときだけです。包んだ range に来ないなら、順を変えても値の列は自然の順と同じです。
+// 自然の順の回が落ちたら(来たかがわからない)、2 回のどちらかだけ来たら(来なかった回がたまたまかもしれない)省きません。
+func skipOrder(a, b infections) bool {
+	return a != nil && b != nil && !a.reachedMap() && !b.reachedMap()
+}
+
+// clean は、使う回の記録がそろっていて(落ちていない)、どの回もミュータント m に感染しなかったかを返します
 // (テストを外してよい)。
 func (rec *testRecord) clean(m instrument.Mutant) bool {
-	for _, r := range rec.runs {
+	for _, r := range rec.passes() {
 		if r == nil || r.infects(m) {
 			return false
 		}
@@ -127,7 +159,7 @@ func (rec *testRecord) clean(m instrument.Mutant) bool {
 // mixed は、そろった回の記録のあいだで、m に感染したかが食い違うかを返します(plan の守り)。
 func (rec *testRecord) mixed(m instrument.Mutant) bool {
 	seen, inf := false, false
-	for _, r := range rec.runs {
+	for _, r := range rec.passes() {
 		if r == nil {
 			continue
 		}
@@ -156,7 +188,8 @@ func (u *runUnit) candidates() []string {
 
 // record は、テスト元 s で束 batch(results の添字)のミュータントを絞るために、単位の和集合のテストのうち、まだ
 // 記録していないものを 1 つずつ記録のモードで recordPasses 回実行します(テストごとに 1 回の Run で 1 回。自然の順の
-// 1 回目を全部終えてから、残りの回を始める)。s に単独で落ちるテストがあるなら絞らないので、記録しません。
+// 1 回目を全部終えてから、残りの回を始める。自然の順の 2 回がどちらも通り、包んだ map の range に来なかったテストは、
+// 順を変えた 2 回を省く。skipOrder)。s に単独で落ちるテストがあるなら絞らないので、記録しません。
 func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
 	if len(s.cov.Failed) > 0 {
 		return nil
@@ -181,28 +214,58 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 	recs := make([]testRecord, len(tests))
 	errs := make([]error, recordPasses*len(tests))
 	sem := make(chan struct{}, e.cfg.Parallel)
-	// 自然の順の 1 回目を全部終えてから、残りの回を始める。同じテストの自然の順の 2 回を同時に走らせると、時刻で
-	// 分かれるテストが 2 回とも同じ向きにそろいやすく、守りが効かない。
-	for _, passes := range [][]int{{0}, {1, 2, 3}} {
+	runs := 0
+	// wave は、テストの添字と回の組を、並べて記録します。
+	type job struct{ i, pass int }
+	wave := func(jobs []job) {
 		var wg sync.WaitGroup
-		for _, pass := range passes {
-			for i, t := range tests {
-				wg.Add(1)
-				sem <- struct{}{}
-				go func() {
-					defer wg.Done()
-					defer func() { <-sem }()
-					file := filepath.Join(work, fmt.Sprintf("%d.%d.txt", len(s.rec)+i, pass))
-					recs[i].runs[pass], errs[recordPasses*i+pass] = e.tc.record(ctx, s.bin, s.dir, t, file, passOrders[pass], recordTimeout(s.cov.Durations[t]))
-				}()
-			}
+		for _, j := range jobs {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+				t := tests[j.i]
+				file := filepath.Join(work, fmt.Sprintf("%d.%d.txt", len(s.rec)+j.i, j.pass))
+				recs[j.i].runs[j.pass], errs[recordPasses*j.i+j.pass] = e.tc.record(ctx, s.bin, s.dir, t, file, passOrders[j.pass], recordTimeout(s.cov.Durations[t]))
+			}()
 		}
 		wg.Wait()
+		runs += len(jobs)
 	}
+	// 自然の順の 1 回目を全部終えてから、残りの回を始める。同じテストの自然の順の 2 回を同時に走らせると、時刻で
+	// 分かれるテストが 2 回とも同じ向きにそろいやすく、守りが効かない。順を変えた 2 回は、
+	// 自然の順の回が落ちたか、包んだ map の range に来たテストだけです。1 回目でそうなったテストは 2 回目と一緒に、
+	// そうでないテストは 2 回目を見てから記録し、2 回とも通って来なかったテストでは省きます(skipOrder)。
+	var first, second, third []job
+	for i := range tests {
+		first = append(first, job{i, 0})
+	}
+	wave(first)
+	early := make([]bool, len(tests))
+	for i := range tests {
+		second = append(second, job{i, 1})
+		if r := recs[i].runs[0]; r == nil || r.reachedMap() {
+			early[i] = true
+			second = append(second, job{i, 2}, job{i, 3})
+		}
+	}
+	wave(second)
+	for i := range tests {
+		switch {
+		case early[i]:
+		case skipOrder(recs[i].runs[0], recs[i].runs[1]):
+			recs[i].orderSkipped = true
+			e.rep.RecordSkips += recordPasses - 2
+		default:
+			third = append(third, job{i, 2}, job{i, 3})
+		}
+	}
+	wave(third)
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%s: 感染の記録: %w", s.path, err)
 	}
-	e.rep.RecordRuns += recordPasses * len(tests)
+	e.rep.RecordRuns += runs
 	if s.rec == nil {
 		s.rec = map[string]*testRecord{}
 	}

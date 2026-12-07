@@ -298,10 +298,11 @@ type vExec struct {
 	// rec は、記録のモードの起動(ミュータントを有効にしない)を表します。そのとき sv0 はその実行の F0 の版、
 	// infected は書いた(感染した)ミュータントの ID です。step は、何回目の実行の起動かです(check が入れる)。
 	// reordered は、map の順を変えた記録の回(GOMUTATOR_MAPORDER がある)です。
-	rec, reordered bool
-	sv0            int
-	infected       []int
-	step           int
+	// maps は、その記録の回で包んだ map の range に来たか(偽のバイナリの map の行)です。
+	rec, reordered, maps bool
+	sv0                  int
+	infected             []int
+	step                 int
 }
 
 // vFake は偽のテストバイナリです。作業ディレクトリの tests.txt のテストのうち -test.run に合うものを宣言の順に実行し、
@@ -450,9 +451,15 @@ func record(rec string, selected []string, broken bool) {
 	}
 	fmt.Fprintf(log, "rec %s %s\n", test, order)
 	var ids []string
+	maps := false
 	for _, f := range lines("infect.txt") {
 		if len(f) != 3 || f[2] != test {
 			continue
+		}
+		// 感染しない(no)ほかは、包んだ map の range に来るテストとみなす(順を変えた回だけ感染する order は、来なければ
+		// ありえない。来ないテストは、runner が順を変えた回を省く)。
+		if f[1] != "no" {
+			maps = true
 		}
 		switch f[1] {
 		case "yes":
@@ -490,6 +497,10 @@ func record(rec string, selected []string, broken bool) {
 	for _, x := range ids {
 		fmt.Fprintln(out, x)
 		fmt.Fprintf(log, "inf %s\n", x)
+	}
+	if maps {
+		fmt.Fprintln(out, "map")
+		fmt.Fprintln(log, "map")
 	}
 	out.Close()
 	fmt.Fprintln(log, "end pass")
@@ -734,6 +745,8 @@ func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 				case len(f) == 3 && f[0] == "rec":
 					test := prefix + f[1]
 					rec = &vExec{id: -1, test: test, version: w.version(test), result: "timeout", rec: true, reordered: f[2] != "-", sv0: w.sv0}
+				case len(f) == 1 && f[0] == "map" && rec != nil:
+					rec.maps = true
 				case len(f) == 2 && f[0] == "inf" && rec != nil:
 					x, err := strconv.Atoi(f[1])
 					if err != nil {
@@ -1283,9 +1296,10 @@ func aloneFailed(w vWorld, t string, ledger []vExec) bool {
 // uninfected は、テスト t を、いまの内容といまのスコープで記録して、ミュータント id に感染しなかったことが、台帳で
 // 裏付けられるかを返します。同じ内容とスコープの記録がどれも落ちておらず、どれも id に感染しておらず、同じ実行の中で
 // recordPasses 回(自然の順の 2 回と、map の順を変えた 2 回)記録しているときです(守り: 回どうしで食い違ったら
-// 絞らない。順を変えた回だけの感染も、ここで感染に数える)。
+// 絞らない。順を変えた回だけの感染も、ここで感染に数える)。自然の順の 2 回がどちらも包んだ map の range に来なかった
+// なら、順を変えた回はなくてよい(順を変えても同じなので、runner は省く)。
 func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
-	perStep := map[int]int{}
+	natural, reordered, maps := map[int]int{}, map[int]int{}, map[int]bool{}
 	for _, e := range ledger {
 		if !e.rec || e.test != t || e.version != w.version(t) || id == 0 && e.sv0 != w.sv0 {
 			continue
@@ -1293,10 +1307,15 @@ func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
 		if e.result != "pass" || slices.Contains(e.infected, id) {
 			return false
 		}
-		perStep[e.step]++
+		if e.reordered {
+			reordered[e.step]++
+		} else {
+			natural[e.step]++
+			maps[e.step] = maps[e.step] || e.maps
+		}
 	}
-	for _, n := range perStep {
-		if n >= recordPasses {
+	for step, n := range natural {
+		if n >= 2 && (!maps[step] || reordered[step] >= recordPasses-2) {
 			return true
 		}
 	}

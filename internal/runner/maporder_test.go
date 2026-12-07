@@ -28,6 +28,8 @@ func FirstBig(m map[string]int) string {
 	}
 	return ""
 }
+
+func Pos(x int) bool { return x > 0 }
 `,
 	"f_test.go": `package firstbig
 
@@ -41,13 +43,20 @@ func TestFirstBig(t *testing.T) {
 		t.Fatalf("FirstBig = %q", got)
 	}
 }
+
+func TestPos(t *testing.T) {
+	if !Pos(1) || Pos(0) {
+		t.Fatal("Pos")
+	}
+}
 `,
 }
 
 // TestRunMapOrderFirstBig は、記録で map の range をキーの昇順と降順でも回すので、自然の順ではたまにしか場所に来ない
 // x の値で感染する v > 10 → v != 10 を、記録で感染しなかったとみなさず(Uninfected にせず)、テストを実行することを
 // 確かめます。2 段目の前は、自然の順の 2 回の記録がどちらも y から回る率(約 77%)で、テストを外していました。
-// 速いテストを外さない 1 段目と分けるため、keepFast を切ります。
+// 速いテストを外さない 1 段目と分けるため、keepFast を切ります。map の range に来ない TestPos は、自然の順の 2 回で
+// map の行がないので、順を変えた回を省きます(記録は TestFirstBig が 4 回、TestPos が 2 回)。
 func TestRunMapOrderFirstBig(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go build を使う")
@@ -73,8 +82,8 @@ func TestRunMapOrderFirstBig(t *testing.T) {
 		if !found {
 			t.Fatalf("v > 10 → v != 10 がありません")
 		}
-		if rep.RecordRuns != recordPasses {
-			t.Errorf("記録 %d 回, want %d(テスト 1 本を 4 回)", rep.RecordRuns, recordPasses)
+		if rep.RecordRuns != recordPasses+2 || rep.RecordSkips != 2 {
+			t.Errorf("記録 %d 回、省いた回 %d, want %d と 2(TestFirstBig を 4 回、TestPos を 2 回)", rep.RecordRuns, rep.RecordSkips, recordPasses+2)
 		}
 	}
 }

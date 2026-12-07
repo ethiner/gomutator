@@ -50,6 +50,8 @@ type toolchain interface {
 // infections は、テスト 1 つを記録のモードで 1 回実行したときに、値が元と変わった(感染した)ミュータントです。
 type infections interface {
 	infects(m instrument.Mutant) bool
+	// reachedMap は、その回で、包んだ map の range に来たか(記録のファイルの map の行)を返します。
+	reachedMap() bool
 }
 
 // realToolchain は、本物の go コマンドとテストバイナリを起動します。

@@ -375,3 +375,94 @@ func TestMapOrderRuntime(t *testing.T) {
 		t.Errorf("自然の順で、包んだ range 1 回の割り当て = %s, want 0", got["allocs"])
 	}
 }
+
+// mapVisitProgram は、引数 range のときだけ包んだ map の range を回す main です(2 回回し、子プロセスでも回す)。
+const mapVisitProgram = `package main
+
+import (
+	"os"
+	"os/exec"
+)
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "child" {
+		for range _gomutator_seq(map[int]int{1: 1}) {
+		}
+		return
+	}
+	_gomutator_on(5) // 感染の行を 1 つ書く(map の行と並ぶことを確かめる)
+	if len(os.Args) > 1 && os.Args[1] == "range" {
+		for range _gomutator_seq(map[int]int{1: 1, 2: 2}) {
+		}
+		for range _gomutator_seq(map[string]bool{"a": true}) {
+		}
+		cmd := exec.Command(os.Args[0], "child")
+		cmd.Env = os.Environ()
+		if err := cmd.Run(); err != nil {
+			panic(err)
+		}
+	}
+}
+`
+
+// TestRecordMapRange は、記録のモードで、包んだ map の range を回したテストだけが、記録のファイルに map の行を
+// 1 プロセスに 1 回だけ書くことを確かめます(感染の ID の行と並ぶ。runner は、自然の順の 2 回のどちらでも map の行が
+// なければ、map の順を変えた回を省く)。記録しないときは何も書きません。
+func TestRecordMapRange(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go build を使う")
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":        "module example.com/visit\n\ngo 1.23\n",
+		RuntimeFileName: string(RuntimeSource("main", 0, 10)),
+		"main.go":       mapVisitProgram,
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(dir, "visit.exe")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	run := func(arg, order string) string {
+		t.Helper()
+		rec := filepath.Join(t.TempDir(), "rec.txt")
+		cmd := exec.Command(bin, arg)
+		for _, kv := range os.Environ() {
+			if name, _, _ := strings.Cut(kv, "="); !strings.EqualFold(name, EnvMapOrder) && !strings.EqualFold(name, EnvRecord) &&
+				!strings.EqualFold(name, EnvActive) {
+				cmd.Env = append(cmd.Env, kv)
+			}
+		}
+		cmd.Env = append(cmd.Env, EnvRecord+"="+rec)
+		if order != "" {
+			cmd.Env = append(cmd.Env, EnvMapOrder+"="+order)
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s %s: %v\n%s", arg, order, err, out)
+		}
+		b, err := os.ReadFile(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Fields(string(b))
+		slices.Sort(lines)
+		return strings.Join(lines, " ")
+	}
+	for _, tc := range []struct{ arg, order, want string }{
+		// 親と子の 2 プロセスで、それぞれ 1 回だけ書く。
+		{"range", "", "5 map map"},
+		{"range", "asc", "5 map map"},
+		{"none", "", "5"},
+		{"none", "desc", "5"},
+	} {
+		if got := run(tc.arg, tc.order); got != tc.want {
+			t.Errorf("%s(順 %q): 記録 %q, want %q", tc.arg, tc.order, got, tc.want)
+		}
+	}
+}

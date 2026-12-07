@@ -203,13 +203,17 @@ func %[23]s[T %[12]s](id, op int, p *T, v T) {
 //   - _gomutator_seq(m): range の式の map m を包みます(range _gomutator_seq(m))。環境変数 EnvMapOrder がなければ、m を
 //     そのまま range で回すだけです(判定の起動と、自然の順の記録)。asc か desc なら、キーの昇順か降順に回します
 //     (記録のモードの 2 回)。
+//   - 記録のモード(EnvRecord)では、包んだ range に来たら、記録のファイルに map の行をプロセスごとに 1 回だけ足します
+//     (_gomutator_recMap)。runner は、自然の順の記録の 2 回がどちらも通り、どちらにも map の行がないテストでは、
+//     順を変えた 2 回を省きます(包んだ range に来ないなら、順を変えても値の列は自然の順と同じ)。
 //   - _gomutator_seqSorted: キーと値を写し、キーを並べて回します。回すときにキーを m で引き直し、回すあいだに消された
 //     キーは飛ばし、書き換えられた値はその値にします(map の range の決まりのとおり。足されたキーは回さない)。NaN の
 //     ように自分と等しくないキーは引けないので、写した値を使います。
 //   - _gomutator_keyCmp: reflect でキーを比べます。比べられない種類(関数を含むものはキーにならないので、ふつうは
 //     ない)なら panic し、_gomutator_seqSorted が recover して写した順のまま回します。
 //
-// 返す関数を 1 つにして、自然の順の分かれ道を小さく保ちます。_gomutator_seq と返す関数がインライン化され、range の
+// 返す関数を 1 つにして、自然の順の分かれ道を小さく保ちます(記録のモードと順を変えるときは、bool の変数 1 つで
+// _gomutator_seqSlow に回す)。_gomutator_seq と返す関数がインライン化され、range の
 // 本体の関数がヒープに逃げないので、包んだ range は自然の順で割り当てを増やしません(go1.27.1 の -gcflags=-m と
 // testing.AllocsPerRun で確かめた。TestMapOrderRuntime)。返す関数を分かれ道ごとに 2 つにすると、どちらを呼ぶかが
 // 決まらず、本体の関数と、本体が書き換える変数がヒープに逃げて、range 1 回に 2 個割り当てます。
@@ -224,10 +228,13 @@ var _gomutator_mapOrder = func() int {
 	return 0
 }()
 
+// _gomutator_mapSlow は、包んだ range を _gomutator_seqSlow で回すかです(記録のモードか、順を変えるとき)。
+var _gomutator_mapSlow = _gomutator_mapOrder != 0 || _gomutator_recOn
+
 func %[1]s[M ~map[K]V, K comparable, V any](m M) func(func(K, V) bool) {
 	return func(yield func(K, V) bool) {
-		if _gomutator_mapOrder != 0 {
-			_gomutator_seqSorted(map[K]V(m), yield)
+		if _gomutator_mapSlow {
+			_gomutator_seqSlow(map[K]V(m), yield)
 			return
 		}
 		for k, v := range m {
@@ -236,6 +243,50 @@ func %[1]s[M ~map[K]V, K comparable, V any](m M) func(func(K, V) bool) {
 			}
 		}
 	}
+}
+
+// _gomutator_seqSlow は、記録のモードなら包んだ range に来たことを書き(_gomutator_recMap)、順を変えるなら並べて、
+// そうでなければ自然の順で回します。
+func _gomutator_seqSlow[K comparable, V any](m map[K]V, yield func(K, V) bool) {
+	if _gomutator_recOn {
+		_gomutator_recMap()
+	}
+	if _gomutator_mapOrder != 0 {
+		_gomutator_seqSorted(m, yield)
+		return
+	}
+	for k, v := range m {
+		if !yield(k, v) {
+			return
+		}
+	}
+}
+
+// _gomutator_recMapSeen は、このプロセスで map の行を書いたかです(1 なら書いた)。
+var _gomutator_recMapSeen uint32
+
+// _gomutator_recMap は、記録のファイルに map の行を、プロセスごとに 1 回だけ足します(回す前に書くので、テストが
+// あとで止まっても残る)。書き終えてから「書いた」を立てます(_gomutator_infect と同じ)。
+func _gomutator_recMap() {
+	if _gomutator_atomic.LoadUint32(&_gomutator_recMapSeen) != 0 {
+		return
+	}
+	_gomutator_recMu.Lock()
+	defer _gomutator_recMu.Unlock()
+	if _gomutator_atomic.LoadUint32(&_gomutator_recMapSeen) != 0 {
+		return
+	}
+	if _gomutator_recFile == nil {
+		f, err := os.OpenFile(_gomutator_recPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			_gomutator_recFail(err)
+		}
+		_gomutator_recFile = f
+	}
+	if _, err := _gomutator_recFile.WriteString("map\n"); err != nil {
+		_gomutator_recFail(err)
+	}
+	_gomutator_atomic.StoreUint32(&_gomutator_recMapSeen, 1)
 }
 
 func _gomutator_seqSorted[K comparable, V any](m map[K]V, yield func(K, V) bool) {

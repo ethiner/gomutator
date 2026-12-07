@@ -63,7 +63,8 @@ var runtimeIdents = []string{identActive, identOrdered, identCmp, identTable, id
 	"_gomutator_isZero", "_gomutator_math", "_gomutator_reflect", "_gomutator_sync", "_gomutator_atomic",
 	"_gomutator_unsafe",
 	// map の range の包み(RuntimeSource)
-	identSeq, "_gomutator_mapOrder", "_gomutator_seqSorted", "_gomutator_keyCmp", "_gomutator_cmp3", "_gomutator_sort"}
+	identSeq, "_gomutator_mapOrder", "_gomutator_mapSlow", "_gomutator_seqSlow", "_gomutator_recMap", "_gomutator_recMapSeen",
+	"_gomutator_seqSorted", "_gomutator_keyCmp", "_gomutator_cmp3", "_gomutator_sort"}
 
 // minGoVersion は、ランタイムファイルがジェネリクスを使うために必要な言語のバージョンです。
 const minGoVersion = "go1.18"

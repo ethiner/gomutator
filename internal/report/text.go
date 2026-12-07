@@ -87,6 +87,9 @@ func statsLine(rep *runner.Report) string {
 		rep.Builds, rep.CoverBuilds, rep.TestRuns, rep.Reused)
 	if rep.RecordRuns > 0 {
 		line += fmt.Sprintf("、感染の記録 %d 回", rep.RecordRuns)
+		if rep.RecordSkips > 0 {
+			line += fmt.Sprintf("(map の順を変えた回を %d 回省いた)", rep.RecordSkips)
+		}
 	}
 	if rep.AloneChecks > 0 {
 		line += fmt.Sprintf("、単独の確かめ %d 回", rep.AloneChecks)
