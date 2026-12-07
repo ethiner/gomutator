@@ -256,6 +256,7 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 //   - ファイルの言語のバージョンが go1.23 より前(range over func を使えない)。
 //   - range の式の型が map でない(型パラメーターを含む)。
 //   - 本体に defer がある(包むと本体が関数になり、defer の割り当てが増えることがある)。
+//   - 本体が関数の境目を見る(seesFrame。組み込みの recover と、呼び出し元やスタックを見る runtime の関数)。
 func mapRanges(p *Package, f *ast.File) []wrap {
 	v := ""
 	if p.GoVersion != "" {
@@ -283,7 +284,7 @@ func mapRanges(p *Package, f *ast.File) []wrap {
 		if _, tp := t.(*types.TypeParam); tp {
 			return true
 		}
-		if _, isMap := t.Underlying().(*types.Map); !isMap || hasDefer(r.Body) {
+		if _, isMap := t.Underlying().(*types.Map); !isMap || seesFrame(p.Info, r.Body) {
 			return true
 		}
 		out = append(out, wrap{start: tf.Offset(r.X.Pos()), end: tf.Offset(r.X.End()), rank: rankRange, open: identSeq + "(", close: ")"})
@@ -292,19 +293,58 @@ func mapRanges(p *Package, f *ast.File) []wrap {
 	return out
 }
 
-// hasDefer は、本体 b に(関数リテラルの中を除いて)defer があるかを返します。
-func hasDefer(b *ast.BlockStmt) bool {
+// seesFrame は、本体 b が(関数リテラルの中を除いて)、包むと変わる関数の境目を見るかを返します。包むと本体は
+// 別の関数(range over func の yield)になるので、次のものは意味が変わります。
+//
+//   - defer: 本体の関数を抜けるときに動く(割り当ても増えることがある)。
+//   - 組み込みの recover: defer した関数から直接呼ばないと nil を返すので、包むと recover できず、panic が外に出る。
+//     変異なしの実行では panic が起きないので、unwrapMapRanges の逃げ道でも見つからず、ミュータントが panic させた
+//     ときだけ Killed が増える。
+//   - 呼び出し元やスタックを見る runtime.Caller、runtime.Callers、runtime.Stack、runtime/debug.Stack、
+//     runtime/debug.PrintStack: 間に関数が入る。
+//
+// ほかの関数の中でこれらを呼ぶ形(呼び出しの深さを渡すヘルパーなど)は、静的には見つけられないので包みます(変異なしの
+// 実行で落ちれば unwrapMapRanges が外す)。
+func seesFrame(info *types.Info, b *ast.BlockStmt) bool {
 	found := false
 	ast.Inspect(b, func(n ast.Node) bool {
-		switch n.(type) {
+		switch n := n.(type) {
 		case *ast.FuncLit:
 			return false
 		case *ast.DeferStmt:
 			found = true
+		case *ast.CallExpr:
+			found = found || framed(info, n.Fun)
 		}
 		return !found
 	})
 	return found
+}
+
+// framedFuncs は、呼び出し元やスタックを見る関数です(seesFrame)。
+var framedFuncs = map[string]bool{
+	"runtime.Caller": true, "runtime.Callers": true, "runtime.Stack": true,
+	"runtime/debug.Stack": true, "runtime/debug.PrintStack": true,
+}
+
+// framed は、呼び出す関数 fun が、組み込みの recover か、framedFuncs の関数かを返します。
+func framed(info *types.Info, fun ast.Expr) bool {
+	var id *ast.Ident
+	switch f := ast.Unparen(fun).(type) {
+	case *ast.Ident:
+		id = f
+	case *ast.SelectorExpr:
+		id = f.Sel
+	default:
+		return false
+	}
+	switch obj := info.Uses[id].(type) {
+	case *types.Builtin:
+		return obj.Name() == "recover"
+	case *types.Func:
+		return obj.Pkg() != nil && framedFuncs[obj.Pkg().Path()+"."+obj.Name()]
+	}
+	return false
 }
 
 // Output は Write で書き出したファイルの情報です。

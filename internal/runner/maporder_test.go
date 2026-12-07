@@ -338,3 +338,65 @@ func TestUnwrapMapRangesStaleBin(t *testing.T) {
 		t.Errorf("b: err %v、通った %v、bin %s", err, b.baselined, b.bin)
 	}
 }
+
+// recoverModule は、defer した関数の中の map の range の本体が recover を直接呼ぶ
+// モジュールです。包むと本体が別の関数になり、recover が nil を返して panic が外に出ます。b != 0 のミュータントは 0 で
+// 割って panic しますが、元のコードは recover して -1 を返し、テストは結果を見ないので、どれも Survived が正しい。
+var recoverModule = map[string]string{
+	"go.mod": "module example.com/rec\n\ngo 1.23\n",
+	"r.go": `package rec
+
+var hooks = map[string]func(any){"log": func(any) {}}
+
+func Safe(a, b int) (r int) {
+	defer func() {
+		for _, h := range hooks {
+			if e := recover(); e != nil {
+				h(e)
+				r = -1
+			}
+		}
+	}()
+	if b != 0 {
+		return a / b
+	}
+	return 0
+}
+`,
+	"r_test.go": `package rec
+
+import "testing"
+
+func TestSafe(t *testing.T) {
+	Safe(1, 0)
+}
+`,
+}
+
+// TestRunMapRangeRecover は、本体が recover を直接呼ぶ map の range を包まないこと(包むと recover できなくなり、
+// 変異なしの実行では見えずに Killed が増える)を、本物の go で確かめます。
+func TestRunMapRangeRecover(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go build を使う")
+	}
+	parallelRun(t)
+	dir := t.TempDir()
+	writeModule(t, dir, recoverModule)
+	rep, err := Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, r := range rep.Results {
+		if r.Pos.Line != 14 {
+			continue
+		}
+		n++
+		if r.Status != Survived {
+			t.Errorf("b != 0 → b %s 0 = %s, want Survived(recover して -1 を返す)", r.Replacement, r.Status)
+		}
+	}
+	if n == 0 {
+		t.Fatalf("b != 0 のミュータントがありません(%d 個)", len(rep.Results))
+	}
+}

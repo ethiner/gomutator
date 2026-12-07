@@ -466,3 +466,65 @@ func TestRecordMapRange(t *testing.T) {
 		}
 	}
 }
+
+// frameSrc は、本体が関数の境目を見る map の range を並べたパッケージです。x < 0 はミュータントの場所。
+const frameSrc = `package p
+
+import (
+	"runtime"
+	"runtime/debug"
+)
+
+func R(m map[int]int) (x int) {
+	defer func() {
+		for k := range m {
+			if e := recover(); e != nil {
+				x = k
+			}
+		}
+	}()
+	for k := range m {
+		_, _, line, _ := runtime.Caller(0)
+		x += k + line
+	}
+	for k := range m {
+		pcs := make([]uintptr, 4)
+		x += k + runtime.Callers(0, pcs)
+	}
+	for k := range m {
+		x += k + len(debug.Stack())
+	}
+	for k := range m {
+		x += k + max(runtime.Stack(nil, false), len(make([]int, 1))) // 後ろの引数の呼び出しで、見つけた印を消さない
+	}
+	for k := range m {
+		debug.PrintStack()
+		x += k
+	}
+	for k := range m {
+		func() { _ = recover() }()
+		x += k + len(runtime.GOOS)
+	}
+	if x < 0 {
+		return 0
+	}
+	return x
+}
+`
+
+// TestMapRangesFrame は、本体が(関数リテラルの中を除いて)関数の境目を見る map の range を包まないことを確かめます。
+// 組み込みの recover(defer した関数から直接呼ばないと nil を返す)と、呼び出し元や
+// スタックを見る runtime.Caller、runtime.Callers、runtime.Stack、runtime/debug.Stack、runtime/debug.PrintStack です。
+// 関数リテラルの中の recover と、runtime のほかの名前は数えません。
+func TestMapRangesFrame(t *testing.T) {
+	dir := t.TempDir()
+	p := checkPkg(t, dir, frameSrc)
+	p.GoVersion = "1.23"
+	in, err := New([]*Package{p}, Options{Mutators: rorOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := in.MapRanges(); n != 1 {
+		t.Errorf("包んだ range = %d, want 1(関数リテラルの中の recover だけ)", n)
+	}
+}
