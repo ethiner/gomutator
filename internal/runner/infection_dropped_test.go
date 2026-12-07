@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // wrapCrossModule は、b に map の range(包む)があり、b を import する a のテストが、b のミュータントの判定に使える
@@ -119,5 +120,42 @@ func TestB(t *testing.T) {
 	r := byName(got)["Pos >→>="]
 	if r.Status != Survived || !r.Narrowed || !r.Uninfected || !slices.Equal(r.Tests, []string{"TestB"}) {
 		t.Errorf("Pos >→>= = %v、Narrowed %v、Uninfected %v、Tests %q, want Survived、印 2 つ、[TestB]", r.Status, r.Narrowed, r.Uninfected, r.Tests)
+	}
+}
+
+// TestRunNoInfectionHidesUninfected は、速いテストだけで Survived と Uninfected にした判定(どのテストも実行したので
+// Narrowed ではない)を、--no-infection の回で使い回しても、Uninfected の印を出さないことを確かめます(記録しない回に、
+// 記録の印を出さない)。印はキャッシュに残し、既定に戻した回では、
+// 何も起動せずに印が戻ります。
+func TestRunNoInfectionHidesUninfected(t *testing.T) {
+	parallelRun(t)
+	world := infWorld()
+	a, b := world["example.com/inf"][0], world["example.com/inf"][1]
+	a.took, b.took = 10*time.Millisecond, 10*time.Millisecond
+	a.uninfected, b.uninfected = []string{"Pos >→>="}, []string{"Pos >→>="}
+	b.survive = []string{"Pos >→>="}
+	c := newFakeEnv(t, infModule, world)
+	_, got := c.run()
+	if r := byName(got)["Pos >→>="]; r.Status != Survived || !r.Uninfected || r.Narrowed {
+		t.Fatalf("1 回目: %s、Uninfected %v、Narrowed %v; want Survived、true、false", r.Status, r.Uninfected, r.Narrowed)
+	}
+	cfg := c.config()
+	cfg.NoInfection = true
+	_, got = c.runConfig(cfg)
+	for name, r := range byName(got) {
+		if r.Uninfected {
+			t.Errorf("--no-infection の回: %s に Uninfected があります(%s、使い回し %v)", name, r.Status, r.Reused)
+		}
+	}
+	if r := byName(got)["Pos >→>="]; r.Status != Survived {
+		t.Errorf("--no-infection の回: Pos >→>= = %s, want Survived", r.Status)
+	}
+	c.f.takeRuns()
+	_, got = c.run()
+	if r := byName(got)["Pos >→>="]; r.Status != Survived || !r.Uninfected || !r.Reused {
+		t.Errorf("既定に戻した回: %s、Uninfected %v、使い回し %v; want Survived、true、true", r.Status, r.Uninfected, r.Reused)
+	}
+	if runs := c.f.takeRuns(); len(runs) != 0 {
+		t.Errorf("既定に戻した回で起動しました: %q", runs)
 	}
 }

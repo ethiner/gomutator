@@ -466,6 +466,14 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			return nil, fmt.Errorf("キャッシュを保存できませんでした: %w", err)
 		}
 	}
+	if cfg.NoInfection {
+		// 感染で選ばない回は記録しないので、使い回した判定(速いテストだけで決めて、どのテストも実行した Survived)にも、
+		// 記録の印 Uninfected を出さない。キャッシュには残し、既定の回で
+		// 使い回すときに戻す。
+		for i := range rep.Results {
+			rep.Results[i].Uninfected = false
+		}
+	}
 	rep.Builds = b.builds
 	for _, r := range rep.Results {
 		if r.Reused {
