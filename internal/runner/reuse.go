@@ -644,6 +644,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 					r.limit, r.defaultLimit = ent.Limit, ent.DefaultLimit
 					r.Narrowed, r.Uninfected, r.noInfection, r.together = ent.Narrowed, ent.Uninfected, ent.NoInfection, ent.Together
 					results[i] = r
+					warnings = appendNew(warnings, retryWarnings(pr.prev.Warnings, r.units)...)
 					continue
 				}
 			}
@@ -899,6 +900,22 @@ func appendNew(ws []string, add ...string) []string {
 		}
 	}
 	return ws
+}
+
+// retryWarnings は、前回の警告 prev のうち、units のテストの確かめ直しの警告(coverRetryWarning)を返します。前回の
+// 判定を 2 段目で使い回すとき、その判定を出した回にテストが測定で揺れていたら、今回の測定で一発で通っても、警告を
+// 出し直すためです(使い回す判定は、
+// 揺れたテストで出したもの)。出し直した警告は今回の記録にも残るので、その判定を使い回すあいだは出し続けます。
+func retryWarnings(prev []string, units []runUnit) []string {
+	var out []string
+	for _, u := range units {
+		for _, t := range u.tests {
+			if w := coverRetryWarning(u.src.path, t); slices.Contains(prev, w) {
+				out = append(out, w)
+			}
+		}
+	}
+	return out
 }
 
 // isolatedFailures は、units のどれかのテスト元に、単独で落ちるテストがあるか(全テストを一緒に実行して判定する

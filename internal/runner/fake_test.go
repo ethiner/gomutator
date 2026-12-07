@@ -392,6 +392,7 @@ func (f *fakeToolchain) measure(_ context.Context, bin, pkgDir, _ string, parall
 	m.Failed = failed
 	m.Retried = retried
 	m.RetriedFirst = first
+	m.Parallel = parallel
 	m.Durations = durations
 	return m, nil
 }

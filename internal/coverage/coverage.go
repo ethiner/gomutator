@@ -91,17 +91,20 @@ func parseLine(line string) (Block, error) {
 // それらのブロックをすべて含みます。
 type Map struct {
 	Tests []string // テストバイナリのトップレベルのテスト(Test、Example、Fuzz)
-	// Failed は、単独で実行すると、測定でも、測定のあとの確かめ直しでも失敗したテストです(Measure の順)。
-	// 空でなければ、テストどうしが依存しているかもしれず、カバレッジから選んだテストだけで判定すると結果を誤る
+	// Failed は、単独で実行すると、測定でも、測定のあとの確かめ直しでも失敗したテストです(Measure の順)。確かめ直し
+	// でも落ちたテストが出たあとは確かめ直さないので、測定で落ちただけのテストも入ります(どのみちテスト元は全テストを
+	// 一緒に実行するため)。空でなければ、テストどうしが依存しているかもしれず、カバレッジから選んだテストだけで判定すると結果を誤る
 	// おそれがあります。
 	Failed []string
 	// Retried は、測定では失敗したが、測定のあとで単独にもう一度だけ実行すると通ったテストです(Measure の順)。
 	// カバレッジと時間は、その確かめ直しの回のものです。負荷で揺れたテストの代わりで、
 	// Failed には入れません。
 	Retried []string
-	// RetriedFirst は、Retried のテストの、測定の回(落ちた回)の時間です。上限には、この時間と確かめ直しの回の時間
-	// (Durations)の長いほうを使います(LimitDuration)。
+	// RetriedFirst は、Retried のテストの、測定の回(落ちた回)の時間です。上限には、この時間と、確かめ直しの回の時間
+	// (Durations)に Parallel を掛けた値の長いほうを使います(LimitDuration)。
 	RetriedFirst map[string]time.Duration
+	// Parallel は、測定で同時に動かしたテストの数です(LimitDuration で、負荷のない確かめ直しの回の時間に掛ける)。
+	Parallel int
 	// Durations は、テストを 1 つずつ実行して測ったときの、テストごとの時間です。Measure は、同時に
 	// parallel 個まで動かした負荷の下で測ります(起動の時間と、カバレッジの計測の分も入る)。
 	Durations map[string]time.Duration
@@ -251,7 +254,7 @@ func ListTests(ctx context.Context, bin, pkgDir string, env []string) ([]string,
 // Measure は、テストを 1 つずつ実行してカバレッジを測り、Map を返します。
 // プロファイルは workDir に書き出します。同時に parallel(1 以上)個まで実行します。
 // 落ちたテストは、全部の測定のあとで、1 本ずつ単独にもう一度だけ実行し、通ったものは Retried、もう一度でも
-// 落ちたものは Failed に入れます。
+// 落ちたものは Failed に入れます。もう一度でも落ちたテストが出たら、残りは確かめ直さずに Failed に入れます。
 func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, parallel int) (*Map, error) {
 	tests, err := ListTests(ctx, bin, pkgDir, env)
 	if err != nil {
@@ -281,6 +284,13 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 	// 落ちたテストは、全部の測定のあとで、1 本ずつ(同時に 1 つだけ)単独にもう一度だけ実行し、通ったら、その回の
 	// カバレッジと時間を使います(並列の測定の負荷で揺れたテストを、
 	// 単独で落ちるテストとみなさないため)。
+	// 確かめ直しでも落ちたテストが 1 本出たら、残りは確かめ直さずに Failed に入れます。テスト元は、どのみち全テストを
+	// 一緒に実行する道に入り、残りを確かめ直しても判定は変わらないためです(全部のテストが落ちるテスト元で、全部を
+	// 1 本ずつ流し直さない)。確かめ直しの 1 回は retryTimeout で止め、止めたら落ちたとみなします。
+	var longest time.Duration
+	for _, d := range took {
+		longest = max(longest, d)
+	}
 	retried := make([]bool, len(tests))
 	first := map[string]time.Duration{}
 	for i, t := range tests {
@@ -288,14 +298,20 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 			continue
 		}
 		start := time.Now()
-		blocks, again, err := measureOne(ctx, bin, pkgDir, filepath.Join(workDir, strconv.Itoa(i)+"-retry"), t, env)
+		rctx, cancel := context.WithTimeout(ctx, retryTimeout(longest))
+		blocks, again, err := measureOne(rctx, bin, pkgDir, filepath.Join(workDir, strconv.Itoa(i)+"-retry"), t, env)
+		cancel()
+		if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			again, err = true, nil
+		}
 		if err != nil {
 			return nil, err
 		}
-		if !again {
-			first[t] = took[i]
-			profiles[i], took[i], failed[i], retried[i] = blocks, time.Since(start), false, true
+		if again {
+			break
 		}
+		first[t] = took[i]
+		profiles[i], took[i], failed[i], retried[i] = blocks, time.Since(start), false, true
 	}
 	byTest := map[string][]Block{}
 	durations := make(map[string]time.Duration, len(tests))
@@ -314,6 +330,7 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 	m.Failed = failedTests
 	m.Retried = retriedTests
 	m.RetriedFirst = first
+	m.Parallel = parallel
 	m.Durations = durations
 	return m, nil
 }
@@ -354,10 +371,22 @@ func RunPattern(tests []string) string {
 	return "^(" + strings.Join(tests, "|") + ")$"
 }
 
-// LimitDuration は、テスト test の時間のうち、上限を決めるのに使うものです。Durations と、確かめ直したテストなら
-// 測定の回(落ちた回)の時間(RetriedFirst)の長いほうです。確かめ直しの回は負荷がなく短くなりがちで、そのまま使うと
-// 上限が縮み、終わるはずのものが Timeout になって検出に数えられる(黙って高く出る)ためです。実行の順と速いテストの
+// LimitDuration は、テスト test の時間のうち、上限を決めるのに使うものです。確かめ直したテスト(RetriedFirst にある)
+// では、測定の回(落ちた回)の時間と、確かめ直しの回の時間(Durations)に測定の並列の数(Parallel)を掛けた値の長い
+// ほうで、それ以外は Durations です。確かめ直しの回は同時に 1 つだけで負荷がないので、そのままでは、並列の負荷の下で
+// 測ったほかのテストより上限の余裕が小さくなり、終わるはずのものが Timeout になって検出に数えられる(黙って高く出る)
+// ためです。並列の数を掛けるのは、同時に Parallel 個のプロセスが動くとき、1 つのプロセスが使える分は少なくとも
+// 1/Parallel とみなすためです(落ちた回がすぐ落ちて、その時間が短いときも、余裕が入る)。実行の順と速いテストの
 // 線引きには Durations を使います。
 func (m *Map) LimitDuration(test string) time.Duration {
-	return max(m.Durations[test], m.RetriedFirst[test])
+	first, ok := m.RetriedFirst[test]
+	if !ok {
+		return m.Durations[test]
+	}
+	return max(first, m.Durations[test]*time.Duration(max(m.Parallel, 1)))
 }
+
+// retryTimeout は、確かめ直し 1 回の上限です。longest は、測定で測ったテストの時間のうち最も長いものです。
+// 確かめ直しを止めて落ちたとみなすと、テスト元は前と同じく全テストを一緒に実行する道に入るだけなので、判定を高く
+// 出す向きにはなりません。ゆとりを大きくとります(テストでは短くする)。
+var retryTimeout = func(longest time.Duration) time.Duration { return 20*longest + time.Minute }
