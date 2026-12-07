@@ -83,27 +83,41 @@ func TestParseRunArgs(t *testing.T) {
 			t.Errorf("parseRunArgs(%q) = %+v, %v", args, o, err)
 		}
 	}
-	if o, err := parseRunArgs([]string{"--cross-package=all", "./..."}); err != nil || !o.cross || !o.crossAll || len(o.patterns) != 1 {
-		t.Errorf("--cross-package=all: %+v, %v", o, err)
-	}
-	if o, err := parseRunArgs([]string{"--cross-package", "./..."}); err != nil || o.crossAll {
-		t.Errorf("--cross-package: 全部の範囲になった: %+v, %v", o, err)
-	}
-	for _, args := range [][]string{
-		{"--cross-package", "all"},
-		{"--cross-package", "all", "./..."},
-		{"--cross-package=all", "--cross-package", "./..."},
-		{"--cross-package", "--cross-package=all"},
-	} {
-		if o, err := parseRunArgs(args); err == nil || !strings.Contains(err.Error(), "--cross-package=all") {
-			t.Errorf("%q: %+v, %v; want --cross-package=all を案内するエラー", args, o, err)
+	// 既定は全部の範囲。=all も同じ(前の書き方)。速い範囲は =uncovered のときだけ。
+	for _, args := range [][]string{{"--cross-package", "./..."}, {"--cross-package=all", "./..."}, {"--cross-package=all", "--cross-package", "./..."},
+		{"--cross-package", "--cross-package", "./..."}} {
+		if o, err := parseRunArgs(args); err != nil || !o.cross || o.uncovered || len(o.patterns) != 1 {
+			t.Errorf("%q: %+v, %v; want 全部の範囲", args, o, err)
 		}
 	}
-	if o, err := parseRunArgs([]string{"--cross-package", "--cross-package", "./..."}); err != nil || !o.cross || o.crossAll {
-		t.Errorf("--cross-package を 2 回: %+v, %v", o, err)
+	if o, err := parseRunArgs([]string{"--cross-package=uncovered", "./..."}); err != nil || !o.cross || !o.uncovered || len(o.patterns) != 1 {
+		t.Errorf("--cross-package=uncovered: %+v, %v; want 速い範囲", o, err)
 	}
-	if _, err := parseRunArgs([]string{"--cross-package=true"}); err == nil || err.Error() != "--cross-package の値は all だけです(省略すると速い範囲): --cross-package=true" {
-		t.Errorf("--cross-package に all でない値を付けたときのエラー = %v", err)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--cross-package", "all"}, "--cross-package=all"},
+		{[]string{"--cross-package", "all", "./..."}, "--cross-package=all"},
+		{[]string{"--cross-package", "uncovered"}, "--cross-package=uncovered"},
+		{[]string{"--cross-package=uncovered", "--cross-package", "./..."}, "どちらか 1 つ"},
+		{[]string{"--cross-package=all", "--cross-package=uncovered"}, "どちらか 1 つ"},
+	} {
+		if o, err := parseRunArgs(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: %+v, %v; want %q を含むエラー", tc.args, o, err, tc.want)
+		}
+	}
+	if _, err := parseRunArgs([]string{"--cross-package=true"}); err == nil || err.Error() != "--cross-package の値は all か uncovered だけです(省略すると全部の範囲): --cross-package=true" {
+		t.Errorf("--cross-package に all と uncovered でない値を付けたときのエラー = %v", err)
+	}
+	if o, err := parseRunArgs([]string{"--no-infection", "./..."}); err != nil || !o.noInf || len(o.patterns) != 1 {
+		t.Errorf("--no-infection: %+v, %v", o, err)
+	}
+	if o, err := parseRunArgs([]string{"./..."}); err != nil || o.noInf {
+		t.Errorf("フラグなしで感染で選ばない: %+v, %v", o, err)
+	}
+	if _, err := parseRunArgs([]string{"--no-infection=1"}); err == nil || err.Error() != "--no-infection は値を取りません: --no-infection=1" {
+		t.Errorf("--no-infection に値を付けたときのエラー = %v", err)
 	}
 	if _, err := parseRunArgs([]string{"--nope"}); err == nil || err.Error() != "不明なフラグです: --nope" {
 		t.Errorf("不明なフラグのエラー = %v", err)
@@ -357,8 +371,9 @@ func TestParseRunArgsTimeoutParallel(t *testing.T) {
 	}
 }
 
-// TestRunTimeoutFlag は、--timeout が実行に届くことを確かめます。上限を 1ns にすると、
+// TestRunTimeoutFlag は、--timeout と --no-infection が実行に届くことを確かめます。上限を 1ns にすると、
 // テストバイナリを起動する前に時間切れになるので、実行したミュータントはすべて Timeout になります。
+// 感染で選ぶと、>= → > は TestIsAdult(30 と 5)では値が変わらないので実行せず、Survived になります。
 func TestRunTimeoutFlag(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -376,11 +391,21 @@ func TestRunTimeoutFlag(t *testing.T) {
 	}
 	t.Chdir(dir)
 	var stdout, stderr bytes.Buffer
-	if got := run([]string{"run", "--mutators", "ROR", "--timeout", "1ns", "--parallel", "1"}, &stdout, &stderr, runner.Run); got != 0 {
+	if got := run([]string{"run", "--mutators", "ROR", "--timeout", "1ns", "--parallel", "1", "--no-cache"}, &stdout, &stderr, runner.Run); got != 0 {
 		t.Fatalf("終了コード = %d\nstderr:\n%s", got, stderr.String())
 	}
+	// >= → > は記録で感染しない。測った時間が fastTestLimit より短ければ、外さずに実行して短い上限で Timeout になり、
+	// 機械が混んで長ければ、実行せずに Survived(印)になる(どちらになるかは機械の速さで決まるので、両方を受け入れる。
+	// 2026-12-07 に、機械の負荷でこのテストの期待が揺れうることに気づいた)。ほかの 4 個は Timeout。
+	if out := stdout.String(); !strings.Contains(out, "Survived 0、Timeout 5、") && !strings.Contains(out, "Survived 1、Timeout 4、") {
+		t.Errorf("4 個か 5 個が Timeout になるはず(感染しない >= → > は、速いテストなら実行する):\n%s", out)
+	}
+	stdout.Reset()
+	if got := run([]string{"run", "--mutators", "ROR", "--timeout", "1ns", "--parallel", "1", "--no-infection"}, &stdout, &stderr, runner.Run); got != 0 {
+		t.Fatalf("--no-infection: 終了コード = %d\nstderr:\n%s", got, stderr.String())
+	}
 	if !strings.Contains(stdout.String(), "Timeout 5、") {
-		t.Errorf("5 個とも Timeout になるはず:\n%s", stdout.String())
+		t.Errorf("--no-infection: 5 個とも Timeout になるはず:\n%s", stdout.String())
 	}
 }
 
@@ -404,13 +429,16 @@ func TestRunConfig(t *testing.T) {
 		strings.Join(got.Patterns, " ") != "./a ./b" || got.ToolVersion != version {
 		t.Errorf("Config = %+v", got)
 	}
-	if got.CrossAll {
-		t.Errorf("--cross-package: 全部の範囲になった: %+v", got)
+	if got.CrossUncovered {
+		t.Errorf("--cross-package: 速い範囲になった(既定は全部の範囲): %+v", got)
 	}
-	if code := run([]string{"run", "--cross-package=all"}, &stdout, &stderr, fake); code != 0 || !got.CrossPackage || !got.CrossAll {
-		t.Errorf("--cross-package=all: 終了コード %d、Config = %+v", code, got)
+	if code := run([]string{"run", "--cross-package=uncovered"}, &stdout, &stderr, fake); code != 0 || !got.CrossPackage || !got.CrossUncovered {
+		t.Errorf("--cross-package=uncovered: 終了コード %d、Config = %+v", code, got)
 	}
-	if code := run([]string{"run"}, &stdout, &stderr, fake); code != 0 || got.Parallel != 0 || got.Timeout != 0 || got.NoReuse || got.CrossPackage {
+	if code := run([]string{"run", "--no-infection"}, &stdout, &stderr, fake); code != 0 || !got.NoInfection {
+		t.Errorf("--no-infection: 終了コード %d、Config = %+v", code, got)
+	}
+	if code := run([]string{"run"}, &stdout, &stderr, fake); code != 0 || got.Parallel != 0 || got.Timeout != 0 || got.NoReuse || got.CrossPackage || got.NoInfection {
 		t.Errorf("フラグなし: 終了コード %d、Config = %+v; Parallel と Timeout は 0(runner が決める)のはず", code, got)
 	}
 }

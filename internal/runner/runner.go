@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
@@ -67,6 +68,17 @@ type MutantResult struct {
 	KilledBy string
 	// Reused は、実行せずに前回の結果を使ったことを表します。
 	Reused bool
+	// Narrowed は、通るテスト(Tests)の一部を、記録で値が変わらなかった(感染しなかった)ので実行せずに判定した
+	// ことを表します(Killed、Survived、Timeout)。Uninfected は Survived のとき、記録でどのテストも感染しなかった
+	// ことを表します(遅いテストは実行せず、速いテストは実行して通った。速いテストだけなら Narrowed でない)。通るテストは
+	// あるが、記録した実行では、どのテストでも値が元と変わらなかった、ということです(値を変える入力がテストにないか、
+	// その式が評価されていないかもしれない。記録しなかった実行で値が変わらないとは
+	// 限らない)。
+	Narrowed, Uninfected bool
+	// noInfection は、感染で選ばない回(Config.NoInfection)に判定したことです(Survived ならキャッシュに残す)。
+	noInfection bool
+	// together は、どれかのテスト元で、全テストを 1 つのプロセスで一緒に実行して判定したことです(cache.Entry.Together)。
+	together bool
 
 	units      []runUnit         // 実行するときの、テスト元ごとのテスト(Tests と同じ順)
 	testHashes map[string]string // 判定したときの Tests の各テストのハッシュ(キャッシュに保存する)
@@ -101,10 +113,14 @@ type Config struct {
 	// リンクするほかのパッケージのテスト(テストファイルだけのパッケージを含む)でも判定します。
 	// false なら、そのパッケージのテストだけで判定します。
 	CrossPackage bool
-	// CrossAll は、CrossPackage のとき、自分のパッケージのテストが通るミュータント(自分のテストで生き残ったもの)も、
-	// ほかのテスト元のテストで判定します(全部の範囲)。false なら、ほかのテスト元で判定するのは、自分のパッケージの
-	// テストが通らないミュータント(フラグなしなら NoCoverage になるもの)だけです(速い範囲)。
-	CrossAll bool
+	// CrossUncovered は、CrossPackage のとき、ほかのテスト元で判定するのを、自分のパッケージのテストが通らない
+	// ミュータント(フラグなしなら NoCoverage になるもの)だけにします(速い範囲。CLI の --cross-package=uncovered)。
+	// false(既定)なら、自分のパッケージのテストが通るミュータント(自分のテストで生き残ったもの)も、ほかのテスト元の
+	// テストで判定します(全部の範囲。CLI の --cross-package と --cross-package=all)。
+	CrossUncovered bool
+	// NoInfection は、感染で選ばずに、通るテストをすべて実行します(前の方式。比べるときと、問題を切り分けるとき用)。
+	// 記録で絞って出した判定(Narrowed)の前回の結果は、1 段目でも 2 段目でも使いません。
+	NoInfection bool
 
 	// tools は go コマンドとテストバイナリの代わりです(テストで偽の実装に差し替える)。
 	// nil なら本物を使います(toolchain.go)。
@@ -112,6 +128,12 @@ type Config struct {
 	// coverPkgLimit は、-coverpkg に渡す値の長さの上限です(coverPkgs)。0 なら maxCoverPkg です
 	// (テストで小さくする)。
 	coverPkgLimit int
+	// aloneTimeout は、変異なしの単独の確かめ 1 回の上限です(checkAlone)。0 ならカバレッジの測定で測った時間から
+	// 決めます(recordTimeout。テストと verify の検査で、止まらないテストを短く止めるために小さくする)。
+	aloneTimeout time.Duration
+	// keepFast は、記録で感染しなくても外さないテストの時間の上限です(plan)。0 なら fastTestLimit、負なら外さない
+	// テストを作りません(本物の go のテストで、外す道を確かめるために切る)。
+	keepFast time.Duration
 }
 
 // Report は Run の結果です。
@@ -121,7 +143,10 @@ type Report struct {
 	// ビルドが失敗して原因の変異の場所を探したときの、やり直しや二分探索のビルドも含みます。
 	Builds      int
 	CoverBuilds int // カバレッジ用のテストバイナリをビルドした回数
-	TestRuns    int // ミュータントを判定するためにテストバイナリを起動した回数
+	TestRuns    int // ミュータントを有効にしてテストバイナリを起動した回数(テスト 1 本ずつの実行ごとに 1 回。感染の記録と、単独の確かめの起動は入れない)
+	RecordRuns  int // 感染を記録するためにテストバイナリを起動した回数(テストごとに 2 回か 4 回。recordPasses と、順を変えた回を省く skipOrder。包みを外して記録し直したテストは、その分も数える)
+	RecordSkips int // 記録で省いた map の順を変えた回の数(自然の順の 2 回で、包んだ map の range に来なかったテストの 2 回)
+	AloneChecks int // テストを変異なしで単独に確かめるためにテストバイナリを起動した回数(記録が取れなかったテストと、--no-infection で使うテスト。テストごとに 1 回)
 	Reused      int // 前回の結果を使ったミュータントの数
 	// Total は、--since で絞り込む前のミュータントの数です。Since は --since の値です。
 	Total int
@@ -134,11 +159,33 @@ type Report struct {
 // cross(Config.CrossPackage)なら、そのテストはほかのパッケージの判定にも使うので、文を変えます。
 func isolatedFailureWarning(pkgPath string, tests []string, cross bool) string {
 	if cross {
-		return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのテストを使うミュータントはすべて、このパッケージの全テストで判定します",
+		return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのテストを使うミュータントはすべて、このパッケージの全テストを 1 つのプロセスで一緒に実行して判定します(ほかのパッケージのテストのように 1 本ずつ単独で実行しないので、Killed の意味が、全テストを一緒に実行して落ちる、になります)",
 			pkgPath, strings.Join(tests, "、"))
 	}
-	return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのミュータントはすべて全テストで判定します",
+	return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのミュータントはすべて、全テストを 1 つのプロセスで一緒に実行して判定します(ほかのパッケージのようにテストを 1 本ずつ単独で実行しないので、Killed の意味が、全テストを一緒に実行して落ちる、になります)",
 		pkgPath, strings.Join(tests, "、"))
+}
+
+// aloneFailureWarning は、テスト元 pkgPath のテスト test が、感染の記録でも、変異なしの単独の確かめでも落ちた
+// ときの警告です(カバレッジの測定では単独で通ったが、単独では不安定なテスト)。そのテストを使うミュータントは、
+// テスト元の全テストを 1 つのプロセスで一緒に実行して判定します。noInf
+// (--no-infection)では記録しないので、単独の確かめだけに触れます。テストごとに 1 つにするのは、パッケージの束を
+// またいで同じテストの警告を 1 回にするためです。
+func aloneFailureWarning(pkgPath, test string, noInf bool) string {
+	how := "感染の記録でも、変異なしの単独の実行でも"
+	if noInf {
+		how = "変異なしの単独の実行で"
+	}
+	return fmt.Sprintf("%s のテスト %s は、%s失敗しました。このテストを使うミュータントは、このパッケージの全テストを 1 つのプロセスで一緒に実行して判定します(Killed の意味が、全テストを一緒に実行して落ちる、になります)",
+		pkgPath, test, how)
+}
+
+// recheckWarning は、テスト元 pkgPath のテスト test が、感染の記録のモードでは落ちたが、変異なしの単独の確かめでは
+// 通ったので、1 本ずつ単独で実行して判定に使ったときの知らせです(記録のモードでだけ落ちるテストなら問題ないが、
+// 単独でときどき落ちるテストなら、変異と関係なく Killed になりうるので、名前を出す)。
+func recheckWarning(pkgPath, test string) string {
+	return fmt.Sprintf("%s のテスト %s は、感染の記録のモードでは失敗しましたが、変異なしの単独の実行では通ったので、1 本ずつ単独で実行して判定に使いました(単独でときどき落ちるテストなら、変異と関係なく Killed になることがあります)",
+		pkgPath, test)
 }
 
 // baselineFailureWarning は、テスト元 pkgPath の変異なしの全テストが失敗したので、ほかのパッケージの判定に
@@ -244,6 +291,11 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
+	// TMP(TMPDIR)が相対パスだと、MkdirTemp も相対パスを返す。テストバイナリはパッケージのディレクトリで動くので、
+	// 記録のファイル(GOMUTATOR_RECORD)などのパスがずれないよう、絶対パスにする。
+	if tmp, err = filepath.Abs(tmp); err != nil {
+		return nil, err
+	}
 
 	var use []string // nil ならすべて
 	if cfg.Mutators != nil {
@@ -272,7 +324,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 	}
 	sources := sourcesFor(pkgs, deps, cfg.CrossPackage)
-	sources.all = cfg.CrossAll
+	sources.all = !cfg.CrossUncovered
 
 	// キャッシュ。保存先が空なら使わない。
 	var snap *cache.Snapshot
@@ -374,7 +426,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		// 1 段目: 判定するミュータントがすべて、今回と同じパッケージのハッシュで判定済みなら、
 		// 何も実行せずに全部使い回す。--since で一部だけを判定したあとでも使える。
 		if prev != nil {
-			if results, ok := reuseAll(mutants, prev, b.excluded, fps[p.PkgPath], cfg.Timeout); ok {
+			if results, ok := reuseAll(mutants, prev, b.excluded, fps[p.PkgPath], cfg.Timeout, cfg.NoInfection); ok {
 				rep.Results = append(rep.Results, results...)
 				rep.warn(prev.Warnings...)
 				pkgWarnings[p.PkgPath] = prev.Warnings
@@ -393,12 +445,15 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		pkgWarnings[p.PkgPath] = warnings
 		unstamped[p.PkgPath] = pr.dropped
 	}
+	// map の range の包みを外したこと(build と unwrapMapRanges)。キャッシュには残さない(使い回す回はビルドしない)。
+	rep.warn(b.mapWarnings...)
 	// 外した変異の場所のミュータントは、実行したかどうかによらず CompileError にする。
 	// (テストのないパッケージの場所が、それを import するパッケージのビルドで外れることがある)
 	for i := range rep.Results {
 		if reason, ok := b.excluded[rep.Results[i].Site]; ok {
 			r := &rep.Results[i]
 			r.Status, r.Reason, r.Tests, r.AllTests, r.Reused, r.KilledBy = CompileError, reason, nil, false, false, ""
+			r.Narrowed, r.Uninfected = false, false
 		}
 	}
 	// 取り消されたのに途中のどこもエラーを返さなかったときも、判定しきっていない結果を保存しない。
@@ -409,6 +464,14 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		saveSnapshot(snap, rep.Results, pkgWarnings, fps, partial, unstamped)
 		if err := snap.Save(filepath.Join(cfg.CacheDir, cache.FileName)); err != nil {
 			return nil, fmt.Errorf("キャッシュを保存できませんでした: %w", err)
+		}
+	}
+	if cfg.NoInfection {
+		// 感染で選ばない回は記録しないので、使い回した判定(速いテストだけで決めて、どのテストも実行した Survived)にも、
+		// 記録の印 Uninfected を出さない。キャッシュには残し、既定の回で
+		// 使い回すときに戻す。
+		for i := range rep.Results {
+			rep.Results[i].Uninfected = false
 		}
 	}
 	rep.Builds = b.builds
@@ -530,33 +593,61 @@ func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
 }
 
 // runMutants は、results のうち添字が toRun にあるものを、テスト元 s のバイナリで並べて実行し、Status と KilledBy を
-// 埋めます。results[i] の s での単位(selectTests で決める)と、上限の limit は前もって決めておきます。
-// 通り抜けたもの(Survived)は Status を Survived にし、KilledBy は空のままです。
-func runMutants(ctx context.Context, tc toolchain, s *testSource, results []MutantResult, toRun []int, parallel int) error {
+// 埋め、ミュータントを有効にしてテストバイナリを起動した回数を返します。results[i] の s での単位(selectTests で
+// 決め、plan で実行するテストを決める)と、上限の limit は前もって決めておきます。
+//
+// ふつうの単位は、pick のテストを 1 本ずつ単独で(-test.run=^(TestX)$)、pick の順(測った時間の短い順)に実行し、
+// 最初に落ちたか時間切れになったところで止めます。どの起動の
+// 上限も、単位で決めた limit です。together の単位は、テスト元の全テストを 1 つのプロセスで -test.failfast で
+// 一緒に実行します(テストを単独で実行する前と同じ実行)。通り抜けたもの(Survived)は Status を Survived にし、KilledBy は空のままです。
+func runMutants(ctx context.Context, tc toolchain, s *testSource, results []MutantResult, toRun []int, parallel int) (int, error) {
 	errs := make([]error, len(toRun))
+	var launches atomic.Int64
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	for j, i := range toRun {
 		r := &results[i]
 		u := r.unit(s)
-		args := []string{"-test.failfast"}
-		if !u.runsAll() {
-			args = append(args, "-test.run="+coverage.RunPattern(u.tests))
+		var runs [][]string
+		if u.together {
+			// 全テストを一緒に実行する(全テストの変異なしの実行で裏付ける)。
+			runs = append(runs, []string{"-test.failfast"})
+		} else {
+			for _, t := range u.pick {
+				runs = append(runs, []string{"-test.run=" + coverage.RunPattern([]string{t})})
+			}
 		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			var name string
-			r.Status, name, errs[j] = tc.runMutant(ctx, s.bin, s.dir, r.Mutant, args, r.limit)
-			if name != "" {
-				r.KilledBy = s.testName(r.PkgPath, name)
+			r.Status, r.KilledBy = Survived, ""
+			for k, args := range runs {
+				launches.Add(1)
+				st, name, err := tc.runMutant(ctx, s.bin, s.dir, r.Mutant, args, r.limit)
+				if err != nil {
+					errs[j] = err
+					return
+				}
+				if st == Survived {
+					continue
+				}
+				r.Status = st
+				if st == Killed && !u.together {
+					// 単独の実行なので、落ちたのはこのテスト(出力の「--- FAIL:」は、テストが起動した子プロセスの
+					// 出力が混ざると別の名前になりうるので使わない)。
+					name = u.pick[k]
+				}
+				if name != "" {
+					r.KilledBy = s.testName(r.PkgPath, name)
+				}
+				return
 			}
 		}()
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	return int(launches.Load()), errors.Join(errs...)
 }
 
 // execTest はテストバイナリを 1 回実行して判定します。Killed のときは、出力の
@@ -634,13 +725,17 @@ func (w *failWatcher) name() string {
 	return w.first
 }
 
-// environ は親の環境変数から GOMUTATOR_ACTIVE を除き、id が 0 以上ならその ID を設定して返します。
+// environ は親の環境変数から GOMUTATOR_ACTIVE と GOMUTATOR_RECORD(記録のモード)と GOMUTATOR_MAPORDER(記録の
+// map の順)を除き、id が 0 以上ならその ID を設定して返します。gomutator を自分に当てたとき、runner のテストの中の
+// gomutator が起動するテストバイナリが、外側の記録のファイルに違う ID を書かず、外側の順を継がないように、記録の
+// 変数も除きます。
 // Windows では環境変数の名前の大文字と小文字を区別しないので、比べるときも区別しません。
 func environ(id int) []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if strings.EqualFold(name, instrument.EnvActive) {
+		if strings.EqualFold(name, instrument.EnvActive) || strings.EqualFold(name, instrument.EnvRecord) ||
+			strings.EqualFold(name, instrument.EnvMapOrder) {
 			continue
 		}
 		env = append(env, kv)

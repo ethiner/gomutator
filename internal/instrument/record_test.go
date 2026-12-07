@@ -1,0 +1,252 @@
+package instrument
+
+import (
+	"errors"
+	"go/token"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/ethiner/gomutator/internal/mutators"
+)
+
+// recordProgram は、ランタイムのヘルパーを直接呼ぶ main です。ID は 100 から始まる(パッケージの ID の範囲の配列を
+// 確かめるため)。
+func recordProgram() string {
+	lt := strconv.Itoa(mutators.OpIndex(token.LSS))
+	eq := strconv.Itoa(mutators.OpIndex(token.EQL))
+	add, mul := strconv.Itoa(mutators.ArithIndex(token.ADD)), strconv.Itoa(mutators.ArithIndex(token.MUL))
+	quo, sub := strconv.Itoa(mutators.ArithIndex(token.QUO)), strconv.Itoa(mutators.ArithIndex(token.SUB))
+	return `package main
+
+import (
+	"errors"
+	"math"
+	"os"
+	"os/exec"
+)
+
+type pair struct {
+	a int8
+	b int64
+}
+
+type named bool
+
+type small float32
+
+func main() {
+	if len(os.Args) > 1 {
+		// 子プロセス: 環境を継いだ子の感染も同じファイルに足す。
+		_gomutator_on(190)
+		return
+	}
+	_gomutator_cmp(100, ` + lt + `, 1, 2) // 100..104: 1 < 2 は true
+	_gomutator_cmp(100, ` + lt + `, 1, 2) // 2 回目は書かない
+	_gomutator_cmp(105, ` + eq + `, "a", "a") // 105..109: a == a は true
+	_gomutator_cmp(110, ` + lt + `, math.NaN(), 1.0) // 110..114: NaN はどの順序の比較でも false、!= だけ true
+	_gomutator_iarith(120, ` + mul + `, 3, 0) // * → /: 置き換え先が 0 除算で panic するので感染
+	_gomutator_iarith(121, ` + add + `, 3, 0) // + → -: 同じ値
+	func() {
+		defer func() { recover() }()
+		_gomutator_iarith(122, ` + quo + `, 3, 0) // / → *: 元が panic する。置き換え先は panic しないので感染
+	}()
+	_gomutator_iarith(123, ` + sub + `, uint8(5), 0) // - → +: 同じ値
+	_gomutator_farith(124, ` + add + `, 0.0, math.Copysign(0, -1)) // 0+(-0)=+0、0-(-0)=+0: 同じ
+	_gomutator_farith(125, ` + add + `, math.Copysign(0, -1), 0.0) // -0+0=+0、-0-0=-0: 違う
+	_gomutator_farith(126, ` + add + `, small(1), small(0)) // float32 で 1+0=1-0
+	_gomutator_cond(130, true)          // 130(true 化)は同じ、131(false 化)は違う
+	_gomutator_cond(132, named(false)) // 132(true 化)は違う、133(false 化)は同じ
+	_gomutator_zero(140, 0)
+	_gomutator_zero(141, []int{})
+	_gomutator_zero(142, math.Copysign(0, -1))
+	_gomutator_zero(143, pair{})
+	_gomutator_zero[error](144, nil)
+	_gomutator_zero[error](145, errors.New("x"))
+	_gomutator_zero(146, [2]float32{0, 0})
+	_gomutator_zero(147, pair{b: 1})
+	_gomutator_zero[*int](148, nil)
+	_gomutator_zero(149, "")
+	_gomutator_on(150)
+	x := 5
+	_gomutator_iassign(160, ` + add + `, &x, 0)
+	_gomutator_iassign(161, ` + add + `, &x, 2)
+	f := 1.5
+	_gomutator_fassign(162, ` + mul + `, &f, 1)
+	_gomutator_fassign(163, ` + mul + `, &f, 2)
+	_gomutator_on(999) // パッケージの ID の範囲の外も書く
+	cmd := exec.Command(os.Args[0], "child")
+	cmd.Env = os.Environ()
+	if err := cmd.Run(); err != nil {
+		panic(err)
+	}
+}
+`
+}
+
+// TestRecordInfection は、記録のモードで、ヘルパーごとに値が変わった(感染した)ミュータントの ID が、
+// 初めてのときだけ 1 行ずつ書かれることを確かめます。モジュールの go は 1.18 です(ランタイムがその版で
+// ビルドできること)。
+func TestRecordInfection(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go build を使う")
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":        "module example.com/rec\n\ngo 1.18\n",
+		RuntimeFileName: string(RuntimeSource("main", 100, 100)),
+		"main.go":       recordProgram(),
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(dir, "rec.exe")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	rec := filepath.Join(dir, "rec.txt")
+	cmd := exec.Command(bin)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), EnvRecord+"="+rec)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("実行: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []int
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		id, err := strconv.Atoi(line)
+		if err != nil {
+			t.Fatalf("行 %q", line)
+		}
+		got = append(got, id)
+	}
+	if n := len(got); len(slices.Compact(slices.Sorted(slices.Values(got)))) != n {
+		t.Errorf("同じ ID を 2 回書いています: %v", got)
+	}
+	// 1 < 2(true)と置き換え先の結果を比べる。a == a(true)、NaN < 1(false)も同じ。
+	want := []int{120, 122, 125, 131, 132, 141, 142, 145, 147, 150, 161, 163, 190, 999}
+	for d, r := range mutators.RORReplacements(token.LSS) {
+		if r == token.LEQ || r == token.NEQ { // 1 <= 2、1 != 2 は true で同じ
+			continue
+		}
+		want = append(want, 100+d)
+	}
+	for d, r := range mutators.RORReplacements(token.EQL) {
+		if r == token.LEQ || r == token.GEQ { // a <= a、a >= a は true で同じ
+			continue
+		}
+		want = append(want, 105+d)
+	}
+	for d, r := range mutators.RORReplacements(token.LSS) {
+		if r == token.NEQ { // NaN != 1 だけが true
+			want = append(want, 110+d)
+		}
+	}
+	slices.Sort(want)
+	if got := slices.Sorted(slices.Values(got)); !slices.Equal(got, want) {
+		t.Errorf("感染した ID:\n got %v\nwant %v", got, want)
+	}
+}
+
+// TestRecordOff は、記録の環境変数がないとき、ヘルパーが何も書かず、元の値を返すことを確かめます。
+func TestRecordOff(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go build を使う")
+	}
+	dir := t.TempDir()
+	main := `package main
+
+import "fmt"
+
+func main() {
+	fmt.Println(_gomutator_cmp(0, 0, 1, 2), _gomutator_iarith(5, 0, 3, 4), _gomutator_cond(6, false), _gomutator_zero(8, 7), _gomutator_on(9))
+}
+`
+	files := map[string]string{
+		"go.mod":        "module example.com/rec\n\ngo 1.18\n",
+		RuntimeFileName: string(RuntimeSource("main", 0, 10)),
+		"main.go":       main,
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("go", "run", ".")
+	cmd.Dir = dir
+	var env []string
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); !strings.EqualFold(name, EnvRecord) && !strings.EqualFold(name, EnvActive) {
+			env = append(env, kv)
+		}
+	}
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go run: %v\n%s", err, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != "true 7 false 7 false" {
+		t.Errorf("出力 = %q", got)
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "*.txt")); len(m) > 0 {
+		t.Errorf("記録のファイルができました: %v", m)
+	}
+}
+
+// TestRecordFailExits は、記録のファイルを開けないとき、ランタイムが panic でなく終了コード 3 でプロセスを止めることを
+// 確かめます(panic だと対象のコードの recover が飲んで、書けなかった感染を「感染しない」と読ませる。止まったテストは、
+// runner が記録の落ちたテストとして扱い、絞らない)。
+func TestRecordFailExits(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go build を使う")
+	}
+	dir := t.TempDir()
+	main := `package main
+
+import "fmt"
+
+func main() {
+	func() {
+		defer func() { recover() }()
+		_gomutator_on(0)
+	}()
+	fmt.Println("続いた")
+}
+`
+	files := map[string]string{
+		"go.mod":        "module example.com/rec\n\ngo 1.18\n",
+		RuntimeFileName: string(RuntimeSource("main", 0, 1)),
+		"main.go":       main,
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(dir, "rec.exe")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	cmd := exec.Command(bin)
+	cmd.Dir = dir
+	// ディレクトリは書き込み用に開けない。
+	cmd.Env = append(os.Environ(), EnvRecord+"="+dir)
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 3 || strings.Contains(string(out), "続いた") {
+		t.Errorf("err = %v、出力 %q; want 終了コード 3 で止まる", err, out)
+	}
+}

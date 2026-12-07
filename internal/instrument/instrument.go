@@ -22,6 +22,16 @@ import (
 // EnvActive は有効にするミュータントの ID を渡す環境変数の名前です。
 const EnvActive = "GOMUTATOR_ACTIVE"
 
+// EnvRecord は、記録のモード(感染したミュータントの ID を書くファイル)を渡す環境変数の名前です(RuntimeSource)。
+const EnvRecord = "GOMUTATOR_RECORD"
+
+// EnvMapOrder は、記録のモードで map の range の順を変える(asc か desc)ことを渡す環境変数の名前です(RuntimeSource の
+// _gomutator_seq)。
+const EnvMapOrder = "GOMUTATOR_MAPORDER"
+
+// mapOrderGoVersion は、map の range を包む(range over func を使う)のに必要な言語のバージョンです。
+const mapOrderGoVersion = "go1.23"
+
 // RuntimeFileName は overlay でパッケージに追加するランタイムファイルの名前です。
 const RuntimeFileName = "zz_gomutator_runtime.go"
 
@@ -41,10 +51,20 @@ const (
 	identZero    = "_gomutator_zero"
 	identIAssign = "_gomutator_iassign"
 	identFAssign = "_gomutator_fassign"
+	identSeq     = "_gomutator_seq"
 )
 
 var runtimeIdents = []string{identActive, identOrdered, identCmp, identTable, identInt, identFloat,
-	identAOR, identIArith, identFArith, identCond, identOn, identZero, identIAssign, identFAssign}
+	identAOR, identIArith, identFArith, identCond, identOn, identZero, identIAssign, identFAssign,
+	// 記録のモード(RuntimeSource)の識別子と、import の別名
+	"_gomutator_recPath", "_gomutator_recOn", "_gomutator_recSeen", "_gomutator_recMu", "_gomutator_recFile",
+	"_gomutator_infect", "_gomutator_recFail", "_gomutator_recDone", "_gomutator_cmpop", "_gomutator_recCmp", "_gomutator_iop",
+	"_gomutator_recIArith", "_gomutator_fop", "_gomutator_recFArith", "_gomutator_fsame", "_gomutator_recZero",
+	"_gomutator_isZero", "_gomutator_math", "_gomutator_reflect", "_gomutator_sync", "_gomutator_atomic",
+	"_gomutator_unsafe",
+	// map の range の包み(RuntimeSource)
+	identSeq, "_gomutator_mapOrder", "_gomutator_mapSlow", "_gomutator_seqSlow", "_gomutator_recMap", "_gomutator_recMapSeen",
+	"_gomutator_seqSorted", "_gomutator_keyCmp", "_gomutator_cmp3", "_gomutator_sort"}
 
 // minGoVersion は、ランタイムファイルがジェネリクスを使うために必要な言語のバージョンです。
 const minGoVersion = "go1.18"
@@ -114,6 +134,9 @@ const (
 	rankCmp          // 比較
 )
 
+// rankRange は、map の range の式の包みの順です(ミュータントの包みとは同じ範囲にならない)。
+const rankRange = rankOuter
+
 // Options は New の設定です。
 type Options struct {
 	// Mutators は使う mutator の名前です(mutators.All の中から)。nil ならすべてを使います。
@@ -139,6 +162,43 @@ type srcFile struct {
 	path  string
 	src   []byte
 	sites []*Site
+	// ranges は、map の range の式を _gomutator_seq で包む書き換えです(ミュータントを持たない。mapRanges)。
+	// rangesOff なら、Write で包みません(DropMapRanges)。
+	ranges    []wrap
+	rangesOff bool
+}
+
+// MapRanges は、いま包む map の range の数です。
+func (in *Instrumenter) MapRanges() int {
+	n := 0
+	for _, f := range in.files {
+		if !f.rangesOff {
+			n += len(f.ranges)
+		}
+	}
+	return n
+}
+
+// DropMapRanges は、パッケージ pkgPath(空なら全部)の map の range を、これからの Write で包まないようにします。
+// 包んだビルドが失敗したときや、変異なしの実行が包んだときだけ落ちたときに、包みを外してビルドし直すために使います
+// (runner)。外したものがなければ nil を、あれば、この呼び出しで外した包みを戻す関数を返します(外しても直らなかった
+// ときに戻すため)。
+func (in *Instrumenter) DropMapRanges(pkgPath string) (restore func()) {
+	var off []*srcFile
+	for _, f := range in.files {
+		if len(f.ranges) > 0 && !f.rangesOff && (pkgPath == "" || in.pkgs[f.pkg].PkgPath == pkgPath) {
+			f.rangesOff = true
+			off = append(off, f)
+		}
+	}
+	if len(off) == 0 {
+		return nil
+	}
+	return func() {
+		for _, f := range off {
+			f.rangesOff = false
+		}
+	}
 }
 
 // New は pkgs のすべての変異の場所を調べて、ミュータントの ID を 0 から順に振ります。
@@ -164,20 +224,127 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s の変換に失敗しました: %w", path, err)
 			}
-			if len(sites) == 0 {
+			ranges := mapRanges(p, f)
+			if len(sites) == 0 && len(ranges) == 0 {
 				continue
 			}
-			if p.GoVersion != "" && version.Compare("go"+p.GoVersion, minGoVersion) < 0 {
+			if len(sites) > 0 && p.GoVersion != "" && version.Compare("go"+p.GoVersion, minGoVersion) < 0 {
 				return nil, fmt.Errorf("%s の go.mod の go が %s です。ミュータントの埋め込みにはジェネリクスを使うので、1.18 以上が必要です", p.PkgPath, p.GoVersion)
 			}
-			in.files = append(in.files, &srcFile{pkg: pi, index: fi, path: path, src: src, sites: sites})
+			in.files = append(in.files, &srcFile{pkg: pi, index: fi, path: path, src: src, sites: sites, ranges: ranges})
 			in.Sites = append(in.Sites, sites...)
 			for _, s := range sites {
 				in.Mutants = append(in.Mutants, s.Mutants...)
 			}
 		}
 	}
+	// map の range だけのファイルは、ミュータントのあるパッケージ(ランタイムファイルを足す)のものだけを残す。
+	withSites := map[int]bool{}
+	for _, f := range in.files {
+		if len(f.sites) > 0 {
+			withSites[f.pkg] = true
+		}
+	}
+	in.files = slices.DeleteFunc(in.files, func(f *srcFile) bool { return !withSites[f.pkg] })
 	return in, nil
+}
+
+// mapRanges は、ファイル f の map の range の式を _gomutator_seq で包む書き換えを返します。記録のモードで、
+// map の range の順をキーの昇順と降順に変えた回を取るためです。
+// 次のものは包みません。
+//
+//   - ファイルの言語のバージョンが go1.23 より前(range over func を使えない)。
+//   - range の式の型が map でない(型パラメーターを含む)。
+//   - 本体に defer がある(包むと本体が関数になり、defer の割り当てが増えることがある)。
+//   - 本体が関数の境目を見る(seesFrame。組み込みの recover と、呼び出し元やスタックを見る runtime の関数)。
+func mapRanges(p *Package, f *ast.File) []wrap {
+	v := ""
+	if p.GoVersion != "" {
+		v = "go" + p.GoVersion
+	}
+	if p.Info != nil && p.Info.FileVersions != nil {
+		if fv := p.Info.FileVersions[f]; fv != "" {
+			v = fv
+		}
+	}
+	if v == "" || version.Compare(v, mapOrderGoVersion) < 0 || p.Info == nil {
+		return nil
+	}
+	tf := p.Fset.File(f.Pos())
+	var out []wrap
+	ast.Inspect(f, func(n ast.Node) bool {
+		r, ok := n.(*ast.RangeStmt)
+		if !ok {
+			return true
+		}
+		t := p.Info.TypeOf(r.X)
+		if t == nil {
+			return true
+		}
+		if _, tp := t.(*types.TypeParam); tp {
+			return true
+		}
+		if _, isMap := t.Underlying().(*types.Map); !isMap || seesFrame(p.Info, r.Body) {
+			return true
+		}
+		out = append(out, wrap{start: tf.Offset(r.X.Pos()), end: tf.Offset(r.X.End()), rank: rankRange, open: identSeq + "(", close: ")"})
+		return true
+	})
+	return out
+}
+
+// seesFrame は、本体 b が(関数リテラルの中を除いて)、包むと変わる関数の境目を見るかを返します。包むと本体は
+// 別の関数(range over func の yield)になるので、次のものは意味が変わります。
+//
+//   - defer: 本体の関数を抜けるときに動く(割り当ても増えることがある)。
+//   - 組み込みの recover: defer した関数から直接呼ばないと nil を返すので、包むと recover できず、panic が外に出る。
+//     変異なしの実行では panic が起きないので、unwrapMapRanges の逃げ道でも見つからず、ミュータントが panic させた
+//     ときだけ Killed が増える。
+//   - 呼び出し元やスタックを見る runtime.Caller、runtime.Callers、runtime.Stack、runtime/debug.Stack、
+//     runtime/debug.PrintStack: 間に関数が入る。
+//
+// ほかの関数の中でこれらを呼ぶ形(呼び出しの深さを渡すヘルパーなど)は、静的には見つけられないので包みます(変異なしの
+// 実行で落ちれば unwrapMapRanges が外す)。
+func seesFrame(info *types.Info, b *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(b, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.DeferStmt:
+			found = true
+		case *ast.CallExpr:
+			found = found || framed(info, n.Fun)
+		}
+		return !found
+	})
+	return found
+}
+
+// framedFuncs は、呼び出し元やスタックを見る関数です(seesFrame)。
+var framedFuncs = map[string]bool{
+	"runtime.Caller": true, "runtime.Callers": true, "runtime.Stack": true,
+	"runtime/debug.Stack": true, "runtime/debug.PrintStack": true,
+}
+
+// framed は、呼び出す関数 fun が、組み込みの recover か、framedFuncs の関数かを返します。
+func framed(info *types.Info, fun ast.Expr) bool {
+	var id *ast.Ident
+	switch f := ast.Unparen(fun).(type) {
+	case *ast.Ident:
+		id = f
+	case *ast.SelectorExpr:
+		id = f.Sel
+	default:
+		return false
+	}
+	switch obj := info.Uses[id].(type) {
+	case *types.Builtin:
+		return obj.Name() == "recover"
+	case *types.Func:
+		return obj.Pkg() != nil && framedFuncs[obj.Pkg().Path()+"."+obj.Name()]
+	}
+	return false
 }
 
 // Output は Write で書き出したファイルの情報です。
@@ -211,6 +378,18 @@ func (s *span) inner(b *span) bool {
 // outDir は空のディレクトリにしてください(前の書き出しのファイルを残さないため)。
 func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output, error) {
 	out := &Output{Overlay: map[string]string{}, files: map[string]*outFile{}}
+	// パッケージごとのミュータントの ID の範囲(ランタイムの記録のモードの配列)。ID はパッケージの順に振るので連続する。
+	first, end := map[int]int{}, map[int]int{}
+	for _, f := range in.files {
+		for _, s := range f.sites {
+			for _, m := range s.Mutants {
+				if lo, ok := first[f.pkg]; !ok || m.ID < lo {
+					first[f.pkg] = m.ID
+				}
+				end[f.pkg] = max(end[f.pkg], m.ID+1)
+			}
+		}
+	}
 	runtimeDone := map[int]bool{}
 	for _, f := range in.files {
 		p := in.pkgs[f.pkg]
@@ -221,7 +400,7 @@ func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output,
 		if !runtimeDone[f.pkg] {
 			runtimeDone[f.pkg] = true
 			rt := filepath.Join(pkgOut, RuntimeFileName)
-			if err := os.WriteFile(rt, RuntimeSource(p.Name), 0o644); err != nil {
+			if err := os.WriteFile(rt, RuntimeSource(p.Name, first[f.pkg], end[f.pkg]-first[f.pkg]), 0o644); err != nil {
 				return nil, err
 			}
 			out.Overlay[filepath.Join(p.Dir, RuntimeFileName)] = rt
@@ -232,10 +411,14 @@ func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output,
 				sites = append(sites, s)
 			}
 		}
-		if len(sites) == 0 {
+		var ranges []wrap
+		if !f.rangesOff {
+			ranges = f.ranges
+		}
+		if len(sites) == 0 && len(ranges) == 0 {
 			continue
 		}
-		content, spans := applySites(f.src, sites)
+		content, spans := applySites(f.src, sites, ranges)
 		dst := filepath.Join(pkgOut, fmt.Sprintf("f%d_%s", f.index, filepath.Base(f.path)))
 		if err := os.WriteFile(dst, content, 0o644); err != nil {
 			return nil, err
@@ -634,21 +817,31 @@ const (
 	editClose
 )
 
-// applySites は sites を包んだソースと、変換後のソースで各包みが占める範囲を返します。
-// 書き換えは元のバイト列への挿入と置換だけで、改行を足さないので行番号は変わりません。
-func applySites(src []byte, sites []*Site) ([]byte, []span) {
+// applySites は sites と、ミュータントを持たない包み extra(map の range)を包んだソースと、変換後のソースで各 Site の
+// 包みが占める範囲を返します。書き換えは元のバイト列への挿入と置換だけで、改行を足さないので行番号は変わりません。
+func applySites(src []byte, sites []*Site, extra []wrap) ([]byte, []span) {
 	var edits []edit
+	type group struct {
+		site  *Site // nil は extra(spans に入れない)
+		wraps []wrap
+	}
+	groups := make([]group, 0, len(sites)+1)
 	for _, s := range sites {
-		for i := range s.wraps {
-			w := &s.wraps[i]
+		groups = append(groups, group{s, s.wraps})
+	}
+	groups = append(groups, group{nil, extra})
+	for _, g := range groups {
+		site := g.site
+		for i := range g.wraps {
+			w := &g.wraps[i]
 			// 幅が広いほど、同じ幅なら rank が小さいほど外側。
 			outer := (1<<30-(w.end-w.start))*8 + w.rank
 			edits = append(edits,
-				edit{off: w.start, end: w.start, text: w.open, order: outer, w: w, site: s, kind: editOpen},
-				edit{off: w.end, end: w.end, text: w.close, order: -outer, w: w, site: s, kind: editClose},
+				edit{off: w.start, end: w.start, text: w.open, order: outer, w: w, site: site, kind: editOpen},
+				edit{off: w.end, end: w.end, text: w.close, order: -outer, w: w, site: site, kind: editClose},
 			)
 			if w.hasOp {
-				edits = append(edits, edit{off: w.opOff, end: w.opEnd, text: ",", w: w, site: s, kind: editOp})
+				edits = append(edits, edit{off: w.opOff, end: w.opEnd, text: ",", w: w, site: site, kind: editOp})
 			}
 		}
 	}
@@ -668,7 +861,7 @@ func applySites(src []byte, sites []*Site) ([]byte, []span) {
 			starts[e.w] = buf.Len()
 		}
 		buf.WriteString(e.text)
-		if e.kind == editClose {
+		if e.kind == editClose && e.site != nil {
 			spans = append(spans, span{start: starts[e.w], end: buf.Len(), rank: e.w.rank, site: e.site})
 		}
 		last = e.end

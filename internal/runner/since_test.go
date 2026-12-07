@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // sinceRepo は testdata/sample の中身で git のリポジトリを作り、コミットします。
@@ -72,7 +73,7 @@ func TestRunSince(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "extra.go"), []byte("package sample\n\nfunc Big(n int) bool { return n > 1000 }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rep, err = Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir, Since: "HEAD"})
+	rep, err = Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir, Since: "HEAD", keepFast: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,9 +98,11 @@ func TestRunSince(t *testing.T) {
 			t.Errorf("対象でない %s %s が判定されました", r.Scope, key(r))
 		}
 	}
+	// Big はテストがない。テストが境界を通らない >→> は感染しないが、速いテストとして実行する(keepFast を大きくして、機械の速さによらずにする)。
 	if rep.TestRuns != 5 {
-		t.Errorf("実行 %d 回, want 5(Big はテストがない)", rep.TestRuns)
+		t.Errorf("実行 %d 回, want 5(Big はテストがない。>→> は感染しないが、テストが速いので実行する)", rep.TestRuns)
 	}
+	expectUninfected(t, rep, 5)
 
 	if _, err := Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir, Since: "no-such-ref"}); err == nil || !strings.Contains(err.Error(), "no-such-ref") {
 		t.Errorf("不明な ref: err = %v", err)

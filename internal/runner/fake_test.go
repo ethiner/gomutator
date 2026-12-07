@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -50,8 +51,10 @@ type fakeToolchain struct {
 	noPos bool
 	// brokenRuntime なら、変異の場所を 1 つも埋め込まなくてもビルドが失敗します。
 	brokenRuntime bool
-	// onBaseline が nil でなければ、変異なしの実行の初めに、そのバイナリのパッケージを渡して呼びます。
+	// onBaseline が nil でなければ、変異なしの実行の初めに、そのバイナリのパッケージを渡して呼びます。onRecord は、
+	// 記録のモードの実行の初めに同じように呼びます。
 	onBaseline func(pkg string)
+	onRecord   func(pkg string)
 	// coverFail は、カバレッジ用のビルド("build")か、テストの一覧の取得("list")が失敗するパッケージです
 	// (go かテストバイナリが 0 でない終了コードで終わる)。"build-start" と "list-start" は、終了コードでない
 	// エラー(go やテストバイナリを起動できない)で失敗します。
@@ -60,6 +63,7 @@ type fakeToolchain struct {
 	onCover func(ctx context.Context, pkg string)
 
 	bins     map[string]string   // 切り替え用のバイナリのパス → パッケージのパス
+	wrapped  map[string]bool     // 切り替え用のバイナリのパス → map の range を包んだ overlay でビルドしたか
 	covPkgs  map[string]string   // カバレッジ用のバイナリのパス → パッケージのパス
 	covLinks map[string][]string // カバレッジ用のバイナリのパス → 計測するパッケージ(-coverpkg)
 	dirs     map[string]string   // 読み込んだパッケージのパス → ディレクトリ
@@ -69,6 +73,9 @@ type fakeToolchain struct {
 	runs                      []fakeRun
 	measureParallel           []int // カバレッジの測定に渡された同時に実行する数
 	baselines                 []fakeBaseline
+	records                   []string       // 記録のモードの実行(「パッケージ テスト名」)
+	recordCalls               map[string]int // 「パッケージ テスト名」→ 記録した回数(Run をまたいで数える)
+	naturalCalls              map[string]int // 「パッケージ テスト名」→ 自然の順で記録した回数(1 回目と 2 回目を分ける)
 }
 
 // fakeBaseline は変異なしの実行 1 回の記録です。
@@ -91,10 +98,46 @@ type fakeTest struct {
 	// after が空でなければ、同じ実行の中で、テスト after のあとに動くと失敗します(テストどうしの順の依存。
 	// 単独では通るので、カバレッジの測定では通る)。変異なしの実行でも、ミュータントの実行でも同じです。
 	after string
+	// dirties、cleans、failsIfDirty は、テストどうしの状態です(同じ実行の中で)。dirties のテストは状態を汚し、
+	// cleans のテストは戻し、failsIfDirty のテストは汚れていると落ちます(変異と関係なく。変異なしの実行でも、
+	// ミュータントの実行でも同じ)。単独と、宣言の順に全部を実行したときは通るように置きます。
+	dirties, cleans, failsIfDirty bool
+	// dirtiesUnder は、そのミュータント(「関数名 元→置換」)を有効にしたときだけ状態を汚すミュータントです(変異の効き目を、
+	// 感染しない cleans のテストが打ち消す形)。
+	dirtiesUnder []string
+	// soloBroken は、切り替え用のバイナリで、このテストだけを実行すると落ちます(カバレッジの測定と、ほかのテストと
+	// 一緒の実行では通る。単独で不安定なテストの代わり)。
+	soloBroken bool
+	// failName が空でなければ、このテストが落ちたときの出力の最初の「--- FAIL:」の名前です(テストが起動した子プロセスの
+	// go test の出力が混ざる形)。
+	failName string
 	// weak なら、通る関数のミュータントを 1 つも検出しません(カバレッジだけを持つ)。
 	weak    bool
 	survive []string // このテストが殺さないミュータント(「関数名 元→置換」)
 	hang    []string // このテストが止まらなくなるミュータント
+	// 記録のモード(感染)の指定です。何も指定しなければ、テストはどのミュータントにも感染します(通るテストを
+	// すべて実行する、前の方式と同じ実行になる)。ミュータントを有効にした実行の結果(survive、hang、weak)とは
+	// 独立です(「実行したら落ちるが、感染しないと記録されたテスト」も置ける)。
+	uninfected []string // 感染しないミュータント(「関数名 元→置換」。ほかのパッケージは「パッケージパス.関数名 元→置換」)
+	firstOnly  []string // 記録のうち、自然の順の 1 回目だけ感染するミュータント
+	secondOnly []string // 記録のうち、自然の順の 2 回目だけ感染するミュータント
+	// orderOnly は、記録のうち、map の順を変えた回(昇順と降順)だけ感染するミュータントです(2 要素の map の順で
+	// 決まる場所の代わり。自然の順の 2 回はたまたま同じ順を見た)。
+	orderOnly  []string
+	recordFail bool // 記録の実行が落ちる(時間切れや記録を読めないときと同じく、record は nil を返す)
+	// recordFailPass が 1 から 4 なら、記録のうちその回だけが落ちます(ほかの回は感染の指定どおり。3 と 4 は昇順と
+	// 降順の回)。
+	recordFailPass int
+	// noMap なら、記録のどの回でも包んだ map の range に来ません(map の行を書かない)。mapOnly が 1 か 2 なら、自然の順の
+	// その回だけ来ます(順を変えた回は来る)。どちらもなければ、どの回でも来ます。
+	noMap   bool
+	mapOnly int
+	// aloneHang は、切り替え用のバイナリで、変異なしにこのテストだけを実行すると止まらないことです(上限まで待って
+	// 止められる。単独の確かめの時間切れの代わり)。
+	aloneHang bool
+	// wrapBroken は、map の range を包んだ overlay でビルドした切り替え用のバイナリでは、変異なしの実行でも、記録でも、
+	// 単独の確かめでも、ミュータントの実行でも落ちることです(呼び出し元の関数の名前を見るテストの代わり)。
+	wrapBroken bool
 	// took は、カバレッジの測定で測ったことにする時間と、ミュータントを有効にした実行で足す時間です
 	// (待たない)。
 	took time.Duration
@@ -106,6 +149,7 @@ type fakeRun struct {
 	name  string // 「関数名 行:元→置換」
 	src   string // 実行したテストバイナリのパッケージ
 	tests string // 実行したテスト。全テストなら "*"
+	limit time.Duration
 }
 
 // fakeRunTime は、偽のテストバイナリの 1 回の実行にかかる時間です。上限がこれ以下なら Timeout にします。
@@ -137,9 +181,14 @@ func (f *fakeToolchain) test(pkg, name string) *fakeTest {
 func (f *fakeToolchain) takeRuns() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	// 判定はテスト 1 本ずつの起動になったので、ミュータントとテスト元の組ごとに 1 つにまとめる(実行したかどうかを見る)。
 	var out []string
+	seen := map[string]bool{}
 	for _, r := range f.runs {
-		out = append(out, r.name)
+		if k := r.key + " " + r.src; !seen[k] {
+			seen[k] = true
+			out = append(out, r.name)
+		}
 	}
 	sort.Strings(out)
 	f.runs = nil
@@ -229,11 +278,13 @@ func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out 
 		dsts = append(dsts, dst)
 	}
 	sort.Strings(dsts)
+	seq := false
 	for _, dst := range dsts {
 		src, err := os.ReadFile(dst)
 		if err != nil {
 			return "", err
 		}
+		seq = seq || strings.Contains(string(src), "_gomutator_seq(")
 		for _, m := range siteRE.FindAllSubmatchIndex(src, -1) {
 			var id int
 			fmt.Sscan(string(src[m[2]:m[3]]), &id)
@@ -251,6 +302,10 @@ func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out 
 	}
 	if len(errs) == 0 {
 		f.bins[out] = pkgPath
+		if f.wrapped == nil {
+			f.wrapped = map[string]bool{}
+		}
+		f.wrapped[out] = seq
 		return "", nil
 	}
 	if f.noPos {
@@ -389,16 +444,38 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 		}
 	}
 	f.baselines = append(f.baselines, fakeBaseline{pkg: f.bins[bin], args: strings.Join(args, " ")})
+	if p := f.pkgs[f.bins[bin]]; p != nil && run != nil {
+		var only *fakeTest
+		n := 0
+		for _, t := range p.tests {
+			if run.MatchString(t.name) {
+				only, n = t, n+1
+			}
+		}
+		if n == 1 && only.aloneHang {
+			// 止まらない。上限(ctx)まで待つあいだは、ほかの偽の実行を止めないよう鍵を外す。
+			f.mu.Unlock()
+			<-ctx.Done()
+			f.mu.Lock()
+			return 0, fmt.Errorf("%w: exit status 1%w", errBaselineFailed, fakeExit{})
+		}
+	}
 	if p := f.pkgs[f.bins[bin]]; p != nil {
 		ran := map[string]bool{}
+		dirty := false
+		var selected []*fakeTest
 		for _, t := range p.tests {
-			if run != nil && !run.MatchString(t.name) {
-				continue
+			if run == nil || run.MatchString(t.name) {
+				selected = append(selected, t)
 			}
-			if t.broken || t.baselineBroken || t.after != "" && ran[t.after] {
+		}
+		for _, t := range selected {
+			if t.broken || t.baselineBroken || t.soloBroken && len(selected) == 1 || t.after != "" && ran[t.after] || t.failsIfDirty && dirty ||
+				t.wrapBroken && f.wrapped[bin] {
 				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)%w", errBaselineFailed, t.name, fakeExit{})
 			}
 			ran[t.name] = true
+			dirty = (dirty || t.dirties) && !t.cleans
 		}
 	}
 	return fakeBaselineTime, nil
@@ -418,6 +495,90 @@ const (
 	fakeFail
 	fakeHang
 )
+
+// fakeInfections は、偽のテスト 1 つの記録 1 回分です。
+type fakeInfections struct {
+	t    *fakeTest
+	src  string
+	pass int // 1 から 4(passOrders の順)
+}
+
+func (r fakeInfections) reachedMap() bool {
+	switch {
+	case r.t.noMap:
+		return false
+	case r.t.mapOnly != 0:
+		return r.pass == r.t.mapOnly || r.pass > 2
+	}
+	return true
+}
+
+func (r fakeInfections) infects(m instrument.Mutant) bool {
+	name := mutantName(m)
+	if m.PkgPath != r.src {
+		name = m.PkgPath + "." + name
+	}
+	switch {
+	case slices.Contains(r.t.uninfected, name):
+		return false
+	case slices.Contains(r.t.firstOnly, name):
+		return r.pass == 1
+	case slices.Contains(r.t.secondOnly, name):
+		return r.pass == 2
+	case slices.Contains(r.t.orderOnly, name):
+		return r.pass > 2
+	}
+	return true
+}
+
+func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order string, _ time.Duration) (infections, error) {
+	if f.onRecord != nil {
+		f.onRecord(f.binPkg(bin))
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if file == "" {
+		return nil, fmt.Errorf("記録のファイルがありません")
+	}
+	src, ok := f.bins[bin]
+	if !ok {
+		return nil, fmt.Errorf("ビルドしていない切り替え用のバイナリです: %s", bin)
+	}
+	key := src + " " + test
+	f.records = append(f.records, key)
+	if f.recordCalls == nil {
+		f.recordCalls = map[string]int{}
+	}
+	f.recordCalls[key]++
+	// 回は順で決める(passOrders)。自然の順の 1 回目を全部終えてから残りを始めるので、2 回目以降は同じテストの回
+	// どうしの順が入れ替わりうる。自然の順の 2 回は、自然の順の呼び出しの数で分ける(Run をまたいで交互)。
+	var pass int
+	switch order {
+	case "asc", "desc":
+		pass = slices.Index(passOrders[:], order) + 1
+	case "":
+		if f.naturalCalls == nil {
+			f.naturalCalls = map[string]int{}
+		}
+		f.naturalCalls[key]++
+		pass = (f.naturalCalls[key]-1)%2 + 1
+	default:
+		return nil, fmt.Errorf("不明な map の順 %q です", order)
+	}
+	for _, t := range f.pkgs[src].tests {
+		if t.name != test {
+			continue
+		}
+		if t.recordFail || t.broken || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == pass || t.wrapBroken && f.wrapped[bin] {
+			return nil, nil
+		}
+		return fakeInfections{t: t, src: src, pass: pass}, nil
+	}
+	return nil, fmt.Errorf("偽のテストがありません: %s", key)
+}
 
 // mutantName は、規則に書く「関数名 元→置換」です。
 func mutantName(m instrument.Mutant) string {
@@ -478,7 +639,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 			names = append(names, t.name)
 		}
 	}
-	rec := fakeRun{key: m.Key, name: fmt.Sprintf("%s %d:%s→%s", m.Scope[strings.LastIndex(m.Scope, " ")+1:], m.Pos.Line, m.Original, m.Replacement), src: src, tests: "*"}
+	rec := fakeRun{key: m.Key, name: fmt.Sprintf("%s %d:%s→%s", m.Scope[strings.LastIndex(m.Scope, " ")+1:], m.Pos.Line, m.Original, m.Replacement), src: src, tests: "*", limit: timeout}
 	if run != nil {
 		rec.tests = strings.Join(names, ",")
 	}
@@ -493,18 +654,24 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 	// テストはテストの順に 1 つずつ動く。止まらないテストに来たら、そこから先には進まない。
 	killedBy := ""
 	ran := map[string]bool{}
+	dirty := false
+	name := mutantName(m)
+	if m.PkgPath != src {
+		name = m.PkgPath + "." + name
+	}
 	for _, t := range selected {
 		v := t.verdict(src, m)
-		if t.after != "" && ran[t.after] {
-			v = fakeFail // 順の依存で、変異と関係なく落ちる
+		if t.after != "" && ran[t.after] || t.failsIfDirty && dirty || t.soloBroken && len(selected) == 1 || t.wrapBroken && f.wrapped[bin] {
+			v = fakeFail // 順の依存か、汚れた状態か、単独で不安定か、包みのせいで、変異と関係なく落ちる
 		}
 		ran[t.name] = true
+		dirty = (dirty || t.dirties || slices.Contains(t.dirtiesUnder, name)) && !t.cleans
 		switch v {
 		case fakeHang:
 			return Timeout, "", nil
 		case fakeFail:
 			if killedBy == "" {
-				killedBy = t.name
+				killedBy = cmp.Or(t.failName, t.name)
 			}
 			if failfast {
 				return Killed, killedBy, nil

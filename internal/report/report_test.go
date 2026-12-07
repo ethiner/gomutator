@@ -51,7 +51,7 @@ func TestText(t *testing.T) {
 		"CompileError a.go:5:3 ROR < → <= (cannot use x)\n",
 		// CompileError は分母に入れないので、2 / 4 = 50%。
 		"ミュータント 5 個: Killed 2、Survived 1、Timeout 0、NoCoverage 1、CompileError 1、スコア 50.0%(CompileError を除く 4 個に対して)",
-		"ミュータントの実行 3 回、前回の結果を使ったミュータント 1 個",
+		"ミュータントを有効にした実行 3 回、前回の結果を使ったミュータント 1 個",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("出力に %q がありません:\n%s", want, out)
@@ -356,10 +356,29 @@ func TestGitHub(t *testing.T) {
 		"::warning file=sub/a.go,line=3,col=" + strconv.Itoa(wantCol) + ",endLine=3,endColumn=" + strconv.Itoa(wantCol+1) +
 			",title=gomutator NoCoverage::ROR < → >= は、どのテストも通らない位置にあります",
 		"::notice title=gomutator::ミュータント 4 個: Killed 1、Survived 1、Timeout 0、NoCoverage 1、CompileError 1、スコア 33.3%25(CompileError を除く 3 個に対して)",
-		"ビルド 1 回(カバレッジ用 1 回)、ミュータントの実行 2 回、前回の結果を使ったミュータント 0 個",
+		"ビルド 1 回(カバレッジ用 1 回)、ミュータントを有効にした実行 2 回、前回の結果を使ったミュータント 0 個",
 	}
 	if !slices.Equal(lines, want) {
 		t.Errorf("出力 =\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestStatsLineInfection は、感染の記録と単独の確かめの回数を、あるときだけ統計の行に足すことを確かめます。
+func TestStatsLineInfection(t *testing.T) {
+	base := "ビルド 3 回(カバレッジ用 1 回)、ミュータントを有効にした実行 5 回、前回の結果を使ったミュータント 0 個"
+	for _, tc := range []struct {
+		records, skips, checks int
+		want                   string
+	}{
+		{0, 0, 0, base},
+		{4, 0, 0, base + "、感染の記録 4 回"},
+		{4, 0, 2, base + "、感染の記録 4 回、単独の確かめ 2 回"},
+		{6, 2, 0, base + "、感染の記録 6 回(map の順を変えた回を 2 回省いた)"},
+	} {
+		rep := &runner.Report{Builds: 3, CoverBuilds: 1, TestRuns: 5, RecordRuns: tc.records, RecordSkips: tc.skips, AloneChecks: tc.checks}
+		if got := statsLine(rep); got != tc.want {
+			t.Errorf("記録 %d 回、確かめ %d 回: %q, want %q", tc.records, tc.checks, got, tc.want)
+		}
 	}
 }
 
@@ -441,5 +460,107 @@ func TestJSONSample(t *testing.T) {
 	}
 	if count["Survived"] != 4 || count["Killed"] != 30 {
 		t.Errorf("判定ごとの数 = %v, want Survived 4、Killed 30", count)
+	}
+}
+
+// uninfectedResults は、wideResults の Survived に「感染しなかった」の印を付けたものです。
+func uninfectedResults(t *testing.T, dir string) []runner.MutantResult {
+	rs := wideResults(t, dir)
+	rs[1].Narrowed, rs[1].Uninfected = true, true
+	return rs
+}
+
+// TestTextUninfected は、どのテストでも値が変わらなかった Survived を、行の末尾と、最後の数の行に出すことを
+// 確かめます。
+func TestTextUninfected(t *testing.T) {
+	dir := t.TempDir()
+	rep := &runner.Report{Results: uninfectedResults(t, dir), TestRuns: 1}
+	var buf bytes.Buffer
+	Text(&buf, dir, rep)
+	out := buf.String()
+	for _, want := range []string{
+		"Survived     a.go:3:",
+		" ROR < → > (テスト 1 個。記録では値が変わらない)",
+		"Survived 1 個のうち 1 個は、通るテストはあるが、記録した実行では、どのテストでも変異の場所の値が元と変わらなかったものです(遅いテストは実行せず、速いテストは実行して通りました。値を変える入力がテストにないか、その式が評価されていないかもしれません。map の順や時刻で値が変わる場所では、記録しなかった実行で変わることもあります)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("出力に %q がありません:\n%s", want, out)
+		}
+	}
+	// 印がなければ、数の行は出さない。
+	buf.Reset()
+	Text(&buf, dir, &runner.Report{Results: wideResults(t, dir)})
+	if strings.Contains(buf.String(), "値が変わらない") || strings.Contains(buf.String(), "値が元と変わらなかった") {
+		t.Errorf("印がないのに出しました:\n%s", buf.String())
+	}
+}
+
+// TestJSONUninfected は、どのテストでも値が変わらなかった Survived の理由を statusReason に入れることを確かめます。
+func TestJSONUninfected(t *testing.T) {
+	dir := t.TempDir()
+	var buf bytes.Buffer
+	if err := JSON(&buf, dir, &runner.Report{Results: uninfectedResults(t, dir)}, "1.2.3"); err != nil {
+		t.Fatal(err)
+	}
+	if n := checkSchema(t, buf.Bytes()); n != 4 {
+		t.Errorf("ミュータント %d 個, want 4", n)
+	}
+	var got mteReport
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	m := got.Files["a.go"].Mutants[1]
+	if m.Status != "Survived" || m.StatusReason != uninfectedReason || !slices.Equal(m.CoveredBy, []string{"example.com/p.TestA"}) {
+		t.Errorf("Survived = %+v", m)
+	}
+	if r := got.Files["a.go"].Mutants[0].StatusReason; r != "" {
+		t.Errorf("Killed の statusReason = %q", r)
+	}
+}
+
+// TestGitHubUninfected は、どのテストでも値が変わらなかった Survived のアノテーションに、そのことを書くことを
+// 確かめます。
+func TestGitHubUninfected(t *testing.T) {
+	dir := t.TempDir()
+	var buf bytes.Buffer
+	if err := GitHub(&buf, dir, "", &runner.Report{Results: uninfectedResults(t, dir)}); err != nil {
+		t.Fatal(err)
+	}
+	want := ",title=gomutator Survived::ROR < → > が生き残りました(テスト 1 個が通りますが、記録した実行では、どのテストでも値が元と変わりませんでした。値を変える入力がテストにないか、その式が評価されていないかもしれません。map の順や時刻で値が変わる場所では、記録しなかった実行で変わることもあります)"
+	if !strings.Contains(buf.String(), want) {
+		t.Errorf("出力に %q がありません:\n%s", want, buf.String())
+	}
+}
+
+// TestNarrowedSurvived は、通るテストの一部を、記録で値が変わらなかったので実行せずに出した Survived(Narrowed で、
+// Uninfected でない)を、「テストがすべて通った」と書かないことを確かめます。
+func TestNarrowedSurvived(t *testing.T) {
+	dir := t.TempDir()
+	rs := wideResults(t, dir)
+	rs[1].Narrowed = true
+	rep := &runner.Report{Results: rs, TestRuns: 1}
+	var gh bytes.Buffer
+	if err := GitHub(&gh, dir, "", rep); err != nil {
+		t.Fatal(err)
+	}
+	want := "ROR < → > が生き残りました(テスト 1 個のうち、記録で値が変わったものと速いものを実行して、どれも通りました。ほかは記録で値が変わらなかったので実行していません)"
+	if !strings.Contains(gh.String(), want) {
+		t.Errorf("GitHub の出力に %q がありません:\n%s", want, gh.String())
+	}
+	var txt bytes.Buffer
+	Text(&txt, dir, rep)
+	if want := " ROR < → > (テスト 1 個。値が変わるものと速いものだけ実行)"; !strings.Contains(txt.String(), want) {
+		t.Errorf("テキストの出力に %q がありません:\n%s", want, txt.String())
+	}
+	var js bytes.Buffer
+	if err := JSON(&js, dir, rep, "1.2.3"); err != nil {
+		t.Fatal(err)
+	}
+	var got mteReport
+	if err := json.Unmarshal(js.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if m := got.Files["a.go"].Mutants[1]; m.StatusReason != narrowedReason {
+		t.Errorf("statusReason = %q, want %q", m.StatusReason, narrowedReason)
 	}
 }

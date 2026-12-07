@@ -126,6 +126,12 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 			Status:       r.Status.String(),
 			StatusReason: r.Reason,
 		}
+		switch {
+		case r.Uninfected:
+			m.StatusReason = uninfectedReason
+		case r.Narrowed && r.Status == runner.Survived:
+			m.StatusReason = narrowedReason
+		}
 		for _, t := range r.Tests {
 			m.CoveredBy = append(m.CoveredBy, testID(r.PkgPath, t))
 		}
@@ -150,6 +156,20 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 	enc.SetIndent("", "  ")
 	return enc.Encode(out)
 }
+
+// uninfectedHint は、どのテストでも値が変わらなかった(感染しなかった)理由の見込みです。記録した実行で見たことだけを
+// 言い切り、理由は推測として書きます(時刻や map の順で分かれるテストでは、記録しなかった実行で値が変わることがある。
+// 変異の種類によって、境界の入力がない、ゼロ値しか返さない、式が評価されない、のように意味が違う)。
+// map の順や時刻で値が変わる場所のことも書く(利用者が「テストを足せばよい」とだけ
+// 受け取らないように)。
+const uninfectedHint = "値を変える入力がテストにないか、その式が評価されていないかもしれません。map の順や時刻で値が変わる場所では、記録しなかった実行で変わることもあります"
+
+// uninfectedReason は、どのテストでも値が変わらなかった(感染しなかった)Survived の statusReason です。
+const uninfectedReason = "通るテストはあるが、記録した実行では、どのテストでも変異の場所の値が元と変わらなかった(遅いテストは実行せず、速いテストは実行して通った。" + uninfectedHint + ")"
+
+// narrowedReason は、通るテストの一部を、記録で値が変わらなかったので実行せずに出した Survived(Narrowed で、
+// Uninfected でない)の statusReason です(実行していないテストがあるので、「すべて通った」とは書かない)。
+const narrowedReason = "通るテストのうち、記録した実行で変異の場所の値が元と変わったものと、速いものだけを 1 本ずつ実行し、どれも通った(ほかのテストは値が変わらなかったので実行していない)"
 
 // relPathInside は、name を dir からの相対パスにして、区切りを / にします。dir の外なら絶対パスのままです。
 func relPathInside(dir, name string) string {

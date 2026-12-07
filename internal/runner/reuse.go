@@ -13,10 +13,10 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
-	"github.com/ethiner/gomutator/internal/coverage"
 	"github.com/ethiner/gomutator/internal/identity"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
@@ -257,10 +257,10 @@ func unreachedDeps(local map[string]*listedPkg, loaded map[string]*instrument.Pa
 }
 
 // reuseAll は、mutants の結果を前回の記録から作ります(1 段目)。どれか 1 つでも、記録がないか、
-// 記録のパッケージのハッシュが今回の fp と違うか、今回の上限 timeout が Timeout の記録の上限より長ければ、
-// ok は false です。
+// 記録のパッケージのハッシュが今回の fp と違うか、今回の上限 timeout が Timeout の記録の上限より長いか、
+// 感染で選ばない回(noInfection)で記録が感染で絞って出したもの(Narrowed)なら、ok は false です。
 // すでに外した変異の場所(excluded。前のパッケージのビルドで外したもの)は、記録を見ずに CompileError にします。
-func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int]string, fp string, timeout time.Duration) ([]MutantResult, bool) {
+func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int]string, fp string, timeout time.Duration, noInfection bool) ([]MutantResult, bool) {
 	results := make([]MutantResult, len(mutants))
 	for i, m := range mutants {
 		if reason, ok := excluded[m.Site]; ok {
@@ -268,7 +268,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 			continue
 		}
 		e, ok := prev.Mutants[m.Key]
-		if !ok || e.Fingerprint != fp || e.ScopeHash != m.ScopeHash || !e.WithinLimit(timeout) {
+		if !ok || e.Fingerprint != fp || e.ScopeHash != m.ScopeHash || !e.WithinLimit(timeout) || !e.ReusableIn(noInfection) {
 			return nil, false
 		}
 		st, ok := statusFromString(e.Status)
@@ -278,6 +278,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 		results[i] = MutantResult{
 			Mutant: m, Status: st, Tests: e.Tests, AllTests: e.AllTests, KilledBy: e.KilledBy,
 			Reason: e.Reason, Reused: true, testHashes: e.TestHashes, limit: e.Limit, defaultLimit: e.DefaultLimit,
+			Narrowed: e.Narrowed, Uninfected: e.Uninfected, noInfection: e.NoInfection, together: e.Together,
 		}
 	}
 	return results, true
@@ -335,6 +336,7 @@ func (e *runEnv) measure(ctx context.Context, s *testSource) error {
 // 1 回の Run で 1 回だけです。テストが落ちたら(テストバイナリが 0 でない終了コードで終わった)s.baselineErr と
 // s.baselineWarning に覚え、次からは試さずに同じエラーを返します。取り消されたときと、テストバイナリを起動できな
 // かったときは、覚えずにエラーを返します(テストが落ちたと取り違えて、テスト元を外した結果を保存しないため)。
+// 落ちたときは、map の range の包みのせいでないかを確かめます(unwrapMapRanges)。
 func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 	if s.baselined {
 		return nil
@@ -343,6 +345,9 @@ func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 		return s.baselineErr
 	}
 	took, err := e.runBaseline(ctx, s, nil)
+	if err != nil && s.baselineErr != nil {
+		took, err = e.unwrapMapRanges(ctx, s, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -350,121 +355,129 @@ func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 	return nil
 }
 
-// baselineTests は、ほかのパッケージの判定に使うテスト元 s で、束 batch(results の添字)のミュータントが使うテストが
-// 変異なしで通ることを確かめ、s を使えないミュータントの添字を返します。全テストの実行(baseline)が済んでいれば
-// 何もしません。
+// unwrapMapRanges は、テスト元 s の変異なしの実行が落ちたとき(failed)、map の range の包み(記録で map の順を変える
+// ためのもの)のせいかを確かめます。s のパッケージの包みを外して s のバイナリをビルドし直し、もう一度実行します。
+// それでも落ちたら、どのパッケージの包みも外して、もう一度だけ試します(s のバイナリは、s がリンクするほかの
+// パッケージの包みも含む)。外す包みがなくても、s のバイナリが、ほかのテスト元のために包みを外す前のビルドなら
+// (s.mapDrops)、いまの overlay でビルドし直して試します。
 //
-//  1. 束で使うテストの和集合を、一緒に変異なしで実行します(-test.run)。それが s の全テストになるときと、正規表現が
-//     長すぎるときは、全テストの実行(baseline)にします。前に一緒に通った組が和集合を含むなら、実行しません。
-//  2. 和集合が落ちたら、ミュータントごとに、そのミュータントが使うテストの組を一緒に実行して確かめ直し、落ちる組を
-//     使うミュータントだけを返します(組ごとに 1 回の Run で 1 回)。
+// 外して通ったら、包んだもとのバイナリでもう 1 回実行し、また落ちたときだけ包みのせいとみなして、外したまま警告を
+// 残します。もとのバイナリでも通ったら、包みと関係のない揺れなので、包みとバイナリを戻し、最初の実行のとおり変異なしで
+// 落ちたとして、そのエラーを返します(包みのないパッケージと同じ)。外す包みがないか、外しても落ちたら、落ちた実行のエラーを返します(s.baselineErr と
+// s.baselineWarning は、最後の実行のもの)。外しても落ちたときは、包みのせいではないので、外した包みと s のバイナリを
+// 戻します(あとでビルドするパッケージの包みを、黙って消したままにしないため)。
 //
-// 全テストでなく、使うテストだけを実行するのは、ほかのパッケージの判定では、--since で 1 個を数本のテストで判定する
-// ために、重いテスト元(runner なら 30 秒近い)の全テストを実行していたためです。束をまたいで「通ったテスト」を貯めて
-// 足りない分だけを実行すると、一緒に実行したことのない組でミュータントを実行し、順に依存するテストが変異と関係なく
-// 落ちて Killed になります。和集合が落ちたときにミュータントごとに確かめ直すのは、同じ
-// ミュータントの判定が、一緒に判定するミュータント(束の中身)で変わらないようにするためです(変わると、キャッシュ
-// ありと --no-cache で判定が食い違う)。和集合が通れば、その部分の組も通るとみなします(全テストが通ればどの部分も
-// 通るとみなす、自分のテスト元の変異なしの実行と同じ近似)。上限の下限は、全テストを実行していないときは、測った
-// テストごとの時間の合計を使います(defaultLimit)。
+// 取り消し、テストバイナリの起動の失敗、overlay の書き出しやビルドの失敗では、包みとバイナリを戻し、s.baselineErr と
+// s.baselineWarning を消してエラーを返します(テストが落ちたと覚えると、baselineTests が
+// テスト元を外した結果を出す)。包みは、AllocsPerRun のように割り当てを数えるテストや、呼び出し元の関数の名前を
+// 見るテスト(包んだ range の本体は関数になる)を変えることがあります。
+func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed error) (time.Duration, error) {
+	if e.b == nil || e.b.in == nil {
+		return 0, failed
+	}
+	orig, origDrops := s.bin, s.mapDrops
+	first, firstErr, firstWarning := failed, s.baselineErr, s.baselineWarning
+	var restores []func()
+	undo := func() error {
+		s.bin, s.mapDrops = orig, origDrops
+		if len(restores) == 0 {
+			return nil
+		}
+		for _, r := range restores {
+			r()
+		}
+		restores = nil
+		return e.b.regenerate()
+	}
+	abort := func(err error) (time.Duration, error) {
+		err = errors.Join(err, undo())
+		s.baselineErr, s.baselineWarning = nil, ""
+		return 0, err
+	}
+	for i, pkg := range []string{s.path, ""} {
+		restore := e.b.in.DropMapRanges(pkg)
+		if restore != nil {
+			restores = append(restores, restore)
+			if err := e.b.regenerate(); err != nil {
+				return abort(err)
+			}
+		} else if pkg != "" || s.mapDrops == e.b.mapDrops {
+			continue
+		}
+		bin := s.binPath(e.tmp, "nomap"+strconv.Itoa(i))
+		if err := e.b.build(ctx, s.path, bin); err != nil {
+			return abort(err)
+		}
+		s.bin, s.baselineErr, s.baselineWarning = bin, nil, ""
+		took, err := e.runBaseline(ctx, s, nil)
+		if err != nil {
+			if s.baselineErr == nil {
+				return abort(err) // 取り消しか、起動の失敗
+			}
+			failed = err
+			continue
+		}
+		// 揺れでないかを、包んだもとのバイナリで確かめる。
+		s.bin = orig
+		if _, err := e.runBaseline(ctx, s, nil); err == nil {
+			// 包んでも通ったので、包みのせいではなく揺れ。包みとバイナリを戻し、最初の実行のとおり変異なしで落ちたと
+			// 扱う(包みのないパッケージと同じ。揺れを黙って通さず、包みのせいとも取り違えない)。
+			if err := undo(); err != nil {
+				return abort(err)
+			}
+			s.baselineErr, s.baselineWarning = firstErr, firstWarning
+			return 0, first
+		} else if s.baselineErr == nil {
+			return abort(err)
+		}
+		// 包んだバイナリでの記録と単独の確かめは、包みのせいで落ちたかもしれないので捨てる(使うときに記録し直す)。
+		s.bin, s.baselineErr, s.baselineWarning, s.rec, s.alone = bin, nil, "", nil, nil
+		if restore != nil {
+			e.b.mapDrops++
+		}
+		s.mapDrops = e.b.mapDrops
+		e.b.mapWarnings = append(e.b.mapWarnings, mapRangeBaselineWarning(s.path, pkg))
+		return took, nil
+	}
+	if err := undo(); err != nil {
+		return abort(err)
+	}
+	return 0, failed
+}
+
+// mapRangeBaselineWarning は、変異なしの実行が map の range を包んだときだけ落ちたので、包みを外したときの警告です。
+// pkg は外したパッケージです(空なら全部)。
+func mapRangeBaselineWarning(source, pkg string) string {
+	what := pkg + " の map の range を"
+	if pkg == "" {
+		what = "どのパッケージの map の range も"
+	}
+	return fmt.Sprintf("%s のテストは、map の range を包むと変異なしの実行で落ちたので、%s包まずにビルドし直しました"+
+		"(感染の記録で map の順を変える回は、そこでは自然の順と同じになります)", source, what)
+}
+
+// baselineTests は、ほかのパッケージの判定に使うテスト元 s で、全テストを一緒に実行する単位(単独で落ちるテストの
+// あるテスト元と、単独の確かめでも落ちたテストを使う単位)を使う束 batch(results の添字)のために、s の全テストを
+// 変異なしで一緒に実行し(baseline。1 回の Run で 1 回)、落ちたら batch の全部を、s を使えないミュータントとして
+// 返します。全テストの実行が済んでいれば何もしません。
 //
-// 落ちた組の最初の失敗したテストは、s.baselineWarning に入れます(警告)。取り消しと起動の失敗はエラーで返します。
-func (e *runEnv) baselineTests(ctx context.Context, s *testSource, results []MutantResult, batch []int) ([]int, error) {
-	if s.baselined {
+// 単独で実行する単位は、記録と単独の確かめで単独で通ることを裏付けるので、ここでは扱いません(全テストを変異なしで
+// 一緒に実行するのは、一緒に実行して判定する単位の裏付けだけ)。前は、束で使うテストの和集合と、ミュータントごとの
+// 組を一部だけ実行していましたが、判定もテストを単独で実行する形にしてからは、呼ぶのは全テストの単位だけで、一部の組の
+// 道は通らなくなったので消しました(2026-12-07)。
+//
+// 落ちたときの最初の失敗したテストは、s.baselineWarning に入れます(警告)。取り消しと起動の失敗はエラーで返します。
+func (e *runEnv) baselineTests(ctx context.Context, s *testSource, batch []int) ([]int, error) {
+	if s.baselined || len(batch) == 0 {
 		return nil, nil
 	}
-	setOf := func(i int) []string {
-		u := results[i].unit(s)
-		if u.runsAll() {
-			return s.cov.Tests
+	if err := e.baseline(ctx, s); err != nil {
+		if s.baselineErr == nil {
+			return nil, err // 取り消しか、起動の失敗
 		}
-		return u.tests
+		return slices.Clone(batch), nil
 	}
-	var union []string
-	seen := map[string]bool{}
-	for _, i := range batch {
-		for _, t := range setOf(i) {
-			if !seen[t] {
-				seen[t] = true
-				union = append(union, t)
-			}
-		}
-	}
-	ok, err := e.checkSet(ctx, s, union)
-	if err != nil || ok {
-		return nil, err
-	}
-	var bad []int
-	for _, i := range batch {
-		ok, err := e.checkSet(ctx, s, setOf(i))
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			bad = append(bad, i)
-		}
-	}
-	return bad, nil
-}
-
-// checkSet は、テスト元 s のテスト tests を一緒に変異なしで実行して通るかを返します。結果は s に覚えます。
-// tests が全テストになるときと、正規表現が長すぎるときは全テストの実行(baseline)です。
-func (e *runEnv) checkSet(ctx context.Context, s *testSource, tests []string) (bool, error) {
-	if len(tests) == 0 || s.baselined {
-		return true, nil
-	}
-	set := map[string]bool{}
-	for _, t := range tests {
-		set[t] = true
-	}
-	for _, run := range s.passedRuns {
-		if containsAll(run, set) {
-			return true, nil
-		}
-	}
-	pattern := coverage.RunPattern(slices.Sorted(maps.Keys(set)))
-	if len(set) >= len(s.cov.Tests) || len(pattern) > maxRunPattern {
-		if s.baselineErr != nil {
-			return false, nil
-		}
-		err := e.baseline(ctx, s)
-		if err != nil && s.baselineErr == nil {
-			return false, err // 取り消しか、起動の失敗
-		}
-		return err == nil, nil
-	}
-	key := pattern
-	if _, failed := s.failedSets[key]; failed {
-		return false, nil
-	}
-	_, err := e.tc.baseline(ctx, s.bin, s.dir, []string{"-test.run=" + pattern})
-	var exitErr *exec.ExitError
-	if errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr) && ctx.Err() == nil {
-		fw := &failWatcher{}
-		fmt.Fprintln(fw, err.Error())
-		if s.failedSets == nil {
-			s.failedSets = map[string]string{}
-		}
-		s.failedSets[key] = fw.name()
-		if s.baselineWarning == "" {
-			s.baselineWarning = baselineFailureWarning(s.path, fw.name())
-		}
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("%s: %w", s.path, err)
-	}
-	s.passedRuns = append(s.passedRuns, set)
-	return true, nil
-}
-
-func containsAll(run, set map[string]bool) bool {
-	for t := range set {
-		if !run[t] {
-			return false
-		}
-	}
-	return true
+	return nil, nil
 }
 
 // runBaseline は、変異なしの実行を 1 回します。テストが落ちたら s.baselineErr と s.baselineWarning に覚えます
@@ -505,12 +518,16 @@ type pkgRun struct {
 //
 // 実行は、テスト元を pr.sources の順に 1 つずつ処理します。テスト元 s では、まだ検出されていない(Killed でも
 // Timeout でもない)ミュータントのうち、s に通るテストがあるものだけを集め、s のバイナリをビルドして(1 回の Run で
-// 1 回)、変異なしで全テストを実行し、並べて実行します。1 つもなければ s のバイナリはビルドしません。すべての
-// テスト元のあとで残ったものは Survived です。builder は並列に使えないので、ビルドはテスト元のあいだにだけ入ります。
+// 1 回)、記録と単独の確かめで実行するテストを決め、ミュータントを並べて実行します。1 つもなければ s のバイナリは
+// ビルドしません。すべてのテスト元のあとで残ったものは Survived です。builder は並列に使えないので、ビルドはテスト元の
+// あいだにだけ入ります。
 //
-// ほかのパッケージのテスト元 s で変異なしの全テストが失敗したら、止めずに警告を出し、s をこのパッケージの判定に
-// 使いません。集めたミュータントの Tests とテストのハッシュから s のテストを除き(除かないと、s が直ったあとも、
-// 実行していないテストで判定した記録を使い回す)、ほかに実行するテスト元がなければ NoCoverage にします。
+// 変異なしで全テストを実行するのは、自分のテスト元(s がこのパッケージ)と、ほかのテスト元のうち、全テストを一緒に
+// 実行する単位(単独で落ちるテストのあるテスト元と、単独の確かめでも落ちたテストを使う単位)があるときだけです。
+// 単独で実行するテストは、記録と単独の確かめで、単独で通ることを裏付けます。ほかのパッケージのテスト元 s で、
+// その全テストの実行が失敗したら、止めずに警告を出し、一緒に実行する単位を使うミュータントの判定に s を使いません。
+// 集めたミュータントの Tests とテストのハッシュから s のテストを除き(除かないと、s が直ったあとも、実行していない
+// テストで判定した記録を使い回す)、ほかに実行するテスト元がなければ NoCoverage にします。
 // s のカバレッジ用のビルドか測定が失敗したときも、同じく警告を出して、s を初めから使いません。
 // s がこのパッケージなら、どちらもエラーで止めます。外したときは、記録にこのパッケージのハッシュを付けません
 // (pr.dropped。saveSnapshot)。
@@ -561,18 +578,18 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 		return nil
 	}
-	// 速い範囲(Config.CrossAll でない)では、自分のテストが通るミュータントは、フラグなしと同じく自分のテストだけで
+	// 速い範囲(Config.CrossUncovered)では、自分のテストが通るミュータントは、フラグなしと同じく自分のテストだけで
 	// 判定する(byOwn)。ほかのテスト元のカバレッジは、自分のテストが通らないミュータントがあるときだけ測る。
 	rest := pr.sources
 	byOwn := make([]*MutantResult, len(pr.mutants))
-	needRest := e.cfg.CrossAll || own == nil
+	needRest := !e.cfg.CrossUncovered || own == nil
 	if own != nil {
 		if err := measure(pr.sources[:1]); err != nil {
 			return nil, nil, err
 		}
 		rest = pr.sources[1:]
 		for i, m := range pr.mutants {
-			if _, ex := excludedBeforeBuild[m.Site]; ex || e.cfg.CrossAll {
+			if _, ex := excludedBeforeBuild[m.Site]; ex || !e.cfg.CrossUncovered {
 				continue
 			}
 			if r := selectTests(m, []*testSource{own}); r.Status != NoCoverage {
@@ -589,7 +606,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	}
 	if early != nil {
 		if _, earlyErr = early.wait(); earlyErr == nil {
-			own.bin = own.binPath(e.tmp, "")
+			own.bin, own.mapDrops = own.binPath(e.tmp, ""), e.b.mapDrops
 		}
 	}
 
@@ -610,11 +627,21 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			continue
 		}
 		r.testHashes = subset(pr.testHashes, r.Tests)
+		// together は、選んだテスト元のどれかに単独で落ちるテストがあること(そのテスト元では全テストを一緒に実行
+		// する)と、あとで、単独の確かめでも落ちるテストのために一緒に実行したことです(あとで足す。Killed は、検出した
+		// テスト元のものだけにする)。変異なしで落ちて外したテスト元も入れる(次の回も同じテスト元を選ぶので、記録と
+		// 今回が同じ形かを、選んだ時点で比べられる)。
+		r.together = isolatedFailures(r.units)
 		if pr.prev != nil {
-			if ent, ok := pr.prev.Mutants[m.Key]; ok && ent.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, e.cfg.Timeout) {
+			// 一緒に実行して出した判定(Together)は、今回も単独で落ちるテストのあるテスト元で判定するときだけ使い、
+			// 単独で出した判定は、そうでないときだけ使う(Killed の意味が違うため)。単独の確かめでも落ちるテストで
+			// 一緒に実行した判定は、今回それがわからないので使わずにやり直すことがある(実行しすぎるだけ)。
+			if ent, ok := pr.prev.Mutants[m.Key]; ok && ent.ReusableIn(e.cfg.NoInfection) && ent.Together == togetherFor(&r, ent) &&
+				ent.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, e.cfg.Timeout) {
 				if st, ok := statusFromString(ent.Status); ok {
 					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
 					r.limit, r.defaultLimit = ent.Limit, ent.DefaultLimit
+					r.Narrowed, r.Uninfected, r.noInfection, r.together = ent.Narrowed, ent.Uninfected, ent.NoInfection, ent.Together
 					results[i] = r
 					continue
 				}
@@ -633,10 +660,19 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		_, ex := e.b.excluded[results[i].Site]
 		return ex
 	}
-	pending := toRun
+	// pending は toRun と配列を分ける(slices.DeleteFunc が詰めて末尾を 0 にするので、共有すると、最後に toRun を
+	// 見るときに添字 0 のミュータントを触る)。
+	pending := slices.Clone(toRun)
 	for _, i := range pending {
 		results[i].Status = Survived
 	}
+	// ran は、どこかのテスト元で実行したミュータント、narrowed は、どこかのテスト元で記録で絞ってテストを
+	// 省いたミュータントです(最後に印を決める)。
+	// ranTogether は、どこかのテスト元で、全テストを一緒に実行する単位で実行したミュータントです(印 together)。
+	ran, narrowed, ranTogether := map[int]bool{}, map[int]bool{}, map[int]bool{}
+	// planned は、どこかのテスト元で実行するテストを決めたミュータント、infected は、そのうち、記録で感染したテスト
+	// (か、記録で決められないテスト)がある単位があったミュータントです(Uninfected の印)。
+	planned, infected := map[int]bool{}, map[int]bool{}
 	for _, s := range sources {
 		var batch []int
 		for _, i := range pending {
@@ -655,48 +691,233 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			if err := e.b.build(ctx, s.path, bin); err != nil {
 				return nil, nil, err
 			}
-			s.bin = bin
+			s.bin, s.mapDrops = bin, e.b.mapDrops
 		}
 		batch = slices.DeleteFunc(batch, excluded)
-		// 変異なしの実行。自分のテスト元は全テストで、落ちたら止める。ほかのテスト元は使うテストだけで、落ちる組を
-		// 使うミュータントからは s を外す(drop)。
-		var drop []int
+		// drop は、ほかのテスト元 s で、一緒に実行する組が変異なしで落ちるミュータントから、s の単位を外します。
+		drop := func(bad []int) {
+			if len(bad) == 0 {
+				return
+			}
+			warnings = append(warnings, s.baselineWarning)
+			pr.dropped = true
+			for _, i := range bad {
+				r := &results[i]
+				r.useUnits(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src == s }))
+				r.testHashes = subset(pr.testHashes, r.Tests)
+				// 外したテスト元では一緒に実行しないので、残った単位と、実行した形から決め直す(外したテスト元のために、
+				// 一緒に実行していない判定に印を残さない)。
+				r.together = isolatedFailures(r.units) || ranTogether[i]
+			}
+			batch = slices.DeleteFunc(batch, func(i int) bool { return slices.Contains(bad, i) })
+		}
+		// 変異なしの実行。自分のテスト元は全テストで、落ちたら止める。ほかのテスト元で、単独で落ちるテストがあるもの
+		// (全テストを一緒に実行する)は、使うテストを一緒に実行して、落ちる組を使うミュータントからは s を外す。単独で
+		// 実行するテスト元では、単独で通ることを、記録と単独の確かめで裏付ける(下)。
 		if s == own {
 			if err := e.baseline(ctx, s); err != nil {
 				return nil, nil, err
 			}
-		} else {
-			var err error
-			if drop, err = e.baselineTests(ctx, s, results, batch); err != nil {
+		} else if len(s.cov.Failed) > 0 {
+			bad, err := e.baselineTests(ctx, s, batch)
+			if err != nil {
 				return nil, nil, err
 			}
-		}
-		if len(drop) > 0 {
-			warnings = append(warnings, s.baselineWarning)
-			pr.dropped = true
-			for _, i := range drop {
-				r := &results[i]
-				r.useUnits(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src == s }))
-				r.testHashes = subset(pr.testHashes, r.Tests)
-			}
-			batch = slices.DeleteFunc(batch, func(i int) bool { return slices.Contains(drop, i) })
+			drop(bad)
 		}
 		if len(batch) == 0 {
 			pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
 			continue
 		}
+		// 感染で選ぶ: 記録し、記録が取れなかったテスト(--no-infection ではすべて)を変異なしで単独に確かめ、
+		// ミュータントごとに実行するテストを決める。上限は下で、外す前の単位で決める。
+		for {
+			if !e.cfg.NoInfection {
+				if err := e.record(ctx, s, results, batch); err != nil {
+					return nil, nil, err
+				}
+			}
+			if err := e.checkAlone(ctx, s, results, batch); err != nil {
+				return nil, nil, err
+			}
+			// ほかのテスト元で、単独で通ることを裏付けられないテストがあれば、それを使う単位は全テストを一緒に実行する
+			// ので、実行するテストを決める前に、全テストを変異なしで実行する(下の baselineTests と同じ 1 回)。その実行が
+			// map の range の包みのせいで落ちて、包みを外してビルドし直したら(unwrapMapRanges が s.rec と s.alone を
+			// 捨てる)、外したバイナリで記録と単独の確かめをやり直す。包んだバイナリの結果で決めると、単独でも落ちると
+			// 取り違えて一緒に実行する。
+			if s == own || len(s.cov.Failed) > 0 || s.baselined || s.baselineErr != nil || !failsAlone(s, results, batch) {
+				break
+			}
+			bin := s.bin
+			if err := e.baseline(ctx, s); err != nil && s.baselineErr == nil {
+				return nil, nil, err // 取り消しか、起動の失敗
+			}
+			if s.bin == bin {
+				break
+			}
+		}
+		var together []int
+		// inf は、実行するテストを決めたミュータントで、感染したテストか、記録で決められないテストがあったかです(外した
+		// テスト元の分を印に入れないよう、外したあとで planned と infected に足す)。
+		inf := map[int]bool{}
+		batch = slices.DeleteFunc(batch, func(i int) bool {
+			r := &results[i]
+			plan(s, r, e.cfg.NoInfection, cmp.Or(e.cfg.keepFast, fastTestLimit))
+			u := r.unit(s)
+			inf[i] = u.together || !u.uninfected
+			if u.together {
+				together = append(together, i)
+				if len(s.cov.Failed) == 0 {
+					// 単独の確かめでも落ちたテストを使うので、テスト元の全テストを一緒に実行する。Tests、AllTests、
+					// テストのハッシュも、実際に実行する全テストにする(表示の数と JSON の coveredBy が KilledBy を含み、
+					// キャッシュも実行した集合で確かめる)。
+					u.tests, u.all = s.cov.Tests, true
+					r.useUnits(r.units)
+					r.testHashes = subset(pr.testHashes, r.Tests)
+				}
+				return false
+			}
+			if len(u.pick) == 0 {
+				narrowed[i] = true
+				return true
+			}
+			return false
+		})
+		// ほかのテスト元で、単独の確かめでも落ちるテストを使う単位は、全テストを一緒に実行するので、全テストが
+		// 変異なしで通るかを確かめる(単独で落ちるテストのあるテスト元は、上で確かめてある。自分のテスト元は全テストの
+		// 実行が通っている)。
+		if s != own && len(s.cov.Failed) == 0 && len(together) > 0 {
+			bad, err := e.baselineTests(ctx, s, together)
+			if err != nil {
+				return nil, nil, err
+			}
+			drop(bad)
+		}
+		for i, v := range inf {
+			if results[i].unit(s) != nil {
+				planned[i] = true
+				infected[i] = infected[i] || v
+			}
+		}
+		warnings = appendNew(warnings, aloneWarnings(s, results, batch, e.cfg.NoInfection)...)
+		// 上限は、外す前の単位で決める(一緒に実行する単位は全テスト)。テスト 1 本ずつの起動にも、この値を使う。
 		for _, i := range batch {
 			r := &results[i]
-			r.defaultLimit = defaultLimit(s, r.unit(s))
+			r.defaultLimit = defaultLimit(s, r.unit(s), s == own)
 			r.limit = cmp.Or(e.cfg.Timeout, r.defaultLimit)
 		}
-		if err := runMutants(ctx, e.tc, s, results, batch, e.cfg.Parallel); err != nil {
+		n, err := runMutants(ctx, e.tc, s, results, batch, e.cfg.Parallel)
+		if err != nil {
 			return nil, nil, err
 		}
-		e.rep.TestRuns += len(batch)
+		e.rep.TestRuns += n
+		for _, i := range batch {
+			if r := &results[i]; r.Status == Killed {
+				r.together = r.unit(s).together // 検出したテスト元の実行の形
+			} else {
+				r.together = r.together || r.unit(s).together
+			}
+			ranTogether[i] = ranTogether[i] || results[i].unit(s).together
+			ran[i] = true
+			narrowed[i] = narrowed[i] || results[i].unit(s).picked
+		}
 		pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
 	}
+	// 印: Narrowed は、どの判定でも、通るテストの一部を感染しなかったので実行しなかったこと(--no-infection では
+	// 使い回さない)。Uninfected は、Survived で、記録でどのテストも感染しなかったこと(遅いテストは実行せず、速い
+	// テストは実行して通った。fastTestLimit)。
+	for _, i := range toRun {
+		if r := &results[i]; !excluded(i) && r.Status != NoCoverage {
+			r.noInfection = e.cfg.NoInfection
+			r.Narrowed = narrowed[i]
+			r.Uninfected = r.Status == Survived && planned[i] && !infected[i]
+		}
+	}
 	return results, warnings, nil
+}
+
+// failsAlone は、テスト元 s で、束 batch(results の添字)の単位のテストに、単独で通ることを記録でも単独の確かめでも
+// 裏付けられなかったものがあるかを返します(plan は、その単位を全テストを一緒に実行する単位にする)。
+func failsAlone(s *testSource, results []MutantResult, batch []int) bool {
+	for _, i := range batch {
+		for _, t := range results[i].unit(s).candidates() {
+			if !s.recordedAlone(t) && !s.alone[t] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// aloneWarnings は、テスト元 s で束 batch(外したあとの results の添字)の判定に使う、単独で通ることを記録で
+// 裏付けられなかったテストの警告を、テストごとに返します(名前の順)。
+//
+//   - 単独の確かめでも落ちたテスト(一緒に実行する単位で使う): aloneFailureWarning。外したテスト元のものは出さない
+//     (外す警告と食い違う)。
+//   - 記録のモードでは落ちたが、単独の確かめで通ったので、1 本ずつ単独で実行するテスト: recheckWarning。
+//     --no-infection では記録しないので出しません。
+func aloneWarnings(s *testSource, results []MutantResult, batch []int, noInf bool) []string {
+	if len(s.cov.Failed) > 0 {
+		return nil
+	}
+	failed, rechecked := map[string]bool{}, map[string]bool{}
+	for _, i := range batch {
+		u := results[i].unit(s)
+		if u == nil {
+			continue
+		}
+		if u.together {
+			for _, t := range u.candidates() {
+				if ok, done := s.alone[t]; done && !ok {
+					failed[t] = true
+				}
+			}
+			continue
+		}
+		for _, t := range u.pick {
+			if !noInf && !s.recordedAlone(t) && s.alone[t] {
+				rechecked[t] = true
+			}
+		}
+	}
+	var out []string
+	for _, t := range slices.Sorted(maps.Keys(failed)) {
+		out = append(out, aloneFailureWarning(s.path, t, noInf))
+	}
+	for _, t := range slices.Sorted(maps.Keys(rechecked)) {
+		out = append(out, recheckWarning(s.path, t))
+	}
+	return out
+}
+
+// appendNew は、ws にない警告だけを足します。
+func appendNew(ws []string, add ...string) []string {
+	for _, w := range add {
+		if !slices.Contains(ws, w) {
+			ws = append(ws, w)
+		}
+	}
+	return ws
+}
+
+// isolatedFailures は、units のどれかのテスト元に、単独で落ちるテストがあるか(全テストを一緒に実行して判定する
+// テスト元か)を返します。
+func isolatedFailures(units []runUnit) bool {
+	return slices.ContainsFunc(units, func(u runUnit) bool { return len(u.src.cov.Failed) > 0 })
+}
+
+// togetherFor は、前回の記録 ent を使い回すために、記録の Together と一致すべき今回の値を返します。検出した
+// テストのわかる Killed は、そのテストのテスト元に単独で落ちるテストがあるか(検出の意味は、そのテスト元の実行の
+// 形だけで決まる)、それ以外は、選んだテスト元のどれかにあるか(r.together)です。
+func togetherFor(r *MutantResult, ent cache.Entry) bool {
+	if ent.Status != Killed.String() || ent.KilledBy == "" {
+		return r.together
+	}
+	path := r.PkgPath
+	if i := strings.LastIndex(ent.KilledBy, "."); i >= 0 {
+		path = ent.KilledBy[:i] // ほかのテスト元のテストは「パッケージパス.テスト名」(テスト名にドットはない)
+	}
+	return isolatedFailures(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src.path != path }))
 }
 
 // defaultLimit は、テスト元 s での単位 u の実行 1 回の既定の上限です。s.took は s の変異なしの全テストを 1 本だけ
@@ -707,7 +928,12 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 // baselineTests)では、s.took の代わりに、測った全テストの時間の合計を下限にします。1 つずつ別のプロセスで、
 // 並列の負荷の下で測った時間の合計なので、全テストを 1 本だけ実行した時間より長いとみなします(上限を、全テストを
 // 実行したときより短くしないため。短くすると、終わるはずのミュータントが Timeout になり、スコアが黙って上がる)。
-func defaultLimit(s *testSource, u *runUnit) time.Duration {
+//
+// 下限に s.took を使うのは、判定するミュータントのパッケージ自身のテスト元(own。全テストの変異なしの実行を、
+// 上限を決める前に必ずしている)だけです。ほかのテスト元では、全テストの実行をしたかどうかが、Run の組み立て
+// (先に処理したパッケージ、--since、一緒に実行する単位があったか)で変わるので、いつも測った全テストの時間の
+// 合計を使います(同じミュータントの上限を、一緒に判定するミュータントで変えないため)。
+func defaultLimit(s *testSource, u *runUnit, own bool) time.Duration {
 	tests := u.tests
 	if u.runsAll() {
 		tests = s.cov.Tests
@@ -717,7 +943,7 @@ func defaultLimit(s *testSource, u *runUnit) time.Duration {
 		sum += s.cov.Durations[t]
 	}
 	floor := s.took
-	if !s.baselined {
+	if !own {
 		floor = 0
 		for _, t := range s.cov.Tests {
 			floor += s.cov.Durations[t]
@@ -766,6 +992,10 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 			KilledBy:    r.KilledBy,
 			TestHashes:  r.testHashes,
 			Reason:      r.Reason,
+			Narrowed:    r.Narrowed,
+			Uninfected:  r.Uninfected,
+			NoInfection: r.noInfection && r.Status == Survived,
+			Together:    r.together,
 		}
 		if r.Status == Timeout {
 			// 使い回した Timeout も、前の記録の上限を引き継ぐ(0 にすると、次の実行で上限を比べられない)。

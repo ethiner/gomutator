@@ -980,7 +980,7 @@ func TestNeedsSet(t *testing.T) {
 	}})
 	c.cacheDir = ""
 	rep, _ := c.run()
-	want := "example.com/dep のテスト TestNeedsSet は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのミュータントはすべて全テストで判定します"
+	want := "example.com/dep のテスト TestNeedsSet は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのミュータントはすべて、全テストを 1 つのプロセスで一緒に実行して判定します(ほかのパッケージのようにテストを 1 本ずつ単独で実行しないので、Killed の意味が、全テストを一緒に実行して落ちる、になります)"
 	if len(rep.Warnings) != 1 || rep.Warnings[0] != want {
 		t.Errorf("警告 = %q, want [%q]", rep.Warnings, want)
 	}

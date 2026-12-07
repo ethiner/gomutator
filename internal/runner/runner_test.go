@@ -243,9 +243,8 @@ func BenchmarkSteps(b *testing.B) {
 	if n := rep.Count(NoCoverage); n != 10 {
 		t.Errorf("NoCoverage = %d, want 10", n)
 	}
-	if rep.TestRuns != 35 {
-		t.Errorf("ミュータントの実行 = %d 回, want 35", rep.TestRuns)
-	}
+	// 感染で選ぶので、どのテストでも値が変わらない Survived は、遅いテストを実行しない(前の方式なら 35 回)。
+	expectUninfected(t, rep, 35)
 
 	type want struct {
 		status Status

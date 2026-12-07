@@ -26,8 +26,8 @@ func checkPkg(t *testing.T, dir, src string) *Package {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
-	tp, err := (&types.Config{}).Check("example.com/p", fset, []*ast.File{f}, info)
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}
+	tp, err := (&types.Config{Importer: importer.ForCompiler(fset, "source", nil)}).Check("example.com/p", fset, []*ast.File{f}, info)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +552,7 @@ func G(m MyBool, x float64) (float64, error) {
 // TestRuntimeSource は、ランタイムファイルだけでも型検査を通ることを確かめます。
 // ここが通らないと、すべてのパッケージがビルドできなくなります。
 func TestRuntimeSource(t *testing.T) {
-	typeCheck(t, map[string][]byte{RuntimeFileName: RuntimeSource("p")})
+	typeCheck(t, map[string][]byte{RuntimeFileName: RuntimeSource("p", 0, 10)})
 }
 
 // TestInstrumentLoopAndAssign は、for の条件と代入演算子を包んだソースが型検査を通り、

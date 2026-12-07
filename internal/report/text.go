@@ -19,11 +19,18 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 	}
 	for _, r := range rep.Results {
 		tests := ""
+		note := ""
+		switch {
+		case r.Uninfected:
+			note = "。記録では値が変わらない"
+		case r.Narrowed && r.Status == runner.Survived:
+			note = "。値が変わるものと速いものだけ実行"
+		}
 		switch {
 		case r.AllTests:
-			tests = " (全テスト)"
+			tests = " (全テスト" + note + ")"
 		case len(r.Tests) > 0:
-			tests = fmt.Sprintf(" (テスト %d 個)", len(r.Tests))
+			tests = fmt.Sprintf(" (テスト %d 個%s)", len(r.Tests), note)
 		case r.Status == runner.CompileError:
 			tests = fmt.Sprintf(" (%s)", r.Reason)
 		}
@@ -34,6 +41,24 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 			r.Status, textPath(dir, r.Pos.Filename), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, tests)
 	}
 	fmt.Fprintf(w, "\n%s\n%s\n", scoreLine(rep), statsLine(rep))
+	if line := uninfectedLine(rep); line != "" {
+		fmt.Fprintln(w, line)
+	}
+}
+
+// uninfectedLine は、どのテストでも値が変わらなかった(感染しなかった)Survived の数の 1 行です。なければ空です。
+func uninfectedLine(rep *runner.Report) string {
+	n := 0
+	for _, r := range rep.Results {
+		if r.Uninfected {
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Survived %d 個のうち %d 個は、通るテストはあるが、記録した実行では、どのテストでも変異の場所の値が元と変わらなかったものです(遅いテストは実行せず、速いテストは実行して通りました。%s)",
+		rep.Count(runner.Survived), n, uninfectedHint)
 }
 
 // noneLine は --since で判定するミュータントがなかったときの 1 行です。
@@ -58,8 +83,18 @@ func scoreLine(rep *runner.Report) string {
 
 // statsLine はビルドと実行の回数の 1 行です。
 func statsLine(rep *runner.Report) string {
-	return fmt.Sprintf("ビルド %d 回(カバレッジ用 %d 回)、ミュータントの実行 %d 回、前回の結果を使ったミュータント %d 個",
+	line := fmt.Sprintf("ビルド %d 回(カバレッジ用 %d 回)、ミュータントを有効にした実行 %d 回、前回の結果を使ったミュータント %d 個",
 		rep.Builds, rep.CoverBuilds, rep.TestRuns, rep.Reused)
+	if rep.RecordRuns > 0 {
+		line += fmt.Sprintf("、感染の記録 %d 回", rep.RecordRuns)
+		if rep.RecordSkips > 0 {
+			line += fmt.Sprintf("(map の順を変えた回を %d 回省いた)", rep.RecordSkips)
+		}
+	}
+	if rep.AloneChecks > 0 {
+		line += fmt.Sprintf("、単独の確かめ %d 回", rep.AloneChecks)
+	}
+	return line
 }
 
 // textPath は、name を dir からの相対パスにして、区切りを / にします。dir の外なら ../ が付きます。

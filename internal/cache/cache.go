@@ -26,7 +26,9 @@ import (
 
 // FormatVersion はスナップショットの形式の版です。形式や再利用の条件を変えたら上げます。
 // gomutator のコードの変更は、ToolID(リリース版は版と sum、開発中のビルドは実行ファイルのハッシュ)で捨てます。
-const FormatVersion = 7
+// 9 は、判定もテストを 1 本ずつ単独で実行する形にして、Killed の意味を
+// 変えたときです。
+const FormatVersion = 9
 
 // FileName はスナップショットのファイル名です。
 const FileName = "snapshot.json"
@@ -49,6 +51,29 @@ type Entry struct {
 	// DefaultLimit はその回のそのミュータントの既定の上限です。
 	Limit        time.Duration `json:",omitempty"`
 	DefaultLimit time.Duration `json:",omitempty"`
+	// Narrowed は、Tests の一部を、記録で値が変わらなかった(感染しなかった)ので実行せずに判定したこと、Uninfected は
+	// Survived のとき、記録でどのテストも感染しなかったことです(遅いテストは実行せず、
+	// 速いテストは実行して通った)。
+	// 感染で選ばない回(--no-infection)は、Narrowed の記録を使いません。
+	Narrowed   bool `json:",omitempty"`
+	Uninfected bool `json:",omitempty"`
+	// NoInfection は、感染で選ばない回(--no-infection)に判定した Survived に付けます。感染で選ぶ回は、この記録を
+	// 使いません(使い回すと、「記録では値が変わらない」の印が付かないまま残るため)。
+	NoInfection bool `json:",omitempty"`
+	// Together は、どれかのテスト元で、テストを 1 本ずつ単独でなく、全テストを 1 つのプロセスで一緒に実行して
+	// 判定したことです(単独で落ちるテストのあるテスト元など)。
+	// Killed の意味が単独の実行と違うので、2 段目では、今回も同じ形で判定するときだけ使います(runner が決める)。
+	Together bool `json:",omitempty"`
+}
+
+// ReusableIn は、記録 e を、感染で選ぶか(noInfection が false)選ばないか(true)の回で使えるかを返します。
+// 感染で選ばない回は、感染で絞って出した判定(Narrowed)を使いません。感染で選ぶ回は、感染で選ばない回の
+// Survived(NoInfection)を使いません。どちらも、判定は同じはずですが、印と、切り分けの意味を保つためです。
+func (e Entry) ReusableIn(noInfection bool) bool {
+	if noInfection {
+		return !e.Narrowed
+	}
+	return !e.NoInfection
 }
 
 // Package は 1 つのパッケージの前回の結果です。

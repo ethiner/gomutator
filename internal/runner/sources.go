@@ -28,14 +28,18 @@ type testSource struct {
 	// covWarning はそのときにほかのパッケージの判定で出す警告です。
 	covErr     error
 	covWarning string
-	bin        string        // 切り替え用のバイナリ。ビルドしていなければ空
-	took       time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
-	// passedRuns は、変異なしの一部のテストの実行(runEnv.baselineTests)で、一緒に実行して通ったテストの組です。
-	// failedSets は、一緒に実行して落ちたテストの組(setKey)と、最初に失敗したテストの名前です。baselined なら使いません。
-	passedRuns []map[string]bool
-	failedSets map[string]string
-	// baselined は、変異なしの全テストの実行が通ったことを表します。baselineErr は、変異なしの実行(全テストか、
-	// 一部のテスト)が失敗したときのエラーで(1 回の Run で 1 回だけ。そのあとは試さない)、baselineWarning は
+	// rec は、テストごとの感染の記録です(runEnv.record。記録したテストだけ。1 回の Run で 1 回)。
+	rec map[string]*testRecord
+	// alone は、テストを切り替え用のバイナリで変異なしに単独で実行して通ったかです(runEnv.checkAlone。記録が取れ
+	// なかったテストと、--no-infection で使うテストだけ。テストごとに 1 回の Run で 1 回)。
+	alone map[string]bool
+	bin   string // 切り替え用のバイナリ。ビルドしていなければ空
+	// mapDrops は、bin をビルドしたときの builder.mapDrops です(小さければ、bin には、あとで外した map の range の包みが
+	// 残る。unwrapMapRanges)。
+	mapDrops int
+	took     time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
+	// baselined は、変異なしの全テストの実行が通ったことを表します。baselineErr は、変異なしの全テストの実行が
+	// 失敗したときのエラーで(1 回の Run で 1 回だけ。そのあとは試さない)、baselineWarning は
 	// そのときにほかのパッケージの判定で出す警告です。
 	baselined       bool
 	baselineErr     error
@@ -73,7 +77,7 @@ func TestID(pkgPath, test string) string {
 // sourceSet は、1 回の Run のテスト元です。
 type sourceSet struct {
 	cross  bool // Config.CrossPackage
-	all    bool // Config.CrossAll(cross のときだけ意味がある)
+	all    bool // 全部の範囲(Config.CrossUncovered でない。cross のときだけ意味がある)
 	byPath map[string]*testSource
 	sorted []*testSource // インポートパスの順
 }
@@ -160,11 +164,26 @@ type runUnit struct {
 	src   *testSource
 	tests []string // 実行するテストの名前(パッケージパスを付けない)
 	all   bool     // src の全テストを実行する(位置からテストがわからないか、単独で失敗するテストがある)
+	// pick は、1 本ずつ単独で実行するテストを、実行する順(測った時間の短い順)に並べたものです(plan)。記録で
+	// 感染しなかったテストは入りません。picked は、通るテストのどれかを感染しなかったので外したことです(Narrowed の印)。
+	// pick が空で together でなければ、このテスト元では実行しません。上限、Tests、テストのハッシュは、外す前の
+	// tests で決めます。
+	pick   []string
+	picked bool
+	// uninfected は、記録で、単位のどのテストもこのミュータントに感染しなかったことです(plan。速いテストを外さずに
+	// 実行したときも付く。Uninfected の印)。
+	uninfected bool
+	// together は、単独でなく、テスト元の全テストを 1 つのプロセスで一緒に実行することです(単独で落ちるテストの
+	// あるテスト元の、テストを単独で実行する前と同じ実行)。単独で落ちるテストのあるテスト元と、記録が取れず単独の確かめでも落ちた
+	// テストを使う単位です。全テストの
+	// 変異なしの実行で裏付けます(一部の組にすると、単独で落ちるテストだけの組が変異と関係なく落ちる)。
+	together bool
 }
 
-// runsAll は、-test.run を付けずに全テストを実行するかを返します。正規表現が 16 KiB を超えるときも全テストです。
+// runsAll は、全テストを対象にするかを返します(上限で使う)。一緒に実行する単位も全テストです。テストは 1 本ずつ
+// 起動するので、-test.run の正規表現の長さでは決まりません(前の形では、16 KiB を超える組は全テストを実行していた)。
 func (u *runUnit) runsAll() bool {
-	return u.all || len(coverage.RunPattern(u.tests)) > maxRunPattern
+	return u.all || u.together
 }
 
 // unit は、ミュータント r のテスト元 s での実行の単位を返します。
