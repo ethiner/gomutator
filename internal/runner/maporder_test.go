@@ -156,9 +156,16 @@ type unwrapTC struct {
 	always  bool
 	wrapped map[string]bool // バイナリ → 包んでいたか
 	builds  []bool          // ビルドごとの包み
+	// flaky は、包みと関係なく落ちる変異なしの実行の残りの回数です(揺れ)。failBuild なら、ビルドが(コンパイル
+	// エラーでなく)失敗します。
+	flaky     int
+	failBuild bool
 }
 
 func (u *unwrapTC) buildSwitch(_ context.Context, _, _, overlay, out string) (string, error) {
+	if u.failBuild {
+		return "", fmt.Errorf("偽のビルドの失敗")
+	}
 	b, err := os.ReadFile(overlay)
 	if err != nil {
 		return "", err
@@ -181,6 +188,10 @@ func (u *unwrapTC) buildSwitch(_ context.Context, _, _, overlay, out string) (st
 }
 
 func (u *unwrapTC) baseline(_ context.Context, bin, _ string, _ []string) (time.Duration, error) {
+	if u.flaky > 0 {
+		u.flaky--
+		return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: TestF (0.00s)%w", errBaselineFailed, fakeExit{})
+	}
 	if u.always || u.wrapped[bin] {
 		return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: TestF (0.00s)%w", errBaselineFailed, fakeExit{})
 	}
@@ -235,5 +246,95 @@ func TestUnwrapMapRanges(t *testing.T) {
 		if _, err := tc.buildSwitch(context.Background(), dir, s.path, b.overlay, "after"); err != nil || !tc.wrapped["after"] {
 			t.Errorf("戻したあとの overlay が包んでいません(err %v)", err)
 		}
+	}
+}
+
+// newUnwrapEnv は、files のモジュールを読み込み、unwrapMapRanges を確かめる runEnv を作ります。
+func newUnwrapEnv(t *testing.T, files map[string]string, tc *unwrapTC) (*runEnv, *instrument.Instrumenter, string) {
+	t.Helper()
+	dir := t.TempDir()
+	writeModule(t, dir, files)
+	pkgs, err := instrument.Load(dir, []string{"./..."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := instrument.New(pkgs, instrument.Options{Mutators: rorOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	b := &builder{dir: dir, tmp: tmp, in: in, excluded: map[int]string{}, tc: tc}
+	if err := b.regenerate(); err != nil {
+		t.Fatal(err)
+	}
+	return &runEnv{tmp: tmp, b: b, tc: tc, rep: &Report{}}, in, dir
+}
+
+var unwrapModule = map[string]string{
+	"go.mod":    "module example.com/unwrap\n\ngo 1.23\n",
+	"u.go":      "package unwrap\n\nfunc F(m map[int]int) int {\n\tn := 0\n\tfor k := range m {\n\t\tif k > 0 {\n\t\t\tn++\n\t\t}\n\t}\n\treturn n\n}\n",
+	"u_test.go": "package unwrap\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(map[int]int{1: 1}) != 1 {\n\t\tt.Fatal()\n\t}\n}\n",
+}
+
+// TestUnwrapMapRangesFlaky は、変異なしの実行が包みと関係なく 1 回だけ落ちた(揺れ)とき、包みを外して通っても、
+// 包んだバイナリでもう 1 回実行して通るなら、包みのせいとみなさず、包みとバイナリを戻して警告を出さないことを
+// 確かめます。
+func TestUnwrapMapRangesFlaky(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go list を使う")
+	}
+	parallelRun(t)
+	tc := &unwrapTC{flaky: 1, wrapped: map[string]bool{"orig": false}}
+	e, in, dir := newUnwrapEnv(t, unwrapModule, tc)
+	s := &testSource{path: "example.com/unwrap", dir: dir, bin: "orig"}
+	err := e.baseline(context.Background(), s)
+	if err != nil || !s.baselined || s.baselineErr != nil || s.bin != "orig" || in.MapRanges() != 1 || len(e.b.mapWarnings) != 0 {
+		t.Errorf("揺れ: err %v、通った %v、bin %s、残りの包み %d、警告 %q", err, s.baselined, s.bin, in.MapRanges(), e.b.mapWarnings)
+	}
+}
+
+// TestUnwrapMapRangesBuildFails は、包みを外したビルドが(コンパイルエラーでなく)失敗したとき、テストが落ちたとは
+// 覚えず(s.baselineErr を残さない)、包みとバイナリを戻してエラーを返すことを確かめます。覚えると、ほかのテスト元の
+// baselineTests が、ビルドの失敗や取り消しを変異なしで落ちたと取り違えて、
+// テスト元を外した結果を出す。
+func TestUnwrapMapRangesBuildFails(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go list を使う")
+	}
+	parallelRun(t)
+	tc := &unwrapTC{failBuild: true, wrapped: map[string]bool{"orig": true}}
+	e, in, dir := newUnwrapEnv(t, unwrapModule, tc)
+	s := &testSource{path: "example.com/unwrap", dir: dir, bin: "orig"}
+	bad, err := e.baselineTests(context.Background(), s, []int{0})
+	if err == nil || bad != nil || s.baselineErr != nil || s.baselineWarning != "" || s.bin != "orig" || in.MapRanges() != 1 {
+		t.Errorf("ビルドの失敗: bad %v、err %v、覚えたエラー %v、bin %s、残りの包み %d", bad, err, s.baselineErr, s.bin, in.MapRanges())
+	}
+}
+
+// TestUnwrapMapRangesStaleBin は、ほかのテスト元のためにどのパッケージの包みも外したあと、その前にビルドしたテスト元の
+// バイナリ(包みが残る)が包みのせいで落ちたら、いまの overlay でビルドし直して確かめることを確かめます(外す包みが
+// もうないので、前は変異なしで落ちるテスト元とみなして外していた)。
+func TestUnwrapMapRangesStaleBin(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go list を使う")
+	}
+	parallelRun(t)
+	files := map[string]string{
+		"go.mod":      "module example.com/stale\n\ngo 1.23\n",
+		"p/p.go":      "package p\n\nfunc F(m map[int]int) int {\n\tn := 0\n\tfor k := range m {\n\t\tif k > 0 {\n\t\t\tn++\n\t\t}\n\t}\n\treturn n\n}\n",
+		"a/a.go":      "package a\n\nimport \"example.com/stale/p\"\n\nfunc A() int { return p.F(map[int]int{1: 1}) }\n",
+		"a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {\n\tif A() != 1 {\n\t\tt.Fatal()\n\t}\n}\n",
+		"b/b.go":      "package b\n\nimport \"example.com/stale/p\"\n\nfunc B() int { return p.F(map[int]int{1: 1}) }\n",
+		"b/b_test.go": "package b\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) {\n\tif B() != 1 {\n\t\tt.Fatal()\n\t}\n}\n",
+	}
+	tc := &unwrapTC{wrapped: map[string]bool{"binA": true, "binB": true}}
+	e, in, dir := newUnwrapEnv(t, files, tc)
+	a := &testSource{path: "example.com/stale/a", dir: dir, bin: "binA", index: 1}
+	b := &testSource{path: "example.com/stale/b", dir: dir, bin: "binB", index: 2}
+	if err := e.baseline(context.Background(), a); err != nil || !a.baselined || in.MapRanges() != 0 {
+		t.Fatalf("a: err %v、通った %v、残りの包み %d", err, a.baselined, in.MapRanges())
+	}
+	if err := e.baseline(context.Background(), b); err != nil || !b.baselined || b.bin == "binB" {
+		t.Errorf("b: err %v、通った %v、bin %s", err, b.baselined, b.bin)
 	}
 }

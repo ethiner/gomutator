@@ -358,49 +358,83 @@ func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 // unwrapMapRanges は、テスト元 s の変異なしの実行が落ちたとき(failed)、map の range の包み(記録で map の順を変える
 // ためのもの)のせいかを確かめます。s のパッケージの包みを外して s のバイナリをビルドし直し、もう一度実行します。
 // それでも落ちたら、どのパッケージの包みも外して、もう一度だけ試します(s のバイナリは、s がリンクするほかの
-// パッケージの包みも含む)。通ったら警告を残し、外す包みがないか、外しても落ちたら、落ちた実行のエラーを返します
-// (s.baselineErr と s.baselineWarning は、最後の実行のもの)。外しても落ちたときは、包みのせいではないので、外した
-// 包みと s のバイナリを戻します(あとでビルドするパッケージの包みを、黙って消したままにしないため)。包みは、AllocsPerRun のように割り当てを数えるテストや、
-// 呼び出し元の関数の名前を見るテスト(包んだ range の本体は関数になる)を変えることがあります。
+// パッケージの包みも含む)。外す包みがなくても、s のバイナリが、ほかのテスト元のために包みを外す前のビルドなら
+// (s.mapDrops)、いまの overlay でビルドし直して試します。
+//
+// 外して通ったら、包んだもとのバイナリでもう 1 回実行し、また落ちたときだけ包みのせいとみなして、外したまま警告を
+// 残します。もとのバイナリでも通ったら、包みと関係のない揺れなので、包みとバイナリを戻し、
+// 警告を出しません。外す包みがないか、外しても落ちたら、落ちた実行のエラーを返します(s.baselineErr と
+// s.baselineWarning は、最後の実行のもの)。外しても落ちたときは、包みのせいではないので、外した包みと s のバイナリを
+// 戻します(あとでビルドするパッケージの包みを、黙って消したままにしないため)。
+//
+// 取り消し、テストバイナリの起動の失敗、overlay の書き出しやビルドの失敗では、包みとバイナリを戻し、s.baselineErr と
+// s.baselineWarning を消してエラーを返します(テストが落ちたと覚えると、baselineTests が
+// テスト元を外した結果を出す)。包みは、AllocsPerRun のように割り当てを数えるテストや、呼び出し元の関数の名前を
+// 見るテスト(包んだ range の本体は関数になる)を変えることがあります。
 func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed error) (time.Duration, error) {
 	if e.b == nil || e.b.in == nil {
 		return 0, failed
 	}
-	orig := s.bin
+	orig, origDrops := s.bin, s.mapDrops
 	var restores []func()
 	undo := func() error {
+		s.bin, s.mapDrops = orig, origDrops
 		if len(restores) == 0 {
 			return nil
 		}
 		for _, r := range restores {
 			r()
 		}
-		s.bin = orig
+		restores = nil
 		return e.b.regenerate()
+	}
+	abort := func(err error) (time.Duration, error) {
+		err = errors.Join(err, undo())
+		s.baselineErr, s.baselineWarning = nil, ""
+		return 0, err
 	}
 	for i, pkg := range []string{s.path, ""} {
 		restore := e.b.in.DropMapRanges(pkg)
-		if restore == nil {
+		if restore != nil {
+			restores = append(restores, restore)
+			if err := e.b.regenerate(); err != nil {
+				return abort(err)
+			}
+		} else if pkg != "" || s.mapDrops == e.b.mapDrops {
 			continue
-		}
-		restores = append(restores, restore)
-		if err := e.b.regenerate(); err != nil {
-			return 0, err
 		}
 		bin := s.binPath(e.tmp, "nomap"+strconv.Itoa(i))
 		if err := e.b.build(ctx, s.path, bin); err != nil {
-			return 0, err
+			return abort(err)
 		}
 		s.bin, s.baselineErr, s.baselineWarning = bin, nil, ""
 		took, err := e.runBaseline(ctx, s, nil)
+		if err != nil {
+			if s.baselineErr == nil {
+				return abort(err) // 取り消しか、起動の失敗
+			}
+			failed = err
+			continue
+		}
+		// 揺れでないかを、包んだもとのバイナリで確かめる。
+		s.bin = orig
+		again, err := e.runBaseline(ctx, s, nil)
 		if err == nil {
-			e.b.mapWarnings = append(e.b.mapWarnings, mapRangeBaselineWarning(s.path, pkg))
-			return took, nil
+			if err := undo(); err != nil {
+				return 0, err
+			}
+			return again, nil
 		}
 		if s.baselineErr == nil {
-			return 0, errors.Join(err, undo()) // 取り消しか、起動の失敗
+			return abort(err)
 		}
-		failed = err
+		s.bin, s.baselineErr, s.baselineWarning = bin, nil, ""
+		if restore != nil {
+			e.b.mapDrops++
+		}
+		s.mapDrops = e.b.mapDrops
+		e.b.mapWarnings = append(e.b.mapWarnings, mapRangeBaselineWarning(s.path, pkg))
+		return took, nil
 	}
 	if err := undo(); err != nil {
 		return 0, err
@@ -569,7 +603,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	}
 	if early != nil {
 		if _, earlyErr = early.wait(); earlyErr == nil {
-			own.bin = own.binPath(e.tmp, "")
+			own.bin, own.mapDrops = own.binPath(e.tmp, ""), e.b.mapDrops
 		}
 	}
 
@@ -654,7 +688,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			if err := e.b.build(ctx, s.path, bin); err != nil {
 				return nil, nil, err
 			}
-			s.bin = bin
+			s.bin, s.mapDrops = bin, e.b.mapDrops
 		}
 		batch = slices.DeleteFunc(batch, excluded)
 		// drop は、ほかのテスト元 s で、一緒に実行する組が変異なしで落ちるミュータントから、s の単位を外します。

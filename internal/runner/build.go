@@ -41,6 +41,9 @@ type builder struct {
 	builds  int
 	// mapWarnings は、map の range の包みを外したときの警告です(runner が報告に入れる)。
 	mapWarnings []string
+	// mapDrops は、map の range の包みを外したままにした回数です(それより前にビルドしたバイナリには、外した包みが
+	// 残る。testSource.mapDrops)。
+	mapDrops int
 }
 
 // mapRangeBuildWarning は、map の range の包みのせいでビルドが失敗したので、包みを全部外したときの警告です。
@@ -131,6 +134,7 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 			return err
 		}
 		if !ok && b.in.DropMapRanges("") != nil {
+			b.mapDrops++
 			for _, id := range added {
 				delete(b.excluded, id)
 			}

@@ -33,8 +33,11 @@ type testSource struct {
 	// alone は、テストを切り替え用のバイナリで変異なしに単独で実行して通ったかです(runEnv.checkAlone。記録が取れ
 	// なかったテストと、--no-infection で使うテストだけ。テストごとに 1 回の Run で 1 回)。
 	alone map[string]bool
-	bin   string        // 切り替え用のバイナリ。ビルドしていなければ空
-	took  time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
+	bin   string // 切り替え用のバイナリ。ビルドしていなければ空
+	// mapDrops は、bin をビルドしたときの builder.mapDrops です(小さければ、bin には、あとで外した map の range の包みが
+	// 残る。unwrapMapRanges)。
+	mapDrops int
+	took     time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
 	// baselined は、変異なしの全テストの実行が通ったことを表します。baselineErr は、変異なしの全テストの実行が
 	// 失敗したときのエラーで(1 回の Run で 1 回だけ。そのあとは試さない)、baselineWarning は
 	// そのときにほかのパッケージの判定で出す警告です。
