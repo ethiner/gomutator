@@ -924,6 +924,7 @@ func togetherFor(r *MutantResult, ent cache.Entry) bool {
 // defaultLimit は、テスト元 s での単位 u の実行 1 回の既定の上限です。s.took は s の変異なしの全テストを 1 本だけ
 // 実行した時間です。s.cov.Durations はミュータントの実行と同じ数を同時に動かして測るので、並列の負荷による
 // 遅れが入ります。
+// 確かめ直したテスト(coverage.Map.Retried)は、測定の回と確かめ直しの回の長いほうの時間を使います(LimitDuration)。
 //
 // 全テストの変異なしの実行をしていないテスト元(ほかのパッケージの判定で、使うテストだけを確かめたもの。
 // baselineTests)では、s.took の代わりに、測った全テストの時間の合計を下限にします。1 つずつ別のプロセスで、
@@ -941,13 +942,13 @@ func defaultLimit(s *testSource, u *runUnit, own bool) time.Duration {
 	}
 	var sum time.Duration
 	for _, t := range tests {
-		sum += s.cov.Durations[t]
+		sum += s.cov.LimitDuration(t)
 	}
 	floor := s.took
 	if !own {
 		floor = 0
 		for _, t := range s.cov.Tests {
-			floor += s.cov.Durations[t]
+			floor += s.cov.LimitDuration(t)
 		}
 	}
 	return 3*max(floor, sum) + 5*time.Second

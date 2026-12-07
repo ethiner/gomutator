@@ -34,7 +34,8 @@ func buildModule(t *testing.T, pkgPath string, files map[string]string) (dir, bi
 }
 
 // retryTests は、確かめ直しを確かめるテストです。TestFlaky1 と TestFlaky2 は、測定の 1 回目(印のファイルがない)だけ
-// 落ちます。確かめ直しでは、同時に動いていないこと(running の印がないこと)も確かめ、同時なら落ちます(確かめ直しを
+// 落ちます。1 回目は 600ms 眠ってから落ち、確かめ直しでは 300ms 眠って通ります(上限には長いほうを使う)。
+// 確かめ直しでは、同時に動いていないこと(running の印がないこと)も確かめ、同時なら落ちます(確かめ直しを
 // 1 本ずつ流すことの確かめ)。TestBroken はいつも落ち、TestOK はいつも通ります。
 const retryTests = `package m
 
@@ -49,6 +50,7 @@ func flaky(t *testing.T, mark string) {
 		if err := os.WriteFile(mark, nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
+		time.Sleep(600 * time.Millisecond)
 		t.Fatal("1 回目だけ落ちる")
 	}
 	f, err := os.OpenFile("running", os.O_CREATE|os.O_EXCL, 0o644)
@@ -100,6 +102,12 @@ func TestMeasureRetry(t *testing.T) {
 	for _, name := range []string{"TestFlaky1", "TestFlaky2"} {
 		if d := m.Durations[name]; d < 300e6 {
 			t.Errorf("%s の時間 = %v, 確かめ直しの回の時間(300ms 以上)のはず", name, d)
+		}
+		if d := m.RetriedFirst[name]; d < 600e6 {
+			t.Errorf("%s の測定の回の時間 = %v, 落ちた回の時間(600ms 以上)のはず", name, d)
+		}
+		if d, want := m.LimitDuration(name), max(m.Durations[name], m.RetriedFirst[name]); d != want {
+			t.Errorf("%s の上限に使う時間 = %v, want %v(2 回の長いほう)", name, d, want)
 		}
 	}
 }

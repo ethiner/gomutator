@@ -99,6 +99,9 @@ type Map struct {
 	// カバレッジと時間は、その確かめ直しの回のものです。負荷で揺れたテストの代わりで、
 	// Failed には入れません。
 	Retried []string
+	// RetriedFirst は、Retried のテストの、測定の回(落ちた回)の時間です。上限には、この時間と確かめ直しの回の時間
+	// (Durations)の長いほうを使います(LimitDuration)。
+	RetriedFirst map[string]time.Duration
 	// Durations は、テストを 1 つずつ実行して測ったときの、テストごとの時間です。Measure は、同時に
 	// parallel 個まで動かした負荷の下で測ります(起動の時間と、カバレッジの計測の分も入る)。
 	Durations map[string]time.Duration
@@ -279,6 +282,7 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 	// カバレッジと時間を使います(並列の測定の負荷で揺れたテストを、
 	// 単独で落ちるテストとみなさないため)。
 	retried := make([]bool, len(tests))
+	first := map[string]time.Duration{}
 	for i, t := range tests {
 		if !failed[i] {
 			continue
@@ -289,6 +293,7 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 			return nil, err
 		}
 		if !again {
+			first[t] = took[i]
 			profiles[i], took[i], failed[i], retried[i] = blocks, time.Since(start), false, true
 		}
 	}
@@ -308,6 +313,7 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 	m := NewMap(tests, byTest)
 	m.Failed = failedTests
 	m.Retried = retriedTests
+	m.RetriedFirst = first
 	m.Durations = durations
 	return m, nil
 }
@@ -346,4 +352,12 @@ func measureOne(ctx context.Context, bin, pkgDir, work, test string, env []strin
 // RunPattern は、tests だけを実行する -test.run の正規表現を返します。
 func RunPattern(tests []string) string {
 	return "^(" + strings.Join(tests, "|") + ")$"
+}
+
+// LimitDuration は、テスト test の時間のうち、上限を決めるのに使うものです。Durations と、確かめ直したテストなら
+// 測定の回(落ちた回)の時間(RetriedFirst)の長いほうです。確かめ直しの回は負荷がなく短くなりがちで、そのまま使うと
+// 上限が縮み、終わるはずのものが Timeout になって検出に数えられる(黙って高く出る)ためです。実行の順と速いテストの
+// 線引きには Durations を使います。
+func (m *Map) LimitDuration(test string) time.Duration {
+	return max(m.Durations[test], m.RetriedFirst[test])
 }

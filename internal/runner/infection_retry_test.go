@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // このファイルは、カバレッジの測定で落ちたが、測定のあとの確かめ直しで通ったテスト(coverage.Map.Retried)の扱いを、
@@ -181,5 +182,35 @@ func TestRunCoverRetryVerdict(t *testing.T) {
 	_, got = c.run()
 	if r := byName(got)["Pos >→>="]; r.Status != Killed || r.KilledBy != "TestV" || !r.together {
 		t.Errorf("TestE が確かめ直しでも落ちる: Pos >→>= は %s(%s)、一緒 %v; want Killed(TestV)、true", r.Status, r.KilledBy, r.together)
+	}
+}
+
+// TestRunCoverRetryLimit は、確かめ直しで通ったテストの上限(defaultLimit)に、測定の回(落ちた回)と確かめ直しの回の
+// 長いほうの時間を使うことを確かめます。確かめ直しの回は負荷がなく短くなりがちで、そのまま使うと上限が縮み、終わる
+// はずのものが Timeout になって検出に数えられる(黙って高く出る)ためです。実行の順と速いテストの線引きには、
+// 確かめ直しの回の時間を使います(TestB が先に実行される)。
+func TestRunCoverRetryLimit(t *testing.T) {
+	parallelRun(t)
+	world := infWorld()
+	world["example.com/inf"][0].took = 2 * time.Second                                                        // TestA
+	world["example.com/inf"][1].took = time.Second                                                            // TestB の確かめ直しの回
+	world["example.com/inf"][1].coverFlaky, world["example.com/inf"][1].coverFlakyTook = true, 10*time.Second // 測定の回
+	c := newFakeEnv(t, infModule, world)
+	c.cacheDir = ""
+	_, got := c.run()
+	if r := byName(got)["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" {
+		t.Errorf("Pos >→<: %s(%s), want Killed(TestB)", r.Status, r.KilledBy)
+	}
+	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"TestB"}) {
+		t.Errorf("Pos >→< の起動 %v, want [TestB](確かめ直しの回の時間で速い順に並べ、最初に落ちたところで止める)", l)
+	}
+	// Pos の単位は TestA と TestB。上限は 3×(2 秒 + 10 秒)+5 秒(TestB は長いほうの 10 秒)。
+	want := 3*(12*time.Second) + 5*time.Second
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	for _, run := range c.f.runs {
+		if strings.HasPrefix(run.name, "Pos ") && run.limit != want {
+			t.Errorf("%s(%s)の上限 %v, want %v(測定の回と確かめ直しの回の長いほう)", run.name, run.tests, run.limit, want)
+		}
 	}
 }
