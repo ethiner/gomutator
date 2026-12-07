@@ -362,8 +362,8 @@ func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 // (s.mapDrops)、いまの overlay でビルドし直して試します。
 //
 // 外して通ったら、包んだもとのバイナリでもう 1 回実行し、また落ちたときだけ包みのせいとみなして、外したまま警告を
-// 残します。もとのバイナリでも通ったら、包みと関係のない揺れなので、包みとバイナリを戻し、
-// 警告を出しません。外す包みがないか、外しても落ちたら、落ちた実行のエラーを返します(s.baselineErr と
+// 残します。もとのバイナリでも通ったら、包みと関係のない揺れなので、包みとバイナリを戻し、最初の実行のとおり変異なしで
+// 落ちたとして、そのエラーを返します(包みのないパッケージと同じ)。外す包みがないか、外しても落ちたら、落ちた実行のエラーを返します(s.baselineErr と
 // s.baselineWarning は、最後の実行のもの)。外しても落ちたときは、包みのせいではないので、外した包みと s のバイナリを
 // 戻します(あとでビルドするパッケージの包みを、黙って消したままにしないため)。
 //
@@ -376,6 +376,7 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 		return 0, failed
 	}
 	orig, origDrops := s.bin, s.mapDrops
+	first, firstErr, firstWarning := failed, s.baselineErr, s.baselineWarning
 	var restores []func()
 	undo := func() error {
 		s.bin, s.mapDrops = orig, origDrops
@@ -418,14 +419,15 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 		}
 		// 揺れでないかを、包んだもとのバイナリで確かめる。
 		s.bin = orig
-		again, err := e.runBaseline(ctx, s, nil)
-		if err == nil {
+		if _, err := e.runBaseline(ctx, s, nil); err == nil {
+			// 包んでも通ったので、包みのせいではなく揺れ。包みとバイナリを戻し、最初の実行のとおり変異なしで落ちたと
+			// 扱う(包みのないパッケージと同じ。揺れを黙って通さず、包みのせいとも取り違えない)。
 			if err := undo(); err != nil {
-				return 0, err
+				return abort(err)
 			}
-			return again, nil
-		}
-		if s.baselineErr == nil {
+			s.baselineErr, s.baselineWarning = firstErr, firstWarning
+			return 0, first
+		} else if s.baselineErr == nil {
 			return abort(err)
 		}
 		// 包んだバイナリでの記録と単独の確かめは、包みのせいで落ちたかもしれないので捨てる(使うときに記録し直す)。
@@ -438,7 +440,7 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 		return took, nil
 	}
 	if err := undo(); err != nil {
-		return 0, err
+		return abort(err)
 	}
 	return 0, failed
 }

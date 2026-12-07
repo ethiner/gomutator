@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -160,6 +161,8 @@ type unwrapTC struct {
 	// エラーでなく)失敗します。
 	flaky     int
 	failBuild bool
+	// onBaseline があれば、変異なしの実行のたびに、実行したバイナリで呼びます。
+	onBaseline func(bin string)
 }
 
 func (u *unwrapTC) buildSwitch(_ context.Context, _, _, overlay, out string) (string, error) {
@@ -188,6 +191,9 @@ func (u *unwrapTC) buildSwitch(_ context.Context, _, _, overlay, out string) (st
 }
 
 func (u *unwrapTC) baseline(_ context.Context, bin, _ string, _ []string) (time.Duration, error) {
+	if u.onBaseline != nil {
+		u.onBaseline(bin)
+	}
 	if u.flaky > 0 {
 		u.flaky--
 		return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: TestF (0.00s)%w", errBaselineFailed, fakeExit{})
@@ -277,8 +283,9 @@ var unwrapModule = map[string]string{
 }
 
 // TestUnwrapMapRangesFlaky は、変異なしの実行が包みと関係なく 1 回だけ落ちた(揺れ)とき、包みを外して通っても、
-// 包んだバイナリでもう 1 回実行して通るなら、包みのせいとみなさず、包みとバイナリを戻して警告を出さないことを
-// 確かめます。
+// 包んだバイナリでもう 1 回実行して通るなら、包みのせいとみなさず、包みとバイナリを戻して警告を出さず、最初の実行の
+// とおり変異なしで落ちたとして扱うことを確かめます(包みのないパッケージと同じ。
+// 揺れを黙って通さない)。
 func TestUnwrapMapRangesFlaky(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go list を使う")
@@ -288,7 +295,7 @@ func TestUnwrapMapRangesFlaky(t *testing.T) {
 	e, in, dir := newUnwrapEnv(t, unwrapModule, tc)
 	s := &testSource{path: "example.com/unwrap", dir: dir, bin: "orig"}
 	err := e.baseline(context.Background(), s)
-	if err != nil || !s.baselined || s.baselineErr != nil || s.bin != "orig" || in.MapRanges() != 1 || len(e.b.mapWarnings) != 0 {
+	if err == nil || s.baselined || s.baselineErr == nil || s.bin != "orig" || in.MapRanges() != 1 || len(e.b.mapWarnings) != 0 {
 		t.Errorf("揺れ: err %v、通った %v、bin %s、残りの包み %d、警告 %q", err, s.baselined, s.bin, in.MapRanges(), e.b.mapWarnings)
 	}
 }
@@ -398,5 +405,31 @@ func TestRunMapRangeRecover(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatalf("b != 0 のミュータントがありません(%d 個)", len(rep.Results))
+	}
+}
+
+// TestUnwrapMapRangesUndoFails は、包みを外しても落ちたので包みを戻すとき、overlay の書き出しが失敗したら、テストが
+// 落ちたとは覚えずに(s.baselineErr を残さない)エラーを返すことを確かめます。
+func TestUnwrapMapRangesUndoFails(t *testing.T) {
+	if testing.Short() {
+		t.Skip("go list を使う")
+	}
+	parallelRun(t)
+	tc := &unwrapTC{always: true, wrapped: map[string]bool{"orig": true}}
+	e, _, dir := newUnwrapEnv(t, unwrapModule, tc)
+	// 外したバイナリの実行のあとで、書き出し先をファイルの下にして、戻すときの overlay の書き出しを失敗させる。
+	block := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(block, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tc.onBaseline = func(bin string) {
+		if strings.Contains(bin, "nomap") {
+			e.b.tmp = filepath.Join(block, "sub")
+		}
+	}
+	s := &testSource{path: "example.com/unwrap", dir: dir, bin: "orig"}
+	bad, err := e.baselineTests(context.Background(), s, []int{0})
+	if err == nil || bad != nil || s.baselineErr != nil || s.baselineWarning != "" || s.bin != "orig" {
+		t.Errorf("戻すときの失敗: bad %v、err %v、覚えたエラー %v、bin %s", bad, err, s.baselineErr, s.bin)
 	}
 }

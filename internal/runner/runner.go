@@ -144,7 +144,7 @@ type Report struct {
 	Builds      int
 	CoverBuilds int // カバレッジ用のテストバイナリをビルドした回数
 	TestRuns    int // ミュータントを有効にしてテストバイナリを起動した回数(テスト 1 本ずつの実行ごとに 1 回。感染の記録と、単独の確かめの起動は入れない)
-	RecordRuns  int // 感染を記録するためにテストバイナリを起動した回数(テストごとに 2〜4 回。recordPasses と、順を変えた回を省く skipOrder)
+	RecordRuns  int // 感染を記録するためにテストバイナリを起動した回数(テストごとに 2 回か 4 回。recordPasses と、順を変えた回を省く skipOrder。包みを外して記録し直したテストは、その分も数える)
 	RecordSkips int // 記録で省いた map の順を変えた回の数(自然の順の 2 回で、包んだ map の range に来なかったテストの 2 回)
 	AloneChecks int // テストを変異なしで単独に確かめるためにテストバイナリを起動した回数(記録が取れなかったテストと、--no-infection で使うテスト。テストごとに 1 回)
 	Reused      int // 前回の結果を使ったミュータントの数
