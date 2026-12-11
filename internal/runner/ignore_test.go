@@ -117,6 +117,55 @@ func TestRunIgnore(t *testing.T) {
 	}
 }
 
+// TestRunIgnoreScopeChange は、注釈を付けたまま止めた関数のコードを変え、そのあとで注釈を外すと、止めていたあいだに
+// 併合して残した古い記録(ScopeHash が違う)を使わず、判定し直すことを確かめます。
+func TestRunIgnoreScopeChange(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, ignoreModule, ignoreWorld())
+	run := func() (*Report, map[string]MutantResult) {
+		t.Helper()
+		cfg := c.config()
+		cfg.Mutators = nil
+		return c.runConfig(cfg)
+	}
+	rep, first := run()
+	if len(first) != 17 || rep.Count(Survived) != 1 {
+		t.Fatalf("1 回目: 結果 %d 個、Survived %d; want 17 と 1", len(first), rep.Count(Survived))
+	}
+	c.f.takeRuns()
+
+	// IsAdult の ROR を止めたまま、IsAdult のコードを変える。ROR の 5 個は判定せず(古い記録は併合して残る)、
+	// ZERO の 1 個だけを判定し直す。
+	c.edit("a.go", "return age >= 18 }", "return age >= 20 } //gomutator:ignore ROR 境界は仕様で決まっていない")
+	rep, got := run()
+	if runs := c.f.takeRuns(); len(runs) != 1 || !strings.HasPrefix(runs[0], "IsAdult ") {
+		t.Errorf("止めたまま変えた: 実行したミュータント %q; want IsAdult の ZERO の 1 個", runs)
+	}
+	if rep.Count(Ignored) != 5 || rep.Reused != 11 {
+		t.Errorf("止めたまま変えた: Ignored %d、使い回し %d; want 5 と 11", rep.Count(Ignored), rep.Reused)
+	}
+
+	// 注釈を外すと、ROR の 5 個は、ScopeHash の違う古い記録を使わずに判定する。
+	c.edit("a.go", " //gomutator:ignore ROR 境界は仕様で決まっていない", "")
+	rep, got = run()
+	var want []string
+	for _, r := range got {
+		if r.Mutator == "ROR" && strings.HasSuffix(r.Scope, "IsAdult") {
+			want = append(want, fakeRunName(r))
+			if r.Reused {
+				t.Errorf("注釈を外した: %s に古い記録を使いました", fakeRunName(r))
+			}
+		}
+	}
+	slices.Sort(want)
+	if runs := c.f.takeRuns(); len(want) != 5 || !slices.Equal(runs, want) {
+		t.Errorf("注釈を外した: 実行したミュータント %q; want %q(IsAdult の ROR の 5 個)", runs, want)
+	}
+	if rep.Count(Ignored) != 0 || rep.Reused != 12 || rep.Count(Survived) != 1 {
+		t.Errorf("注釈を外した: Ignored %d、使い回し %d、Survived %d; want 0、12、1", rep.Count(Ignored), rep.Reused, rep.Count(Survived))
+	}
+}
+
 // TestRunIgnoreFirst は、前回の記録がないときも、止めたミュータントは実行せず、残りだけを判定することを確かめます。
 // 止めたミュータントしかないパッケージは、ビルドもしません。
 func TestRunIgnoreFirst(t *testing.T) {
