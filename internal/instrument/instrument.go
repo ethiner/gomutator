@@ -111,7 +111,8 @@ type Site struct {
 	File    string // 元ファイルの絶対パス
 	Mutants []Mutant
 
-	wraps []wrap // 包む範囲。return の結果が複数あるときは複数になる
+	wraps    []wrap // 包む範囲。return の結果が複数あるときは複数になる
+	skipCall bool   // Options.SkipCall で外す呼び出しの文(STMT)
 }
 
 // wrap は、元ファイルの [start, end) を open と close で包む書き換えです。
@@ -144,6 +145,8 @@ type Options struct {
 	// SkipFile が true を返すファイル(元ファイルの絶対パス)には、ミュータントを作りません(CLI の --exclude-files)。
 	// 生成されたファイルを含む、パッケージのすべてのファイルについて呼びます。nil ならどれも外しません。
 	SkipFile func(path string) bool
+	// SkipCall が true を返す関数を呼ぶだけの文は、STMT で消しません(CLI の --skip-calls)。nil ならどれも外しません。
+	SkipCall func(*types.Func) bool
 }
 
 func (o Options) use(name string) bool {
@@ -162,11 +165,13 @@ type Instrumenter struct {
 	Ignored []IgnoredMutant
 	Notices []Notice
 	// Filtered は、作ったミュータントの一部を、注釈で止めたパッケージです(runner は、--mutators で一部だけを使う
-	// ときと同じく、前回の記録に併合して保存する)。Options.SkipFile で外しただけの
+	// ときと同じく、前回の記録に併合して保存する)。Options.SkipFile と SkipCall で外しただけの
 	// パッケージは入れません。
 	Filtered map[string]bool
-	files    []*srcFile
-	pkgs     []*Package
+	// SkippedCalls は、Options.SkipCall で STMT を作らなかった文の数です(注釈で止めたものは除く)。
+	SkippedCalls int
+	files        []*srcFile
+	pkgs         []*Package
 }
 
 type srcFile struct {
@@ -252,6 +257,11 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 			sites, ignored, unused := ignoreSites(sites, dirs, opts.Mutators == nil)
 			in.Ignored = append(in.Ignored, ignored...)
 			in.Notices = append(append(in.Notices, notices...), unused...)
+			// 外す呼び出しの文は、注釈の照合のあとで落とす(注釈が当たれば、注釈で止めたものにする。注釈が
+			// 「止めるミュータントがない」にならないよう、照合は落とす前のすべての場所で行う)。
+			n := len(sites)
+			sites = slices.DeleteFunc(sites, func(s *Site) bool { return s.skipCall })
+			in.SkippedCalls += n - len(sites)
 			skip := map[int]bool{} // 注釈で止めたミュータントの ID。場所を埋め込んでも、判定しない
 			for _, m := range ignored {
 				skip[m.ID] = true
@@ -787,10 +797,18 @@ func (pl *planner) stmts(list []ast.Stmt) {
 			continue
 		}
 		id := *pl.nextID
-		pl.add(s, s.Pos(), s.End(), s.Pos(), s.End(), mutators.StmtName, [][2]string{{"文", "削除"}}, []wrap{{
+		site := pl.add(s, s.Pos(), s.End(), s.Pos(), s.End(), mutators.StmtName, [][2]string{{"文", "削除"}}, []wrap{{
 			start: pl.off(s.Pos()), end: pl.off(s.End()), rank: rankStmt,
 			open: fmt.Sprintf("if %s(%d) {} else { ", identOn, id), close: " }",
 		}})
+		// 外す呼び出しも、場所を作って ID を振る(外すかどうかで、ほかのミュータントの ID を変えないため)。
+		if es, ok := s.(*ast.ExprStmt); ok && pl.opts.SkipCall != nil {
+			if call, ok := ast.Unparen(es.X).(*ast.CallExpr); ok {
+				if f := mutators.Callee(call, pl.p.Info); f != nil && pl.opts.SkipCall(f) {
+					site.skipCall = true
+				}
+			}
+		}
 	}
 }
 

@@ -133,6 +133,10 @@ type Config struct {
 	// ExcludeFiles は、ミュータントを作らないファイルのパターンです(CLI の --exclude-files。書き方は fileExcluder)。
 	// キャッシュのキーに入れず、併合もしません。
 	ExcludeFiles []string
+	// SkipCalls は、STMT で消さない呼び出しのパターンです(CLI の --skip-calls。mutators.ExpandSkipCalls で広げた
+	// もの)。nil ならどれも外しません(既定の mutators.DefaultSkipCalls は CLI が渡す)。キャッシュのキーに入れず、
+	// 併合もしません。
+	SkipCalls []string
 
 	// tools は go コマンドとテストバイナリの代わりです(テストで偽の実装に差し替える)。
 	// nil なら本物を使います(toolchain.go)。
@@ -165,6 +169,8 @@ type Report struct {
 	Since string
 	// DryRun は、Config.DryRun の実行(判定せずに一覧だけを出した)ことです。
 	DryRun bool
+	// SkippedCalls は、Config.SkipCalls で STMT を作らなかった文の数です(--since で選ぶ前の、対象のすべてのパッケージ)。
+	SkippedCalls int
 	// Warnings は、止めずに続けたが利用者に知らせたいことです(先頭に「警告: 」は付けません)。
 	Warnings []string
 }
@@ -332,6 +338,13 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if excluder != nil {
 		opts.SkipFile = excluder.match
 	}
+	if len(cfg.SkipCalls) > 0 {
+		m, err := mutators.NewCallMatcher(cfg.SkipCalls)
+		if err != nil {
+			return nil, fmt.Errorf("--skip-calls: %w", err)
+		}
+		opts.SkipCall = m.Match
+	}
 	in, err := instrument.New(pkgs, opts)
 	if err != nil {
 		return nil, err
@@ -360,7 +373,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		return nil, err
 	}
 
-	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since}
+	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, SkippedCalls: in.SkippedCalls}
 	rep.warn(notices...)
 
 	var deps depSums
@@ -567,7 +580,7 @@ func dryRun(ctx context.Context, cfg Config, dir string, in *instrument.Instrume
 	if err != nil {
 		return nil, err
 	}
-	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, DryRun: true}
+	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, DryRun: true, SkippedCalls: in.SkippedCalls}
 	rep.warn(notices...)
 	for _, m := range selected {
 		rep.Results = append(rep.Results, MutantResult{Mutant: m, Status: Pending})

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ethiner/gomutator/internal/mutators"
 )
 
 func TestFileExcluder(t *testing.T) {
@@ -167,6 +169,68 @@ func TestRunExcludeFiles(t *testing.T) {
 	cfg = c.config()
 	cfg.ExcludeFiles = []string{"../x.go"}
 	if _, err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "--exclude-files") {
+		t.Errorf("誤ったパターン: エラー %v", err)
+	}
+}
+
+// TestRunSkipCalls は、--skip-calls で外した呼び出しの STMT を作らず、数だけを Report に入れることと、キャッシュとの
+// 関係(キーに入れず、併合もしない)を確かめます。
+func TestRunSkipCalls(t *testing.T) {
+	parallelRun(t)
+	module := map[string]string{
+		"go.mod": "module example.com/sk\n\ngo 1.22\n",
+		"a.go": `package sk
+
+import "fmt"
+
+var count int
+
+func Hello(name string) string {
+	fmt.Println("hello", name)
+	count++
+	return "hello " + name
+}
+`,
+		"a_test.go": "package sk\n\nimport \"testing\"\n\nfunc TestHello(t *testing.T) {}\n",
+	}
+	c := newFakeEnv(t, module, map[string][]*fakeTest{"example.com/sk": {{name: "TestHello", covers: []string{"Hello"}}}})
+	run := func(skip []string) (*Report, map[string]MutantResult) {
+		t.Helper()
+		cfg := c.config()
+		cfg.Mutators = nil
+		cfg.SkipCalls = skip
+		return c.runConfig(cfg)
+	}
+	stmts := func(got map[string]MutantResult) []int {
+		var lines []int
+		for _, r := range got {
+			if r.Mutator == mutators.StmtName {
+				lines = append(lines, r.Pos.Line)
+			}
+		}
+		slices.Sort(lines)
+		return lines
+	}
+
+	rep, first := run(mutators.DefaultSkipCalls)
+	if l := stmts(first); !slices.Equal(l, []int{9}) || rep.SkippedCalls != 1 {
+		t.Fatalf("既定: STMT の行 %v、外した呼び出し %d; want [9] と 1", l, rep.SkippedCalls)
+	}
+	// 外さないと、fmt.Println の STMT だけを判定する。
+	rep, got := run(nil)
+	if l := stmts(got); !slices.Equal(l, []int{8, 9}) || rep.SkippedCalls != 0 || rep.Builds != 1 || rep.Reused != len(first) {
+		t.Errorf("外さない: STMT の行 %v、外した呼び出し %d、ビルド %d、使い回し %d; want [8 9]、0、1、%d", l, rep.SkippedCalls, rep.Builds, rep.Reused, len(first))
+	}
+	// 既定に戻すと、1 段目で使い回す。
+	rep, got = run(mutators.DefaultSkipCalls)
+	sameStatus(t, "既定に戻した", first, got)
+	if rep.Builds != 0 || rep.SkippedCalls != 1 {
+		t.Errorf("既定に戻した: ビルド %d、外した呼び出し %d; want 0 と 1", rep.Builds, rep.SkippedCalls)
+	}
+
+	cfg := c.config()
+	cfg.SkipCalls = []string{"fmt.Print["}
+	if _, err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "--skip-calls") {
 		t.Errorf("誤ったパターン: エラー %v", err)
 	}
 }

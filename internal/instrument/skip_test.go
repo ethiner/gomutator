@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ethiner/gomutator/internal/mutators"
 )
 
 // checkFiles は、dir に files(ファイル名と中身)を書き、パッケージ example.com/p として型検査します。
@@ -36,6 +38,97 @@ func checkFiles(t *testing.T, dir string, files map[string]string) *Package {
 		t.Fatal(err)
 	}
 	return &Package{PkgPath: "example.com/p", Name: "p", Dir: dir, Fset: fset, Files: asts, Types: tp, Info: info}
+}
+
+// skipCallsSrc は、STMT で消さない呼び出し(既定の --skip-calls)と、消す呼び出しを並べたソースです。
+const skipCallsSrc = `package p
+
+import (
+	"fmt"
+	"log"
+	"log/slog"
+	"os"
+)
+
+func F(l *log.Logger, s *slog.Logger, n *int) {
+	fmt.Println("a")
+	log.Printf("b")
+	l.Println("c")
+	s.Info("d")
+	fmt.Fprintln(os.Stderr, "e")
+	*n++
+	//gomutator:ignore STMT 注釈が先
+	slog.Info("f")
+}
+`
+
+func stmtLines(ms []Mutant) []int {
+	var lines []int
+	for _, m := range ms {
+		if m.Mutator == mutators.StmtName {
+			lines = append(lines, m.Pos.Line)
+		}
+	}
+	return lines
+}
+
+// TestSkipCalls は、SkipCall に合う呼び出しの文を STMT で消さず(数だけ数える)、ほかのミュータントの ID を変えない
+// ことを確かめます。注釈が当たる呼び出しは、注釈で止めたもの(Ignored)にします(何も止めない注釈の警告も出さない)。
+// 外しただけのパッケージは Filtered にしません(キャッシュに併合しない)。
+func TestSkipCalls(t *testing.T) {
+	dir := t.TempDir()
+	p := checkFiles(t, dir, map[string]string{"p.go": skipCallsSrc})
+	all, err := New([]*Package{p}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stmtLines(all.Mutants); !slices.Equal(got, []int{11, 12, 13, 14, 15, 16}) {
+		t.Fatalf("外さないときの STMT の行 = %v", got)
+	}
+	m, err := mutators.NewCallMatcher(mutators.DefaultSkipCalls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := New([]*Package{p}, Options{SkipCall: m.Match})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stmtLines(in.Mutants); !slices.Equal(got, []int{15, 16}) {
+		t.Errorf("STMT の行 = %v, want [15 16](Fprintln と *n++)", got)
+	}
+	if in.SkippedCalls != 4 {
+		t.Errorf("外した呼び出し = %d, want 4", in.SkippedCalls)
+	}
+	if len(in.Ignored) != 1 || in.Ignored[0].Pos.Line != 18 || len(in.Notices) != 0 {
+		t.Errorf("止めたもの %v、知らせ %v; want 18 行の 1 個と、知らせなし", in.Ignored, in.Notices)
+	}
+	// 外した場所も ID を振るので、残るミュータントの ID は外さないときと同じ。
+	ids := map[string]int{}
+	for _, m := range all.Mutants {
+		ids[m.Key] = m.ID
+	}
+	for _, m := range in.Mutants {
+		if ids[m.Key] != m.ID {
+			t.Errorf("%s の ID = %d, 外さないときは %d", m.Key, m.ID, ids[m.Key])
+		}
+	}
+	// 外した場所は埋め込まない。
+	for _, s := range in.Sites {
+		if l := s.Mutants[0].Pos.Line; s.Mutants[0].Mutator == mutators.StmtName && l >= 11 && l <= 14 {
+			t.Errorf("外した %d 行の文を埋め込みます", l)
+		}
+	}
+
+	// 注釈のないパッケージは、外しただけでは Filtered にしない。
+	dir2 := t.TempDir()
+	src := strings.Replace(skipCallsSrc, "\t//gomutator:ignore STMT 注釈が先\n", "", 1)
+	in, err = New([]*Package{checkFiles(t, dir2, map[string]string{"p.go": src})}, Options{SkipCall: m.Match})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Filtered["example.com/p"] || in.SkippedCalls != 5 {
+		t.Errorf("Filtered %v、外した呼び出し %d; want false と 5", in.Filtered, in.SkippedCalls)
+	}
 }
 
 // TestSkipFile は、SkipFile に合うファイルのミュータントを作らず、その中の注釈も読まず、ほかのファイルの

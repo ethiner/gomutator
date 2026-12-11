@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ethiner/gomutator/internal/instrument"
+	"github.com/ethiner/gomutator/internal/mutators"
 	"github.com/ethiner/gomutator/internal/runner"
 )
 
@@ -473,27 +474,41 @@ func TestRunDryRunFlag(t *testing.T) {
 	}
 }
 
-// TestRunSilenceFlags は、--exclude-files を読んで runner.Config に渡すことを確かめます。何度でも書けて、カンマで
-// 区切れます。
+// TestRunSilenceFlags は、--exclude-files と --skip-calls を読んで runner.Config に渡すことを確かめます。どちらも
+// 何度でも書けて、カンマで区切れます。--skip-calls を省くと既定のリスト、none なら空です。
 func TestRunSilenceFlags(t *testing.T) {
 	t.Chdir(t.TempDir())
 	var got runner.Config
 	fake := func(_ context.Context, cfg runner.Config) (*runner.Report, error) {
 		got = cfg
-		return &runner.Report{}, nil
+		return &runner.Report{SkippedCalls: 3}, nil
 	}
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"run", "./..."}, &stdout, &stderr, fake); code != 0 || got.ExcludeFiles != nil {
-		t.Fatalf("フラグなし: 終了コード %d、ExcludeFiles %q\nstderr:\n%s", code, got.ExcludeFiles, stderr.String())
+	if code := run([]string{"run", "./..."}, &stdout, &stderr, fake); code != 0 {
+		t.Fatalf("フラグなし: 終了コード %d\nstderr:\n%s", code, stderr.String())
 	}
-	args := []string{"run", "--exclude-files", "*_gen.go,internal/legacy/", "--exclude-files=mock_*.go", "./..."}
+	if got.ExcludeFiles != nil || !slices.Equal(got.SkipCalls, mutators.DefaultSkipCalls) {
+		t.Errorf("フラグなし: ExcludeFiles %q、SkipCalls %q; want nil と既定", got.ExcludeFiles, got.SkipCalls)
+	}
+	if !strings.Contains(stdout.String(), "ログなどの呼び出しの文 3 個は、STMT で消していません") {
+		t.Errorf("stdout に外した呼び出しの数がありません:\n%s", stdout.String())
+	}
+	args := []string{"run", "--exclude-files", "*_gen.go,internal/legacy/", "--exclude-files=mock_*.go",
+		"--skip-calls", "default", "--skip-calls=example.com/obs.Inc", "./..."}
 	if code := run(args, &stdout, &stderr, fake); code != 0 {
 		t.Fatalf("%q: 終了コード %d\nstderr:\n%s", args, code, stderr.String())
 	}
 	if want := []string{"*_gen.go", "internal/legacy/", "mock_*.go"}; !slices.Equal(got.ExcludeFiles, want) {
 		t.Errorf("ExcludeFiles = %q, want %q", got.ExcludeFiles, want)
 	}
-	for _, args := range [][]string{{"--exclude-files"}, {"--exclude-files="}} {
+	if want := append(slices.Clone(mutators.DefaultSkipCalls), "example.com/obs.Inc"); !slices.Equal(got.SkipCalls, want) {
+		t.Errorf("SkipCalls = %q, want %q", got.SkipCalls, want)
+	}
+	if code := run([]string{"run", "--skip-calls", "none", "./..."}, &stdout, &stderr, fake); code != 0 || got.SkipCalls == nil || len(got.SkipCalls) != 0 {
+		t.Errorf("--skip-calls none: 終了コード %d、SkipCalls %q; want 空", code, got.SkipCalls)
+	}
+	for _, args := range [][]string{{"--exclude-files"}, {"--exclude-files="}, {"--skip-calls"}, {"--skip-calls", "none,fmt.Print*"},
+		{"--skip-calls", "fmt.Print["}, {"--skip-calls", "fmt.Print*,"}} {
 		if _, err := parseRunArgs(args); err == nil {
 			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
 		}

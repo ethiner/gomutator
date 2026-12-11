@@ -117,6 +117,11 @@ run のフラグ:
                        パターンはファイル名(*_gen.go)、含むパターンはカレントディレクトリからの相対パス
                        (internal/legacy/、cmd/**/main.go)で比べる。** は 0 個以上のディレクトリ、/ で終わると
                        その下のすべて。どのファイルにも当たらないパターンは警告を出す
+  --skip-calls <パターン,…>
+                       呼ぶだけの文を STMT で消さない関数。何度でも書ける。パッケージパス(log/slog)か
+                       「パッケージパス.名前」(fmt.Print*、log.Logger.Print*。メソッドは 型.名前)で書き、
+                       名前には * などを使える。default は既定のリスト、none は何も外さない。省略時は default:
+%s
 
 変異を止めるソースの注釈(止めたミュータントは判定せず、Ignored として理由と一緒に出す。スコアには入れない):
   //gomutator:ignore <mutator,…|all> <理由>
@@ -125,7 +130,26 @@ run のフラグ:
                        ROR:<= や COND:true のように、置換を 1 つに絞れる(等価な置換だけを止めるため)
   //gomutator:file-ignore <mutator,…|all> <理由>
                        ファイルの全体のミュータントを止める
-`, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()))
+`, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()), wrapList(mutators.DefaultSkipCalls, 23, 72))
+}
+
+// wrapList は、items をカンマで区切って並べ、1 行が width 文字を超えないように折り返します。各行の頭に indent 個の
+// 空白を付けます(最後の行の改行は付けない)。
+func wrapList(items []string, indent, width int) string {
+	pad := strings.Repeat(" ", indent)
+	var lines []string
+	line := ""
+	for i, item := range items {
+		if i < len(items)-1 {
+			item += ","
+		}
+		if line != "" && indent+len(line)+len(item) > width {
+			lines = append(lines, pad+line)
+			line = ""
+		}
+		line += item
+	}
+	return strings.Join(append(lines, pad+line), "\n")
 }
 
 // formats は --format で選べる形式です。
@@ -148,12 +172,15 @@ type runOptions struct {
 	dryRun    bool          // 判定せずに一覧だけを出す
 	// excludeFiles は --exclude-files のパターンです(カンマで分けたものを、書いた順に)。
 	excludeFiles []string
+	// skipCalls は --skip-calls を mutators.ExpandSkipCalls で広げたものです。省いたときは既定のリストです。
+	skipCalls []string
 }
 
 // parseRunArgs は run の引数を読みます。flag パッケージのエラーは英語なので、自分で読みます。
 // フラグは -name と --name のどちらでも書けます。値は「--since ref」と「--since=ref」のどちらでも書けます。
 func parseRunArgs(args []string) (runOptions, error) {
 	o := runOptions{format: "text"}
+	var skipCalls []string // --skip-calls の値(広げる前)。nil なら省いた
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") {
@@ -227,6 +254,11 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, err
 			}
 			o.excludeFiles = append(o.excludeFiles, strings.Split(value, ",")...)
+		case "skip-calls":
+			if err := takeValue("default,example.com/metrics.Inc"); err != nil {
+				return o, err
+			}
+			skipCalls = append(skipCalls, strings.Split(value, ",")...)
 		case "format":
 			if err := takeValue("json"); err != nil {
 				return o, err
@@ -272,6 +304,14 @@ func parseRunArgs(args []string) (runOptions, error) {
 			return o, fmt.Errorf("不明なフラグです: %s", a)
 		}
 	}
+	if skipCalls == nil {
+		skipCalls = []string{mutators.SkipCallsDefault}
+	}
+	calls, err := mutators.ExpandSkipCalls(skipCalls)
+	if err != nil {
+		return o, fmt.Errorf("--skip-calls: %w", err)
+	}
+	o.skipCalls = calls
 	if o.dryRun && o.format == "github" {
 		// アノテーションは、検出できなかったミュータントに付けるもので、判定していない一覧には付けられない。
 		return o, fmt.Errorf("--dry-run は --format github と一緒に使えません(text か json にしてください)")
@@ -315,6 +355,7 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		Parallel:       opts.parallel,
 		DryRun:         opts.dryRun,
 		ExcludeFiles:   opts.excludeFiles,
+		SkipCalls:      opts.skipCalls,
 		ToolVersion:    version,
 	})
 	if err != nil {

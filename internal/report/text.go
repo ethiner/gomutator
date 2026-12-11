@@ -48,12 +48,27 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 	}
 	if rep.DryRun {
 		fmt.Fprintf(w, "\n%s\n%s", dryRunLine(rep), dryRunPackages(rep))
+		if line := skippedCallsLine(rep); line != "" {
+			fmt.Fprintln(w, line)
+		}
 		return
 	}
 	fmt.Fprintf(w, "\n%s\n%s\n", scoreLine(rep), statsLine(rep))
 	if line := uninfectedLine(rep); line != "" {
 		fmt.Fprintln(w, line)
 	}
+	if line := skippedCallsLine(rep); line != "" {
+		fmt.Fprintln(w, line)
+	}
+}
+
+// skippedCallsLine は、--skip-calls で STMT を作らなかった文の数の 1 行です。なければ空です。既定で外すので、
+// 外していることに気づけるように出します。
+func skippedCallsLine(rep *runner.Report) string {
+	if rep.SkippedCalls == 0 {
+		return ""
+	}
+	return fmt.Sprintf("ログなどの呼び出しの文 %d 個は、STMT で消していません(--skip-calls。消すときは --skip-calls none)", rep.SkippedCalls)
 }
 
 // dryRunLine は、dry-run で判定するミュータント(Pending)の数を、mutator ごとに数えた 1 行です。
