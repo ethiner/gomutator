@@ -361,13 +361,15 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		// 呼び出しのパターンは、STMT の場所を調べるときにだけ照らすので、STMT を作らない回は知らせない。
 		notices = append(notices, calls.Unused()...)
 	}
-	ignored, err := sinceSelect(ctx, dir, cfg.Since, ignoredMutants(in.Ignored))
+	// --since の変更範囲は 1 回だけ求め、止めたものと判定するものを同じ範囲で選ぶ。
+	changes, err := sinceChanges(ctx, dir, cfg.Since)
 	if err != nil {
 		return nil, err
 	}
 	if cfg.DryRun {
-		return dryRun(ctx, cfg, dir, in, ignored, notices)
+		return dryRun(cfg, in, changes, notices), nil
 	}
+	ignored := sinceSelect(changes, ignoredMutants(in.Ignored))
 	tmp, err := os.MkdirTemp("", "gomutator-")
 	if err != nil {
 		return nil, err
@@ -447,10 +449,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 
 	// --since: 変更範囲と交差するミュータントだけを判定する。
-	selected, err := sinceSelect(ctx, dir, cfg.Since, in.Mutants)
-	if err != nil {
-		return nil, err
-	}
+	selected := sinceSelect(changes, in.Mutants)
 	byPkg := map[string][]instrument.Mutant{}
 	for _, m := range selected {
 		byPkg[m.PkgPath] = append(byPkg[m.PkgPath], m)
@@ -574,15 +573,23 @@ func sortResults(results []MutantResult) {
 	})
 }
 
-// sinceSelect は、since が空でなければ、その ref からの変更範囲(internal/diff)と交差するミュータントだけを返します。
-// 空なら mutants をそのまま返します。
-func sinceSelect(ctx context.Context, dir, since string, mutants []instrument.Mutant) ([]instrument.Mutant, error) {
+// diffChanged は diff.Changed です(テストで、呼んだ回数を数えるために差し替える)。
+var diffChanged = diff.Changed
+
+// sinceChanges は、since が空でなければ、その ref からの変更範囲(internal/diff)を返します。空なら nil です。
+// 1 回の実行で 1 回だけ求め、止めたミュータントと判定するミュータントの両方を、同じ範囲で選びます。
+func sinceChanges(ctx context.Context, dir, since string) (*diff.Changes, error) {
 	if since == "" {
-		return mutants, nil
+		return nil, nil
 	}
-	changes, err := diff.Changed(ctx, dir, since)
-	if err != nil {
-		return nil, err
+	return diffChanged(ctx, dir, since)
+}
+
+// sinceSelect は、changes が nil でなければ、それと交差するミュータントだけを返します。nil なら mutants をそのまま
+// 返します。
+func sinceSelect(changes *diff.Changes, mutants []instrument.Mutant) []instrument.Mutant {
+	if changes == nil {
+		return mutants
 	}
 	var selected []instrument.Mutant
 	for _, m := range mutants {
@@ -590,16 +597,14 @@ func sinceSelect(ctx context.Context, dir, since string, mutants []instrument.Mu
 			selected = append(selected, m)
 		}
 	}
-	return selected, nil
+	return selected
 }
 
 // dryRun は、Config.DryRun の実行です。ミュータントを --since で選び、判定せずに Pending として返します。
 // 埋め込んだファイルも書き出さず、キャッシュも読み書きしません。
-func dryRun(ctx context.Context, cfg Config, dir string, in *instrument.Instrumenter, ignored []instrument.Mutant, notices []string) (*Report, error) {
-	selected, err := sinceSelect(ctx, dir, cfg.Since, in.Mutants)
-	if err != nil {
-		return nil, err
-	}
+func dryRun(cfg Config, in *instrument.Instrumenter, changes *diff.Changes, notices []string) *Report {
+	selected := sinceSelect(changes, in.Mutants)
+	ignored := sinceSelect(changes, ignoredMutants(in.Ignored))
 	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, DryRun: true}
 	rep.warn(notices...)
 	for _, m := range selected {
@@ -607,7 +612,7 @@ func dryRun(ctx context.Context, cfg Config, dir string, in *instrument.Instrume
 	}
 	rep.Results = append(rep.Results, ignoredResults(ignored, in.Ignored)...)
 	sortResults(rep.Results)
-	return rep, nil
+	return rep
 }
 
 // ignoredMutants は、注釈で止めたミュータントと --skip-calls で外した文の、Mutant だけを返します(--since で選ぶため)。

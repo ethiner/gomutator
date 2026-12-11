@@ -1,9 +1,12 @@
 package runner
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ethiner/gomutator/internal/diff"
 )
 
 // ignoreModule は、注釈で変異を止めるテストのモジュールです。
@@ -169,6 +172,32 @@ func TestRunIgnoreSince(t *testing.T) {
 			if r.Scope != "func IsAdult" || r.Reason != ">= の境界" {
 				t.Errorf("dry-run %v: %s を出しました(理由 %q)", dry, fakeRunName(r), r.Reason)
 			}
+		}
+	}
+}
+
+// TestRunSinceDiffOnce は、--since の変更範囲を、止めたミュータントと判定するミュータントとで 1 回だけ求めることを
+// 確かめます(2 回求めると、そのあいだに作業ツリーが変わったときに選び方がずれる)。
+// diffChanged を差し替えるので、並列にしません(並列のテストは、並列でないテストが終わってから動く)。
+func TestRunSinceDiffOnce(t *testing.T) {
+	c := fakeSinceRepo(t)
+	c.edit("sample.go", "// 編集\n", "//gomutator:ignore ROR >= の境界\n")
+	orig := diffChanged
+	t.Cleanup(func() { diffChanged = orig })
+	calls := 0
+	diffChanged = func(ctx context.Context, dir, ref string) (*diff.Changes, error) {
+		calls++
+		return orig(ctx, dir, ref)
+	}
+	for _, dry := range []bool{false, true} {
+		calls = 0
+		cfg := c.config()
+		cfg.DryRun, cfg.Since = dry, "HEAD"
+		if rep, _ := c.runConfig(cfg); rep.Count(Ignored) != 5 {
+			t.Errorf("dry-run %v: Ignored %d; want 5", dry, rep.Count(Ignored))
+		}
+		if calls != 1 {
+			t.Errorf("dry-run %v: 変更範囲を %d 回求めました; want 1", dry, calls)
 		}
 	}
 }
