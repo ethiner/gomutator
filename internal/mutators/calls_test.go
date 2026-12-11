@@ -121,3 +121,58 @@ func TestSkipCallsPatterns(t *testing.T) {
 		}
 	}
 }
+
+// TestSkipCallsStarDot は、名前の部分の * が . を越えない(メソッドは「型.名前」と書いたときだけ合う)ことを確かめます
+// (example.com/metrics.Inc* が IncomeReport.Save のメソッドにも合っていた)。
+func TestSkipCallsStarDot(t *testing.T) {
+	m, err := NewCallMatcher([]string{"example.com/metrics.Inc*", "example.com/obs.*.Info", "log/slog.Log*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		f    *types.Func
+		want bool
+	}{
+		{fakeFunc("example.com/metrics", "", false, "Inc"), true},
+		{fakeFunc("example.com/metrics", "", false, "IncBy"), true},
+		{fakeFunc("example.com/metrics", "IncomeReport", true, "Save"), false},
+		{fakeFunc("example.com/obs", "Logger", true, "Info"), true},
+		{fakeFunc("example.com/obs", "", false, "Info"), false},
+		{fakeFunc("log/slog", "", false, "LogAttrs"), true},
+		{fakeFunc("log/slog", "Logger", true, "Info"), false},
+	} {
+		if got := m.Match(c.f); got != c.want {
+			t.Errorf("%s: Match = %v, want %v", c.f.FullName(), got, c.want)
+		}
+	}
+}
+
+// TestSkipCallsUnused は、どの呼び出しにも合わなかったパターンを返すことを確かめます。既定の
+// リストのパターンは返しません(ログを書かないプロジェクトで毎回知らせないため)。パッケージの名前で書いたパターン
+// (slog.Info)は、合った呼び出しのパッケージパスから、パスで書いた形を勧めます。
+func TestSkipCallsUnused(t *testing.T) {
+	m, err := NewCallMatcher(append(slices.Clone(DefaultSkipCalls), "slog.Info", "example.com/metrics.Inc", "example.com/metrics.Incr", "example.com/none"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []*types.Func{
+		fakeFunc("log/slog", "", false, "Info"),
+		fakeFunc("example.com/metrics", "", false, "Inc"),
+		fakeFunc("example.com/metrics", "", false, "Inc"),
+	} {
+		m.Match(f)
+	}
+	got := m.Unused()
+	want := []string{
+		"--skip-calls のパターン slog.Info は、どの呼び出しの文にも合いませんでした(パッケージはパスで書きます。log/slog.Info ではありませんか)",
+		"--skip-calls のパターン example.com/metrics.Incr は、どの呼び出しの文にも合いませんでした(書き誤りか、いらなくなったパターンかもしれません。パッケージはパスで、メソッドは 型.名前 で書きます)",
+		"--skip-calls のパターン example.com/none は、どの呼び出しの文にも合いませんでした(書き誤りか、いらなくなったパターンかもしれません。パッケージはパスで、メソッドは 型.名前 で書きます)",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Unused =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	var nilMatcher *CallMatcher
+	if nilMatcher.Unused() != nil {
+		t.Error("nil の CallMatcher が知らせを返しました")
+	}
+}

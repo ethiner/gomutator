@@ -341,12 +341,12 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if excluder != nil {
 		opts.SkipFile = excluder.match
 	}
+	var calls *mutators.CallMatcher
 	if len(cfg.SkipCalls) > 0 {
-		m, err := mutators.NewCallMatcher(cfg.SkipCalls)
-		if err != nil {
+		if calls, err = mutators.NewCallMatcher(cfg.SkipCalls); err != nil {
 			return nil, fmt.Errorf("--skip-calls: %w", err)
 		}
-		opts.SkipCall = m.Match
+		opts.SkipCall = calls.Match
 	}
 	in, err := instrument.New(pkgs, opts)
 	if err != nil {
@@ -354,6 +354,10 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	// 注釈の書き方の誤りと、当たらない除外のパターン。毎回ソースから決め直すので、キャッシュ(pkgWarnings)には残さない。
 	notices := append(noticeWarnings(dir, in.Notices), excluder.unused()...)
+	if use == nil || slices.Contains(use, mutators.StmtName) {
+		// 呼び出しのパターンは、STMT の場所を調べるときにだけ照らすので、STMT を作らない回は知らせない。
+		notices = append(notices, calls.Unused()...)
+	}
 	ignored, err := sinceSelect(ctx, dir, cfg.Since, ignoredMutants(in.Ignored))
 	if err != nil {
 		return nil, err

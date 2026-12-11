@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -81,21 +82,29 @@ func checkCallPattern(p string) error {
 	if _, err := path.Match(p, ""); err != nil {
 		return fmt.Errorf("パターンが正しくありません: %s(%v)", p, err)
 	}
-	// パッケージパスと名前の境目は、最後の / のあとの最初の . です(gopkg.in/yaml.v3 のような、最後の要素に . がある
-	// パスは、全体で書けば合います。Match は実際のパッケージパスで比べるので、境目の読み違いは起きない)。
-	pkg := p
-	if i := strings.IndexByte(p[strings.LastIndexByte(p, '/')+1:], '.'); i >= 0 {
-		pkg = p[:strings.LastIndexByte(p, '/')+1+i]
-	}
-	if strings.ContainsAny(pkg, `*?[\`) {
+	if pkg, _ := splitPattern(p); strings.ContainsAny(pkg, `*?[\`) {
 		return fmt.Errorf("パッケージパスには * などを使えません: %s(名前の部分にだけ使えます)", p)
 	}
 	return nil
 }
 
-// CallMatcher は、STMT で消さない呼び出し先を選びます。
+// splitPattern は、パターン p をパッケージパスの部分と、その後ろ(「.名前」。なければ空)に分けます。境目は、最後の / の
+// あとの最初の . です(gopkg.in/yaml.v3 のような、最後の要素に . があるパスは、全体で書けば合います。Match は実際の
+// パッケージパスで比べるので、境目の読み違いは起きない)。
+func splitPattern(p string) (pkg, rest string) {
+	slash := strings.LastIndexByte(p, '/') + 1
+	if i := strings.IndexByte(p[slash:], '.'); i >= 0 {
+		return p[:slash+i], p[slash+i:]
+	}
+	return p, ""
+}
+
+// CallMatcher は、STMT で消さない呼び出し先を選びます。合ったパターンと、見た呼び出し先のパッケージを覚えるので
+// (Unused)、並行には使えません。
 type CallMatcher struct {
 	patterns []string
+	used     map[string]bool // 呼び出し先に合ったパターン
+	seen     map[string]bool // Match に渡された呼び出し先のパッケージパス
 }
 
 // NewCallMatcher は、パターン(ExpandSkipCalls で広げたもの)の CallMatcher を作ります。
@@ -105,11 +114,13 @@ func NewCallMatcher(patterns []string) (*CallMatcher, error) {
 			return nil, err
 		}
 	}
-	return &CallMatcher{patterns: patterns}, nil
+	return &CallMatcher{patterns: patterns, used: map[string]bool{}, seen: map[string]bool{}}, nil
 }
 
 // Match は、関数 f がパターンのどれかに合うかを返します。パッケージパスは完全に一致するものだけで、名前は、
-// 関数なら「名前」、メソッドなら「受け手の型.名前」(ポインターと型引数は外す)で比べます。
+// 関数なら「名前」、メソッドなら「受け手の型.名前」(ポインターと型引数は外す)で比べます。名前は . で区切った
+// 要素ごとに path.Match で比べるので、* は . を越えません(Inc* は IncomeReport.Save のメソッドに合わない。
+// メソッドは 型.名前 と書いたときだけ合う)。合ったパターンはすべて覚えます(Unused)。
 func (m *CallMatcher) Match(f *types.Func) bool {
 	if m == nil || f == nil || f.Pkg() == nil {
 		return false
@@ -120,17 +131,69 @@ func (m *CallMatcher) Match(f *types.Func) bool {
 		return false
 	}
 	pkg := f.Pkg().Path()
+	m.seen[pkg] = true
+	matched := false
 	for _, p := range m.patterns {
-		if p == pkg {
-			return true
-		}
-		if rest, ok := strings.CutPrefix(p, pkg+"."); ok {
-			if matched, _ := path.Match(rest, name); matched {
-				return true
-			}
+		if p == pkg || matchName(p, pkg, name) {
+			m.used[p] = true
+			matched = true
 		}
 	}
-	return false
+	return matched
+}
+
+// matchName は、パターン p が「pkg.名前」の形で、名前の部分が name に合うかを返します。
+func matchName(p, pkg, name string) bool {
+	rest, ok := strings.CutPrefix(p, pkg+".")
+	if !ok {
+		return false
+	}
+	ps, ns := strings.Split(rest, "."), strings.Split(name, ".")
+	if len(ps) != len(ns) {
+		return false
+	}
+	for i := range ps {
+		if matched, _ := path.Match(ps[i], ns[i]); !matched {
+			return false
+		}
+	}
+	return true
+}
+
+// Unused は、Match のどの呼び出し先にも合わなかったパターンの知らせです(既定のリストのパターンは除く。ログを書かない
+// プロジェクトで、毎回知らせないため)。書き誤りに気づけるようにします。パッケージの名前で書いたらしいパターン
+// (slog.Info)には、見た呼び出し先のパッケージパスから、パスで書いた形(log/slog.Info)を勧めます。
+func (m *CallMatcher) Unused() []string {
+	if m == nil {
+		return nil
+	}
+	var out []string
+	for _, p := range m.patterns {
+		if m.used[p] || slices.Contains(DefaultSkipCalls, p) {
+			continue
+		}
+		hint := "書き誤りか、いらなくなったパターンかもしれません。パッケージはパスで、メソッドは 型.名前 で書きます"
+		if s := m.suggest(p); s != "" {
+			hint = fmt.Sprintf("パッケージはパスで書きます。%s ではありませんか", s)
+		}
+		out = append(out, fmt.Sprintf("--skip-calls のパターン %s は、どの呼び出しの文にも合いませんでした(%s)", p, hint))
+	}
+	return out
+}
+
+// suggest は、パッケージの部分に / のないパターン p(slog.Info)について、その名前で終わる、見たパッケージパスで
+// 書き直した形(log/slog.Info)を返します。なければ空です。
+func (m *CallMatcher) suggest(p string) string {
+	pkg, rest := splitPattern(p)
+	if strings.Contains(pkg, "/") {
+		return ""
+	}
+	for _, s := range slices.Sorted(maps.Keys(m.seen)) {
+		if strings.HasSuffix(s, "/"+pkg) {
+			return s + rest
+		}
+	}
+	return ""
 }
 
 // funcName は、関数 f の名前(メソッドなら「受け手の型.名前」)を返します。受け手が名前のない型のときは false です。

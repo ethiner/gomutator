@@ -70,7 +70,8 @@ func mustConfig() Config { ... }
   - `// Code generated ... DO NOT EDIT.` のある生成ファイルは、指定しなくても外れています。
   - どのファイルにも当たらないパターンは、書き誤りかもしれないので警告を出します。
 - `--skip-calls <パターン,…>` は、その関数を呼ぶだけの文を STMT で消しません。何度でも書けます。
-  - パッケージパス(`log/slog`)か、`パッケージパス.名前`(`fmt.Print*`)で書きます。メソッドは `型.名前`(`log.Logger.Print*`)です。名前には `*` などのパターンを使えます。
+  - パッケージパス(`log/slog`)か、`パッケージパス.名前`(`fmt.Print*`)で書きます。メソッドは `型.名前`(`log.Logger.Print*`)です。名前には `*` などのパターンを使えます。`*` は `.` を越えないので、`example.com/metrics.Inc*` は関数の `Inc` や `IncBy` に合い、型 `IncomeReport` のメソッドには合いません。
+  - パッケージは、コードでの呼び方(`slog.Info`)ではなくパス(`log/slog.Info`)で書きます。どの呼び出しの文にも合わないパターンは、書き誤りかもしれないので警告を出します(既定のリストのものは出しません)。
   - 省略したときは、次の既定のリスト(`log` と `log/slog` のログ)を使います。診断のためのログは、引数に副作用がなければ、消してもテストで見分けにくく、見分けたい振る舞いでもないので、Survived の雑音になるためです。
     - `log.Print*`、`log.Logger.Print*`
     - `log/slog.Debug*`、`log/slog.Info*`、`log/slog.Warn*`、`log/slog.Error*`、`log/slog.Log*`、`log/slog.Logger.*`

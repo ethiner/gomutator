@@ -239,3 +239,30 @@ func Hello(name string) string {
 		t.Errorf("誤ったパターン: エラー %v", err)
 	}
 }
+
+// TestRunSkipCallsUnused は、--skip-calls のパターンのうち、どの呼び出しの文にも合わなかったもの(既定のリストのもの
+// を除く)を警告にすることを確かめます。STMT を作らない回(--mutators で外した)は、合うかを
+// 調べていないので知らせません。警告は毎回ソースから決め、1 段目で使い回す回にも出します。
+func TestRunSkipCallsUnused(t *testing.T) {
+	parallelRun(t)
+	module := map[string]string{
+		"go.mod":    "module example.com/sk\n\ngo 1.22\n",
+		"a.go":      "package sk\n\nimport \"log\"\n\nfunc Hello(name string) string {\n\tlog.Println(\"hello\", name)\n\treturn \"hello \" + name\n}\n",
+		"a_test.go": "package sk\n\nimport \"testing\"\n\nfunc TestHello(t *testing.T) {}\n",
+	}
+	c := newFakeEnv(t, module, map[string][]*fakeTest{"example.com/sk": {{name: "TestHello", covers: []string{"Hello"}}}})
+	cfg := c.config()
+	cfg.Mutators = nil
+	cfg.SkipCalls = append(slices.Clone(mutators.DefaultSkipCalls), "log.Println", "example.com/metrics.Inc")
+	want := []string{"--skip-calls のパターン example.com/metrics.Inc は、どの呼び出しの文にも合いませんでした(書き誤りか、いらなくなったパターンかもしれません。パッケージはパスで、メソッドは 型.名前 で書きます)"}
+	for _, name := range []string{"初回", "使い回す回"} {
+		rep, _ := c.runConfig(cfg)
+		if !slices.Equal(rep.Warnings, want) {
+			t.Errorf("%s: 警告 %q, want %q", name, rep.Warnings, want)
+		}
+	}
+	cfg.Mutators = []string{mutators.RORName, mutators.AORName}
+	if rep, _ := c.runConfig(cfg); len(rep.Warnings) != 0 {
+		t.Errorf("STMT を作らない回: 警告 %q, want なし", rep.Warnings)
+	}
+}
