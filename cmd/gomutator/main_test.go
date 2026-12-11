@@ -442,3 +442,31 @@ func TestRunConfig(t *testing.T) {
 		t.Errorf("フラグなし: 終了コード %d、Config = %+v; Parallel と Timeout は 0(runner が決める)のはず", code, got)
 	}
 }
+
+// TestRunDryRunFlag は、--dry-run を runner.Config に渡し、--format github とは一緒に使えないことを確かめます。
+func TestRunDryRunFlag(t *testing.T) {
+	t.Chdir(t.TempDir())
+	var got runner.Config
+	fake := func(_ context.Context, cfg runner.Config) (*runner.Report, error) {
+		got = cfg
+		return &runner.Report{DryRun: cfg.DryRun}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"run", "--dry-run", "./..."}, &stdout, &stderr, fake); code != 0 || !got.DryRun {
+		t.Fatalf("--dry-run: 終了コード %d、Config = %+v\nstderr:\n%s", code, got, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "dry-run: 判定するミュータント 0 個") {
+		t.Errorf("stdout = %q", stdout.String())
+	}
+	if code := run([]string{"run", "./..."}, &stdout, &stderr, fake); code != 0 || got.DryRun {
+		t.Errorf("フラグなし: 終了コード %d、DryRun %v; want 0 と false", code, got.DryRun)
+	}
+	for _, args := range [][]string{{"--dry-run=1"}, {"--dry-run", "--format", "github"}, {"--format=github", "--dry-run"}} {
+		if _, err := parseRunArgs(args); err == nil {
+			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
+		}
+	}
+	if o, err := parseRunArgs([]string{"--dry-run", "--format", "json"}); err != nil || !o.dryRun || o.format != "json" {
+		t.Errorf("--dry-run --format json = %+v, %v", o, err)
+	}
+}

@@ -27,6 +27,12 @@ cd testdata/sample
 ../../gomutator.exe run --format github ./...
 ```
 
+`--dry-run` を付けると、判定せずに、判定するミュータントの一覧(状態は `Pending`)と、mutator ごととパッケージごとの数だけを出します。ビルドもテストもせず、`.gomutator/` も読み書きしません。`--since` や `--mutators` などの絞り込みはそのまま効くので、どこにいくつ変異が出るかを見てから除外を決めたり、実行の重さを見込んだりするのに使えます。`--format json` でも出せます(`--format github` とは一緒に使えません)。
+
+```bash
+../../gomutator.exe run --dry-run ./...
+```
+
 CI で失敗にしたいときは `--min-score <数>`(0 から 100)を付けます。スコアがその値を下回ると、結果を書き出したあとに終了コード 1 で終わります。付けなければ、Survived があっても終了コードは 0 です。
 
 ```bash

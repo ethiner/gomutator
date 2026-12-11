@@ -564,3 +564,67 @@ func TestNarrowedSurvived(t *testing.T) {
 		t.Errorf("statusReason = %q, want %q", m.StatusReason, narrowedReason)
 	}
 }
+
+// TestTextDryRun は、dry-run の結果を、ミュータントの一覧と、mutator ごととパッケージごとの数で出すことを確かめます。
+func TestTextDryRun(t *testing.T) {
+	mk := func(pkg, file string, line int, mutator string) runner.MutantResult {
+		return runner.MutantResult{
+			Mutant: instrument.Mutant{
+				PkgPath: pkg, Pos: token.Position{Filename: filepath.Join("dir", file), Line: line, Column: 2},
+				Mutator: mutator, Original: "文", Replacement: "削除",
+			},
+			Status: runner.Pending,
+		}
+	}
+	rep := &runner.Report{DryRun: true, Total: 3, Results: []runner.MutantResult{
+		mk("example.com/a", "a.go", 1, "STMT"),
+		mk("example.com/a", "a.go", 2, "ROR"),
+		mk("example.com/b", "b/b.go", 3, "STMT"),
+	}}
+	var buf bytes.Buffer
+	Text(&buf, "dir", rep)
+	out := buf.String()
+	for _, want := range []string{
+		"Pending      a.go:1:2 STMT 文 → 削除\n",
+		"Pending      b/b.go:3:2 STMT 文 → 削除\n",
+		"dry-run: 判定するミュータント 3 個(ROR 1、AOR 0、COND 0、STMT 2、ZERO 0)。ビルドもテストもしていません\n",
+		"  example.com/a 2 個\n  example.com/b 1 個\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("出力に %q がありません:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "スコア") {
+		t.Errorf("dry-run にスコアを出しました:\n%s", out)
+	}
+
+	// --since と一緒。
+	buf.Reset()
+	rep.Since, rep.Total = "main", 10
+	Text(&buf, "dir", rep)
+	if !strings.HasPrefix(buf.String(), "--since main: 全体 10 個のうち、変更と交差するのは 3 個です\n") {
+		t.Errorf("出力 = %q", buf.String())
+	}
+	buf.Reset()
+	Text(&buf, "dir", &runner.Report{DryRun: true, Since: "main", Total: 10})
+	if got, want := buf.String(), "--since main: 全体 10 個のうち、変更と交差するミュータントはありません\n"; got != want {
+		t.Errorf("出力 = %q, want %q", got, want)
+	}
+}
+
+// TestJSONDryRun は、dry-run の JSON が、スキーマの Pending の状態で、必須の項目を満たすことを確かめます。
+func TestJSONDryRun(t *testing.T) {
+	dir := t.TempDir()
+	results := wideResults(t, dir)
+	for i := range results {
+		results[i].Status, results[i].Tests, results[i].KilledBy, results[i].Reason = runner.Pending, nil, "", ""
+	}
+	var buf bytes.Buffer
+	if err := JSON(&buf, dir, &runner.Report{DryRun: true, Results: results}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	checkSchema(t, buf.Bytes())
+	if n := strings.Count(buf.String(), `"status": "Pending"`); n != len(results) {
+		t.Errorf("Pending の数 = %d, want %d:\n%s", n, len(results), buf.String())
+	}
+}

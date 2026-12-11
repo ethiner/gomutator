@@ -109,6 +109,9 @@ run のフラグ:
   --parallel <数>      同時に実行するテストバイナリの数。ミュータントの実行とカバレッジの測定の両方に効く
                        (省略時は CPU の数の半分で、%d まで。この機械では %d)。パッケージは 1 つずつ順に処理する。
                        多くすると、テストが遅くなって上限を超え、終わるはずのミュータントが Timeout になることがある
+  --dry-run            判定せずに、判定するミュータントの一覧と、mutator ごととパッケージごとの数だけを出す
+                       (ビルドもテストもせず、前回の結果も読み書きしない)。--since などの絞り込みはそのまま効く。
+                       --format は text と json だけ(json の状態は Pending)
 `, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()))
 }
 
@@ -129,6 +132,7 @@ type runOptions struct {
 	minScore  float64       // 0 から 100。スコアがこれを下回ったら終了コードを 1 にする(0 なら下回らない)
 	timeout   time.Duration // テストバイナリの起動 1 回の上限。0 なら変異なしの実行時間から決める
 	parallel  int           // 同時に実行する数。0 なら runner.DefaultParallel
+	dryRun    bool          // 判定せずに一覧だけを出す
 }
 
 // parseRunArgs は run の引数を読みます。flag パッケージのエラーは英語なので、自分で読みます。
@@ -184,6 +188,11 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, fmt.Errorf("--no-infection は値を取りません: %s", a)
 			}
 			o.noInf = true
+		case "dry-run":
+			if hasValue {
+				return o, fmt.Errorf("--dry-run は値を取りません: %s", a)
+			}
+			o.dryRun = true
 		case "since":
 			if err := takeValue("main"); err != nil {
 				return o, err
@@ -243,6 +252,10 @@ func parseRunArgs(args []string) (runOptions, error) {
 			return o, fmt.Errorf("不明なフラグです: %s", a)
 		}
 	}
+	if o.dryRun && o.format == "github" {
+		// アノテーションは、検出できなかったミュータントに付けるもので、判定していない一覧には付けられない。
+		return o, fmt.Errorf("--dry-run は --format github と一緒に使えません(text か json にしてください)")
+	}
 	return o, nil
 }
 
@@ -280,6 +293,7 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		Mutators:       opts.mutators,
 		Timeout:        opts.timeout,
 		Parallel:       opts.parallel,
+		DryRun:         opts.dryRun,
 		ToolVersion:    version,
 	})
 	if err != nil {

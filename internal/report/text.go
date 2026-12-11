@@ -3,8 +3,12 @@ package report
 import (
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
+	"slices"
+	"strings"
 
+	"github.com/ethiner/gomutator/internal/mutators"
 	"github.com/ethiner/gomutator/internal/runner"
 )
 
@@ -40,10 +44,45 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 		fmt.Fprintf(w, "%-12s %s:%d:%d %s %s → %s%s\n",
 			r.Status, textPath(dir, r.Pos.Filename), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, tests)
 	}
+	if rep.DryRun {
+		fmt.Fprintf(w, "\n%s\n%s", dryRunLine(rep), dryRunPackages(rep))
+		return
+	}
 	fmt.Fprintf(w, "\n%s\n%s\n", scoreLine(rep), statsLine(rep))
 	if line := uninfectedLine(rep); line != "" {
 		fmt.Fprintln(w, line)
 	}
+}
+
+// dryRunLine は、dry-run で判定するミュータント(Pending)の数を、mutator ごとに数えた 1 行です。
+func dryRunLine(rep *runner.Report) string {
+	counts := map[string]int{}
+	for _, r := range rep.Results {
+		if r.Status == runner.Pending {
+			counts[r.Mutator]++
+		}
+	}
+	var parts []string
+	for _, name := range mutators.All {
+		parts = append(parts, fmt.Sprintf("%s %d", name, counts[name]))
+	}
+	return fmt.Sprintf("dry-run: 判定するミュータント %d 個(%s)。ビルドもテストもしていません",
+		rep.Count(runner.Pending), strings.Join(parts, "、"))
+}
+
+// dryRunPackages は、dry-run で判定するミュータントの数を、パッケージごとに 1 行ずつ(パスの順)並べたものです。
+func dryRunPackages(rep *runner.Report) string {
+	counts := map[string]int{}
+	for _, r := range rep.Results {
+		if r.Status == runner.Pending {
+			counts[r.PkgPath]++
+		}
+	}
+	var b strings.Builder
+	for _, pkg := range slices.Sorted(maps.Keys(counts)) {
+		fmt.Fprintf(&b, "  %s %d 個\n", pkg, counts[pkg])
+	}
+	return b.String()
 }
 
 // uninfectedLine は、どのテストでも値が変わらなかった(感染しなかった)Survived の数の 1 行です。なければ空です。
@@ -66,8 +105,11 @@ func noneLine(rep *runner.Report) string {
 	return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差するミュータントはありません", rep.Since, rep.Total)
 }
 
-// sinceLine は --since で判定した数の 1 行です。
+// sinceLine は --since で判定した数の 1 行です。dry-run では判定していないので、交差する数だけを言います。
 func sinceLine(rep *runner.Report) string {
+	if rep.DryRun {
+		return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差するのは %d 個です", rep.Since, rep.Total, len(rep.Results))
+	}
 	return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差する %d 個を判定しました", rep.Since, rep.Total, len(rep.Results))
 }
 

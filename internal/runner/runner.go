@@ -34,6 +34,8 @@ const (
 	Timeout                    // 時間切れ
 	NoCoverage                 // 通るテストがないので実行しなかった
 	CompileError               // 埋め込むとビルドできないので外した(スコアに含めない)
+	Ignored                    // ソースの注釈(//gomutator:ignore)で止めた(スコアに含めない。キャッシュに残さない)
+	Pending                    // Config.DryRun で、判定せずに一覧だけを出した(スコアに含めない)
 )
 
 func (s Status) String() string {
@@ -48,6 +50,10 @@ func (s Status) String() string {
 		return "NoCoverage"
 	case CompileError:
 		return "CompileError"
+	case Ignored:
+		return "Ignored"
+	case Pending:
+		return "Pending"
 	}
 	return "Unknown"
 }
@@ -121,6 +127,9 @@ type Config struct {
 	// NoInfection は、感染で選ばずに、通るテストをすべて実行します(前の方式。比べるときと、問題を切り分けるとき用)。
 	// 記録で絞って出した判定(Narrowed)の前回の結果は、1 段目でも 2 段目でも使いません。
 	NoInfection bool
+	// DryRun は、ミュータントを作って --since で選ぶところまでで止め、判定するミュータントを Pending として返します
+	// (CLI の --dry-run)。go env、go list、ビルド、テストのどれも起こさず、キャッシュも読み書きしません。
+	DryRun bool
 
 	// tools は go コマンドとテストバイナリの代わりです(テストで偽の実装に差し替える)。
 	// nil なら本物を使います(toolchain.go)。
@@ -151,6 +160,8 @@ type Report struct {
 	// Total は、--since で絞り込む前のミュータントの数です。Since は --since の値です。
 	Total int
 	Since string
+	// DryRun は、Config.DryRun の実行(判定せずに一覧だけを出した)ことです。
+	DryRun bool
 	// Warnings は、止めずに続けたが利用者に知らせたいことです(先頭に「警告: 」は付けません)。
 	Warnings []string
 }
@@ -286,27 +297,18 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	var envJob *job[map[string]string]
 	var depJob *job[depSums]
-	if cfg.CacheDir != "" {
+	// dry-run は、キャッシュもテスト元も使わないので、go env も go list も起こさない。
+	if cfg.CacheDir != "" && !cfg.DryRun {
 		envJob = start(ctx, func(ctx context.Context) (map[string]string, error) { return tc.goEnv(ctx, dir) })
 		defer envJob.stop()
 	}
 	// --cross-package は、キャッシュを使わなくても、テスト元を go list で調べる。
-	if cfg.CacheDir != "" || cfg.CrossPackage {
+	if (cfg.CacheDir != "" || cfg.CrossPackage) && !cfg.DryRun {
 		depJob = start(ctx, func(ctx context.Context) (depSums, error) { return depHashes(ctx, tc, dir, patterns) })
 		defer depJob.stop()
 	}
 	pkgs, err := tc.load(dir, patterns)
 	if err != nil {
-		return nil, err
-	}
-	tmp, err := os.MkdirTemp("", "gomutator-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(tmp)
-	// TMP(TMPDIR)が相対パスだと、MkdirTemp も相対パスを返す。テストバイナリはパッケージのディレクトリで動くので、
-	// 記録のファイル(GOMUTATOR_RECORD)などのパスがずれないよう、絶対パスにする。
-	if tmp, err = filepath.Abs(tmp); err != nil {
 		return nil, err
 	}
 
@@ -321,6 +323,19 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	in, err := instrument.New(pkgs, instrument.Options{Mutators: use})
 	if err != nil {
+		return nil, err
+	}
+	if cfg.DryRun {
+		return dryRun(ctx, cfg, dir, in)
+	}
+	tmp, err := os.MkdirTemp("", "gomutator-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	// TMP(TMPDIR)が相対パスだと、MkdirTemp も相対パスを返す。テストバイナリはパッケージのディレクトリで動くので、
+	// 記録のファイル(GOMUTATOR_RECORD)などのパスがずれないよう、絶対パスにする。
+	if tmp, err = filepath.Abs(tmp); err != nil {
 		return nil, err
 	}
 	b := &builder{dir: dir, tmp: tmp, in: in, excluded: map[int]string{}, tc: tc}
@@ -383,18 +398,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 
 	// --since: 変更範囲と交差するミュータントだけを判定する。
-	selected := in.Mutants
-	if cfg.Since != "" {
-		changes, err := diff.Changed(ctx, dir, cfg.Since)
-		if err != nil {
-			return nil, err
-		}
-		selected = nil
-		for _, m := range in.Mutants {
-			if changes.Intersects(m.File, m.StartLine, m.EndLine) {
-				selected = append(selected, m)
-			}
-		}
+	selected, err := sinceSelect(ctx, dir, cfg.Since, in.Mutants)
+	if err != nil {
+		return nil, err
 	}
 	byPkg := map[string][]instrument.Mutant{}
 	for _, m := range selected {
@@ -493,13 +499,52 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			rep.Reused++
 		}
 	}
-	sort.SliceStable(rep.Results, func(i, j int) bool {
-		a, b := rep.Results[i], rep.Results[j]
+	sortResults(rep.Results)
+	return rep, nil
+}
+
+// sortResults は、結果をファイルの名前の順に、同じファイルではミュータントの ID の順(ソースの順)に並べます。
+func sortResults(results []MutantResult) {
+	sort.SliceStable(results, func(i, j int) bool {
+		a, b := results[i], results[j]
 		if a.Pos.Filename != b.Pos.Filename {
 			return a.Pos.Filename < b.Pos.Filename
 		}
 		return a.ID < b.ID
 	})
+}
+
+// sinceSelect は、since が空でなければ、その ref からの変更範囲(internal/diff)と交差するミュータントだけを返します。
+// 空なら mutants をそのまま返します。
+func sinceSelect(ctx context.Context, dir, since string, mutants []instrument.Mutant) ([]instrument.Mutant, error) {
+	if since == "" {
+		return mutants, nil
+	}
+	changes, err := diff.Changed(ctx, dir, since)
+	if err != nil {
+		return nil, err
+	}
+	var selected []instrument.Mutant
+	for _, m := range mutants {
+		if changes.Intersects(m.File, m.StartLine, m.EndLine) {
+			selected = append(selected, m)
+		}
+	}
+	return selected, nil
+}
+
+// dryRun は、Config.DryRun の実行です。ミュータントを --since で選び、判定せずに Pending として返します。
+// 埋め込んだファイルも書き出さず、キャッシュも読み書きしません。
+func dryRun(ctx context.Context, cfg Config, dir string, in *instrument.Instrumenter) (*Report, error) {
+	selected, err := sinceSelect(ctx, dir, cfg.Since, in.Mutants)
+	if err != nil {
+		return nil, err
+	}
+	rep := &Report{Total: len(in.Mutants), Since: cfg.Since, DryRun: true}
+	for _, m := range selected {
+		rep.Results = append(rep.Results, MutantResult{Mutant: m, Status: Pending})
+	}
+	sortResults(rep.Results)
 	return rep, nil
 }
 
