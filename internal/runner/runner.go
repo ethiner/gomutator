@@ -379,9 +379,15 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, SkippedCalls: in.SkippedCalls}
 	rep.warn(notices...)
 
+	// go list の結果は、テスト元を決めるのに使う(ビルド制約で外れるテストファイルを数えない。hasTests)。--cross-package
+	// でなければ、読めなくても止めず、ディレクトリの *_test.go で見る(キャッシュを使うなら、そちらで同じエラーを返す)。
 	var deps depSums
-	if cfg.CrossPackage {
-		if deps, err = depJob.wait(); err != nil {
+	if depJob != nil {
+		d, err := depJob.wait()
+		switch {
+		case err == nil:
+			deps = d
+		case cfg.CrossPackage:
 			return nil, err
 		}
 	}
@@ -629,6 +635,17 @@ func noticeWarnings(dir string, notices []instrument.Notice) []string {
 		out[i] = fmt.Sprintf("%s:%d: %s", filepath.ToSlash(name), n.Pos.Line, n.Msg)
 	}
 	return out
+}
+
+// hasTests は、パッケージ p に、今のビルドの設定(GOFLAGS の -tags、GOOS など)で使うテストファイルがあるかを返します。
+// go list の結果(deps.local)にあればそれで、なければディレクトリの *_test.go で見ます(hasTestFiles)。テストファイルが
+// ビルド制約ですべて外れるパッケージ(//go:build integration のテストしかないなど)をテスト元にすると、go test -c が
+// テストバイナリを作らず、実行全体がエラーで止まるためです。
+func hasTests(p *instrument.Package, deps depSums) bool {
+	if lp, ok := deps.local[p.PkgPath]; ok {
+		return len(lp.TestGoFiles)+len(lp.XTestGoFiles) > 0
+	}
+	return hasTestFiles(p.Dir)
 }
 
 // hasTestFiles は、ディレクトリ dir にテストファイルがあるかを返します(ビルド制約は見ない)。

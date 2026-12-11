@@ -86,7 +86,7 @@ type sourceSet struct {
 
 // sourcesFor は、今回のテスト元を決めます。
 //
-// 読み込んだパッケージは、ディレクトリにテストファイル(*_test.go)があればテスト元です。リンク先は自分自身です。
+// 読み込んだパッケージは、今のビルドの設定で使うテストファイルがあればテスト元です(hasTests)。リンク先は自分自身です。
 // cross なら、go list の deps から、テストバイナリ(X.test)がリンクする読み込んだパッケージをリンク先に足し、
 // パターンに一致した(Match が空でない)ローカルのパッケージのうち、読み込んでいないもの(テストファイルだけの
 // パッケージなど)も、テストファイルがあって読み込んだパッケージを 1 つ以上リンクすれば、テスト元にします。
@@ -106,7 +106,7 @@ func sourcesFor(pkgs []*instrument.Package, deps depSums, cross bool) *sourceSet
 		return links
 	}
 	for _, p := range pkgs {
-		if !hasTestFiles(p.Dir) {
+		if !hasTests(p, deps) {
 			continue
 		}
 		s := &testSource{path: p.PkgPath, dir: p.Dir, links: []string{p.PkgPath}}
