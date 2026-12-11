@@ -131,9 +131,17 @@ func TestRunExcludeFiles(t *testing.T) {
 		t.Fatalf("1 回目: 結果 %d 個、ビルド %d 回; want 18 と 2", len(first), rep.Builds)
 	}
 
+	if rep.ExcludedFiles != 0 || rep.ExcludedMutants != 0 {
+		t.Errorf("1 回目: 除外したファイル %d 個、ミュータント %d 個; want 0 と 0", rep.ExcludedFiles, rep.ExcludedMutants)
+	}
+
 	rep, got := run("b.go")
 	if f := files(got); !slices.Equal(f, []string{"a.go", "c.go"}) || rep.Total != 12 || rep.Builds != 0 || rep.Reused != 12 {
 		t.Errorf("b.go を除外: ファイル %v、全体 %d、ビルド %d、使い回し %d; want [a.go c.go]、12、0、12", f, rep.Total, rep.Builds, rep.Reused)
+	}
+	// 外した数は、判定の結果にはないが、Report に数える。
+	if rep.ExcludedFiles != 1 || rep.ExcludedMutants != 6 {
+		t.Errorf("b.go を除外: 除外したファイル %d 個、ミュータント %d 個; want 1 と 6", rep.ExcludedFiles, rep.ExcludedMutants)
 	}
 	if len(rep.Warnings) != 0 {
 		t.Errorf("b.go を除外: 警告 %q", rep.Warnings)
@@ -150,6 +158,9 @@ func TestRunExcludeFiles(t *testing.T) {
 	rep, got = run("sub/")
 	if f := files(got); !slices.Equal(f, []string{"a.go", "b.go"}) || rep.Builds != 0 {
 		t.Errorf("sub/ を除外: ファイル %v、ビルド %d; want [a.go b.go] と 0", f, rep.Builds)
+	}
+	if rep.ExcludedFiles != 1 || rep.ExcludedMutants != 6 {
+		t.Errorf("sub/ を除外: 除外したファイル %d 個、ミュータント %d 個; want 1 と 6", rep.ExcludedFiles, rep.ExcludedMutants)
 	}
 	rep, got = run()
 	sameStatus(t, "sub/ の除外を外した", first, got)
@@ -169,6 +180,9 @@ func TestRunExcludeFiles(t *testing.T) {
 	rep, got = c.runConfig(cfg)
 	if f := files(got); !slices.Equal(f, []string{"a.go", "c.go"}) || rep.Count(Pending) != 12 {
 		t.Errorf("dry-run: ファイル %v、Pending %d; want [a.go c.go] と 12", f, rep.Count(Pending))
+	}
+	if rep.ExcludedFiles != 1 || rep.ExcludedMutants != 6 {
+		t.Errorf("dry-run: 除外したファイル %d 個、ミュータント %d 個; want 1 と 6", rep.ExcludedFiles, rep.ExcludedMutants)
 	}
 
 	// パターンの誤りはエラーにする。
@@ -276,5 +290,20 @@ func TestRunSkipCallsUnused(t *testing.T) {
 	cfg.Mutators = []string{mutators.RORName, mutators.AORName}
 	if rep, _ := c.runConfig(cfg); len(rep.Warnings) != 0 {
 		t.Errorf("STMT を作らない回: 警告 %q, want なし", rep.Warnings)
+	}
+}
+
+// TestRunExcludeFilesSince は、--since のとき、外した数を変更範囲と交差するものだけで数えることを確かめます(判定する
+// ミュータントと、止めたミュータントの選び方に合わせる)。git は本物です。
+func TestRunExcludeFilesSince(t *testing.T) {
+	parallelRun(t)
+	c := fakeSinceRepo(t) // IsAdult の行を変えた
+	for _, dry := range []bool{false, true} {
+		cfg := c.config()
+		cfg.DryRun, cfg.Since, cfg.ExcludeFiles = dry, "HEAD", []string{"sample.go"}
+		rep, got := c.runConfig(cfg)
+		if len(got) != 0 || rep.ExcludedFiles != 1 || rep.ExcludedMutants != 5 {
+			t.Errorf("dry-run %v: 結果 %d 個、除外したファイル %d 個、ミュータント %d 個; want 0、1、5", dry, len(got), rep.ExcludedFiles, rep.ExcludedMutants)
+		}
 	}
 }

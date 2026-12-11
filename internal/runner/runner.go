@@ -175,6 +175,11 @@ type Report struct {
 	Since string
 	// DryRun は、Config.DryRun の実行(判定せずに一覧だけを出した)ことです。
 	DryRun bool
+	// ExcludedFiles と ExcludedMutants は、--exclude-files(Config.ExcludeFiles)で外したファイルの数と、そこに作るはず
+	// だったミュータントの数です(Total にも Results にも入らない)。--since のときは、変更範囲と交差するミュータントと、
+	// そのファイルだけを数えます。
+	ExcludedFiles   int
+	ExcludedMutants int
 	// Warnings は、止めずに続けたが利用者に知らせたいことです(先頭に「警告: 」は付けません)。
 	Warnings []string
 }
@@ -386,6 +391,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 
 	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since}
+	rep.ExcludedFiles, rep.ExcludedMutants = excludedCounts(changes, in.Excluded)
 	rep.warn(notices...)
 
 	// go list の結果は、テスト元を決めるのに使う(ビルド制約で外れるテストファイルを数えない。hasTests)。--cross-package
@@ -606,6 +612,7 @@ func dryRun(cfg Config, in *instrument.Instrumenter, changes *diff.Changes, noti
 	selected := sinceSelect(changes, in.Mutants)
 	ignored := sinceSelect(changes, ignoredMutants(in.Ignored))
 	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, DryRun: true}
+	rep.ExcludedFiles, rep.ExcludedMutants = excludedCounts(changes, in.Excluded)
 	rep.warn(notices...)
 	for _, m := range selected {
 		rep.Results = append(rep.Results, MutantResult{Mutant: m, Status: Pending})
@@ -613,6 +620,20 @@ func dryRun(cfg Config, in *instrument.Instrumenter, changes *diff.Changes, noti
 	rep.Results = append(rep.Results, ignoredResults(ignored, in.Ignored)...)
 	sortResults(rep.Results)
 	return rep
+}
+
+// excludedCounts は、--exclude-files で外したミュータント excluded のうち、changes と交差するもの(changes が nil なら
+// すべて)の、ファイルの数とミュータントの数です。
+func excludedCounts(changes *diff.Changes, excluded []instrument.Mutant) (files, mutants int) {
+	seen := map[string]bool{}
+	for _, m := range sinceSelect(changes, excluded) {
+		if !seen[m.File] {
+			seen[m.File] = true
+			files++
+		}
+		mutants++
+	}
+	return files, mutants
 }
 
 // ignoredMutants は、注釈で止めたミュータントと --skip-calls で外した文の、Mutant だけを返します(--since で選ぶため)。

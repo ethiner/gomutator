@@ -203,6 +203,32 @@ func TestSkipFile(t *testing.T) {
 	if len(all.Notices) != 1 {
 		t.Errorf("除外しないときの知らせ = %v, want 理由のない注釈の 1 個", all.Notices)
 	}
+	// 除外したファイルに作るはずだったミュータントは Excluded に残す(数を知らせるため)。
+	// 注釈は読まないので、除外しないときに注釈で止めたものも入る。
+	var wantIDs []int
+	for _, m := range append(slices.Clone(all.Mutants), ignoredOnly(all.Ignored)...) {
+		if filepath.Base(m.File) == "a_gen.go" {
+			wantIDs = append(wantIDs, m.ID)
+		}
+	}
+	var gotIDs []int
+	for _, m := range in.Excluded {
+		gotIDs = append(gotIDs, m.ID)
+	}
+	slices.Sort(wantIDs)
+	slices.Sort(gotIDs)
+	if len(wantIDs) == 0 || !slices.Equal(gotIDs, wantIDs) {
+		t.Errorf("Excluded の ID = %v, want %v", gotIDs, wantIDs)
+	}
+}
+
+// ignoredOnly は、止めたミュータントの Mutant だけを返します。
+func ignoredOnly(ignored []IgnoredMutant) []Mutant {
+	var out []Mutant
+	for _, m := range ignored {
+		out = append(out, m.Mutant)
+	}
+	return out
 }
 
 // sideEffectSrc は、外す呼び出し先(既定の --skip-calls の log と log/slog)を呼ぶ文のうち、受け手か引数の式に副作用を

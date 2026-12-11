@@ -170,6 +170,9 @@ type Instrumenter struct {
 	// ときと同じく、前回の記録に併合して保存する)。Options.SkipFile と SkipCall で外しただけの
 	// パッケージは入れません。
 	Filtered map[string]bool
+	// Excluded は、Options.SkipFile で外したファイルに作るはずだったミュータントです(判定せず、結果にも出さない。
+	// 外した数を知らせるため。注釈は読まないので、注釈で止まるものも入る)。
+	Excluded []Mutant
 	files    []*srcFile
 	pkgs     []*Package
 }
@@ -247,6 +250,9 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 			if excluded {
 				// 計画はしてから捨てる(ID と、同じ名前のスコープの番号を、除外の有無で変えないため)。注釈は読まない。
 				// map の range の包みは残す(ほかのファイルのミュータントの感染の記録で、map の順を変えるため)。
+				for _, s := range sites {
+					in.Excluded = append(in.Excluded, s.Mutants...)
+				}
 				sites = nil
 			}
 			var dirs []*directive

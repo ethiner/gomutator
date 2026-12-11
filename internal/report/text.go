@@ -50,18 +50,33 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 	}
 	if rep.DryRun {
 		fmt.Fprintf(w, "\n%s\n%s", dryRunLine(rep), dryRunPackages(rep))
-		if line := skippedCallsLine(rep); line != "" {
-			fmt.Fprintln(w, line)
-		}
+		silencedLines(w, rep)
 		return
 	}
 	fmt.Fprintf(w, "\n%s\n%s\n", scoreLine(rep), statsLine(rep))
 	if line := uninfectedLine(rep); line != "" {
 		fmt.Fprintln(w, line)
 	}
-	if line := skippedCallsLine(rep); line != "" {
-		fmt.Fprintln(w, line)
+	silencedLines(w, rep)
+}
+
+// silencedLines は、利用者の設定で判定から外したものの数の行(--skip-calls と --exclude-files)を書きます。text と
+// github の最後に出し、外していることに気づけるようにします。
+func silencedLines(w io.Writer, rep *runner.Report) {
+	for _, line := range []string{skippedCallsLine(rep), excludedFilesLine(rep)} {
+		if line != "" {
+			fmt.Fprintln(w, line)
+		}
 	}
+}
+
+// excludedFilesLine は、--exclude-files で外したファイルとミュータントの数の 1 行です(なければ空)。外したものは
+// 結果に出ないので、広すぎるパターン(internal/ など)が残っていても、この行のほかには見えません。
+func excludedFilesLine(rep *runner.Report) string {
+	if rep.ExcludedMutants == 0 {
+		return ""
+	}
+	return fmt.Sprintf("--exclude-files で外したファイル %d 個(ミュータント %d 個。判定せず、結果にも出していません)", rep.ExcludedFiles, rep.ExcludedMutants)
 }
 
 // skippedCallsLine は、--skip-calls で STMT の判定から外した文(Ignored)の数の 1 行です。なければ空です。既定で

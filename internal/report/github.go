@@ -68,9 +68,7 @@ func GitHub(w io.Writer, dir, dirFromRoot string, rep *runner.Report) error {
 	}
 	fmt.Fprintf(w, "::notice title=gomutator::%s\n", escapeData(scoreLine(rep)))
 	fmt.Fprintln(w, statsLine(rep))
-	if line := skippedCallsLine(rep); line != "" {
-		fmt.Fprintln(w, line)
-	}
+	silencedLines(w, rep)
 	return nil
 }
 

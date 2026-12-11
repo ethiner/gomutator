@@ -758,3 +758,31 @@ func TestSkippedCallsAllFormats(t *testing.T) {
 		t.Errorf("dry-run の text に %q がありません:\n%s", want, buf.String())
 	}
 }
+
+// TestExcludedFilesLine は、--exclude-files で外したファイルとミュータントの数を、text(dry-run も)と github の最後に
+// 1 行で出すことを確かめます(広すぎるパターンに気づけるように)。外したものがなければ出しません。
+func TestExcludedFilesLine(t *testing.T) {
+	dir := t.TempDir()
+	line := "--exclude-files で外したファイル 2 個(ミュータント 7 個。判定せず、結果にも出していません)\n"
+	for _, dry := range []bool{false, true} {
+		rep := &runner.Report{DryRun: dry, ExcludedFiles: 2, ExcludedMutants: 7}
+		var buf bytes.Buffer
+		Text(&buf, dir, rep)
+		if !strings.Contains(buf.String(), line) {
+			t.Errorf("dry-run %v: text に %q がありません:\n%s", dry, line, buf.String())
+		}
+		rep.ExcludedFiles, rep.ExcludedMutants = 0, 0
+		buf.Reset()
+		Text(&buf, dir, rep)
+		if strings.Contains(buf.String(), "--exclude-files") {
+			t.Errorf("dry-run %v: 外したものがないのに出しました:\n%s", dry, buf.String())
+		}
+	}
+	var buf bytes.Buffer
+	if err := GitHub(&buf, dir, "", &runner.Report{ExcludedFiles: 2, ExcludedMutants: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), line) {
+		t.Errorf("github に %q がありません:\n%s", line, buf.String())
+	}
+}
