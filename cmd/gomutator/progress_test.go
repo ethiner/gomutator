@@ -86,6 +86,17 @@ func TestProgressPlain(t *testing.T) {
 	}
 }
 
+// TestStartProgressQuiet は、startProgress が、端末でない出し方に初めの 30 秒の間を付けることを確かめます(render の
+// テストは progressPrinter を手で作るので、CLI の配線はここで見る)。
+func TestStartProgressQuiet(t *testing.T) {
+	var buf bytes.Buffer
+	pp := startProgress(&buf, runner.NewProgress())
+	defer pp.Stop()
+	if pp.tty || pp.quiet != progressBeat || pp.beat != progressBeat {
+		t.Errorf("端末 %v、初めの間 %s、間隔 %s; want false、%s、%s", pp.tty, pp.quiet, pp.beat, progressBeat, progressBeat)
+	}
+}
+
 // TestPlainEnv は、CI(環境変数 CI が空でない)と TERM=dumb では、標準エラーが端末でも行を書き直さないことを
 // 確かめます(PTY を割り当てる CI では、書き直す行がログに積もる)。
 func TestPlainEnv(t *testing.T) {
