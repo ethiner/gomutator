@@ -316,8 +316,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		envJob = start(ctx, func(ctx context.Context) (map[string]string, error) { return tc.goEnv(ctx, dir) })
 		defer envJob.stop()
 	}
-	// --cross-package は、キャッシュを使わなくても、テスト元を go list で調べる。
-	if (cfg.CacheDir != "" || cfg.CrossPackage) && !cfg.DryRun {
+	// go list は、キャッシュを使わなくても起こす(テスト元を、ビルド制約で外れるテストファイルを数えずに決めるため。
+	// hasTests。--cross-package は、ほかのパッケージのテストも調べる)。
+	if !cfg.DryRun {
 		depJob = start(ctx, func(ctx context.Context) (depSums, error) { return depHashes(ctx, tc, dir, patterns) })
 		defer depJob.stop()
 	}
@@ -398,6 +399,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 	}
 	sources := sourcesFor(pkgs, deps, cfg.CrossPackage)
+	// テストファイルがビルド制約ですべて外れるパッケージ。タグの付け忘れに気づけるよう、毎回出す(キャッシュに残さない)。
+	rep.warn(constrainedWarnings(pkgs, deps, in.Mutants)...)
 	sources.all = !cfg.CrossUncovered
 
 	// キャッシュ。保存先が空なら使わない。
@@ -652,6 +655,25 @@ func hasTests(p *instrument.Package, deps depSums) bool {
 		return len(lp.TestGoFiles)+len(lp.XTestGoFiles) > 0
 	}
 	return hasTestFiles(p.Dir)
+}
+
+// constrainedWarnings は、ミュータントのあるパッケージのうち、ディレクトリに *_test.go はあるが、今のビルドの設定
+// (GOFLAGS の -tags、GOOS など)ではすべて外れる(go list がテストファイルを返さない)ものの
+// 警告です。そのパッケージはテストのないパッケージとして判定するので、タグを付け忘れると、テストのないコードに見えます。
+func constrainedWarnings(pkgs []*instrument.Package, deps depSums, mutants []instrument.Mutant) []string {
+	withMutants := map[string]bool{}
+	for _, m := range mutants {
+		withMutants[m.PkgPath] = true
+	}
+	var out []string
+	for _, p := range pkgs {
+		lp, ok := deps.local[p.PkgPath]
+		if !ok || !withMutants[p.PkgPath] || len(lp.TestGoFiles)+len(lp.XTestGoFiles) > 0 || !hasTestFiles(p.Dir) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s のテストファイルは、今のビルドの設定(GOFLAGS の -tags、GOOS など)ですべて外れるので、テストのないパッケージとして判定します(タグの付いたテストを使うなら、GOFLAGS=-tags=… を付けて実行してください)", p.PkgPath))
+	}
+	return out
 }
 
 // hasTestFiles は、ディレクトリ dir にテストファイルがあるかを返します(ビルド制約は見ない)。

@@ -182,7 +182,8 @@ func (c *fakeEnv) crossConfig(cross bool, patterns ...string) Config {
 
 // TestRunCrossPackage は、--cross-package を付けたとき、テストのない b のミュータントを、b をリンクする a と、
 // テストファイルだけのパッケージ e2e のテストで判定することと、パターンに入れていないパッケージのテストは
-// 使わないことを確かめます。付けなければ、自分のパッケージのテストだけで判定し、go list も起こしません。
+// 使わないことを確かめます。付けなければ、自分のパッケージのテストだけで判定します(go list は、キャッシュを
+// 使わなくても、テスト元のテストファイルをビルド制約で数えるために起こす)。
 func TestRunCrossPackage(t *testing.T) {
 	parallelRun(t)
 	c := newCrossEnv(t)
@@ -192,12 +193,12 @@ func TestRunCrossPackage(t *testing.T) {
 		return realToolchain{}.listDeps(ctx, dir, patterns)
 	})
 
-	// フラグなしの ./...: ビルドは a の 1 回ずつ、実行は a の 3 個。キャッシュも使わないので go list は起こさない。
+	// フラグなしの ./...: ビルドは a の 1 回ずつ、実行は a の 3 個。キャッシュを使わなくても go list は起こす。
 	rep, _ := c.runConfig(c.crossConfig(false, "./..."))
 	checkCross(t, "フラグなし", rep, crossOff())
 	expectRuns(t, "フラグなし", rep, 1, 1, 3)
-	if listed != 0 {
-		t.Errorf("フラグなし: go list を %d 回起こした, want 0", listed)
+	if listed != 1 {
+		t.Errorf("フラグなし: go list を %d 回起こした, want 1", listed)
 	}
 	if score, _, _ := rep.Score(); score < 27.2 || score > 27.3 {
 		t.Errorf("フラグなし: スコア = %.1f%%, want 27.3%%(11 個中 3 個)", score)
@@ -210,7 +211,7 @@ func TestRunCrossPackage(t *testing.T) {
 	checkCross(t, "./...", rep, crossAll)
 	expectRuns(t, "./...", rep, 2, 2, 10)
 	if listed != 1 {
-		t.Errorf("./...: go list を %d 回起こした, want 1", listed)
+		t.Errorf("./...: go list を %d 回起こした, want 1(同じパターンなので、前の回の結果を使う)", listed)
 	}
 	if score, _, _ := rep.Score(); score < 81.8 || score > 81.9 {
 		t.Errorf("./...: スコア = %.1f%%, want 81.8%%(11 個中 9 個)", score)
