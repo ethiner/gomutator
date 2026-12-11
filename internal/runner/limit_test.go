@@ -161,3 +161,77 @@ func TestRunLimitTogether(t *testing.T) {
 		}
 	}
 }
+
+// heavyModule は、F を通るテストが TestHeavy の 1 本のモジュールです。
+var heavyModule = map[string]string{
+	"go.mod":      "module example.com/lim\n\ngo 1.22\n",
+	"lim.go":      "package lim\n\nfunc F(x int) bool { return x > 0 }\n",
+	"lim_test.go": "package lim\n\nimport \"testing\"\n\nfunc TestHeavy(t *testing.T) {}\n",
+}
+
+// TestRunLimitSwitchBinary は、テスト 1 本の起動の既定の上限が、カバレッジの測定のバイナリで測った時間 d だけで
+// なく、判定と同じ切り替え用のバイナリで、変異なしにそのテストだけを実行した時間(記録か単独の確かめ)からも
+// 決まることを確かめます。TestHeavy は、測定では 1 秒、計装の入った切り替え用のバイナリ
+// では 10 秒かかります(計装の重いテスト)。d だけで決めると上限は 3×1+5 = 8 秒で、変異なしでも終わる起動が
+// 時間切れになり、確かめが弱くて生き残る F >→>= が Timeout(検出)に化けます。上限は 3×10+5 = 35 秒で、
+// F >→>= は Survived、止まらなくなる F >→< は Timeout、ほかは Killed のままです(前の上限と同じ判定)。
+func TestRunLimitSwitchBinary(t *testing.T) {
+	parallelRun(t)
+	for _, tc := range []struct {
+		name              string
+		noInf, recordFail bool
+	}{
+		{"記録の時間", false, false},
+		{"単独の確かめの時間(記録が落ちた)", false, true},
+		{"単独の確かめの時間(--no-infection)", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			world := map[string][]*fakeTest{"example.com/lim": {
+				{name: "TestHeavy", covers: []string{"F"}, took: time.Second, runTook: 10 * time.Second,
+					survive: []string{"F >→>="}, hang: []string{"F >→<"}, recordFail: tc.recordFail},
+			}}
+			c := newFakeEnv(t, heavyModule, world)
+			c.cacheDir = ""
+			cfg := c.config()
+			cfg.NoInfection = tc.noInf
+			_, got := c.runConfig(cfg)
+			res := byName(got)
+			for name, want := range map[string]Status{"F >→>=": Survived, "F >→<": Timeout, "F >→<=": Killed} {
+				if r := res[name]; r.Status != want {
+					t.Errorf("%s: %s, want %s", name, r.Status, want)
+				}
+			}
+			for _, name := range []string{"F >→>=", "F >→<", "F >→<="} {
+				if l := fmt.Sprint(c.f.launchLimits(name)); l != "[TestHeavy=35s]" {
+					t.Errorf("%s の起動と上限 %s, want [TestHeavy=35s](切り替え用のバイナリの 10 秒の 3 倍に 5 秒)", name, l)
+				}
+			}
+		})
+	}
+}
+
+// TestRunLimitSwitchBinaryCross は、ほかのパッケージのテスト元(--cross-package)のテスト 1 本の起動でも、上限の下限に
+// 切り替え用のバイナリの時間を使うことを確かめます。a.TestSign は、測定では 1 秒、切り替え用のバイナリでは 10 秒です。
+// b.Pos の >→>= は a.TestSign を通り抜けるので、a の起動が時間切れに化けずに終わり、e2e.TestZero で落ちます(d だけで
+// 決めると、a の起動の上限は 8 秒で、Timeout になって e2e まで進まない)。
+func TestRunLimitSwitchBinaryCross(t *testing.T) {
+	parallelRun(t)
+	world := crossWorld()
+	world["example.com/cross/a"][0].took = time.Second
+	world["example.com/cross/a"][0].runTook = 10 * time.Second
+	c := newFakeEnv(t, crossModule, world)
+	c.f.list = memoList(realToolchain{}.listDeps) // テスト元とリンク先は go list から決める(newCrossEnv と同じ)
+	rep, _ := c.runConfig(c.crossConfig(true, "./..."))
+	var r MutantResult
+	for _, x := range rep.Results {
+		if crossKey(x) == "b/Pos:>→>=" {
+			r = x
+		}
+	}
+	if r.Status != Killed || r.KilledBy != "example.com/cross/e2e.TestZero" {
+		t.Errorf("b.Pos >→>=: %s(%s), want Killed(e2e.TestZero)", r.Status, r.KilledBy)
+	}
+	if l := fmt.Sprint(c.f.launchLimits("Pos >→>=")); !strings.HasPrefix(l, "[TestSign=35s ") {
+		t.Errorf("Pos >→>= の起動と上限 %s, want a.TestSign は 35 秒(切り替え用のバイナリの 10 秒の 3 倍に 5 秒)", l)
+	}
+}

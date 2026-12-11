@@ -146,6 +146,15 @@ type fakeTest struct {
 	// took は、カバレッジの測定で測ったことにする時間と、ミュータントを有効にした実行で足す時間です
 	// (待たない)。
 	took time.Duration
+	// runTook が 0 でなければ、切り替え用のバイナリでの時間です(ミュータントを有効にした実行で足す時間と、変異なしに
+	// このテストだけを実行したとき(単独の確かめと記録)の時間)。カバレッジの測定は took のままです。計装の重い
+	// テストで、測定のバイナリより判定のバイナリが遅い世界の代わりです。
+	runTook time.Duration
+}
+
+// runTime は、切り替え用のバイナリでの時間です(runTook、なければ took)。
+func (t *fakeTest) runTime() time.Duration {
+	return cmp.Or(t.runTook, t.took)
 }
 
 // fakeRun はミュータントの実行 1 回の記録です。
@@ -473,6 +482,7 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 			return 0, fmt.Errorf("%w: exit status 1%w", errBaselineFailed, fakeExit{})
 		}
 	}
+	took := fakeBaselineTime
 	if p := f.pkgs[f.bins[bin]]; p != nil {
 		ran := map[string]bool{}
 		dirty := false
@@ -481,6 +491,9 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 			if run == nil || run.MatchString(t.name) {
 				selected = append(selected, t)
 			}
+		}
+		if run != nil && len(selected) == 1 {
+			took = selected[0].runTime() // テスト 1 本だけの実行(単独の確かめ)は、そのテストの時間
 		}
 		for _, t := range selected {
 			if t.broken || t.baselineBroken || t.soloBroken && len(selected) == 1 || t.after != "" && ran[t.after] || t.failsIfDirty && dirty ||
@@ -491,7 +504,7 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 			dirty = (dirty || t.dirties) && !t.cleans
 		}
 	}
-	return fakeBaselineTime, nil
+	return took, nil
 }
 
 func (f *fakeToolchain) binPkg(bin string) string {
@@ -659,7 +672,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 	f.runs = append(f.runs, rec)
 	took := fakeRunTime
 	for _, t := range selected {
-		took += t.took
+		took += t.runTime()
 	}
 	if timeout <= took {
 		return Timeout, "", nil
