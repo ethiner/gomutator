@@ -184,15 +184,18 @@ func TestRunLimitSwitchBinary(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
 		noInf, recordFail bool
+		recordTook        time.Duration
 	}{
-		{"記録の時間", false, false},
-		{"単独の確かめの時間(記録が落ちた)", false, true},
-		{"単独の確かめの時間(--no-infection)", true, false},
+		{"記録の時間", false, false, 0},
+		{"単独の確かめの時間(記録が落ちた)", false, true, 0},
+		{"単独の確かめの時間(--no-infection)", true, false, 0},
+		// 記録のモードは 40 秒かかるが、自分のテスト元なので、変異なしの全テストの時間 T(10 秒)で抑える
+		{"記録のモードが重い", false, false, 40 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			world := map[string][]*fakeTest{"example.com/lim": {
 				{name: "TestHeavy", covers: []string{"F"}, took: time.Second, runTook: 10 * time.Second,
-					survive: []string{"F >→>="}, hang: []string{"F >→<"}, recordFail: tc.recordFail},
+					survive: []string{"F >→>="}, hang: []string{"F >→<"}, recordFail: tc.recordFail, recordTook: tc.recordTook},
 			}}
 			c := newFakeEnv(t, heavyModule, world)
 			c.cacheDir = ""
@@ -207,7 +210,7 @@ func TestRunLimitSwitchBinary(t *testing.T) {
 			}
 			for _, name := range []string{"F >→>=", "F >→<", "F >→<="} {
 				if l := fmt.Sprint(c.f.launchLimits(name)); l != "[TestHeavy=35s]" {
-					t.Errorf("%s の起動と上限 %s, want [TestHeavy=35s](切り替え用のバイナリの 10 秒の 3 倍に 5 秒)", name, l)
+					t.Errorf("%s の起動と上限 %s, want [TestHeavy=35s](切り替え用のバイナリの 10 秒の 3 倍に 5 秒。記録のモードが重くても、自分のテスト元では T の 10 秒で抑える)", name, l)
 				}
 			}
 		})
@@ -215,14 +218,17 @@ func TestRunLimitSwitchBinary(t *testing.T) {
 }
 
 // TestRunLimitSwitchBinaryCross は、ほかのパッケージのテスト元(--cross-package)のテスト 1 本の起動でも、上限の下限に
-// 切り替え用のバイナリの時間を使うことを確かめます。a.TestSign は、測定では 1 秒、切り替え用のバイナリでは 10 秒です。
-// b.Pos の >→>= は a.TestSign を通り抜けるので、a の起動が時間切れに化けずに終わり、e2e.TestZero で落ちます(d だけで
-// 決めると、a の起動の上限は 8 秒で、Timeout になって e2e まで進まない)。
+// 切り替え用のバイナリの時間を使うことを確かめます。a.TestSign は、測定では 1 秒、切り替え用のバイナリでは 10 秒、
+// 記録のモードでは 40 秒です。b.Pos の >→>= は a.TestSign を通り抜けるので、a の起動が時間切れに化けずに終わり、
+// e2e.TestZero で落ちます(d だけで決めると、a の起動の上限は 8 秒で、Timeout になって e2e まで進まない)。ほかの
+// テスト元では、全テストの変異なしの実行をしたかどうかが Run の組み立てで変わるので、記録の時間を T で抑えず、
+// 上限は 3×40+5 = 125 秒です。
 func TestRunLimitSwitchBinaryCross(t *testing.T) {
 	parallelRun(t)
 	world := crossWorld()
 	world["example.com/cross/a"][0].took = time.Second
 	world["example.com/cross/a"][0].runTook = 10 * time.Second
+	world["example.com/cross/a"][0].recordTook = 40 * time.Second
 	c := newFakeEnv(t, crossModule, world)
 	c.f.list = memoList(realToolchain{}.listDeps) // テスト元とリンク先は go list から決める(newCrossEnv と同じ)
 	rep, _ := c.runConfig(c.crossConfig(true, "./..."))
@@ -235,8 +241,8 @@ func TestRunLimitSwitchBinaryCross(t *testing.T) {
 	if r.Status != Killed || r.KilledBy != "example.com/cross/e2e.TestZero" {
 		t.Errorf("b.Pos >→>=: %s(%s), want Killed(e2e.TestZero)", r.Status, r.KilledBy)
 	}
-	if l := fmt.Sprint(c.f.launchLimits("Pos >→>=")); !strings.HasPrefix(l, "[TestSign=35s ") {
-		t.Errorf("Pos >→>= の起動と上限 %s, want a.TestSign は 35 秒(切り替え用のバイナリの 10 秒の 3 倍に 5 秒)", l)
+	if l := fmt.Sprint(c.f.launchLimits("Pos >→>=")); !strings.HasPrefix(l, "[TestSign=2m5s ") {
+		t.Errorf("Pos >→>= の起動と上限 %s, want a.TestSign は 125 秒(記録のモードの 40 秒の 3 倍に 5 秒。ほかのテスト元は T で抑えない)", l)
 	}
 }
 
