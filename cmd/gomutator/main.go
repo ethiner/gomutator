@@ -112,6 +112,8 @@ run のフラグ:
   --dry-run            判定せずに、判定するミュータントの一覧と、mutator ごととパッケージごとの数だけを出す
                        (ビルドもテストもせず、前回の結果も読み書きしない)。--since などの絞り込みはそのまま効く。
                        --format は text と json だけ(json の状態は Pending)
+  --no-progress        進み具合を標準エラーに出さない。出すときは、標準エラーが端末なら 1 行を毎秒書き直し、
+                       端末でなければ(CI のログなど)、作業をするパッケージの始まりと 30 秒ごとに 1 行を出す
   --exclude-files <パターン,…>
                        合うファイルにミュータントを作らない(結果にも出さない)。何度でも書ける。/ を含まない
                        パターンはファイル名(*_gen.go)、含むパターンはカレントディレクトリからの相対パス
@@ -170,6 +172,7 @@ type runOptions struct {
 	timeout   time.Duration // テストバイナリの起動 1 回の上限。0 なら変異なしの実行時間から決める
 	parallel  int           // 同時に実行する数。0 なら runner.DefaultParallel
 	dryRun    bool          // 判定せずに一覧だけを出す
+	noProg    bool          // --no-progress(進み具合を出さない)
 	// excludeFiles は --exclude-files のパターンです(カンマで分けたものを、書いた順に)。
 	excludeFiles []string
 	// skipCalls は --skip-calls を mutators.ExpandSkipCalls で広げたものです。省いたときは既定のリストです。
@@ -230,6 +233,11 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, fmt.Errorf("--no-infection は値を取りません: %s", a)
 			}
 			o.noInf = true
+		case "no-progress":
+			if hasValue {
+				return o, fmt.Errorf("--no-progress は値を取りません: %s", a)
+			}
+			o.noProg = true
 		case "dry-run":
 			if hasValue {
 				return o, fmt.Errorf("--dry-run は値を取りません: %s", a)
@@ -341,6 +349,13 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	// 進み具合は標準エラーに出す(標準出力の結果を汚さない)。dry-run はすぐ終わるので出さない。
+	var progress *runner.Progress
+	var printer *progressPrinter
+	if !opts.noProg && !opts.dryRun {
+		progress = runner.NewProgress()
+		printer = startProgress(stderr, progress)
+	}
 	rep, err := runMutation(ctx, runner.Config{
 		Dir: dir, Patterns: opts.patterns,
 		// 前回の結果は、カレントディレクトリの .gomutator/ に置く。
@@ -356,8 +371,11 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		DryRun:         opts.dryRun,
 		ExcludeFiles:   opts.excludeFiles,
 		SkipCalls:      opts.skipCalls,
+		Progress:       progress,
 		ToolVersion:    version,
 	})
+	// 結果や警告、エラーを出す前に止める(端末なら行を消す)。
+	printer.Stop()
 	if err != nil {
 		fmt.Fprintf(stderr, "gomutator: %v\n", err)
 		return 1
