@@ -28,11 +28,13 @@ import (
 // なるので、% だけを選ぶには AOR:%→* と書く)。
 //
 // ignore の効く範囲は、置き場所で決まります。
-//   - 行の末尾(同じ行の前にコードがある): その行と、その行で始まるか終わる文。
+//   - 行の末尾(同じ行の前にコードがある): その行と、その行で始まるか終わる文を消す STMT(文のほかの行の演算子は
+//     止めない)。
 //   - トップレベルの宣言の doc コメントの中: その宣言の全体(関数なら本体のすべて)。
-//   - それ以外の独立した行: そのコメントのまとまり(続けて書いたコメント)の次の行と、その行で始まる文。
+//   - それ以外の独立した行: そのコメントのまとまり(続けて書いたコメント)の次の行と、その行で始まる文(ラベルだけの
+//     行なら、ラベルの次の文)。
 //
-// 文は複数の行にわたるものも全体です。ただし if、for、switch、select、case は本体の前
+// 独立した行の注釈の文は、複数の行にわたるものも全体です。ただし if、for、switch、select、case は本体の前
 // (条件や式の終わりの { か :)まで、関数リテラルの本体は除きます(本体の文には、それぞれ注釈を書く)。
 // 行と文の範囲は、//line を無視した元ファイルの位置(Mutant.Pos)で比べます。
 const (
@@ -113,6 +115,8 @@ type directive struct {
 	targets []target // nil ならすべて(all)
 	reason  string
 	// 効く範囲。file なら全体、decl なら [from, to) のオフセット、どちらでもなければ line の行と、heads の文。
+	// trailing(行の末尾の注釈)なら、heads の文は、文そのものを消す STMT にだけ効く。
+	trailing bool
 	file     bool
 	decl     bool
 	from, to int
@@ -169,7 +173,13 @@ func (d *directive) inScope(m Mutant) bool {
 	case d.decl:
 		return d.from <= m.Pos.Offset && m.Pos.Offset < d.to
 	}
-	return d.line == m.Pos.Line || slices.ContainsFunc(d.heads, func(h head) bool { return h.contains(m.Pos.Offset) })
+	return d.line == m.Pos.Line || slices.ContainsFunc(d.heads, func(h head) bool {
+		if d.trailing {
+			// 行の末尾の注釈は、ほかの行の演算子を止めない。文の STMT は文の始まりにある。
+			return m.Mutator == mutators.StmtName && m.Pos.Offset == h.from
+		}
+		return h.contains(m.Pos.Offset)
+	})
 }
 
 // parseDirectives は、ファイル f の注釈を読みます。書き方の誤りは知らせにして、その注釈は効かせません。
@@ -214,7 +224,7 @@ func parseDirectives(f *ast.File, tf *token.File, src []byte) ([]*directive, []N
 				// 行の末尾ならその行で始まるか終わる文、独立した行なら次の行で始まる文にも効かせる。
 				d.line = tf.PositionFor(g.End(), false).Line + 1
 				if isTrailing {
-					d.line = pos.Line
+					d.line, d.trailing = pos.Line, true
 				}
 				if heads == nil {
 					heads = stmtHeads(f, tf)
@@ -394,40 +404,52 @@ type stmtHead struct {
 	first, last int       // //line を無視した行
 }
 
-// stmtHeads は、ファイル f の文の範囲を集めます。
+// stmtHeads は、ファイル f の文の範囲を集めます。ラベルの付いた文は、ラベルの行で始まる文としても入れます(ラベル
+// だけの行の上に書いた独立した行の注釈を、ラベルの次の文に効かせるため)。
 func stmtHeads(f *ast.File, tf *token.File) []stmtHead {
 	var out []stmtHead
+	line := func(p token.Pos) int { return tf.PositionFor(p, false).Line }
 	ast.Inspect(f, func(n ast.Node) bool {
-		var end token.Pos
-		switch s := n.(type) {
-		case *ast.BlockStmt, *ast.LabeledStmt, *ast.EmptyStmt:
-			return true
-		case *ast.IfStmt:
-			end = s.Body.Lbrace + 1
-		case *ast.ForStmt:
-			end = s.Body.Lbrace + 1
-		case *ast.RangeStmt:
-			end = s.Body.Lbrace + 1
-		case *ast.SwitchStmt:
-			end = s.Body.Lbrace + 1
-		case *ast.TypeSwitchStmt:
-			end = s.Body.Lbrace + 1
-		case *ast.SelectStmt:
-			end = s.Body.Lbrace + 1
-		case *ast.CaseClause:
-			end = s.Colon + 1
-		case *ast.CommClause:
-			end = s.Colon + 1
-		case ast.Stmt, *ast.GenDecl, *ast.ValueSpec:
-			end = n.End()
-		default:
+		if l, ok := n.(*ast.LabeledStmt); ok {
+			if end, ok := headEnd(l.Stmt); ok {
+				out = append(out, stmtHead{node: l.Stmt, end: end, first: line(l.Pos()), last: line(end - 1)})
+			}
 			return true
 		}
-		out = append(out, stmtHead{node: n, end: end,
-			first: tf.PositionFor(n.Pos(), false).Line, last: tf.PositionFor(end-1, false).Line})
+		if end, ok := headEnd(n); ok {
+			out = append(out, stmtHead{node: n, end: end, first: line(n.Pos()), last: line(end - 1)})
+		}
 		return true
 	})
 	return out
+}
+
+// headEnd は、文 n の注釈を広げる範囲の終わり(含まない)を返します。if、for、switch、select は本体の { まで、case は
+// : までです。範囲にしないもの(ブロック、ラベル、空の文、文でないもの)は false です。
+func headEnd(n ast.Node) (token.Pos, bool) {
+	switch s := n.(type) {
+	case *ast.BlockStmt, *ast.LabeledStmt, *ast.EmptyStmt:
+		return 0, false
+	case *ast.IfStmt:
+		return s.Body.Lbrace + 1, true
+	case *ast.ForStmt:
+		return s.Body.Lbrace + 1, true
+	case *ast.RangeStmt:
+		return s.Body.Lbrace + 1, true
+	case *ast.SwitchStmt:
+		return s.Body.Lbrace + 1, true
+	case *ast.TypeSwitchStmt:
+		return s.Body.Lbrace + 1, true
+	case *ast.SelectStmt:
+		return s.Body.Lbrace + 1, true
+	case *ast.CaseClause:
+		return s.Colon + 1, true
+	case *ast.CommClause:
+		return s.Colon + 1, true
+	case ast.Stmt, *ast.GenDecl, *ast.ValueSpec:
+		return n.End(), true
+	}
+	return 0, false
 }
 
 // head は、文の範囲 s を、オフセットの範囲と、除く関数リテラルの本体にします。

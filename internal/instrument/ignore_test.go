@@ -483,6 +483,54 @@ func TestIgnoreAmbiguousScope(t *testing.T) {
 	}
 }
 
+// ignoreTrailSrc は、行の末尾の注釈を、複数行の文の最初か最後の行に書いた形です。
+// 行の末尾の注釈は、その行のミュータントと、その行で始まるか終わる文そのものを消す STMT にだけ効き、文のほかの行の
+// 演算子は止めない(書いた行と違う行のものを黙って止めない)。独立した行の注釈がラベルの上にあるときは、ラベルの
+// 次の文に効く。
+const ignoreTrailSrc = `package p
+
+func check(...bool) bool { return true }
+func use(...any)         {}
+
+func T(a, b, c, d int) bool {
+	_ = check(a > b, //gomutator:ignore ROR a>b だけ
+		c < d)
+	_ = check(a > b,
+		c < d) //gomutator:ignore ROR:<= c<d の境界だけ
+	use(a,
+		b) //gomutator:ignore STMT 呼び出しを消しても見分けられない
+	//gomutator:ignore ROR ループの境界
+outer:
+	for i := 0; i < a; i++ {
+		break outer
+	}
+	return true
+}
+`
+
+func TestIgnoreTrailingLine(t *testing.T) {
+	in, err := New([]*Package{checkPkg(t, t.TempDir(), ignoreTrailSrc)}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ignoredOf(in)
+	perLine := map[int]int{}
+	for k := range got {
+		var line int
+		fmt.Sscanf(k, "%d:", &line)
+		perLine[line]++
+	}
+	if want := map[int]int{7: 5, 10: 1, 11: 1, 15: 5}; !maps.Equal(perLine, want) {
+		t.Errorf("行ごとに止めた数 = %v, want %v\n%v", perLine, want, got)
+	}
+	if _, ok := got["10:ROR:<→<="]; !ok {
+		t.Errorf("10 行の < → <= を止めていません: %v", got)
+	}
+	if len(in.Notices) != 0 {
+		t.Errorf("知らせ = %v", in.Notices)
+	}
+}
+
 // ignoreStmtSrc は、複数行の文に書いた注釈の範囲を見るソースです(行で比べていたので、文の
 // 終わりの行の注釈が文の先頭の STMT に当たらず、if の条件の 2 行目の ROR は黙って判定に残っていた)。
 const ignoreStmtSrc = `package p
