@@ -531,6 +531,33 @@ func TestIgnoreTrailingLine(t *testing.T) {
 	}
 }
 
+// TestIgnoreAmbiguousFile は、file の範囲の取り違えの知らせを確かめます。置換で当たる
+// ものがあれば(p != nil → ==)出さず、元で当たるものだけなら出して ROR:元→* を勧めます。ROR:==->* も読みます。
+func TestIgnoreAmbiguousFile(t *testing.T) {
+	p := checkFiles(t, t.TempDir(), map[string]string{
+		"hit.go":  "//gomutator:file-ignore ROR:== nil の見比べは見ない\npackage p\n\nfunc Hit(p *int, a, b int) bool { return p != nil && a == b }\n",
+		"orig.go": "//gomutator:file-ignore ROR:== 置換が == のものがない\npackage p\n\nfunc Orig(a, b int) bool { return a == b }\n",
+		"star.go": "//gomutator:file-ignore ROR:==->* 元が == のものすべて\npackage p\n\nfunc Star(a, b int) bool { return a == b }\n",
+	})
+	in, err := New([]*Package{p}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	perFile := map[string]int{}
+	for _, m := range in.Ignored {
+		perFile[filepath.Base(m.File)]++
+	}
+	// hit.go は p != nil → == の 1 個(a == b の 5 個は元が ==)、star.go は a == b の 5 個。
+	if want := map[string]int{"hit.go": 1, "star.go": 5}; !maps.Equal(perFile, want) {
+		t.Errorf("ファイルごとに止めた数 = %v, want %v", perFile, want)
+	}
+	if len(in.Notices) != 1 || filepath.Base(in.Notices[0].Pos.Filename) != "orig.go" ||
+		!strings.HasPrefix(in.Notices[0].Msg, "//gomutator:file-ignore の ROR:== は、置換が == のものはなく、元が == のもの(== → ") ||
+		!strings.Contains(in.Notices[0].Msg, "元が == のものを止めるときは ROR:==→* と書いてください)") {
+		t.Errorf("知らせ = %v, want orig.go の 1 個だけ", in.Notices)
+	}
+}
+
 // ignoreStmtSrc は、複数行の文に書いた注釈の範囲を見るソースです(行で比べていたので、文の
 // 終わりの行の注釈が文の先頭の STMT に当たらず、if の条件の 2 行目の ROR は黙って判定に残っていた)。
 const ignoreStmtSrc = `package p
