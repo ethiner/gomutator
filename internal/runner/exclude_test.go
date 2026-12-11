@@ -1,0 +1,172 @@
+package runner
+
+import (
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestFileExcluder(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"gen":    filepath.Join(dir, "a_gen.go"),
+		"legacy": filepath.Join(dir, "internal", "legacy", "x.go"),
+		"deep":   filepath.Join(dir, "internal", "legacy", "sub", "y.go"),
+		"main":   filepath.Join(dir, "cmd", "tool", "main.go"),
+		"mock":   filepath.Join(dir, "pkg", "mock_store.go"),
+		"out":    filepath.Join(filepath.Dir(dir), "other", "z_gen.go"), // dir の外(ファイル名のパターンだけが合う)
+	}
+	for _, c := range []struct {
+		pattern string
+		want    []string
+	}{
+		{"*_gen.go", []string{"gen", "out"}},
+		{"internal/legacy/", []string{"deep", "legacy"}},
+		{"internal/legacy/**", []string{"deep", "legacy"}},
+		{"internal/legacy/*.go", []string{"legacy"}},
+		{"cmd/**/main.go", []string{"main"}},
+		{"**/mock_*.go", []string{"mock"}},
+		{"./pkg/mock_*.go", []string{"mock"}},
+		{"**", []string{"deep", "gen", "legacy", "main", "mock", "out"}}, // / を含まないので、ファイル名で比べる
+		{"x.go", []string{"legacy"}},
+	} {
+		ex, err := newFileExcluder(dir, []string{c.pattern})
+		if err != nil {
+			t.Fatalf("%s: %v", c.pattern, err)
+		}
+		var got []string
+		for name, path := range files {
+			if ex.match(path) {
+				got = append(got, name)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: 合うファイル = %v, want %v", c.pattern, got, c.want)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		// Windows では \ も区切りとして読む。
+		ex, err := newFileExcluder(dir, []string{`internal\legacy\*.go`})
+		if err != nil || !ex.match(files["legacy"]) {
+			t.Errorf(`internal\legacy\*.go が合いません(エラー %v)`, err)
+		}
+	}
+	for _, bad := range []string{"", "[", "../x.go", "a/../b.go", "/abs/x.go", filepath.Join(dir, "a.go")} {
+		if _, err := newFileExcluder(dir, []string{bad}); err == nil {
+			t.Errorf("%q をエラーにしません", bad)
+		}
+	}
+
+	// 当たらなかったパターンを知らせる。
+	ex, err := newFileExcluder(dir, []string{"*_gen.go", "nothing_*.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex.match(files["gen"])
+	ex.match(files["mock"])
+	if got := ex.unused(); len(got) != 1 || !strings.Contains(got[0], "--exclude-files のパターン nothing_*.go に当たるファイルがありません") {
+		t.Errorf("知らせ = %q", got)
+	}
+	if ex, _ := newFileExcluder(dir, nil); ex != nil {
+		t.Error("パターンがないのに nil ではありません")
+	}
+}
+
+// excludeModule は、ファイルの除外を見るモジュールです(ex に 2 つのファイル、sub に 1 つ)。
+var excludeModule = map[string]string{
+	"go.mod":        "module example.com/ex\n\ngo 1.22\n",
+	"a.go":          "package ex\n\nfunc IsAdult(age int) bool { return age >= 18 }\n",
+	"b.go":          "package ex\n\nfunc IsChild(age int) bool { return age < 13 }\n",
+	"a_test.go":     "package ex\n\nimport \"testing\"\n\nfunc TestAge(t *testing.T) {}\n",
+	"sub/c.go":      "package sub\n\nfunc Positive(x int) bool { return x > 0 }\n",
+	"sub/c_test.go": "package sub\n\nimport \"testing\"\n\nfunc TestPositive(t *testing.T) {}\n",
+}
+
+func excludeWorld() map[string][]*fakeTest {
+	return map[string][]*fakeTest{
+		"example.com/ex":     {{name: "TestAge", covers: []string{"IsAdult", "IsChild"}, survive: []string{"IsAdult >=→>"}}},
+		"example.com/ex/sub": {{name: "TestPositive", covers: []string{"Positive"}}},
+	}
+}
+
+// TestRunExcludeFiles は、--exclude-files で除外したファイルのミュータントを作らず、結果にも出さないことと、キャッシュ
+// との関係を確かめます。除外はキーに入れず、併合もしません。パッケージの一部のファイルを除外した回は、そのパッケージの
+// 記録を判定したものだけで保存し直すので、除外を外すと、除外していたミュータントだけを 2 段目で判定します。パッケージの
+// すべてのファイルを除外した回は、そのパッケージの記録に触らないので、除外を外すと 1 段目で使い回します。
+func TestRunExcludeFiles(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, excludeModule, excludeWorld())
+	run := func(patterns ...string) (*Report, map[string]MutantResult) {
+		t.Helper()
+		cfg := c.config()
+		cfg.Mutators = nil // --mutators で絞ると、それだけで併合するので、すべての mutator で回す
+		cfg.ExcludeFiles = patterns
+		return c.runConfig(cfg)
+	}
+	files := func(got map[string]MutantResult) []string {
+		var out []string
+		for _, r := range got {
+			if name := filepath.ToSlash(r.Pos.Filename); !slices.Contains(out, name[strings.LastIndex(name, "/")+1:]) {
+				out = append(out, name[strings.LastIndex(name, "/")+1:])
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	// IsAdult、IsChild、Positive は、どれも ROR 5 と ZERO 1。
+	rep, first := run()
+	if len(first) != 18 || rep.Builds != 2 {
+		t.Fatalf("1 回目: 結果 %d 個、ビルド %d 回; want 18 と 2", len(first), rep.Builds)
+	}
+
+	rep, got := run("b.go")
+	if f := files(got); !slices.Equal(f, []string{"a.go", "c.go"}) || rep.Total != 12 || rep.Builds != 0 || rep.Reused != 12 {
+		t.Errorf("b.go を除外: ファイル %v、全体 %d、ビルド %d、使い回し %d; want [a.go c.go]、12、0、12", f, rep.Total, rep.Builds, rep.Reused)
+	}
+	if len(rep.Warnings) != 0 {
+		t.Errorf("b.go を除外: 警告 %q", rep.Warnings)
+	}
+
+	// 除外を外すと、b.go のミュータントだけを判定する(記録を併合していないため)。
+	rep, got = run()
+	sameStatus(t, "除外を外した", first, got)
+	if rep.Builds != 1 || rep.Reused != 12 {
+		t.Errorf("除外を外した: ビルド %d、使い回し %d; want 1 と 12(b.go の 6 個だけを判定)", rep.Builds, rep.Reused)
+	}
+
+	// パッケージのすべてのファイルを除外すると、そのパッケージの記録には触らない。
+	rep, got = run("sub/")
+	if f := files(got); !slices.Equal(f, []string{"a.go", "b.go"}) || rep.Builds != 0 {
+		t.Errorf("sub/ を除外: ファイル %v、ビルド %d; want [a.go b.go] と 0", f, rep.Builds)
+	}
+	rep, got = run()
+	sameStatus(t, "sub/ の除外を外した", first, got)
+	if rep.Builds != 0 || rep.Reused != 18 {
+		t.Errorf("sub/ の除外を外した: ビルド %d、使い回し %d; want 0 と 18", rep.Builds, rep.Reused)
+	}
+
+	// 当たらないパターンは警告にする。
+	rep, _ = run("nothing_*.go", "b.go")
+	if len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "nothing_*.go") {
+		t.Errorf("当たらないパターン: 警告 %q", rep.Warnings)
+	}
+
+	// dry-run でも同じく除外する。
+	cfg := c.config()
+	cfg.Mutators, cfg.ExcludeFiles, cfg.DryRun = nil, []string{"b.go"}, true
+	rep, got = c.runConfig(cfg)
+	if f := files(got); !slices.Equal(f, []string{"a.go", "c.go"}) || rep.Count(Pending) != 12 {
+		t.Errorf("dry-run: ファイル %v、Pending %d; want [a.go c.go] と 12", f, rep.Count(Pending))
+	}
+
+	// パターンの誤りはエラーにする。
+	cfg = c.config()
+	cfg.ExcludeFiles = []string{"../x.go"}
+	if _, err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "--exclude-files") {
+		t.Errorf("誤ったパターン: エラー %v", err)
+	}
+}

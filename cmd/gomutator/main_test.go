@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -469,5 +470,32 @@ func TestRunDryRunFlag(t *testing.T) {
 	}
 	if o, err := parseRunArgs([]string{"--dry-run", "--format", "json"}); err != nil || !o.dryRun || o.format != "json" {
 		t.Errorf("--dry-run --format json = %+v, %v", o, err)
+	}
+}
+
+// TestRunSilenceFlags は、--exclude-files を読んで runner.Config に渡すことを確かめます。何度でも書けて、カンマで
+// 区切れます。
+func TestRunSilenceFlags(t *testing.T) {
+	t.Chdir(t.TempDir())
+	var got runner.Config
+	fake := func(_ context.Context, cfg runner.Config) (*runner.Report, error) {
+		got = cfg
+		return &runner.Report{}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"run", "./..."}, &stdout, &stderr, fake); code != 0 || got.ExcludeFiles != nil {
+		t.Fatalf("フラグなし: 終了コード %d、ExcludeFiles %q\nstderr:\n%s", code, got.ExcludeFiles, stderr.String())
+	}
+	args := []string{"run", "--exclude-files", "*_gen.go,internal/legacy/", "--exclude-files=mock_*.go", "./..."}
+	if code := run(args, &stdout, &stderr, fake); code != 0 {
+		t.Fatalf("%q: 終了コード %d\nstderr:\n%s", args, code, stderr.String())
+	}
+	if want := []string{"*_gen.go", "internal/legacy/", "mock_*.go"}; !slices.Equal(got.ExcludeFiles, want) {
+		t.Errorf("ExcludeFiles = %q, want %q", got.ExcludeFiles, want)
+	}
+	for _, args := range [][]string{{"--exclude-files"}, {"--exclude-files="}} {
+		if _, err := parseRunArgs(args); err == nil {
+			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
+		}
 	}
 }

@@ -112,6 +112,11 @@ run のフラグ:
   --dry-run            判定せずに、判定するミュータントの一覧と、mutator ごととパッケージごとの数だけを出す
                        (ビルドもテストもせず、前回の結果も読み書きしない)。--since などの絞り込みはそのまま効く。
                        --format は text と json だけ(json の状態は Pending)
+  --exclude-files <パターン,…>
+                       合うファイルにミュータントを作らない(結果にも出さない)。何度でも書ける。/ を含まない
+                       パターンはファイル名(*_gen.go)、含むパターンはカレントディレクトリからの相対パス
+                       (internal/legacy/、cmd/**/main.go)で比べる。** は 0 個以上のディレクトリ、/ で終わると
+                       その下のすべて。どのファイルにも当たらないパターンは警告を出す
 
 変異を止めるソースの注釈(止めたミュータントは判定せず、Ignored として理由と一緒に出す。スコアには入れない):
   //gomutator:ignore <mutator,…|all> <理由>
@@ -141,6 +146,8 @@ type runOptions struct {
 	timeout   time.Duration // テストバイナリの起動 1 回の上限。0 なら変異なしの実行時間から決める
 	parallel  int           // 同時に実行する数。0 なら runner.DefaultParallel
 	dryRun    bool          // 判定せずに一覧だけを出す
+	// excludeFiles は --exclude-files のパターンです(カンマで分けたものを、書いた順に)。
+	excludeFiles []string
 }
 
 // parseRunArgs は run の引数を読みます。flag パッケージのエラーは英語なので、自分で読みます。
@@ -215,6 +222,11 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, fmt.Errorf("--mutators: %w", err)
 			}
 			o.mutators = names
+		case "exclude-files":
+			if err := takeValue("'*_gen.go,internal/legacy/'"); err != nil {
+				return o, err
+			}
+			o.excludeFiles = append(o.excludeFiles, strings.Split(value, ",")...)
 		case "format":
 			if err := takeValue("json"); err != nil {
 				return o, err
@@ -302,6 +314,7 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		Timeout:        opts.timeout,
 		Parallel:       opts.parallel,
 		DryRun:         opts.dryRun,
+		ExcludeFiles:   opts.excludeFiles,
 		ToolVersion:    version,
 	})
 	if err != nil {

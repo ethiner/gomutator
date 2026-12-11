@@ -141,6 +141,9 @@ const rankRange = rankOuter
 type Options struct {
 	// Mutators は使う mutator の名前です(mutators.All の中から)。nil ならすべてを使います。
 	Mutators []string
+	// SkipFile が true を返すファイル(元ファイルの絶対パス)には、ミュータントを作りません(CLI の --exclude-files)。
+	// 生成されたファイルを含む、パッケージのすべてのファイルについて呼びます。nil ならどれも外しません。
+	SkipFile func(path string) bool
 }
 
 func (o Options) use(name string) bool {
@@ -159,7 +162,8 @@ type Instrumenter struct {
 	Ignored []IgnoredMutant
 	Notices []Notice
 	// Filtered は、作ったミュータントの一部を、注釈で止めたパッケージです(runner は、--mutators で一部だけを使う
-	// ときと同じく、前回の記録に併合して保存する)。
+	// ときと同じく、前回の記録に併合して保存する)。Options.SkipFile で外しただけの
+	// パッケージは入れません。
 	Filtered map[string]bool
 	files    []*srcFile
 	pkgs     []*Package
@@ -221,10 +225,12 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 		}
 		scopeNames := map[string]int{} // 同じ名前のスコープ(init の複数定義など)を区別する
 		for fi, f := range p.Files {
+			path := p.Fset.File(f.Pos()).Name()
+			// 生成されたファイルにも呼ぶ(パターンが当たったかを、呼ぶ側が数えるため)。
+			excluded := opts.SkipFile != nil && opts.SkipFile(path)
 			if ast.IsGenerated(f) {
 				continue
 			}
-			path := p.Fset.File(f.Pos()).Name()
 			src, err := os.ReadFile(path)
 			if err != nil {
 				return nil, err
@@ -233,7 +239,16 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s の変換に失敗しました: %w", path, err)
 			}
-			dirs, notices := parseDirectives(f, p.Fset.File(f.Pos()), src)
+			if excluded {
+				// 計画はしてから捨てる(ID と、同じ名前のスコープの番号を、除外の有無で変えないため)。注釈は読まない。
+				// map の range の包みは残す(ほかのファイルのミュータントの感染の記録で、map の順を変えるため)。
+				sites = nil
+			}
+			var dirs []*directive
+			var notices []Notice
+			if !excluded {
+				dirs, notices = parseDirectives(f, p.Fset.File(f.Pos()), src)
+			}
 			sites, ignored, unused := ignoreSites(sites, dirs, opts.Mutators == nil)
 			in.Ignored = append(in.Ignored, ignored...)
 			in.Notices = append(append(in.Notices, notices...), unused...)

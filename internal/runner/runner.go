@@ -130,6 +130,9 @@ type Config struct {
 	// DryRun は、ミュータントを作って --since で選ぶところまでで止め、判定するミュータントを Pending として返します
 	// (CLI の --dry-run)。go env、go list、ビルド、テストのどれも起こさず、キャッシュも読み書きしません。
 	DryRun bool
+	// ExcludeFiles は、ミュータントを作らないファイルのパターンです(CLI の --exclude-files。書き方は fileExcluder)。
+	// キャッシュのキーに入れず、併合もしません。
+	ExcludeFiles []string
 
 	// tools は go コマンドとテストバイナリの代わりです(テストで偽の実装に差し替える)。
 	// nil なら本物を使います(toolchain.go)。
@@ -321,12 +324,20 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			use = nil
 		}
 	}
-	in, err := instrument.New(pkgs, instrument.Options{Mutators: use})
+	opts := instrument.Options{Mutators: use}
+	excluder, err := newFileExcluder(dir, cfg.ExcludeFiles)
 	if err != nil {
 		return nil, err
 	}
-	// 注釈の書き方の誤りなど。毎回ソースから決め直すので、キャッシュ(pkgWarnings)には残さない。
-	notices := noticeWarnings(dir, in.Notices)
+	if excluder != nil {
+		opts.SkipFile = excluder.match
+	}
+	in, err := instrument.New(pkgs, opts)
+	if err != nil {
+		return nil, err
+	}
+	// 注釈の書き方の誤りと、当たらない除外のパターン。毎回ソースから決め直すので、キャッシュ(pkgWarnings)には残さない。
+	notices := append(noticeWarnings(dir, in.Notices), excluder.unused()...)
 	ignored, err := sinceSelect(ctx, dir, cfg.Since, ignoredMutants(in.Ignored))
 	if err != nil {
 		return nil, err
