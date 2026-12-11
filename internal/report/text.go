@@ -37,6 +37,8 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 			tests = fmt.Sprintf(" (テスト %d 個%s)", len(r.Tests), note)
 		case r.Status == runner.CompileError:
 			tests = fmt.Sprintf(" (%s)", r.Reason)
+		case r.Status == runner.Ignored && r.SkippedCall != "":
+			tests = fmt.Sprintf(" (--skip-calls: %s)", r.SkippedCall)
 		case r.Status == runner.Ignored:
 			tests = fmt.Sprintf(" (注釈: %s)", r.Reason)
 		}
@@ -62,13 +64,25 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 	}
 }
 
-// skippedCallsLine は、--skip-calls で STMT を作らなかった文の数の 1 行です。なければ空です。既定で外すので、
-// 外していることに気づけるように出します。
+// skippedCallsLine は、--skip-calls で STMT の判定から外した文(Ignored)の数の 1 行です。なければ空です。既定で
+// 外すので、外していることに気づけるように、text と github に出します(json は 1 つずつの Ignored で見える)。
 func skippedCallsLine(rep *runner.Report) string {
-	if rep.SkippedCalls == 0 {
+	n := skippedCalls(rep)
+	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf("ログなどの呼び出しの文 %d 個は、STMT で消していません(--skip-calls。消すときは --skip-calls none)", rep.SkippedCalls)
+	return fmt.Sprintf("Ignored のうち %d 個は、--skip-calls で STMT の判定から外したログなどの呼び出しの文です(判定するときは --skip-calls none)", n)
+}
+
+// skippedCalls は、--skip-calls で外した文(Ignored)の数です。
+func skippedCalls(rep *runner.Report) int {
+	n := 0
+	for _, r := range rep.Results {
+		if r.Status == runner.Ignored && r.SkippedCall != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // dryRunLine は、dry-run で判定するミュータント(Pending)の数を、mutator ごとに数えた 1 行です。
@@ -85,7 +99,14 @@ func dryRunLine(rep *runner.Report) string {
 	}
 	ignored := ""
 	if n := rep.Count(runner.Ignored); n > 0 {
-		ignored = fmt.Sprintf("。ほかに注釈で止めたもの %d 個", n)
+		var parts []string
+		if calls := skippedCalls(rep); calls < n {
+			parts = append(parts, fmt.Sprintf("注釈 %d 個", n-calls))
+		}
+		if calls := skippedCalls(rep); calls > 0 {
+			parts = append(parts, fmt.Sprintf("--skip-calls %d 個", calls))
+		}
+		ignored = fmt.Sprintf("。ほかに止めたもの %d 個(%s)", n, strings.Join(parts, "、"))
 	}
 	return fmt.Sprintf("dry-run: 判定するミュータント %d 個(%s)%s。ビルドもテストもしていません",
 		rep.Count(runner.Pending), strings.Join(parts, "、"), ignored)
@@ -133,12 +154,13 @@ func sinceLine(rep *runner.Report) string {
 	}
 	line := fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差する %d 個を判定しました", rep.Since, rep.Total, len(rep.Results))
 	if n := rep.Count(runner.Ignored); n > 0 {
-		line += fmt.Sprintf("(うち注釈で止めた %d 個は判定していません)", n)
+		line += fmt.Sprintf("(うち Ignored の %d 個は判定していません)", n)
 	}
 	return line
 }
 
-// scoreLine は判定ごとの数とスコアの 1 行です。CompileError と Ignored(注釈で止めたもの)はスコアに含めません。
+// scoreLine は判定ごとの数とスコアの 1 行です。CompileError と Ignored(注釈で止めたものと、--skip-calls で外した
+// もの)はスコアに含めません。
 // Ignored は、1 つもなければ出しません。
 func scoreLine(rep *runner.Report) string {
 	killed, survived := rep.Count(runner.Killed), rep.Count(runner.Survived)

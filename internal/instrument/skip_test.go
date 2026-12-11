@@ -72,9 +72,21 @@ func stmtLines(ms []Mutant) []int {
 	return lines
 }
 
-// TestSkipCalls は、SkipCall に合う呼び出しの文を STMT で消さず(数だけ数える)、ほかのミュータントの ID を変えない
-// ことを確かめます。注釈が当たる呼び出しは、注釈で止めたもの(Ignored)にします(何も止めない注釈の警告も出さない)。
-// 外しただけのパッケージは Filtered にしません(キャッシュに併合しない)。
+// skippedCalls は、ignored のうち --skip-calls で外したもの(Call のあるもの)の、行から呼び出し先への対応です。
+func skippedCalls(ignored []IgnoredMutant) map[int]string {
+	out := map[int]string{}
+	for _, m := range ignored {
+		if m.Call != "" {
+			out[m.Pos.Line] = m.Call
+		}
+	}
+	return out
+}
+
+// TestSkipCalls は、SkipCall に合う呼び出しの文を STMT で判定せず、呼び出し先と一緒に Ignored にすることと、ほかの
+// ミュータントの ID を変えないことを確かめます(数だけを数えていたので、json などで見えなかった)。
+// 注釈が当たる呼び出しは、注釈で止めたもの(Call なし)にします(何も止めない注釈の警告も出さない)。外しただけの
+// パッケージは Filtered にしません(キャッシュに併合しない)。
 func TestSkipCalls(t *testing.T) {
 	dir := t.TempDir()
 	p := checkFiles(t, dir, map[string]string{"p.go": skipCallsSrc})
@@ -96,11 +108,18 @@ func TestSkipCalls(t *testing.T) {
 	if got := stmtLines(in.Mutants); !slices.Equal(got, []int{11, 15, 16}) {
 		t.Errorf("STMT の行 = %v, want [11 15 16](Println、Fprintln と *n++)", got)
 	}
-	if in.SkippedCalls != 3 {
-		t.Errorf("外した呼び出し = %d, want 3", in.SkippedCalls)
+	want := map[int]string{12: "log.Printf", 13: "log.Logger.Println", 14: "log/slog.Logger.Info"}
+	if got := skippedCalls(in.Ignored); !maps.Equal(got, want) {
+		t.Errorf("外した呼び出し = %v, want %v", got, want)
 	}
-	if len(in.Ignored) != 1 || in.Ignored[0].Pos.Line != 18 || len(in.Notices) != 0 {
-		t.Errorf("止めたもの %v、知らせ %v; want 18 行の 1 個と、知らせなし", in.Ignored, in.Notices)
+	var annotated []int
+	for _, m := range in.Ignored {
+		if m.Call == "" {
+			annotated = append(annotated, m.Pos.Line)
+		}
+	}
+	if !slices.Equal(annotated, []int{18}) || len(in.Notices) != 0 {
+		t.Errorf("注釈で止めたもの %v、知らせ %v; want 18 行の 1 個と、知らせなし", annotated, in.Notices)
 	}
 	// 外した場所も ID を振るので、残るミュータントの ID は外さないときと同じ。
 	ids := map[string]int{}
@@ -126,8 +145,8 @@ func TestSkipCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if in.Filtered["example.com/p"] || in.SkippedCalls != 4 {
-		t.Errorf("Filtered %v、外した呼び出し %d; want false と 4", in.Filtered, in.SkippedCalls)
+	if got := skippedCalls(in.Ignored); in.Filtered["example.com/p"] || len(got) != 4 || len(in.Ignored) != 4 {
+		t.Errorf("Filtered %v、外した呼び出し %v、止めたもの %d 個; want false と 4 個", in.Filtered, got, len(in.Ignored))
 	}
 }
 
@@ -247,7 +266,7 @@ func TestSkipCallsSideEffects(t *testing.T) {
 			t.Errorf("%d 行の STMT がある = %v, want %v", l, got[l], want)
 		}
 	}
-	if in.SkippedCalls != 3 {
-		t.Errorf("外した呼び出し = %d, want 3(29 から 31 行)", in.SkippedCalls)
+	if got := skippedCalls(in.Ignored); len(got) != 3 || got[29] != "log.Println" || got[30] != "log/slog.Logger.Info" || got[31] != "log.Println" {
+		t.Errorf("外した呼び出し = %v, want 29 から 31 行の 3 個", got)
 	}
 }

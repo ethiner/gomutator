@@ -482,7 +482,12 @@ func TestRunSilenceFlags(t *testing.T) {
 	var got runner.Config
 	fake := func(_ context.Context, cfg runner.Config) (*runner.Report, error) {
 		got = cfg
-		return &runner.Report{SkippedCalls: 3}, nil
+		skipped := runner.MutantResult{
+			Mutant: instrument.Mutant{Pos: token.Position{Filename: filepath.Join(cfg.Dir, "a.go"), Line: 3, Column: 2},
+				Mutator: "STMT", Original: "文", Replacement: "削除"},
+			Status: runner.Ignored, SkippedCall: "log.Println",
+		}
+		return &runner.Report{Results: []runner.MutantResult{skipped}}, nil
 	}
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"run", "./..."}, &stdout, &stderr, fake); code != 0 {
@@ -491,8 +496,11 @@ func TestRunSilenceFlags(t *testing.T) {
 	if got.ExcludeFiles != nil || !slices.Equal(got.SkipCalls, mutators.DefaultSkipCalls) {
 		t.Errorf("フラグなし: ExcludeFiles %q、SkipCalls %q; want nil と既定", got.ExcludeFiles, got.SkipCalls)
 	}
-	if !strings.Contains(stdout.String(), "ログなどの呼び出しの文 3 個は、STMT で消していません") {
-		t.Errorf("stdout に外した呼び出しの数がありません:\n%s", stdout.String())
+	for _, want := range []string{"Ignored      a.go:3:2 STMT 文 → 削除 (--skip-calls: log.Println)\n",
+		"Ignored のうち 1 個は、--skip-calls で STMT の判定から外したログなどの呼び出しの文です"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("stdout に %q がありません:\n%s", want, stdout.String())
+		}
 	}
 	args := []string{"run", "--exclude-files", "*_gen.go, internal/legacy/", "--exclude-files=mock_*.go",
 		"--skip-calls", "default", "--skip-calls=example.com/obs.Inc", "./..."}

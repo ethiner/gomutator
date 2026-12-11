@@ -196,6 +196,17 @@ func (m *CallMatcher) suggest(p string) string {
 	return ""
 }
 
+// CallName は、関数 f をパターンと同じ形(パッケージパス.名前。メソッドは パッケージパス.型.名前)で返します。
+// --skip-calls で外した文を、どの呼び出しで外したか示すのに使います。
+func CallName(f *types.Func) string {
+	f = f.Origin()
+	name, _ := funcName(f)
+	if f.Pkg() == nil {
+		return name
+	}
+	return f.Pkg().Path() + "." + name
+}
+
 // funcName は、関数 f の名前(メソッドなら「受け手の型.名前」)を返します。受け手が名前のない型のときは false です。
 func funcName(f *types.Func) (string, bool) {
 	sig, _ := f.Type().(*types.Signature)

@@ -659,7 +659,7 @@ func TestTextIgnored(t *testing.T) {
 	buf.Reset()
 	rep.Since, rep.Total = "main", 9
 	Text(&buf, "dir", rep)
-	if want := "--since main: 全体 9 個のうち、変更と交差する 2 個を判定しました(うち注釈で止めた 1 個は判定していません)\n"; !strings.HasPrefix(buf.String(), want) {
+	if want := "--since main: 全体 9 個のうち、変更と交差する 2 個を判定しました(うち Ignored の 1 個は判定していません)\n"; !strings.HasPrefix(buf.String(), want) {
 		t.Errorf("出力 = %q, want %q で始まる", buf.String(), want)
 	}
 
@@ -669,7 +669,7 @@ func TestTextIgnored(t *testing.T) {
 	rep.DryRun = true
 	rep.Results[0].Status, rep.Results[0].Tests = runner.Pending, nil
 	Text(&buf, "dir", rep)
-	if want := "dry-run: 判定するミュータント 1 個(ROR 0、AOR 0、COND 0、STMT 1、ZERO 0)。ほかに注釈で止めたもの 1 個。ビルドもテストもしていません\n"; !strings.Contains(buf.String(), want) {
+	if want := "dry-run: 判定するミュータント 1 個(ROR 0、AOR 0、COND 0、STMT 1、ZERO 0)。ほかに止めたもの 1 個(注釈 1 個)。ビルドもテストもしていません\n"; !strings.Contains(buf.String(), want) {
 		t.Errorf("出力に %q がありません:\n%s", want, buf.String())
 	}
 }
@@ -702,5 +702,59 @@ func TestGitHubIgnored(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "::warning") || !strings.Contains(buf.String(), "Ignored 1") {
 		t.Errorf("出力 = %q", buf.String())
+	}
+}
+
+// skippedCallResult は、--skip-calls で外した呼び出しの文(Ignored)の結果を作ります。
+func skippedCallResult(t *testing.T, dir string) runner.MutantResult {
+	t.Helper()
+	r := wideResults(t, dir)[0]
+	r.Status, r.Tests, r.KilledBy, r.Reason, r.SkippedCall = runner.Ignored, nil, "", "", "log.Println"
+	return r
+}
+
+// TestSkippedCallsAllFormats は、--skip-calls で外した呼び出しの文を、どの形式でも見えるように出すことを確かめます
+// (既定で外すのに、github と json では見えなかった)。text は Ignored の行と数の行、json は
+// Ignored と statusReason、github は数の行です。
+func TestSkippedCallsAllFormats(t *testing.T) {
+	dir := t.TempDir()
+	rep := &runner.Report{Results: []runner.MutantResult{skippedCallResult(t, dir)}}
+	line := "Ignored のうち 1 個は、--skip-calls で STMT の判定から外したログなどの呼び出しの文です(判定するときは --skip-calls none)"
+
+	var buf bytes.Buffer
+	Text(&buf, dir, rep)
+	for _, want := range []string{" (--skip-calls: log.Println)\n", line + "\n"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("text に %q がありません:\n%s", want, buf.String())
+		}
+	}
+
+	buf.Reset()
+	if err := JSON(&buf, dir, rep, "test"); err != nil {
+		t.Fatal(err)
+	}
+	checkSchema(t, buf.Bytes())
+	for _, want := range []string{`"status": "Ignored"`, `"statusReason": "--skip-calls で外した、log.Println を呼ぶだけの文(STMT を判定していない)"`} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("json に %s がありません:\n%s", want, buf.String())
+		}
+	}
+
+	buf.Reset()
+	if err := GitHub(&buf, dir, "", rep); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), line+"\n") || strings.Contains(buf.String(), "::warning") {
+		t.Errorf("github に数の行がないか、アノテーションがあります:\n%s", buf.String())
+	}
+
+	// dry-run の数の行は、注釈と --skip-calls を分けて数える。
+	buf.Reset()
+	ann := skippedCallResult(t, dir)
+	ann.SkippedCall, ann.Reason = "", "表の値"
+	rep = &runner.Report{DryRun: true, Results: []runner.MutantResult{rep.Results[0], ann}}
+	Text(&buf, dir, rep)
+	if want := "ほかに止めたもの 2 個(注釈 1 個、--skip-calls 1 個)"; !strings.Contains(buf.String(), want) {
+		t.Errorf("dry-run の text に %q がありません:\n%s", want, buf.String())
 	}
 }

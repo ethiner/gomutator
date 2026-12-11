@@ -40,11 +40,12 @@ var replacements = map[string][]string{
 	mutators.CondName: {"true", "false"},
 }
 
-// IgnoredMutant は、ソースの注釈で止めたミュータントです。判定しません(場所のミュータントがすべて止まったら、
-// 埋め込みもしません)。
+// IgnoredMutant は、ソースの注釈で止めたミュータントか、--skip-calls(Options.SkipCall)で外した呼び出しの文の
+// STMT です。判定しません(場所のミュータントがすべて止まったら、埋め込みもしません)。
 type IgnoredMutant struct {
 	Mutant
-	Reason string // 注釈に書いた理由
+	Reason string // 注釈に書いた理由(--skip-calls で外したものは空)
+	Call   string // --skip-calls で外した呼び出しの文の呼び出し先(mutators.CallName。注釈で止めたものは空)
 }
 
 // Notice は、注釈の書き方の誤りなど、止めずに利用者に知らせることです。

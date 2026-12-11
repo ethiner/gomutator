@@ -34,7 +34,7 @@ const (
 	Timeout                    // 時間切れ
 	NoCoverage                 // 通るテストがないので実行しなかった
 	CompileError               // 埋め込むとビルドできないので外した(スコアに含めない)
-	Ignored                    // ソースの注釈(//gomutator:ignore)で止めた(スコアに含めない。キャッシュに残さない)
+	Ignored                    // ソースの注釈(//gomutator:ignore)で止めたか、--skip-calls で外した(スコアに含めない。キャッシュに残さない)
 	Pending                    // Config.DryRun で、判定せずに一覧だけを出した(スコアに含めない)
 )
 
@@ -68,8 +68,12 @@ type MutantResult struct {
 	// 通るテストがわからなかったときや、テスト元に単独で失敗するテストがあったとき)。
 	Tests    []string
 	AllTests bool
-	// Reason は CompileError のとき、外した理由(コンパイラのメッセージなど)です。
+	// Reason は CompileError のとき、外した理由(コンパイラのメッセージなど)です。注釈で止めた Ignored のときは、
+	// 注釈に書いた理由です。
 	Reason string
+	// SkippedCall は、--skip-calls(Config.SkipCalls)で外した呼び出しの文の Ignored のとき、その呼び出し先です
+	// (log.Println、log/slog.Logger.Info のように、パターンと同じ形)。注釈で止めたものは空です。
+	SkippedCall string
 	// KilledBy は Killed のとき、失敗したトップレベルのテストです(Tests と同じ形)。わからなければ空です。
 	KilledBy string
 	// Reused は、実行せずに前回の結果を使ったことを表します。
@@ -171,8 +175,6 @@ type Report struct {
 	Since string
 	// DryRun は、Config.DryRun の実行(判定せずに一覧だけを出した)ことです。
 	DryRun bool
-	// SkippedCalls は、Config.SkipCalls で STMT を作らなかった文の数です(--since で選ぶ前の、対象のすべてのパッケージ)。
-	SkippedCalls int
 	// Warnings は、止めずに続けたが利用者に知らせたいことです(先頭に「警告: 」は付けません)。
 	Warnings []string
 }
@@ -380,7 +382,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		return nil, err
 	}
 
-	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, SkippedCalls: in.SkippedCalls}
+	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since}
 	rep.warn(notices...)
 
 	// go list の結果は、テスト元を決めるのに使う(ビルド制約で外れるテストファイルを数えない。hasTests)。--cross-package
@@ -538,7 +540,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			return nil, fmt.Errorf("キャッシュを保存できませんでした: %w", err)
 		}
 	}
-	// 注釈で止めたミュータント。判定せず、キャッシュにも残さない(保存のあとで足す)。
+	// 注釈で止めたミュータントと --skip-calls で外した文。判定せず、キャッシュにも残さない(保存のあとで足す)。
 	rep.Results = append(rep.Results, ignoredResults(ignored, in.Ignored)...)
 	if cfg.NoInfection {
 		// 感染で選ばない回は記録しないので、使い回した判定(速いテストだけで決めて、どのテストも実行した Survived)にも、
@@ -595,7 +597,7 @@ func dryRun(ctx context.Context, cfg Config, dir string, in *instrument.Instrume
 	if err != nil {
 		return nil, err
 	}
-	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, DryRun: true, SkippedCalls: in.SkippedCalls}
+	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, DryRun: true}
 	rep.warn(notices...)
 	for _, m := range selected {
 		rep.Results = append(rep.Results, MutantResult{Mutant: m, Status: Pending})
@@ -605,7 +607,7 @@ func dryRun(ctx context.Context, cfg Config, dir string, in *instrument.Instrume
 	return rep, nil
 }
 
-// ignoredMutants は、注釈で止めたミュータントの Mutant だけを返します(--since で選ぶため)。
+// ignoredMutants は、注釈で止めたミュータントと --skip-calls で外した文の、Mutant だけを返します(--since で選ぶため)。
 func ignoredMutants(ignored []instrument.IgnoredMutant) []instrument.Mutant {
 	out := make([]instrument.Mutant, len(ignored))
 	for i, m := range ignored {
@@ -614,16 +616,16 @@ func ignoredMutants(ignored []instrument.IgnoredMutant) []instrument.Mutant {
 	return out
 }
 
-// ignoredResults は、注釈で止めたミュータントのうち selected(--since で選んだもの)を、Ignored の結果にします。
-// Reason は注釈に書いた理由です。
+// ignoredResults は、注釈で止めたミュータントと --skip-calls で外した文のうち selected(--since で選んだもの)を、
+// Ignored の結果にします。Reason は注釈に書いた理由、SkippedCall は外した呼び出しの呼び出し先です。
 func ignoredResults(selected []instrument.Mutant, all []instrument.IgnoredMutant) []MutantResult {
-	reason := map[int]string{}
+	byID := map[int]instrument.IgnoredMutant{}
 	for _, m := range all {
-		reason[m.ID] = m.Reason
+		byID[m.ID] = m
 	}
 	out := make([]MutantResult, len(selected))
 	for i, m := range selected {
-		out[i] = MutantResult{Mutant: m, Status: Ignored, Reason: reason[m.ID]}
+		out[i] = MutantResult{Mutant: m, Status: Ignored, Reason: byID[m.ID].Reason, SkippedCall: byID[m.ID].Call}
 	}
 	return out
 }

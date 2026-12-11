@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -178,8 +179,8 @@ func TestRunExcludeFiles(t *testing.T) {
 	}
 }
 
-// TestRunSkipCalls は、--skip-calls で外した呼び出しの STMT を作らず、数だけを Report に入れることと、キャッシュとの
-// 関係(キーに入れず、併合もしない)を確かめます。
+// TestRunSkipCalls は、--skip-calls で外した呼び出しの STMT を判定せず、呼び出し先と一緒に Ignored の結果にすること
+// と、キャッシュとの関係(キーに入れず、併合もしない)を確かめます。
 func TestRunSkipCalls(t *testing.T) {
 	parallelRun(t)
 	module := map[string]string{
@@ -206,31 +207,42 @@ func Hello(name string) string {
 		cfg.SkipCalls = skip
 		return c.runConfig(cfg)
 	}
+	// stmts は判定した STMT の行、skipped は --skip-calls で外した(Ignored の)文の行と呼び出し先です。
 	stmts := func(got map[string]MutantResult) []int {
 		var lines []int
 		for _, r := range got {
-			if r.Mutator == mutators.StmtName {
+			if r.Mutator == mutators.StmtName && r.Status != Ignored {
 				lines = append(lines, r.Pos.Line)
 			}
 		}
 		slices.Sort(lines)
 		return lines
 	}
+	skipped := func(got map[string]MutantResult) []string {
+		var out []string
+		for _, r := range got {
+			if r.Status == Ignored {
+				out = append(out, fmt.Sprintf("%d:%s:%s", r.Pos.Line, r.SkippedCall, r.Reason))
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
 
 	rep, first := run(mutators.DefaultSkipCalls)
-	if l := stmts(first); !slices.Equal(l, []int{9}) || rep.SkippedCalls != 1 {
-		t.Fatalf("既定: STMT の行 %v、外した呼び出し %d; want [9] と 1", l, rep.SkippedCalls)
+	if l, s := stmts(first), skipped(first); !slices.Equal(l, []int{9}) || !slices.Equal(s, []string{"8:log.Println:"}) {
+		t.Fatalf("既定: STMT の行 %v、外した呼び出し %q; want [9] と 8 行の log.Println", l, s)
 	}
 	// 外さないと、log.Println の STMT だけを判定する。
 	rep, got := run(nil)
-	if l := stmts(got); !slices.Equal(l, []int{8, 9}) || rep.SkippedCalls != 0 || rep.Builds != 1 || rep.Reused != len(first) {
-		t.Errorf("外さない: STMT の行 %v、外した呼び出し %d、ビルド %d、使い回し %d; want [8 9]、0、1、%d", l, rep.SkippedCalls, rep.Builds, rep.Reused, len(first))
+	if l := stmts(got); !slices.Equal(l, []int{8, 9}) || len(skipped(got)) != 0 || rep.Builds != 1 || rep.Reused != len(first)-1 {
+		t.Errorf("外さない: STMT の行 %v、外した呼び出し %q、ビルド %d、使い回し %d; want [8 9]、なし、1、%d", l, skipped(got), rep.Builds, rep.Reused, len(first)-1)
 	}
-	// 既定に戻すと、1 段目で使い回す。
+	// 既定に戻すと、1 段目で使い回す(外した文の Ignored はキャッシュから読まず、毎回ソースから決める)。
 	rep, got = run(mutators.DefaultSkipCalls)
 	sameStatus(t, "既定に戻した", first, got)
-	if rep.Builds != 0 || rep.SkippedCalls != 1 {
-		t.Errorf("既定に戻した: ビルド %d、外した呼び出し %d; want 0 と 1", rep.Builds, rep.SkippedCalls)
+	if rep.Builds != 0 || !slices.Equal(skipped(got), []string{"8:log.Println:"}) {
+		t.Errorf("既定に戻した: ビルド %d、外した呼び出し %q; want 0 と 8 行の log.Println", rep.Builds, skipped(got))
 	}
 
 	cfg := c.config()

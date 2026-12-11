@@ -127,6 +127,8 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 			StatusReason: r.Reason,
 		}
 		switch {
+		case r.Status == runner.Ignored && r.SkippedCall != "":
+			m.StatusReason = fmt.Sprintf("--skip-calls で外した、%s を呼ぶだけの文(STMT を判定していない)", r.SkippedCall)
 		case r.Uninfected:
 			m.StatusReason = uninfectedReason
 		case r.Narrowed && r.Status == runner.Survived:

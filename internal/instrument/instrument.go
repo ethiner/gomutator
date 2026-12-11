@@ -111,8 +111,9 @@ type Site struct {
 	File    string // 元ファイルの絶対パス
 	Mutants []Mutant
 
-	wraps    []wrap // 包む範囲。return の結果が複数あるときは複数になる
-	skipCall bool   // Options.SkipCall で外す呼び出しの文(STMT)
+	wraps []wrap // 包む範囲。return の結果が複数あるときは複数になる
+	// skipCall は、Options.SkipCall で外す呼び出しの文(STMT)の、呼び出し先です(mutators.CallName。外さないなら空)。
+	skipCall string
 }
 
 // wrap は、元ファイルの [start, end) を open と close で包む書き換えです。
@@ -159,20 +160,18 @@ func (o Options) use(name string) bool {
 type Instrumenter struct {
 	Sites   []*Site
 	Mutants []Mutant
-	// Ignored は、ソースの注釈(//gomutator:ignore)で止めたミュータントです。Mutants には入れません(判定しない)。
-	// 場所のミュータントがすべて止まったら、その場所は Sites にも入れず、埋め込みません。一部だけなら、場所を埋め込み、
-	// 止めたミュータントは Site.Mutants に残します(ID は振ってあるので、ソースの順に並べられる)。Notices は、注釈の
-	// 書き方の誤りなどの知らせです。
+	// Ignored は、ソースの注釈(//gomutator:ignore)で止めたミュータントと、Options.SkipCall で外した呼び出しの文の
+	// STMT(Call のあるもの)です。Mutants には入れません(判定しない)。場所のミュータントがすべて止まったら、その
+	// 場所は Sites にも入れず、埋め込みません。一部だけなら、場所を埋め込み、止めたミュータントは Site.Mutants に
+	// 残します(ID は振ってあるので、ソースの順に並べられる)。Notices は、注釈の書き方の誤りなどの知らせです。
 	Ignored []IgnoredMutant
 	Notices []Notice
 	// Filtered は、作ったミュータントの一部を、注釈で止めたパッケージです(runner は、--mutators で一部だけを使う
 	// ときと同じく、前回の記録に併合して保存する)。Options.SkipFile と SkipCall で外しただけの
 	// パッケージは入れません。
 	Filtered map[string]bool
-	// SkippedCalls は、Options.SkipCall で STMT を作らなかった文の数です(注釈で止めたものは除く)。
-	SkippedCalls int
-	files        []*srcFile
-	pkgs         []*Package
+	files    []*srcFile
+	pkgs     []*Package
 }
 
 type srcFile struct {
@@ -258,11 +257,18 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 			sites, ignored, unused := ignoreSites(sites, dirs, opts.Mutators == nil)
 			in.Ignored = append(in.Ignored, ignored...)
 			in.Notices = append(append(in.Notices, notices...), unused...)
-			// 外す呼び出しの文は、注釈の照合のあとで落とす(注釈が当たれば、注釈で止めたものにする。注釈が
-			// 「止めるミュータントがない」にならないよう、照合は落とす前のすべての場所で行う)。
-			n := len(sites)
-			sites = slices.DeleteFunc(sites, func(s *Site) bool { return s.skipCall })
-			in.SkippedCalls += n - len(sites)
+			// 外す呼び出しの文は、注釈の照合のあとで、呼び出し先と一緒に Ignored にする(注釈が当たれば、注釈で止めた
+			// ものにする。注釈が「止めるミュータントがない」にならないよう、照合は外す前のすべての場所で行う)。
+			// Filtered にはしない(キャッシュに併合しない)。
+			sites = slices.DeleteFunc(sites, func(s *Site) bool {
+				if s.skipCall == "" {
+					return false
+				}
+				for _, m := range s.Mutants {
+					in.Ignored = append(in.Ignored, IgnoredMutant{Mutant: m, Call: s.skipCall})
+				}
+				return true
+			})
 			skip := map[int]bool{} // 注釈で止めたミュータントの ID。場所を埋め込んでも、判定しない
 			for _, m := range ignored {
 				skip[m.ID] = true
@@ -807,8 +813,8 @@ func (pl *planner) stmts(list []ast.Stmt) {
 		// テストが見分けられるため)。
 		if es, ok := s.(*ast.ExprStmt); ok && pl.opts.SkipCall != nil {
 			if call, ok := ast.Unparen(es.X).(*ast.CallExpr); ok {
-				if f := mutators.Callee(call, pl.p.Info); f != nil && pl.opts.SkipCall(f) {
-					site.skipCall = mutators.PureOperands(call, pl.p.Info)
+				if f := mutators.Callee(call, pl.p.Info); f != nil && pl.opts.SkipCall(f) && mutators.PureOperands(call, pl.p.Info) {
+					site.skipCall = mutators.CallName(f)
 				}
 			}
 		}
