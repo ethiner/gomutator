@@ -940,7 +940,8 @@ func togetherFor(r *MutantResult, ent cache.Entry) bool {
 }
 
 // testLimit は、テスト元 s のテスト t だけを単独で実行する起動 1 回の既定の上限です。
-// 3 × max(d, w) + 5 秒です。
+// 3 × max(d, w) + 5 秒です。own は、s が判定するミュータントのパッケージ自身の
+// テスト元であることです。
 //
 // d は t をカバレッジの測定で測った時間です。測定はミュータントの実行と同じ数を同時に動かすので、d には並列の負荷に
 // よる遅れが入ります。確かめ直したテスト(coverage.Map.Retried)は、測定の回の時間と、確かめ直しの回の時間に並列の
@@ -952,11 +953,22 @@ func togetherFor(r *MutantResult, ent cache.Entry) bool {
 // 関係なくそのテストの起動がすべて時間切れになって、生き残るはずのミュータントが
 // Timeout に化けます。
 //
+// 既定の道の w は記録のモードの時間で、記録のモードは場所ごとにミュータントの値も計算するので、計装の重いテストでは
+// 素の切り替え用のバイナリより何倍も遅くなります(模型で測って 3.9 倍)。自分のテスト元では、w を T(s.took。同じ
+// 切り替え用のバイナリで変異なしの全テストを 1 本だけ実行した時間)で抑えます。素のテスト 1 本の時間は、負荷が
+// なければ T を超えないからです。これで、前の上限 3 × max(T, S) + 5 秒より
+// 長くなりません。T は負荷のないときの値なので、前の形と同じ近似を持ちます。ほかのテスト元では、全テストの変異なしの実行を
+// したかどうかが Run の組み立てで変わるので、T で抑えません(togetherLimit と同じ理由)。
+//
 // 同じミュータントのほかのテストの時間は入れません。起動 1 回で実行するのは t だけなので、ほかのテストの時間で
 // 延ばしても、止まらないミュータントを待つ時間が延びるだけです(2026-12-12 まではミュータントの全テストの和と、
 // 変異なしの全テストの時間の長いほうから決めた 1 つの値を、どの起動にも使っていた)。
-func testLimit(s *testSource, t string) time.Duration {
-	return 3*max(s.cov.LimitDuration(t), s.switchTook(t)) + 5*time.Second
+func testLimit(s *testSource, t string, own bool) time.Duration {
+	w := s.switchTook(t)
+	if own && s.baselined {
+		w = min(w, s.took)
+	}
+	return 3*max(s.cov.LimitDuration(t), w) + 5*time.Second
 }
 
 // togetherLimit は、テスト元 s の全テストを 1 つのプロセスで一緒に実行する起動 1 回の既定の上限です。S は測った

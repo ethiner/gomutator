@@ -733,8 +733,10 @@ func TestRunCrossPackagePartialBaseline(t *testing.T) {
 func TestDefaultLimitPartialBaseline(t *testing.T) {
 	s := &testSource{cov: &coverage.Map{Tests: []string{"TestA", "TestB", "TestC"},
 		Durations: map[string]time.Duration{"TestA": time.Second, "TestB": 2 * time.Second, "TestC": 4 * time.Second}}}
-	if got, want := testLimit(s, "TestB"), 3*2*time.Second+5*time.Second; got != want {
-		t.Errorf("単独の起動: 上限 = %v, want %v(TestB の 2 秒の 3 倍に 5 秒)", got, want)
+	for _, own := range []bool{false, true} {
+		if got, want := testLimit(s, "TestB", own), 3*2*time.Second+5*time.Second; got != want {
+			t.Errorf("単独の起動(own %v): 上限 = %v, want %v(TestB の 2 秒の 3 倍に 5 秒)", own, got, want)
+		}
 	}
 	if got, want := togetherLimit(s, false, 2), 3*7*time.Second+5*time.Second; got != want {
 		t.Errorf("全テストの実行なし: 上限 = %v, want %v(合計 7 秒の 3 倍に 5 秒)", got, want)
@@ -745,8 +747,11 @@ func TestDefaultLimitPartialBaseline(t *testing.T) {
 			t.Errorf("ほかのテスト元、全テストの実行あり、並列 %d: 上限 = %v, want %v(実行したかと並列によらず合計)", p, got, want)
 		}
 	}
-	if got, want := testLimit(s, "TestB"), 3*2*time.Second+5*time.Second; got != want {
-		t.Errorf("単独の起動、全テストの実行あり: 上限 = %v, want %v", got, want)
+	for _, own := range []bool{false, true} {
+		// 自分のテスト元で T(3 秒)があっても、測った時間 2 秒は下げない(T で抑えるのは切り替え用のバイナリの時間だけ)
+		if got, want := testLimit(s, "TestB", own), 3*2*time.Second+5*time.Second; got != want {
+			t.Errorf("単独の起動、全テストの実行あり(own %v): 上限 = %v, want %v", own, got, want)
+		}
 	}
 	for _, tc := range []struct {
 		parallel int

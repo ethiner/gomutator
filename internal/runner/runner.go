@@ -846,7 +846,7 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 			runs = append(runs, launch{[]string{"-test.failfast"}, togetherLimit(s, own, parallel)})
 		} else {
 			for _, t := range u.pick {
-				runs = append(runs, launch{[]string{"-test.run=" + coverage.RunPattern([]string{t})}, testLimit(s, t)})
+				runs = append(runs, launch{[]string{"-test.run=" + coverage.RunPattern([]string{t})}, testLimit(s, t, own)})
 			}
 		}
 		wg.Add(1)

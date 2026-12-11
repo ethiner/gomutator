@@ -258,9 +258,24 @@ func TestSwitchTook(t *testing.T) {
 	if got, want := s.switchTook("TestA"), 4*time.Second; got != want {
 		t.Errorf("記録だけ: %v, want %v(通った回のいちばん短いもの)", got, want)
 	}
-	if got, want := testLimit(s, "TestA"), 3*4*time.Second+5*time.Second; got != want {
+	if got, want := testLimit(s, "TestA", false), 3*4*time.Second+5*time.Second; got != want {
 		t.Errorf("上限: %v, want %v(測った 1 秒より長い 4 秒の 3 倍に 5 秒)", got, want)
 	}
+	if got, want := testLimit(s, "TestA", true), 3*4*time.Second+5*time.Second; got != want {
+		t.Errorf("自分のテスト元で T がない: %v, want %v(T で抑えない)", got, want)
+	}
+	s.baselined, s.took = true, 3*time.Second
+	if got, want := testLimit(s, "TestA", true), 3*3*time.Second+5*time.Second; got != want {
+		t.Errorf("自分のテスト元で T が 3 秒: %v, want %v(4 秒を T の 3 秒で抑える)", got, want)
+	}
+	if got, want := testLimit(s, "TestA", false), 3*4*time.Second+5*time.Second; got != want {
+		t.Errorf("ほかのテスト元で T が 3 秒: %v, want %v(ほかのテスト元は T で抑えない)", got, want)
+	}
+	s.took = 500 * time.Millisecond
+	if got, want := testLimit(s, "TestA", true), 3*time.Second+5*time.Second; got != want {
+		t.Errorf("自分のテスト元で T が測った時間より短い: %v, want %v(測った 1 秒は下回らない)", got, want)
+	}
+	s.baselined, s.took = false, 0
 	s.alone, s.aloneTook = map[string]bool{"TestA": false}, map[string]time.Duration{"TestA": 2 * time.Second}
 	if got, want := s.switchTook("TestA"), 4*time.Second; got != want {
 		t.Errorf("単独の確かめが落ちた: %v, want %v(落ちた確かめは使わない)", got, want)
