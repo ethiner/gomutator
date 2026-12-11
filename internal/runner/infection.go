@@ -39,15 +39,16 @@ func (s idSet) infects(m instrument.Mutant) bool {
 	return m.ID/64 < len(s) && s[m.ID/64]&(1<<(m.ID%64)) != 0
 }
 
-// recordTest は、切り替え用のバイナリ bin で、テスト test だけを記録のモードで 1 回実行し、感染したミュータントを
-// 返します(toolchain.record の本物)。order が空でなければ、map の range をその順(asc か desc)で回します
-// (instrument.EnvMapOrder)。テストが落ちたとき、上限 timeout を過ぎたとき、記録を読めないときは nil です。
-func recordTest(ctx context.Context, bin, dir, test, file, order string, timeout time.Duration) (infections, error) {
+// recordTest は、切り替え用のバイナリ bin で、テスト test だけを記録のモードで 1 回実行し、感染したミュータントと、
+// かかった時間(起動から終わるまでの壁時計)を返します(toolchain.record の本物)。order が空でなければ、map の range を
+// その順(asc か desc)で回します(instrument.EnvMapOrder)。テストが落ちたとき、上限 timeout を過ぎたとき、記録を
+// 読めないときは nil です。
+func recordTest(ctx context.Context, bin, dir, test, file, order string, timeout time.Duration) (infections, time.Duration, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, 0, err
 	}
 	defer os.Remove(file)
 	tctx, cancel := context.WithTimeout(ctx, timeout)
@@ -59,17 +60,19 @@ func recordTest(ctx context.Context, bin, dir, test, file, order string, timeout
 		cmd.Env = append(cmd.Env, instrument.EnvMapOrder+"="+order)
 	}
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	start := time.Now()
 	err := proctree.Run(cmd)
+	took := time.Since(start)
 	var exitErr *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
-		return nil, ctx.Err()
+		return nil, 0, ctx.Err()
 	case tctx.Err() != nil, errors.As(err, &exitErr):
-		return nil, nil // 時間切れか、落ちた
+		return nil, took, nil // 時間切れか、落ちた
 	case err != nil:
-		return nil, fmt.Errorf("テストバイナリを実行できませんでした: %w", err)
+		return nil, 0, fmt.Errorf("テストバイナリを実行できませんでした: %w", err)
 	}
-	return readRecord(file), nil
+	return readRecord(file), took, nil
 }
 
 // recordSet は、本物の記録 1 回分です。ids は感染したミュータントの ID、maps は包んだ map の range に来たか
@@ -124,9 +127,11 @@ var passOrders = [recordPasses]string{"", "", "asc", "desc"}
 
 // testRecord は、テスト元のテスト 1 つの記録です(記録のモードで recordPasses 回実行した結果)。runs のどれかが
 // nil なら、その回は落ちたか、時間切れか、記録を読めませんでした。orderSkipped なら、map の順を変えた回を省きました
-// (自然の順の 2 回がどちらも通り、どちらも包んだ map の range に来なかった。runs[2:] は nil)。
+// (自然の順の 2 回がどちらも通り、どちらも包んだ map の range に来なかった。runs[2:] は nil)。took は回ごとの
+// かかった時間です(runs が nil でない回だけ使う)。
 type testRecord struct {
 	runs         [recordPasses]infections
+	took         [recordPasses]time.Duration
 	orderSkipped bool
 }
 
@@ -227,7 +232,7 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 				defer func() { <-sem }()
 				t := tests[j.i]
 				file := filepath.Join(work, fmt.Sprintf("%d.%d.txt", len(s.rec)+j.i, j.pass))
-				recs[j.i].runs[j.pass], errs[recordPasses*j.i+j.pass] = e.tc.record(ctx, s.bin, s.dir, t, file, passOrders[j.pass], recordTimeout(s.cov.Durations[t]))
+				recs[j.i].runs[j.pass], recs[j.i].took[j.pass], errs[recordPasses*j.i+j.pass] = e.tc.record(ctx, s.bin, s.dir, t, file, passOrders[j.pass], recordTimeout(s.cov.Durations[t]))
 			}()
 		}
 		wg.Wait()
@@ -307,6 +312,7 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 		return nil
 	}
 	ok := make([]bool, len(tests))
+	took := make([]time.Duration, len(tests))
 	errs := make([]error, len(tests))
 	sem := make(chan struct{}, e.cfg.Parallel)
 	var wg sync.WaitGroup
@@ -318,7 +324,8 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 			defer func() { <-sem }()
 			tctx, cancel := context.WithTimeout(ctx, cmp.Or(e.cfg.aloneTimeout, recordTimeout(s.cov.Durations[t])))
 			defer cancel()
-			_, err := e.tc.baseline(tctx, s.bin, s.dir, []string{"-test.run=" + coverage.RunPattern([]string{t})})
+			var err error
+			took[j], err = e.tc.baseline(tctx, s.bin, s.dir, []string{"-test.run=" + coverage.RunPattern([]string{t})})
 			var exitErr *exec.ExitError
 			switch {
 			case ctx.Err() != nil:
@@ -338,12 +345,44 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 	}
 	e.rep.AloneChecks += len(tests)
 	if s.alone == nil {
-		s.alone = map[string]bool{}
+		s.alone, s.aloneTook = map[string]bool{}, map[string]time.Duration{}
 	}
 	for j, t := range tests {
 		s.alone[t] = ok[j]
+		if ok[j] {
+			s.aloneTook[t] = took[j]
+		}
 	}
 	return nil
+}
+
+// switchTook は、テスト元 s のテスト t を、切り替え用のバイナリ(判定の起動と同じバイナリ)で変異なしに単独で実行して
+// 通った回の時間のうち、いちばん短いものです(記録の通った回と単独の確かめ。どちらもなければ 0)。カバレッジの測定は
+// 計装のない(-cover の)バイナリなので、計装の重いテストでは、判定のバイナリのほうが何倍も遅くなります。テスト 1 本の
+// 起動の上限は、この時間を下限にします(testLimit)。記録のモードは判定の起動より重い(場所ごとに
+// ミュータントの値も計算する)ので、記録の時間は判定の起動の時間より長めに出ます(上限を延ばす向き)。
+//
+// 単独で実行するテストは、記録の自然の順の 2 回が通ったか(recordedAlone)、単独の確かめで通ったもの(plan)なので、
+// 判定の起動の前に、どちらかの時間が必ずあります。記録と単独の確かめは、包みを外してビルドし直すと捨てて取り直すので
+// (unwrapMapRanges)、時間もいまのバイナリのものです。
+func (s *testSource) switchTook(t string) time.Duration {
+	var best time.Duration
+	use := func(d time.Duration) {
+		if d > 0 && (best == 0 || d < best) {
+			best = d
+		}
+	}
+	if rec := s.rec[t]; rec != nil {
+		for i, r := range rec.runs {
+			if r != nil {
+				use(rec.took[i])
+			}
+		}
+	}
+	if s.alone[t] {
+		use(s.aloneTook[t])
+	}
+	return best
 }
 
 // plan は、テスト元 s でのミュータント r の単位で、実行するテストを決めます(u.pick、u.picked、u.together)。

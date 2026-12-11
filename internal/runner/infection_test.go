@@ -791,13 +791,16 @@ func TestHang(t *testing.T) { time.Sleep(time.Hour) }
 		{"TestHang", "", false, -1},
 	} {
 		file := filepath.Join(dir, tc.test+".txt")
-		r, err := recordTest(ctx, bin, dir, tc.test, file, tc.order, 3*time.Second)
+		r, took, err := recordTest(ctx, bin, dir, tc.test, file, tc.order, 3*time.Second)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.test, err)
 		}
 		if (r != nil) != tc.ok {
 			t.Errorf("%s: %v, want 読める %v", tc.test, r, tc.ok)
 			continue
+		}
+		if r != nil && took <= 0 {
+			t.Errorf("%s(%q): かかった時間 %v, want 0 より長い(判定の起動の上限の下限に使う)", tc.test, tc.order, took)
 		}
 		if r != nil && tc.id >= 0 && !r.infects(instrumentMutant(tc.id)) {
 			t.Errorf("%s(%q): ID %d に感染していない", tc.test, tc.order, tc.id)
@@ -811,7 +814,7 @@ func TestHang(t *testing.T) { time.Sleep(time.Hour) }
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := recordTest(cctx, bin, dir, "TestNone", filepath.Join(dir, "c.txt"), "", time.Minute); err == nil {
+	if _, _, err := recordTest(cctx, bin, dir, "TestNone", filepath.Join(dir, "c.txt"), "", time.Minute); err == nil {
 		t.Error("取り消したのにエラーにならない")
 	}
 }

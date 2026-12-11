@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ethiner/gomutator/internal/coverage"
 )
 
 // このファイルは、時間切れの上限を、起動 1 回で
@@ -147,7 +149,9 @@ func TestRunLimitTogether(t *testing.T) {
 		{2, 0, 3*200*time.Millisecond + 5*time.Second}, // P × T = 0.2 秒
 		{100, 0, 3*5*time.Second + 5*time.Second},      // P × T = 10 秒は S = 5 秒より長いので、前の上限のまま
 		{2, 7 * time.Second, 7 * time.Second},          // --timeout が優先
-		// 並列を指定しないときも、Run が決めた既定の並列で掛ける(0 のまま渡すと 3T+5 になる)
+		// 並列を指定しないときも、Run が決めた既定の並列で掛ける(0 のまま渡すと 3T+5 になる)。CPU が 3 つ以下の
+		// 機械では既定の並列が 1 になり、0 のまま渡したとき(max(parallel, 1) で 1)と区別できない(CPU が 4 つ以上の
+		// 機械では区別できる)
 		{0, 0, 3*min(time.Duration(DefaultParallel(runtime.NumCPU()))*100*time.Millisecond, 5*time.Second) + 5*time.Second},
 	} {
 		c := newFakeEnv(t, infModule, world)
@@ -233,5 +237,33 @@ func TestRunLimitSwitchBinaryCross(t *testing.T) {
 	}
 	if l := fmt.Sprint(c.f.launchLimits("Pos >→>=")); !strings.HasPrefix(l, "[TestSign=35s ") {
 		t.Errorf("Pos >→>= の起動と上限 %s, want a.TestSign は 35 秒(切り替え用のバイナリの 10 秒の 3 倍に 5 秒)", l)
+	}
+}
+
+// TestSwitchTook は、テスト 1 本の起動の上限の下限に使う時間が、切り替え用のバイナリで変異なしに通った回(記録の
+// 通った回と、単独の確かめで通った回)のうち、いちばん短いものであることを確かめます。落ちた回の時間は使いません。
+func TestSwitchTook(t *testing.T) {
+	rec := &testRecord{}
+	rec.runs[0], rec.took[0] = recordSet{}, 4*time.Second
+	rec.took[1] = time.Second // 落ちた回(runs は nil)
+	rec.runs[2], rec.took[2] = recordSet{}, 6*time.Second
+	s := &testSource{cov: &coverage.Map{Tests: []string{"TestA"}, Durations: map[string]time.Duration{"TestA": time.Second}},
+		rec: map[string]*testRecord{"TestA": rec}}
+	if got, want := s.switchTook("TestA"), 4*time.Second; got != want {
+		t.Errorf("記録だけ: %v, want %v(通った回のいちばん短いもの)", got, want)
+	}
+	if got, want := testLimit(s, "TestA"), 3*4*time.Second+5*time.Second; got != want {
+		t.Errorf("上限: %v, want %v(測った 1 秒より長い 4 秒の 3 倍に 5 秒)", got, want)
+	}
+	s.alone, s.aloneTook = map[string]bool{"TestA": false}, map[string]time.Duration{"TestA": 2 * time.Second}
+	if got, want := s.switchTook("TestA"), 4*time.Second; got != want {
+		t.Errorf("単独の確かめが落ちた: %v, want %v(落ちた確かめは使わない)", got, want)
+	}
+	s.alone["TestA"] = true
+	if got, want := s.switchTook("TestA"), 2*time.Second; got != want {
+		t.Errorf("単独の確かめも通った: %v, want %v", got, want)
+	}
+	if got, want := (&testSource{cov: s.cov}).switchTook("TestA"), time.Duration(0); got != want {
+		t.Errorf("記録も確かめもない: %v, want 0", got)
 	}
 }

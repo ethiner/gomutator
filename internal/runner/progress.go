@@ -220,7 +220,7 @@ func (t progressToolchain) runMutant(ctx context.Context, bin, pkgDir string, m 
 	return t.tc.runMutant(ctx, bin, pkgDir, m, args, timeout)
 }
 
-func (t progressToolchain) record(ctx context.Context, bin, pkgDir, test, file, order string, timeout time.Duration) (infections, error) {
+func (t progressToolchain) record(ctx context.Context, bin, pkgDir, test, file, order string, timeout time.Duration) (infections, time.Duration, error) {
 	t.p.enter(phaseRecord)
 	defer t.p.leave(phaseRecord)
 	return t.tc.record(ctx, bin, pkgDir, test, file, order, timeout)

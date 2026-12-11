@@ -43,8 +43,9 @@ type toolchain interface {
 	// テストが落ちたとき、上限 timeout を過ぎたとき、記録を読めないときは nil を返します(呼び出し側は、どの
 	// ミュータントにも感染したとみなす)。取り消されたときと、テストバイナリを起動できなかったときはエラーです。
 	// 1 回分の結果を返すだけで、回どうしの突き合わせと選び方は runner がします(infection.go)。order は map の
-	// range の順です(空は自然の順。passOrders)。
-	record(ctx context.Context, bin, pkgDir, test, file, order string, timeout time.Duration) (infections, error)
+	// range の順です(空は自然の順。passOrders)。かかった時間も返します(通った回の時間を、判定の起動の上限の下限に
+	// 使う。testLimit)。
+	record(ctx context.Context, bin, pkgDir, test, file, order string, timeout time.Duration) (infections, time.Duration, error)
 }
 
 // infections は、テスト 1 つを記録のモードで 1 回実行したときに、値が元と変わった(感染した)ミュータントです。
@@ -108,7 +109,7 @@ func (realToolchain) baseline(ctx context.Context, bin, pkgDir string, args []st
 	return Baseline(ctx, bin, pkgDir, args...)
 }
 
-func (realToolchain) record(ctx context.Context, bin, pkgDir, test, file, order string, timeout time.Duration) (infections, error) {
+func (realToolchain) record(ctx context.Context, bin, pkgDir, test, file, order string, timeout time.Duration) (infections, time.Duration, error) {
 	return recordTest(ctx, bin, pkgDir, test, file, order, timeout)
 }
 

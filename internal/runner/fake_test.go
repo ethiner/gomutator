@@ -557,21 +557,21 @@ func (r fakeInfections) infects(m instrument.Mutant) bool {
 	return true
 }
 
-func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order string, _ time.Duration) (infections, error) {
+func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order string, _ time.Duration) (infections, time.Duration, error) {
 	if f.onRecord != nil {
 		f.onRecord(f.binPkg(bin))
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if file == "" {
-		return nil, fmt.Errorf("記録のファイルがありません")
+		return nil, 0, fmt.Errorf("記録のファイルがありません")
 	}
 	src, ok := f.bins[bin]
 	if !ok {
-		return nil, fmt.Errorf("ビルドしていない切り替え用のバイナリです: %s", bin)
+		return nil, 0, fmt.Errorf("ビルドしていない切り替え用のバイナリです: %s", bin)
 	}
 	key := src + " " + test
 	f.records = append(f.records, key)
@@ -592,18 +592,18 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 		f.naturalCalls[key]++
 		pass = (f.naturalCalls[key]-1)%2 + 1
 	default:
-		return nil, fmt.Errorf("不明な map の順 %q です", order)
+		return nil, 0, fmt.Errorf("不明な map の順 %q です", order)
 	}
 	for _, t := range f.pkgs[src].tests {
 		if t.name != test {
 			continue
 		}
 		if t.recordFail || t.broken || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == pass || t.wrapBroken && f.wrapped[bin] {
-			return nil, nil
+			return nil, t.runTime(), nil
 		}
-		return fakeInfections{t: t, src: src, pass: pass}, nil
+		return fakeInfections{t: t, src: src, pass: pass}, t.runTime(), nil
 	}
-	return nil, fmt.Errorf("偽のテストがありません: %s", key)
+	return nil, 0, fmt.Errorf("偽のテストがありません: %s", key)
 }
 
 // mutantName は、規則に書く「関数名 元→置換」です。

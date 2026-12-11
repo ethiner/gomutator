@@ -33,9 +33,11 @@ type testSource struct {
 	// rec は、テストごとの感染の記録です(runEnv.record。記録したテストだけ。1 回の Run で 1 回)。
 	rec map[string]*testRecord
 	// alone は、テストを切り替え用のバイナリで変異なしに単独で実行して通ったかです(runEnv.checkAlone。記録が取れ
-	// なかったテストと、--no-infection で使うテストだけ。テストごとに 1 回の Run で 1 回)。
-	alone map[string]bool
-	bin   string // 切り替え用のバイナリ。ビルドしていなければ空
+	// なかったテストと、--no-infection で使うテストだけ。テストごとに 1 回の Run で 1 回)。aloneTook は、通ったテストの
+	// その実行の時間です(switchTook)。
+	alone     map[string]bool
+	aloneTook map[string]time.Duration
+	bin       string // 切り替え用のバイナリ。ビルドしていなければ空
 	// mapDrops は、bin をビルドしたときの builder.mapDrops です(小さければ、bin には、あとで外した map の range の包みが
 	// 残る。unwrapMapRanges)。
 	mapDrops int

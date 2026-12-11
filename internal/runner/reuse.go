@@ -440,7 +440,7 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 			return abort(err)
 		}
 		// 包んだバイナリでの記録と単独の確かめは、包みのせいで落ちたかもしれないので捨てる(使うときに記録し直す)。
-		s.bin, s.baselineErr, s.baselineWarning, s.rec, s.alone = bin, nil, "", nil, nil
+		s.bin, s.baselineErr, s.baselineWarning, s.rec, s.alone, s.aloneTook = bin, nil, "", nil, nil, nil
 		if restore != nil {
 			e.b.mapDrops++
 		}
@@ -939,16 +939,24 @@ func togetherFor(r *MutantResult, ent cache.Entry) bool {
 	return isolatedFailures(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src.path != path }))
 }
 
-// testLimit は、テスト元 s のテスト t だけを単独で実行する起動 1 回の既定の上限です。t をカバレッジの測定で測った
-// 時間 d の 3 倍に 5 秒を足した値です。測定はミュータントの
-// 実行と同じ数を同時に動かすので、d には並列の負荷による遅れが入ります。確かめ直したテスト(coverage.Map.Retried)は、
-// 測定の回の時間と、確かめ直しの回の時間に並列の数を掛けた値の長いほうです(LimitDuration)。
+// testLimit は、テスト元 s のテスト t だけを単独で実行する起動 1 回の既定の上限です。
+// 3 × max(d, w) + 5 秒です。
+//
+// d は t をカバレッジの測定で測った時間です。測定はミュータントの実行と同じ数を同時に動かすので、d には並列の負荷に
+// よる遅れが入ります。確かめ直したテスト(coverage.Map.Retried)は、測定の回の時間と、確かめ直しの回の時間に並列の
+// 数を掛けた値の長いほうです(LimitDuration)。
+//
+// w は、判定と同じ切り替え用のバイナリで、変異なしに t だけを実行して通った時間です(switchTook。記録の起動か単独の
+// 確かめ)。d はカバレッジ用のバイナリで測るので、全ミュータントの計装が入った切り替え用のバイナリの遅さが入りません。
+// 通り道のループに計装が多いテストでは、切り替え用のバイナリが 3 倍を超えて遅くなり、d だけで決めると、変異と
+// 関係なくそのテストの起動がすべて時間切れになって、生き残るはずのミュータントが
+// Timeout に化けます。
 //
 // 同じミュータントのほかのテストの時間は入れません。起動 1 回で実行するのは t だけなので、ほかのテストの時間で
 // 延ばしても、止まらないミュータントを待つ時間が延びるだけです(2026-12-12 まではミュータントの全テストの和と、
 // 変異なしの全テストの時間の長いほうから決めた 1 つの値を、どの起動にも使っていた)。
 func testLimit(s *testSource, t string) time.Duration {
-	return 3*s.cov.LimitDuration(t) + 5*time.Second
+	return 3*max(s.cov.LimitDuration(t), s.switchTook(t)) + 5*time.Second
 }
 
 // togetherLimit は、テスト元 s の全テストを 1 つのプロセスで一緒に実行する起動 1 回の既定の上限です。S は測った

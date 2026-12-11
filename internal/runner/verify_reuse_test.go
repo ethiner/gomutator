@@ -52,7 +52,9 @@ const (
 	vTestBV = "TestBV"
 
 	// vDefault は既定の上限です。本物の testLimit と togetherLimit で、変異なしの時間と測ったテストの時間を 0 にした値
-	// (3×0+5 秒)です(fast の世界の TestB は 10 ミリ秒で 5.03 秒)。
+	// (3×0+5 秒)です(fast の世界の TestB は 10 ミリ秒で 5.03 秒)。テスト 1 本の起動の上限には、偽のテストバイナリの
+	// 記録と単独の確かめの起動の時間(数ミリ秒。switchTook)の 3 倍も入るので、5 秒より少し長くなります。Timeout の
+	// 裏付けは上限の下側だけを比べるので、この差は効きません。
 	vDefault = 5 * time.Second
 	vShort   = 1000 * time.Millisecond // --timeout を付けたときの上限
 	vSlow    = 2500 * time.Millisecond // 「遅いが終わる」の実行時間。--timeout の上限を超え、既定の上限には収まる

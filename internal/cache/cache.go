@@ -488,7 +488,7 @@ func (e Entry) WithinLimit(timeout time.Duration) bool {
 //     同じで、どのテストの内容も変わっていなければ使えます。Timeout は、さらに WithinLimit が要ります。
 //
 // tests と allTests は今回の判定で使うテスト、testHashes は今回のテストのハッシュ、
-// timeout は今回のミュータント 1 個の上限(0 なら既定)です。
+// timeout は今回の --timeout の値(0 なら起動ごとの既定の上限。WithinLimit)です。
 func (e Entry) Reusable(scopeHash string, tests []string, allTests bool, testHashes map[string]string, timeout time.Duration) bool {
 	if e.ScopeHash != scopeHash || !e.WithinLimit(timeout) {
 		return false
