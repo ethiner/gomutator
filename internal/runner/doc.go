@@ -85,4 +85,7 @@
 //     包みを外してビルドし直し、止めずに判定すること
 //   - TestRunMapRangeRecover: defer した関数の中の map の range の本体が recover を直接呼ぶとき、包まないので
 //     recover でき、ミュータントの panic で Killed にならないこと
+//   - TestRunBuildConstraintsReal: タグの付いたテストしかないパッケージを、タグを付けずに回すと、go list が
+//     テストファイルを返さないので、テストのないパッケージとして判定し(実行全体は止まらない)、警告を出すこと
+//     (キャッシュのあるなしの両方)
 package runner
