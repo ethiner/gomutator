@@ -152,8 +152,17 @@ func (o Options) use(name string) bool {
 type Instrumenter struct {
 	Sites   []*Site
 	Mutants []Mutant
-	files   []*srcFile
-	pkgs    []*Package
+	// Ignored は、ソースの注釈(//gomutator:ignore)で止めたミュータントです。Mutants には入れません(判定しない)。
+	// 場所のミュータントがすべて止まったら、その場所は Sites にも入れず、埋め込みません。一部だけなら、場所を埋め込み、
+	// 止めたミュータントは Site.Mutants に残します(ID は振ってあるので、ソースの順に並べられる)。Notices は、注釈の
+	// 書き方の誤りなどの知らせです。
+	Ignored []IgnoredMutant
+	Notices []Notice
+	// Filtered は、作ったミュータントの一部を、注釈で止めたパッケージです(runner は、--mutators で一部だけを使う
+	// ときと同じく、前回の記録に併合して保存する)。
+	Filtered map[string]bool
+	files    []*srcFile
+	pkgs     []*Package
 }
 
 type srcFile struct {
@@ -204,7 +213,7 @@ func (in *Instrumenter) DropMapRanges(pkgPath string) (restore func()) {
 // New は pkgs のすべての変異の場所を調べて、ミュータントの ID を 0 から順に振ります。
 // 元ファイルは読むだけです。
 func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
-	in := &Instrumenter{pkgs: pkgs}
+	in := &Instrumenter{pkgs: pkgs, Filtered: map[string]bool{}}
 	nextID := 0
 	for pi, p := range pkgs {
 		if err := checkCollisions(p); err != nil {
@@ -224,6 +233,17 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s の変換に失敗しました: %w", path, err)
 			}
+			dirs, notices := parseDirectives(f, p.Fset.File(f.Pos()), src)
+			sites, ignored, unused := ignoreSites(sites, dirs, opts.Mutators == nil)
+			in.Ignored = append(in.Ignored, ignored...)
+			in.Notices = append(append(in.Notices, notices...), unused...)
+			skip := map[int]bool{} // 注釈で止めたミュータントの ID。場所を埋め込んでも、判定しない
+			for _, m := range ignored {
+				skip[m.ID] = true
+			}
+			if len(ignored) > 0 {
+				in.Filtered[p.PkgPath] = true
+			}
 			ranges := mapRanges(p, f)
 			if len(sites) == 0 && len(ranges) == 0 {
 				continue
@@ -234,7 +254,12 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 			in.files = append(in.files, &srcFile{pkg: pi, index: fi, path: path, src: src, sites: sites, ranges: ranges})
 			in.Sites = append(in.Sites, sites...)
 			for _, s := range sites {
-				in.Mutants = append(in.Mutants, s.Mutants...)
+				// s.Mutants からは除かない(Write がパッケージの ID の範囲を s.Mutants から決めるため)。
+				for _, m := range s.Mutants {
+					if !skip[m.ID] {
+						in.Mutants = append(in.Mutants, m)
+					}
+				}
 			}
 		}
 	}

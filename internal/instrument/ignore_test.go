@@ -1,0 +1,324 @@
+package instrument
+
+import (
+	"fmt"
+	"go/ast"
+	"go/format"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// ignoreSrc は、注釈の効く範囲(行の末尾、次の行、関数の doc、ファイル)と、書き方の誤りを並べたソースです。
+const ignoreSrc = `package p
+
+func use(...any) {}
+
+func Line(a, b int) int {
+	x := a + b //gomutator:ignore AOR 桁あふれは確かめない
+	if a < b { //gomutator:ignore cond,ror 境界は別のテストで見る
+		x++
+	}
+	//gomutator:ignore STMT 呼び出しを消しても見分けられない
+	// 説明の行が続いてもよい
+	use(x)
+	return x * b
+}
+
+//gomutator:ignore all 防御のためのコード
+func Guard(a int) int {
+	if a > 10 {
+		return 10
+	}
+	return a
+}
+
+func After(a int) int { return a - 1 }
+
+func Bad(a, b int) int {
+	x := a + b //gomutator:ignore AOR
+	y := a - b //gomutator:ignore STMNT 綴りの誤り
+	z := a * b //gomutator:ignore 理由だけ
+	w := a % b //gomutator:ignroe AOR 名前の誤り
+	//gomutator:ignore ZERO 次の行は空
+
+	return x + y + z + w
+}
+
+//gomutator:ignore ZERO 次の行に ZERO がない
+func NoZero(a, b int) {
+	use(a / b)
+}
+`
+
+// ignoreFileSrc は、file-ignore の注釈がファイル全体に効くことを見るソースです(ROR だけを止める)。
+const ignoreFileSrc = `package p
+
+//gomutator:file-ignore ROR 生成に近い表
+func T(a, b int) bool { return a < b && a+b > 0 }
+`
+
+func ignoredOf(in *Instrumenter) map[string]string {
+	got := map[string]string{}
+	for _, m := range in.Ignored {
+		got[fmt.Sprintf("%d:%s:%s→%s", m.Pos.Line, m.Mutator, m.Original, m.Replacement)] = m.Reason
+	}
+	return got
+}
+
+func TestIgnoreDirectives(t *testing.T) {
+	dir := t.TempDir()
+	p := checkPkg(t, dir, ignoreSrc)
+	in, err := New([]*Package{p}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ignoredOf(in)
+	want := map[string]string{
+		"6:AOR:+→-":       "桁あふれは確かめない",
+		"7:COND:条件→true":  "境界は別のテストで見る",
+		"7:COND:条件→false": "境界は別のテストで見る",
+		"12:STMT:文→削除":    "呼び出しを消しても見分けられない",
+	}
+	for _, repl := range []string{"<=", ">", ">=", "==", "!="} {
+		want["7:ROR:<→"+repl] = "境界は別のテストで見る"
+	}
+	// Guard は関数全体(COND 2、ROR 5、ZERO 2)。
+	for _, k := range []string{"18:COND:条件→true", "18:COND:条件→false", "19:ZERO:return→ゼロ値", "21:ZERO:return→ゼロ値"} {
+		want[k] = "防御のためのコード"
+	}
+	for _, repl := range []string{"<", "<=", ">=", "==", "!="} {
+		want["18:ROR:>→"+repl] = "防御のためのコード"
+	}
+	for k, w := range want {
+		if g, ok := got[k]; !ok || g != w {
+			t.Errorf("%s: 止めた理由 = %q(止めた %v), want %q", k, g, ok, w)
+		}
+	}
+	for k := range got {
+		if _, ok := want[k]; !ok {
+			t.Errorf("%s を止めました(理由 %q)", k, got[k])
+		}
+	}
+	// 止めたものは埋め込まない。止めていないものは残る(x++ の STMT、return x * b の AOR と ZERO、After)。
+	for _, m := range in.Mutants {
+		if _, ok := got[fmt.Sprintf("%d:%s:%s→%s", m.Pos.Line, m.Mutator, m.Original, m.Replacement)]; ok {
+			t.Errorf("止めた %d:%s を埋め込みます", m.Pos.Line, m.Mutator)
+		}
+	}
+	lines := map[int]bool{}
+	for _, s := range in.Sites {
+		lines[s.Mutants[0].Pos.Line] = true
+	}
+	for _, l := range []int{8, 13, 24} {
+		if !lines[l] {
+			t.Errorf("%d 行のミュータントがありません", l)
+		}
+	}
+	if !in.Filtered["example.com/p"] {
+		t.Error("止めたミュータントのあるパッケージが Filtered にありません")
+	}
+
+	// 書き方の誤りと、何も止めない注釈は知らせる(止めない)。
+	var notes []string
+	for _, n := range in.Notices {
+		notes = append(notes, fmt.Sprintf("%d: %s", n.Pos.Line, n.Msg))
+	}
+	for _, w := range []string{
+		"27: //gomutator:ignore に理由がありません",
+		"28: //gomutator:ignore の mutator の名前が正しくありません: STMNT",
+		"29: //gomutator:ignore の mutator の名前が正しくありません: 理由だけ",
+		"30: 知らない注釈です: //gomutator:ignroe",
+		"31: //gomutator:ignore が止めるミュータントがありません",
+		"36: //gomutator:ignore が止めるミュータントがありません",
+	} {
+		if !slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, w) }) {
+			t.Errorf("知らせに %q がありません:\n%s", w, strings.Join(notes, "\n"))
+		}
+	}
+	if len(notes) != 6 {
+		t.Errorf("知らせが %d 個, want 6:\n%s", len(notes), strings.Join(notes, "\n"))
+	}
+	n := 0
+	for _, m := range in.Mutants {
+		if m.Pos.Line >= 27 && m.Pos.Line <= 30 {
+			n++
+		}
+	}
+	if n != 4 {
+		t.Errorf("誤った注釈の行のミュータント = %d 個, want 4(どれも止めない)", n)
+	}
+}
+
+// TestIgnoreDirectivesSubset は、--mutators で絞ったときは、何も止めない注釈を知らせないことを確かめます
+// (止める種類のミュータントを作っていないだけかもしれないため)。書き方の誤りは知らせます。
+func TestIgnoreDirectivesSubset(t *testing.T) {
+	p := checkPkg(t, t.TempDir(), ignoreSrc)
+	in, err := New([]*Package{p}, Options{Mutators: rorOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range in.Notices {
+		if strings.Contains(n.Msg, "止めるミュータントがありません") {
+			t.Errorf("%d: %s", n.Pos.Line, n.Msg)
+		}
+	}
+	if len(in.Notices) != 4 {
+		t.Errorf("知らせが %d 個, want 4(書き方の誤りだけ)", len(in.Notices))
+	}
+	for _, m := range in.Ignored {
+		if m.Mutator != "ROR" {
+			t.Errorf("使わない mutator の %s を止めました", m.Mutator)
+		}
+	}
+	if got := len(in.Ignored); got != 10 {
+		t.Errorf("止めた ROR = %d 個, want 10(7 行と 18 行)", got)
+	}
+}
+
+func TestIgnoreFileDirective(t *testing.T) {
+	dir := t.TempDir()
+	p := checkPkg(t, dir, ignoreFileSrc)
+	in, err := New([]*Package{p}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range in.Ignored {
+		if m.Mutator != "ROR" || m.Reason != "生成に近い表" {
+			t.Errorf("%d:%s %s→%s を理由 %q で止めました", m.Pos.Line, m.Mutator, m.Original, m.Replacement, m.Reason)
+		}
+	}
+	if len(in.Ignored) != 10 {
+		t.Errorf("止めた数 = %d, want 10(< と > の 5 個ずつ)", len(in.Ignored))
+	}
+	for _, m := range in.Mutants {
+		if m.Mutator == "ROR" {
+			t.Errorf("ROR の %s→%s が残りました", m.Original, m.Replacement)
+		}
+	}
+	if len(in.Mutants) == 0 || len(in.Notices) != 0 {
+		t.Errorf("残り %d 個(AOR と ZERO のはず)、知らせ %v", len(in.Mutants), in.Notices)
+	}
+}
+
+// TestIgnoreDirectiveGofmt は、注釈が gofmt で崩れず、doc コメントの本文に入らないことを確かめます(指示の形
+// //名前:… は、go/ast の doc の本文から外れる)。
+func TestIgnoreDirectiveGofmt(t *testing.T) {
+	dir := t.TempDir()
+	p := checkPkg(t, dir, ignoreSrc)
+	for _, d := range p.Files[0].Decls {
+		if text := docText(d); strings.Contains(text, "gomutator") {
+			t.Errorf("doc の本文に注釈が入りました: %q", text)
+		}
+	}
+	src, err := os.ReadFile(filepath.Join(dir, "p.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	formatted, err := format.Source(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(formatted) != ignoreSrc {
+		t.Errorf("gofmt で変わりました:\n%s", formatted)
+	}
+}
+
+// docText は、宣言 d の doc コメントの本文(go/ast の CommentGroup.Text)です。
+func docText(d ast.Decl) string {
+	switch d := d.(type) {
+	case *ast.FuncDecl:
+		return d.Doc.Text()
+	case *ast.GenDecl:
+		return d.Doc.Text()
+	}
+	return ""
+}
+
+// ignoreReplSrc は、注釈の対象を置換の 1 つに絞る形(ROR:<= など)のソースです。
+const ignoreReplSrc = `package p
+
+func Clamp(x, lo int) int {
+	if x < lo { //gomutator:ignore ROR:<= x == lo のときはどちらも lo を返す
+		return lo
+	}
+	return x
+}
+
+func Flags(a, b int) bool {
+	//gomutator:ignore COND:false,ror:== 説明
+	if a > b {
+		return a*b+1 > 0 //gomutator:ignore AOR:- 桁は見ない
+	}
+	return false
+}
+
+func Bad(a, b int) int {
+	x := a + b //gomutator:ignore ROR:=> 誤り
+	y := a - b //gomutator:ignore STMT:削除 誤り
+	z := a * b //gomutator:ignore AOR:% 誤り
+	return x + y + z
+}
+`
+
+// TestIgnoreReplacement は、置換に絞った注釈が、その置換のミュータントだけを止め、同じ場所のほかの置換は判定に
+// 残す(場所は埋め込む)ことを確かめます。
+func TestIgnoreReplacement(t *testing.T) {
+	p := checkPkg(t, t.TempDir(), ignoreReplSrc)
+	in, err := New([]*Package{p}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ignoredOf(in)
+	want := map[string]string{
+		"4:ROR:<→<=":       "x == lo のときはどちらも lo を返す",
+		"12:COND:条件→false": "説明",
+		"12:ROR:>→==":      "説明",
+		"13:AOR:+→-":       "桁は見ない",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("止めたもの = %v, want %v", got, want)
+	}
+	// 4 行の ROR の場所は埋め込み、止めた <= も Site.Mutants に残す(ID の範囲のため)。判定するのはほかの 4 個。
+	var site *Site
+	for _, s := range in.Sites {
+		if s.Mutants[0].Pos.Line == 4 && s.Mutants[0].Mutator == "ROR" {
+			site = s
+		}
+	}
+	if site == nil || len(site.Mutants) != 5 {
+		t.Fatalf("4 行の ROR の場所 = %+v, want ミュータント 5 個の場所", site)
+	}
+	var judged []string
+	for _, m := range in.Mutants {
+		if m.Site == site.ID {
+			judged = append(judged, m.Replacement)
+		}
+		if _, ok := got[fmt.Sprintf("%d:%s:%s→%s", m.Pos.Line, m.Mutator, m.Original, m.Replacement)]; ok {
+			t.Errorf("止めた %d:%s %s→%s を判定します", m.Pos.Line, m.Mutator, m.Original, m.Replacement)
+		}
+	}
+	if !slices.Equal(judged, []string{">", ">=", "==", "!="}) {
+		t.Errorf("4 行の ROR で判定する置換 = %v, want [> >= == !=]", judged)
+	}
+
+	var notes []string
+	for _, n := range in.Notices {
+		notes = append(notes, fmt.Sprintf("%d: %s", n.Pos.Line, n.Msg))
+	}
+	for _, w := range []string{
+		"19: //gomutator:ignore の ROR の置換が正しくありません: =>(< <= > >= == != から選んでください)",
+		"20: //gomutator:ignore の STMT は置換が 1 つだけなので、置換を選べません: STMT:削除",
+		"21: //gomutator:ignore の AOR の置換が正しくありません: %",
+	} {
+		if !slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, w) }) {
+			t.Errorf("知らせに %q がありません:\n%s", w, strings.Join(notes, "\n"))
+		}
+	}
+	if len(notes) != 3 {
+		t.Errorf("知らせが %d 個, want 3:\n%s", len(notes), strings.Join(notes, "\n"))
+	}
+}

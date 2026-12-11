@@ -628,3 +628,79 @@ func TestJSONDryRun(t *testing.T) {
 		t.Errorf("Pending の数 = %d, want %d:\n%s", n, len(results), buf.String())
 	}
 }
+
+// TestTextIgnored は、注釈で止めたミュータントを理由つきで出し、数をスコアの行に足し、スコアからは除くことを確かめます。
+func TestTextIgnored(t *testing.T) {
+	mk := func(line int, st runner.Status, reason string) runner.MutantResult {
+		return runner.MutantResult{
+			Mutant: instrument.Mutant{
+				Pos:     token.Position{Filename: filepath.Join("dir", "a.go"), Line: line, Column: 2},
+				Mutator: "STMT", Original: "文", Replacement: "削除",
+			},
+			Status: st, Reason: reason, Tests: []string{"TestA"},
+		}
+	}
+	ig := mk(2, runner.Ignored, "ログは確かめない")
+	ig.Tests = nil
+	rep := &runner.Report{Results: []runner.MutantResult{mk(1, runner.Killed, ""), ig}}
+	var buf bytes.Buffer
+	Text(&buf, "dir", rep)
+	out := buf.String()
+	for _, want := range []string{
+		"Ignored      a.go:2:2 STMT 文 → 削除 (注釈: ログは確かめない)\n",
+		"ミュータント 2 個: Killed 1、Survived 0、Timeout 0、NoCoverage 0、CompileError 0、Ignored 1、スコア 100.0%(CompileError と Ignored を除く 1 個に対して)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("出力に %q がありません:\n%s", want, out)
+		}
+	}
+
+	// --since: 交差するもののうち、止めたものは判定していない。
+	buf.Reset()
+	rep.Since, rep.Total = "main", 9
+	Text(&buf, "dir", rep)
+	if want := "--since main: 全体 9 個のうち、変更と交差する 2 個を判定しました(うち注釈で止めた 1 個は判定していません)\n"; !strings.HasPrefix(buf.String(), want) {
+		t.Errorf("出力 = %q, want %q で始まる", buf.String(), want)
+	}
+
+	// dry-run: 判定するものの数に、止めた数を添える。
+	buf.Reset()
+	rep.Since = ""
+	rep.DryRun = true
+	rep.Results[0].Status, rep.Results[0].Tests = runner.Pending, nil
+	Text(&buf, "dir", rep)
+	if want := "dry-run: 判定するミュータント 1 個(ROR 0、AOR 0、COND 0、STMT 1、ZERO 0)。ほかに注釈で止めたもの 1 個。ビルドもテストもしていません\n"; !strings.Contains(buf.String(), want) {
+		t.Errorf("出力に %q がありません:\n%s", want, buf.String())
+	}
+}
+
+// TestJSONIgnored は、注釈で止めたミュータントを、スキーマの Ignored と、理由の statusReason で出すことを確かめます。
+func TestJSONIgnored(t *testing.T) {
+	dir := t.TempDir()
+	results := wideResults(t, dir)[:1]
+	results[0].Status, results[0].Tests, results[0].KilledBy, results[0].Reason = runner.Ignored, nil, "", "表の値"
+	var buf bytes.Buffer
+	if err := JSON(&buf, dir, &runner.Report{Results: results}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	checkSchema(t, buf.Bytes())
+	for _, want := range []string{`"status": "Ignored"`, `"statusReason": "表の値"`} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("JSON に %s がありません:\n%s", want, buf.String())
+		}
+	}
+}
+
+// TestGitHubIgnored は、注釈で止めたミュータントにアノテーションを付けず、通知の行に数を出すことを確かめます。
+func TestGitHubIgnored(t *testing.T) {
+	dir := t.TempDir()
+	results := wideResults(t, dir)[:1]
+	results[0].Status, results[0].Reason = runner.Ignored, "表の値"
+	var buf bytes.Buffer
+	if err := GitHub(&buf, dir, "", &runner.Report{Results: results}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "::warning") || !strings.Contains(buf.String(), "Ignored 1") {
+		t.Errorf("出力 = %q", buf.String())
+	}
+}

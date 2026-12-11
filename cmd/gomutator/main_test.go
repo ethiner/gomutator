@@ -40,6 +40,7 @@ func TestRun(t *testing.T) {
 		{name: "help", args: []string{"help"}, wantCode: 0, wantStdout: "使い方"},
 		{name: "help に並列の既定", args: []string{"help"}, wantCode: 0,
 			wantStdout: fmt.Sprintf("CPU の数の半分で、%d まで。この機械では %d)", runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()))},
+		{name: "help に注釈の書き方", args: []string{"help"}, wantCode: 0, wantStdout: "//gomutator:ignore <mutator,…|all> <理由>"},
 		{name: "run に不明なフラグ", args: []string{"run", "-x"}, wantCode: 1, wantStderr: "不明なフラグです: -x"},
 		{name: "不明なサブコマンド", args: []string{"nope"}, wantCode: 1, wantStderr: "不明なサブコマンドです: nope"},
 	}

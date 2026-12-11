@@ -325,8 +325,14 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 注釈の書き方の誤りなど。毎回ソースから決め直すので、キャッシュ(pkgWarnings)には残さない。
+	notices := noticeWarnings(dir, in.Notices)
+	ignored, err := sinceSelect(ctx, dir, cfg.Since, ignoredMutants(in.Ignored))
+	if err != nil {
+		return nil, err
+	}
 	if cfg.DryRun {
-		return dryRun(ctx, cfg, dir, in)
+		return dryRun(ctx, cfg, dir, in, ignored, notices)
 	}
 	tmp, err := os.MkdirTemp("", "gomutator-")
 	if err != nil {
@@ -343,7 +349,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		return nil, err
 	}
 
-	rep := &Report{Total: len(in.Mutants), Since: cfg.Since}
+	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since}
+	rep.warn(notices...)
 
 	var deps depSums
 	if cfg.CrossPackage {
@@ -416,6 +423,13 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			partial[pkg] = true
 		}
 	}
+	// 注釈で止めたミュータントは、作らなかったのと同じく判定していないので、--mutators の一部と同じく併合する
+	// (注釈はコメントなのでハッシュを変えない。外したときに前の記録を 1 段目で使い回せる)。
+	for pkg := range in.Filtered {
+		if len(byPkg[pkg]) > 0 {
+			partial[pkg] = true
+		}
+	}
 	if len(selected) < len(in.Mutants) {
 		chosen := map[int]bool{}
 		for _, m := range selected {
@@ -485,6 +499,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			return nil, fmt.Errorf("キャッシュを保存できませんでした: %w", err)
 		}
 	}
+	// 注釈で止めたミュータント。判定せず、キャッシュにも残さない(保存のあとで足す)。
+	rep.Results = append(rep.Results, ignoredResults(ignored, in.Ignored)...)
 	if cfg.NoInfection {
 		// 感染で選ばない回は記録しないので、使い回した判定(速いテストだけで決めて、どのテストも実行した Survived)にも、
 		// 記録の印 Uninfected を出さない。キャッシュには残し、既定の回で
@@ -535,17 +551,55 @@ func sinceSelect(ctx context.Context, dir, since string, mutants []instrument.Mu
 
 // dryRun は、Config.DryRun の実行です。ミュータントを --since で選び、判定せずに Pending として返します。
 // 埋め込んだファイルも書き出さず、キャッシュも読み書きしません。
-func dryRun(ctx context.Context, cfg Config, dir string, in *instrument.Instrumenter) (*Report, error) {
+func dryRun(ctx context.Context, cfg Config, dir string, in *instrument.Instrumenter, ignored []instrument.Mutant, notices []string) (*Report, error) {
 	selected, err := sinceSelect(ctx, dir, cfg.Since, in.Mutants)
 	if err != nil {
 		return nil, err
 	}
-	rep := &Report{Total: len(in.Mutants), Since: cfg.Since, DryRun: true}
+	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, DryRun: true}
+	rep.warn(notices...)
 	for _, m := range selected {
 		rep.Results = append(rep.Results, MutantResult{Mutant: m, Status: Pending})
 	}
+	rep.Results = append(rep.Results, ignoredResults(ignored, in.Ignored)...)
 	sortResults(rep.Results)
 	return rep, nil
+}
+
+// ignoredMutants は、注釈で止めたミュータントの Mutant だけを返します(--since で選ぶため)。
+func ignoredMutants(ignored []instrument.IgnoredMutant) []instrument.Mutant {
+	out := make([]instrument.Mutant, len(ignored))
+	for i, m := range ignored {
+		out[i] = m.Mutant
+	}
+	return out
+}
+
+// ignoredResults は、注釈で止めたミュータントのうち selected(--since で選んだもの)を、Ignored の結果にします。
+// Reason は注釈に書いた理由です。
+func ignoredResults(selected []instrument.Mutant, all []instrument.IgnoredMutant) []MutantResult {
+	reason := map[int]string{}
+	for _, m := range all {
+		reason[m.ID] = m.Reason
+	}
+	out := make([]MutantResult, len(selected))
+	for i, m := range selected {
+		out[i] = MutantResult{Mutant: m, Status: Ignored, Reason: reason[m.ID]}
+	}
+	return out
+}
+
+// noticeWarnings は、注釈の知らせ(instrument.Notice)を、dir からの相対パスと行を頭に付けた警告の文にします。
+func noticeWarnings(dir string, notices []instrument.Notice) []string {
+	out := make([]string, len(notices))
+	for i, n := range notices {
+		name := n.Pos.Filename
+		if rel, err := filepath.Rel(dir, name); err == nil {
+			name = rel
+		}
+		out[i] = fmt.Sprintf("%s:%d: %s", filepath.ToSlash(name), n.Pos.Line, n.Msg)
+	}
+	return out
 }
 
 // hasTestFiles は、ディレクトリ dir にテストファイルがあるかを返します(ビルド制約は見ない)。

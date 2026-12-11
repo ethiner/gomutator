@@ -112,6 +112,14 @@ run のフラグ:
   --dry-run            判定せずに、判定するミュータントの一覧と、mutator ごととパッケージごとの数だけを出す
                        (ビルドもテストもせず、前回の結果も読み書きしない)。--since などの絞り込みはそのまま効く。
                        --format は text と json だけ(json の状態は Pending)
+
+変異を止めるソースの注釈(止めたミュータントは判定せず、Ignored として理由と一緒に出す。スコアには入れない):
+  //gomutator:ignore <mutator,…|all> <理由>
+                       行の末尾に書くとその行、関数(トップレベルの宣言)の doc コメントに書くとその全体、
+                       独立した行に書くと次の行のミュータントを止める。mutator は ROR,STMT のようにカンマで区切る。
+                       ROR:<= や COND:true のように、置換を 1 つに絞れる(等価な置換だけを止めるため)
+  //gomutator:file-ignore <mutator,…|all> <理由>
+                       ファイルの全体のミュータントを止める
 `, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()))
 }
 

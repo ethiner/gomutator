@@ -37,6 +37,8 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 			tests = fmt.Sprintf(" (テスト %d 個%s)", len(r.Tests), note)
 		case r.Status == runner.CompileError:
 			tests = fmt.Sprintf(" (%s)", r.Reason)
+		case r.Status == runner.Ignored:
+			tests = fmt.Sprintf(" (注釈: %s)", r.Reason)
 		}
 		if r.Reused {
 			tests += " [前回の結果]"
@@ -66,8 +68,12 @@ func dryRunLine(rep *runner.Report) string {
 	for _, name := range mutators.All {
 		parts = append(parts, fmt.Sprintf("%s %d", name, counts[name]))
 	}
-	return fmt.Sprintf("dry-run: 判定するミュータント %d 個(%s)。ビルドもテストもしていません",
-		rep.Count(runner.Pending), strings.Join(parts, "、"))
+	ignored := ""
+	if n := rep.Count(runner.Ignored); n > 0 {
+		ignored = fmt.Sprintf("。ほかに注釈で止めたもの %d 個", n)
+	}
+	return fmt.Sprintf("dry-run: 判定するミュータント %d 個(%s)%s。ビルドもテストもしていません",
+		rep.Count(runner.Pending), strings.Join(parts, "、"), ignored)
 }
 
 // dryRunPackages は、dry-run で判定するミュータントの数を、パッケージごとに 1 行ずつ(パスの順)並べたものです。
@@ -110,15 +116,24 @@ func sinceLine(rep *runner.Report) string {
 	if rep.DryRun {
 		return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差するのは %d 個です", rep.Since, rep.Total, len(rep.Results))
 	}
-	return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差する %d 個を判定しました", rep.Since, rep.Total, len(rep.Results))
+	line := fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差する %d 個を判定しました", rep.Since, rep.Total, len(rep.Results))
+	if n := rep.Count(runner.Ignored); n > 0 {
+		line += fmt.Sprintf("(うち注釈で止めた %d 個は判定していません)", n)
+	}
+	return line
 }
 
-// scoreLine は判定ごとの数とスコアの 1 行です。CompileError はスコアに含めません。
+// scoreLine は判定ごとの数とスコアの 1 行です。CompileError と Ignored(注釈で止めたもの)はスコアに含めません。
+// Ignored は、1 つもなければ出しません。
 func scoreLine(rep *runner.Report) string {
 	killed, survived := rep.Count(runner.Killed), rep.Count(runner.Survived)
 	timeout, noCov := rep.Count(runner.Timeout), rep.Count(runner.NoCoverage)
-	compileErr := rep.Count(runner.CompileError)
+	compileErr, ignored := rep.Count(runner.CompileError), rep.Count(runner.Ignored)
 	score, _, scored := rep.Score()
+	if ignored > 0 {
+		return fmt.Sprintf("ミュータント %d 個: Killed %d、Survived %d、Timeout %d、NoCoverage %d、CompileError %d、Ignored %d、スコア %.1f%%(CompileError と Ignored を除く %d 個に対して)",
+			scored+compileErr+ignored, killed, survived, timeout, noCov, compileErr, ignored, score, scored)
+	}
 	return fmt.Sprintf("ミュータント %d 個: Killed %d、Survived %d、Timeout %d、NoCoverage %d、CompileError %d、スコア %.1f%%(CompileError を除く %d 個に対して)",
 		scored+compileErr, killed, survived, timeout, noCov, compileErr, score, scored)
 }
