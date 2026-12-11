@@ -705,10 +705,14 @@ func constrainedWarnings(pkgs []*instrument.Package, deps depSums, mutants []ins
 	return out
 }
 
-// hasTestFiles は、ディレクトリ dir にテストファイルがあるかを返します(ビルド制約は見ない)。
+// hasTestFiles は、ディレクトリ dir にテストファイルがあるかを返します(ビルド制約は見ない)。go がビルドの設定と関係なく
+// いつも無視する、_ と . で始まる名前のファイルは数えません。
 func hasTestFiles(dir string) bool {
 	m, _ := filepath.Glob(filepath.Join(dir, "*_test.go"))
-	return len(m) > 0
+	return slices.ContainsFunc(m, func(p string) bool {
+		name := filepath.Base(p)
+		return !strings.HasPrefix(name, "_") && !strings.HasPrefix(name, ".")
+	})
 }
 
 // errBuildFailed は、go test -c がコンパイルエラーなどで失敗したことを表します。

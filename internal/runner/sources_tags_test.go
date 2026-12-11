@@ -100,3 +100,28 @@ func TestRunBuildConstraintsReal(t *testing.T) {
 		}
 	}
 }
+
+// TestHasTestFilesIgnored は、go がビルドの設定と関係なくいつも無視するファイル(_ と . で始まる名前。テストを一時的に
+// 止めた _x_test.go、エディタのロックファイルの .#x_test.go)を、テストファイルに数えないことを確かめます
+// (数えると、タグを付けても変わらないのに「ビルドの設定ですべて外れる」と警告していた)。
+func TestHasTestFilesIgnored(t *testing.T) {
+	for _, c := range []struct {
+		files []string
+		want  bool
+	}{
+		{[]string{"a.go", "_scratch_test.go"}, false},
+		{[]string{"a.go", ".#a_test.go"}, false},
+		{[]string{"a.go", "_scratch_test.go", "a_test.go"}, true},
+		{[]string{"a.go"}, false},
+	} {
+		dir := t.TempDir()
+		for _, f := range c.files {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte("package p\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := hasTestFiles(dir); got != c.want {
+			t.Errorf("%v: hasTestFiles = %v, want %v", c.files, got, c.want)
+		}
+	}
+}
