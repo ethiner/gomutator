@@ -133,6 +133,8 @@ type Config struct {
 	// ExcludeFiles は、ミュータントを作らないファイルのパターンです(CLI の --exclude-files。書き方は fileExcluder)。
 	// キャッシュのキーに入れず、併合もしません。
 	ExcludeFiles []string
+	// Progress が nil でなければ、進み具合を書きます(CLI の表示が読む)。判定には効きません。
+	Progress *Progress
 	// SkipCalls は、STMT で消さない呼び出しのパターンです(CLI の --skip-calls。mutators.ExpandSkipCalls で広げた
 	// もの)。nil ならどれも外しません(既定の mutators.DefaultSkipCalls は CLI が渡す)。キャッシュのキーに入れず、
 	// 併合もしません。
@@ -304,6 +306,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if tc == nil {
 		tc = realToolchain{}
 	}
+	tc = withProgress(tc, cfg.Progress)
 	var envJob *job[map[string]string]
 	var depJob *job[depSums]
 	// dry-run は、キャッシュもテスト元も使わないので、go env も go list も起こさない。
@@ -437,6 +440,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	for _, m := range selected {
 		byPkg[m.PkgPath] = append(byPkg[m.PkgPath], m)
 	}
+	cfg.Progress.begin(len(byPkg))
 	// 一部のミュータントしか判定しないパッケージ。キャッシュには前回の記録にキーごとに併合して保存し、
 	// 判定しなかった記録には今回のパッケージのハッシュを付けない(付けると、次の全体の実行で、
 	// 判定していないものまで 1 段目で使い回すため)。
@@ -473,6 +477,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		if len(mutants) == 0 {
 			continue
 		}
+		cfg.Progress.startPackage(p.PkgPath, len(mutants)) // 表示だけ(判定に効かない)
 		var prev *cache.Package
 		if snap != nil {
 			if !cfg.NoReuse {
@@ -736,7 +741,10 @@ func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
 // 最初に落ちたか時間切れになったところで止めます。どの起動の
 // 上限も、単位で決めた limit です。together の単位は、テスト元の全テストを 1 つのプロセスで -test.failfast で
 // 一緒に実行します(テストを単独で実行する前と同じ実行)。通り抜けたもの(Survived)は Status を Survived にし、KilledBy は空のままです。
-func runMutants(ctx context.Context, tc toolchain, s *testSource, results []MutantResult, toRun []int, parallel int) (int, error) {
+//
+// pg には、組の数と、ミュータントを 1 つ終えるたびに書きます(表示だけ。nil なら書かない)。
+func runMutants(ctx context.Context, tc toolchain, s *testSource, results []MutantResult, toRun []int, parallel int, pg *Progress) (int, error) {
+	pg.batchStart(len(toRun))
 	errs := make([]error, len(toRun))
 	var launches atomic.Int64
 	sem := make(chan struct{}, parallel)
@@ -758,6 +766,7 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer pg.mutantDone()
 			r.Status, r.KilledBy = Survived, ""
 			for k, args := range runs {
 				launches.Add(1)

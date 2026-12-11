@@ -808,7 +808,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			r.defaultLimit = defaultLimit(s, r.unit(s), s == own)
 			r.limit = cmp.Or(e.cfg.Timeout, r.defaultLimit)
 		}
-		n, err := runMutants(ctx, e.tc, s, results, batch, e.cfg.Parallel)
+		n, err := runMutants(ctx, e.tc, s, results, batch, e.cfg.Parallel, e.cfg.Progress)
 		if err != nil {
 			return nil, nil, err
 		}
