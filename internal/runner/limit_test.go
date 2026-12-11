@@ -2,6 +2,7 @@ package runner
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -146,6 +147,8 @@ func TestRunLimitTogether(t *testing.T) {
 		{2, 0, 3*200*time.Millisecond + 5*time.Second}, // P × T = 0.2 秒
 		{100, 0, 3*5*time.Second + 5*time.Second},      // P × T = 10 秒は S = 5 秒より長いので、前の上限のまま
 		{2, 7 * time.Second, 7 * time.Second},          // --timeout が優先
+		// 並列を指定しないときも、Run が決めた既定の並列で掛ける(0 のまま渡すと 3T+5 になる)
+		{0, 0, 3*min(time.Duration(DefaultParallel(runtime.NumCPU()))*100*time.Millisecond, 5*time.Second) + 5*time.Second},
 	} {
 		c := newFakeEnv(t, infModule, world)
 		c.cacheDir = ""
