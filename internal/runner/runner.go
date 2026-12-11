@@ -132,7 +132,9 @@ type Config struct {
 	// 記録で絞って出した判定(Narrowed)の前回の結果は、1 段目でも 2 段目でも使いません。
 	NoInfection bool
 	// DryRun は、ミュータントを作って --since で選ぶところまでで止め、判定するミュータントを Pending として返します
-	// (CLI の --dry-run)。go env、go list、ビルド、テストのどれも起こさず、キャッシュも読み書きしません。
+	// (CLI の --dry-run)。読み込みと型検査(go/packages は中で go list を起こし、cgo のパッケージでは C コンパイラも
+	// 動き得る)のほかは、go env、依存のハッシュのための go list、ビルド、テストのどれも起こさず、キャッシュも読み書き
+	// しません。そのため、Pending の数は、前回の結果で使い回せるものも含んだ数です。
 	DryRun bool
 	// ExcludeFiles は、ミュータントを作らないファイルのパターンです(CLI の --exclude-files。書き方は fileExcluder)。
 	// キャッシュのキーに入れず、併合もしません。
@@ -316,7 +318,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	tc = withProgress(tc, cfg.Progress)
 	var envJob *job[map[string]string]
 	var depJob *job[depSums]
-	// dry-run は、キャッシュもテスト元も使わないので、go env も go list も起こさない。
+	// dry-run は、キャッシュもテスト元も使わないので、go env も、依存のハッシュのための go list も起こさない(読み込みの
+	// tc.load は起こす)。
 	if cfg.CacheDir != "" && !cfg.DryRun {
 		envJob = start(ctx, func(ctx context.Context) (map[string]string, error) { return tc.goEnv(ctx, dir) })
 		defer envJob.stop()
