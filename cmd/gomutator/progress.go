@@ -15,21 +15,28 @@ import (
 //
 //   - 標準エラーが端末なら、1 行を毎秒書き直します(\r で行の頭に戻る。色などのエスケープは使わない)。結果や警告を
 //     出す前に消します。
-//   - 端末でなければ(CI のログ、パイプ、Git Bash の mintty)、作業をするパッケージを始めたときに 1 行と、30 秒ごとに
-//     1 行を出します。前回の結果を 1 段目で使い回すパッケージは出しません。
+//   - 端末でなければ(CI のログ、パイプ、Git Bash の mintty)、初めの 30 秒は何も出しません(すぐ終わる実行では、標準
+//     エラーに何も出さない)。そのあとは、作業をするパッケージを始めたときに 1 行と、30 秒ごとに 1 行を出します。前回の
+//     結果を 1 段目で使い回すパッケージは出しません。行の頭は「gomutator 進み具合: 」にして、エラーや警告の行
+//     (gomutator: )と分けます(ログを ^gomutator: で探すときに混ざらない)。
+//   - 環境変数 CI が空でないときと TERM=dumb のときは、標準エラーが端末でも、端末でないときの出し方にします(PTY を
+//     割り当てる CI では、書き直す行がログに積もるため)。
 const (
 	progressTick = time.Second
 	progressBeat = 30 * time.Second
+	// progressPrefix は、端末でないときの行の頭です。
+	progressPrefix = "gomutator 進み具合: "
 	// maxLineWidth は、端末の 1 行の幅です(80 桁の端末で折り返さないように 79。幅は調べない)。
 	maxLineWidth = 79
 )
 
 // progressPrinter は、runner.Progress の状態を w に出します。
 type progressPrinter struct {
-	w    io.Writer
-	p    *runner.Progress
-	tty  bool
-	beat time.Duration // 端末でないときに、同じ状態を出し直す間隔
+	w     io.Writer
+	p     *runner.Progress
+	tty   bool
+	beat  time.Duration // 端末でないときに、同じ状態を出し直す間隔
+	quiet time.Duration // 端末でないときに、初めに何も出さない間
 
 	stop, done chan struct{}
 	lastWidth  int           // 端末: 前に書いた行の幅
@@ -48,9 +55,15 @@ func isTerminal(w io.Writer) bool {
 	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
+// plainEnv は、環境変数から、端末でも行を書き直さないときかを返します(CI が空でない、または TERM=dumb)。
+func plainEnv(getenv func(string) string) bool {
+	return getenv("CI") != "" || getenv("TERM") == "dumb"
+}
+
 // startProgress は、p の状態を w に出し始めます。Stop で止めます。
 func startProgress(w io.Writer, p *runner.Progress) *progressPrinter {
-	pp := &progressPrinter{w: w, p: p, tty: isTerminal(w), beat: progressBeat, stop: make(chan struct{}), done: make(chan struct{})}
+	pp := &progressPrinter{w: w, p: p, tty: isTerminal(w) && !plainEnv(os.Getenv), beat: progressBeat, quiet: progressBeat,
+		stop: make(chan struct{}), done: make(chan struct{})}
 	go pp.loop()
 	return pp
 }
@@ -90,18 +103,22 @@ func (pp *progressPrinter) render(s runner.ProgressState) string {
 		pp.lastWidth = w
 		return "\r" + line + strings.Repeat(" ", pad)
 	}
+	if s.Elapsed < pp.quiet {
+		// 初めの間は出さない(ここで始まったパッケージは、間が過ぎたときに始まりの行として出す)。
+		return ""
+	}
 	switch {
 	case s.Seq != pp.shownSeq && s.Phase != "" && s.Index > 0:
 		// 作業をするパッケージの始まり(段階が書かれたら、1 段目で使い回していない)。
 		pp.shownSeq, pp.lastPrint = s.Seq, s.Elapsed
-		return fmt.Sprintf("gomutator: [%d/%d] %s のミュータント %d 個を判定します(経過 %s)\n",
+		return fmt.Sprintf(progressPrefix+"[%d/%d] %s のミュータント %d 個を判定します(経過 %s)\n",
 			s.Index, s.Packages, s.Package, s.Mutants, elapsedText(s.Elapsed))
 	case s.Elapsed-pp.lastPrint >= pp.beat:
 		pp.lastPrint = s.Elapsed
 		if s.Index == 0 {
-			return fmt.Sprintf("gomutator: %s(経過 %s)\n", cmp.Or(s.Phase, "準備"), elapsedText(s.Elapsed))
+			return fmt.Sprintf(progressPrefix+"%s(経過 %s)\n", cmp.Or(s.Phase, "準備"), elapsedText(s.Elapsed))
 		}
-		return fmt.Sprintf("gomutator: [%d/%d] %s %s、起動 %d 回(経過 %s)\n",
+		return fmt.Sprintf(progressPrefix+"[%d/%d] %s %s、起動 %d 回(経過 %s)\n",
 			s.Index, s.Packages, s.Package, phaseText(s, "前回の結果を確かめています"), s.Runs, elapsedText(s.Elapsed))
 	}
 	return ""

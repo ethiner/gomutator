@@ -41,22 +41,36 @@ func TestProgressTTY(t *testing.T) {
 	}
 }
 
+// TestProgressPlain は、端末でないときの表示を確かめます。初めの 30 秒は何も出さず(短い実行では標準エラーに何も
+// 出さない)、そのあとは、作業をするパッケージの始まりと 30 秒ごとに 1 行を出します。行の頭は
+// エラーの行(gomutator: )と分けて「gomutator 進み具合: 」にします。
 func TestProgressPlain(t *testing.T) {
-	pp := &progressPrinter{beat: 30 * time.Second}
+	pp := &progressPrinter{beat: 30 * time.Second, quiet: 30 * time.Second}
+	// 初めの 30 秒は、パッケージを始めても出さない。
+	s := runner.ProgressState{Packages: 3, Index: 1, Seq: 1, Package: "example.com/a", Mutants: 40, Phase: "ビルド", Elapsed: 2 * time.Second}
+	if got := pp.render(s); got != "" {
+		t.Errorf("30 秒たつ前のパッケージの始まり = %q", got)
+	}
+	// 30 秒を過ぎたら、いまのパッケージを出す。
+	s.Phase, s.Batch, s.Done, s.Runs, s.Elapsed = "判定", 30, 4, 9, 31*time.Second
+	if got, want := pp.render(s), "gomutator 進み具合: [1/3] example.com/a のミュータント 40 個を判定します(経過 31s)\n"; got != want {
+		t.Errorf("30 秒を過ぎた = %q, want %q", got, want)
+	}
 	// 1 段目で使い回すパッケージ(段階なし)は出さない。
-	if got := pp.render(runner.ProgressState{Packages: 3, Index: 1, Seq: 1, Package: "example.com/a", Mutants: 5, Elapsed: time.Second}); got != "" {
+	s = runner.ProgressState{Packages: 3, Index: 2, Seq: 2, Package: "example.com/b", Mutants: 5, Elapsed: 40 * time.Second}
+	if got := pp.render(s); got != "" {
 		t.Errorf("段階なし = %q", got)
 	}
-	s := runner.ProgressState{Packages: 3, Index: 2, Seq: 2, Package: "example.com/b", Mutants: 40, Phase: "ビルド", Elapsed: 2 * time.Second}
-	if got, want := pp.render(s), "gomutator: [2/3] example.com/b のミュータント 40 個を判定します(経過 2s)\n"; got != want {
+	s = runner.ProgressState{Packages: 3, Index: 3, Seq: 3, Package: "example.com/c", Mutants: 40, Phase: "ビルド", Elapsed: 42 * time.Second}
+	if got, want := pp.render(s), "gomutator 進み具合: [3/3] example.com/c のミュータント 40 個を判定します(経過 42s)\n"; got != want {
 		t.Errorf("パッケージの始まり = %q, want %q", got, want)
 	}
-	s.Phase, s.Batch, s.Done, s.Runs, s.Elapsed = "判定", 30, 4, 9, 20*time.Second
+	s.Phase, s.Batch, s.Done, s.Runs, s.Elapsed = "判定", 30, 4, 9, 60*time.Second
 	if got := pp.render(s); got != "" {
-		t.Errorf("30 秒たつ前 = %q", got)
+		t.Errorf("前の行から 30 秒たつ前 = %q", got)
 	}
-	s.Elapsed = 33 * time.Second
-	if got, want := pp.render(s), "gomutator: [2/3] example.com/b 判定 4/30、起動 9 回(経過 33s)\n"; got != want {
+	s.Elapsed = 73 * time.Second
+	if got, want := pp.render(s), "gomutator 進み具合: [3/3] example.com/c 判定 4/30、起動 9 回(経過 1m13s)\n"; got != want {
 		t.Errorf("30 秒ごと = %q, want %q", got, want)
 	}
 	if got := pp.render(s); got != "" {
@@ -65,10 +79,29 @@ func TestProgressPlain(t *testing.T) {
 	if got := pp.clear(); got != "" {
 		t.Errorf("TTY でないときに消す = %q", got)
 	}
-	// パッケージの前でも、30 秒ごとに出す。
-	pp = &progressPrinter{beat: 30 * time.Second}
-	if got, want := pp.render(runner.ProgressState{Phase: "読み込み", Elapsed: 31 * time.Second}), "gomutator: 読み込み(経過 31s)\n"; got != want {
+	// パッケージの前でも、30 秒を過ぎたら出す。
+	pp = &progressPrinter{beat: 30 * time.Second, quiet: 30 * time.Second}
+	if got, want := pp.render(runner.ProgressState{Phase: "読み込み", Elapsed: 31 * time.Second}), "gomutator 進み具合: 読み込み(経過 31s)\n"; got != want {
 		t.Errorf("読み込み = %q, want %q", got, want)
+	}
+}
+
+// TestPlainEnv は、CI(環境変数 CI が空でない)と TERM=dumb では、標準エラーが端末でも行を書き直さないことを
+// 確かめます(PTY を割り当てる CI では、書き直す行がログに積もる)。
+func TestPlainEnv(t *testing.T) {
+	for _, c := range []struct {
+		env  map[string]string
+		want bool
+	}{
+		{map[string]string{}, false},
+		{map[string]string{"TERM": "xterm-256color"}, false},
+		{map[string]string{"CI": "true"}, true},
+		{map[string]string{"CI": "1", "TERM": "xterm"}, true},
+		{map[string]string{"TERM": "dumb"}, true},
+	} {
+		if got := plainEnv(func(k string) string { return c.env[k] }); got != c.want {
+			t.Errorf("%v: plainEnv = %v, want %v", c.env, got, c.want)
+		}
 	}
 }
 
