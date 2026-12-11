@@ -145,7 +145,8 @@ type Options struct {
 	// SkipFile が true を返すファイル(元ファイルの絶対パス)には、ミュータントを作りません(CLI の --exclude-files)。
 	// 生成されたファイルを含む、パッケージのすべてのファイルについて呼びます。nil ならどれも外しません。
 	SkipFile func(path string) bool
-	// SkipCall が true を返す関数を呼ぶだけの文は、STMT で消しません(CLI の --skip-calls)。nil ならどれも外しません。
+	// SkipCall が true を返す関数を呼ぶだけの文は、STMT で消しません(CLI の --skip-calls)。受け手か引数の式に副作用を
+	// 持ち得るもの(関数の呼び出しとチャネルの受信)がある文は、合っても STMT を作ります。nil ならどれも外しません。
 	SkipCall func(*types.Func) bool
 }
 
@@ -801,11 +802,13 @@ func (pl *planner) stmts(list []ast.Stmt) {
 			start: pl.off(s.Pos()), end: pl.off(s.End()), rank: rankStmt,
 			open: fmt.Sprintf("if %s(%d) {} else { ", identOn, id), close: " }",
 		}})
-		// 外す呼び出しも、場所を作って ID を振る(外すかどうかで、ほかのミュータントの ID を変えないため)。
+		// 外す呼び出しも、場所を作って ID を振る(外すかどうかで、ほかのミュータントの ID を変えないため)。受け手か
+		// 引数の式に副作用を持ち得るもの(関数の呼び出しとチャネルの受信)があれば外さない(消すとその副作用も消え、
+		// テストが見分けられるため)。
 		if es, ok := s.(*ast.ExprStmt); ok && pl.opts.SkipCall != nil {
 			if call, ok := ast.Unparen(es.X).(*ast.CallExpr); ok {
 				if f := mutators.Callee(call, pl.p.Info); f != nil && pl.opts.SkipCall(f) {
-					site.skipCall = true
+					site.skipCall = mutators.PureOperands(call, pl.p.Info)
 				}
 			}
 		}

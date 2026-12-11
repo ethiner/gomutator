@@ -185,3 +185,69 @@ func TestSkipFile(t *testing.T) {
 		t.Errorf("除外しないときの知らせ = %v, want 理由のない注釈の 1 個", all.Notices)
 	}
 }
+
+// sideEffectSrc は、外す呼び出し先(既定の --skip-calls の log と log/slog)を呼ぶ文のうち、受け手か引数の式に副作用を
+// 持ち得るもの(関数の呼び出しとチャネルの受信)があるものと、ないものを並べたソースです。
+const sideEffectSrc = `package p
+
+import (
+	"log"
+	"log/slog"
+	"os"
+	"sync/atomic"
+	"unsafe"
+)
+
+type Queue struct{ items []int }
+
+func (q *Queue) Pop() int { v := q.items[0]; q.items = q.items[1:]; return v }
+
+func getLogger() *slog.Logger { return slog.Default() }
+
+type T struct{ l *slog.Logger }
+
+func G(q *Queue, ch chan int, f *os.File, c *atomic.Int64, b []byte, xs []int, m map[string]int, t *T) {
+	log.Println("drop", q.Pop())
+	log.Println(<-ch)
+	log.Printf("%v", f.Close())
+	slog.Info("n", "v", c.Add(1))
+	getLogger().Info("x")
+	slog.Default().Info("y")
+	log.Println(func() int { return q.Pop() })
+	log.Println(struct{ n int }{n: q.Pop()})
+	log.Println(xs[q.Pop()])
+	log.Println(len(xs), cap(xs), string(b), int64(len(b)), m["k"], xs[0], unsafe.Sizeof(b), min(1, 2))
+	t.l.Info("z", "n", len(xs))
+	(log.Println)("paren")
+	log.Println(*f, -c.Load())
+}
+`
+
+// TestSkipCallsSideEffects は、外す呼び出し先を呼ぶ文でも、受け手か引数の式に関数の呼び出し(型の変換と、len などの
+// 副作用のない組み込みを除く)かチャネルの受信があれば、STMT を作ることを確かめます(消すと、
+// テストが見分けられる状態の変化まで消える変異が、既定でなくなっていた)。
+func TestSkipCallsSideEffects(t *testing.T) {
+	p := checkFiles(t, t.TempDir(), map[string]string{"p.go": sideEffectSrc})
+	m, err := mutators.NewCallMatcher([]string{"log.Print*", "log/slog.Info*", "log/slog.Logger.*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := New([]*Package{p}, Options{SkipCall: m.Match})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 20 から 28 行と 32 行は副作用を持ち得る(32 行の c.Load は関数の呼び出し)。29 から 31 行は持たない。
+	got := map[int]bool{}
+	for _, l := range stmtLines(in.Mutants) {
+		got[l] = true
+	}
+	for l := 20; l <= 32; l++ {
+		want := l < 29 || l == 32
+		if got[l] != want {
+			t.Errorf("%d 行の STMT がある = %v, want %v", l, got[l], want)
+		}
+	}
+	if in.SkippedCalls != 3 {
+		t.Errorf("外した呼び出し = %d, want 3(29 から 31 行)", in.SkippedCalls)
+	}
+}

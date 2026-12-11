@@ -3,6 +3,7 @@ package mutators
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"path"
 	"slices"
@@ -168,4 +169,89 @@ func Callee(call *ast.CallExpr, info *types.Info) *types.Func {
 	}
 	f, _ := info.Uses[id].(*types.Func)
 	return f
+}
+
+// PureOperands は、呼び出し call の受け手と引数の式(型引数を含む)に、副作用を持ち得るものがないかを返します。
+// 副作用を持ち得るのは、関数の呼び出し(型の変換と、len などの副作用のない組み込みを除く)とチャネルの受信です。
+// 関数リテラルの中も見ます(呼ばれるかもしれないので、消さないほうに倒す)。型の情報がなくて決められないものも、
+// 副作用を持ち得るとみなします。STMT で消さない呼び出しの文を、この式がすべて純粋なものに限るのに使います
+// (log.Println("drop", q.Pop()) の文を消すと、q.Pop() の状態の変化も消えるので、テストが見分けられる)。
+func PureOperands(call *ast.CallExpr, info *types.Info) bool {
+	exprs := slices.Clone(call.Args)
+	fun := ast.Unparen(call.Fun)
+	switch e := fun.(type) {
+	case *ast.IndexExpr:
+		exprs = append(exprs, e.Index)
+		fun = ast.Unparen(e.X)
+	case *ast.IndexListExpr:
+		exprs = append(exprs, e.Indices...)
+		fun = ast.Unparen(e.X)
+	}
+	switch e := fun.(type) {
+	case *ast.Ident:
+	case *ast.SelectorExpr:
+		// パッケージの修飾子(log.Println の log)は評価しない。ほかは受け手の式(getLogger().Info の getLogger())。
+		if id, ok := ast.Unparen(e.X).(*ast.Ident); !ok || !isPkgName(info, id) {
+			exprs = append(exprs, e.X)
+		}
+	default:
+		exprs = append(exprs, fun)
+	}
+	for _, e := range exprs {
+		if !pureExpr(e, info) {
+			return false
+		}
+	}
+	return true
+}
+
+// pureBuiltins は、副作用のない組み込み関数です(unsafe の関数を含む)。append(元の配列に書くことがある)、copy、
+// delete、clear、close、panic、print、println、recover は入れません。
+var pureBuiltins = map[string]bool{
+	"len": true, "cap": true, "min": true, "max": true, "complex": true, "real": true, "imag": true, "new": true, "make": true,
+	"Sizeof": true, "Alignof": true, "Offsetof": true, "Add": true, "Slice": true, "SliceData": true, "String": true, "StringData": true,
+}
+
+// pureExpr は、式 e が、関数の呼び出し(型の変換と副作用のない組み込みを除く)とチャネルの受信を含まないかを返します。
+func pureExpr(e ast.Expr, info *types.Info) bool {
+	pure := true
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			if !pureCall(n, info) {
+				pure = false
+			}
+		case *ast.UnaryExpr:
+			if n.Op == token.ARROW {
+				pure = false
+			}
+		}
+		return pure
+	})
+	return pure
+}
+
+// pureCall は、呼び出し call が、型の変換か、副作用のない組み込みの呼び出しかを返します(引数は見ない)。
+func pureCall(call *ast.CallExpr, info *types.Info) bool {
+	if tv, ok := info.Types[call.Fun]; ok && tv.IsType() {
+		return true
+	}
+	var id *ast.Ident
+	switch f := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		id = f
+	case *ast.SelectorExpr:
+		id = f.Sel
+	}
+	if id == nil {
+		return false
+	}
+	b, ok := info.Uses[id].(*types.Builtin)
+	return ok && pureBuiltins[b.Name()]
+}
+
+// isPkgName は、識別子 id がパッケージの名前(import した名前)かを返します。
+func isPkgName(info *types.Info, id *ast.Ident) bool {
+	_, ok := info.Uses[id].(*types.PkgName)
+	return ok
 }
