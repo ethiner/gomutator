@@ -335,7 +335,8 @@ func TestRunMinScore(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			args := append([]string{"run", "--mutators", "ROR"}, tt.flags...)
+			// 進み具合は、実行が 1 秒を超えると標準エラーに出る(機械の速さで変わる)ので止める。
+			args := append([]string{"run", "--mutators", "ROR", "--no-progress"}, tt.flags...)
 			if got := run(args, &stdout, &stderr, runner.Run); got != tt.wantCode {
 				t.Errorf("終了コード = %d, want %d\nstdout:\n%s\nstderr:\n%s", got, tt.wantCode, stdout.String(), stderr.String())
 			}
