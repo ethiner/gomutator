@@ -190,10 +190,12 @@ func parseTarget(item string) (target, string) {
 	if len(choices) == 0 {
 		return target{}, fmt.Sprintf(" %s は置換が 1 つだけなので、置換を選べません: %s", t.mutator, item)
 	}
-	if !slices.Contains(choices, repl) {
+	// 置換も大文字と小文字を区別しない(COND:True)。
+	j := slices.IndexFunc(choices, func(c string) bool { return strings.EqualFold(c, repl) })
+	if j < 0 {
 		return target{}, fmt.Sprintf(" %s の置換が正しくありません: %s(%s から選んでください)", t.mutator, repl, strings.Join(choices, " "))
 	}
-	t.replacement = repl
+	t.replacement = choices[j]
 	return t, ""
 }
 
@@ -205,10 +207,11 @@ func cutSpace(s string) (head, tail string) {
 	return s, ""
 }
 
-// trailing は、pos のコメントが行の末尾にあるか(同じ行の前にコードがあるか)を返します。
+// trailing は、pos のコメントが行の末尾にあるか(同じ行の前にコードがあるか)を返します。行は元のファイルの行です
+// (tf.Line は //line で付け替えたあとの行を返すので使わない)。
 func trailing(tf *token.File, src []byte, pos token.Pos) bool {
 	off := tf.Offset(pos)
-	start := tf.Offset(tf.LineStart(tf.Line(pos)))
+	start := tf.Offset(tf.LineStart(tf.PositionFor(pos, false).Line))
 	return strings.TrimLeft(string(src[start:off]), " \t") != ""
 }
 

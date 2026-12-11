@@ -322,3 +322,26 @@ func TestIgnoreReplacement(t *testing.T) {
 		t.Errorf("知らせが %d 個, want 3:\n%s", len(notes), strings.Join(notes, "\n"))
 	}
 }
+
+// TestIgnoreLineDirective は、//line で行を付け替えたファイルでも、注釈の範囲を元のファイルの行で決めることを
+// 確かめます(付け替えたあとの行で決めると、行の末尾の注釈と取り違えたり、範囲外の行で panic したりした)。
+func TestIgnoreLineDirective(t *testing.T) {
+	for _, target := range []string{"500", "2"} {
+		src := "package p\n\n//line gen.tmpl:" + target + "\nfunc G(a, b int) bool {\n\t//gomutator:ignore ROR 生成元で確かめる\n\treturn a < b\n}\n"
+		in, err := New([]*Package{checkPkg(t, t.TempDir(), src)}, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(in.Ignored) != 5 || len(in.Notices) != 0 {
+			t.Errorf("//line gen.tmpl:%s: 止めたもの %d 個、知らせ %v; want 5 個となし", target, len(in.Ignored), in.Notices)
+		}
+	}
+}
+
+// TestIgnoreReplacementCase は、置換の大文字と小文字も区別しないことを確かめます(COND:True)。
+func TestIgnoreReplacementCase(t *testing.T) {
+	d, msg := parseDirective("ignore COND:True,ror:<= 理由")
+	if msg != "" || len(d.targets) != 2 || d.targets[0] != (target{"COND", "true"}) || d.targets[1] != (target{"ROR", "<="}) {
+		t.Errorf("parseDirective = %+v, %q", d, msg)
+	}
+}

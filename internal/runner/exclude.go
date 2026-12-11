@@ -9,7 +9,8 @@ import (
 
 // fileExcluder は、--exclude-files(Config.ExcludeFiles)のパターンに合うファイルを選びます。
 //
-//   - / を含まないパターンは、ファイル名で比べます(*_gen.go、mock_*.go)。
+//   - / を含まないパターンは、ファイル名で比べます(*_gen.go、mock_*.go)。./ で始めると、/ を含むパターンです
+//     (./main.go は、基準のディレクトリの main.go だけ)。
 //   - / を含むパターンは、基準のディレクトリ(Config.Dir)からの相対パス(区切りは /)で比べます。** は 0 個以上の
 //     ディレクトリに合います。/ で終わるパターンは、そのディレクトリの下のすべてのファイルです(dir/ は dir/** と同じ)。
 //   - 要素ごとの比べ方は path.Match です。大文字と小文字は区別します。Windows では \ も区切りとして読みます。
@@ -36,11 +37,13 @@ func newFileExcluder(dir string, patterns []string) (*fileExcluder, error) {
 		if p == "" || path.IsAbs(p) || filepath.IsAbs(text) || filepath.VolumeName(text) != "" {
 			return nil, fmt.Errorf("--exclude-files のパターンが正しくありません: %q(カレントディレクトリからの相対パスか、ファイル名で書いてください)", text)
 		}
-		p = strings.TrimPrefix(p, "./")
+		// ファイル名で比べるかは、./ を外す前に決める(./main.go はカレントディレクトリの main.go だけ)。
+		base := !strings.Contains(p, "/")
 		if strings.HasSuffix(p, "/") {
 			p += "**"
 		}
-		fp := filePattern{text: text, segments: strings.Split(p, "/"), base: !strings.Contains(p, "/")}
+		p = strings.TrimPrefix(p, "./")
+		fp := filePattern{text: text, segments: strings.Split(p, "/"), base: base}
 		for _, s := range fp.segments {
 			if _, err := path.Match(s, ""); err != nil || s == "" || s == "." || s == ".." {
 				return nil, fmt.Errorf("--exclude-files のパターンが正しくありません: %q(カレントディレクトリからの相対パスか、ファイル名で書いてください。.. と空の要素は使えません)", text)

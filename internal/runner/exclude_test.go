@@ -17,6 +17,7 @@ func TestFileExcluder(t *testing.T) {
 		"legacy": filepath.Join(dir, "internal", "legacy", "x.go"),
 		"deep":   filepath.Join(dir, "internal", "legacy", "sub", "y.go"),
 		"main":   filepath.Join(dir, "cmd", "tool", "main.go"),
+		"root":   filepath.Join(dir, "main.go"),
 		"mock":   filepath.Join(dir, "pkg", "mock_store.go"),
 		"out":    filepath.Join(filepath.Dir(dir), "other", "z_gen.go"), // dir の外(ファイル名のパターンだけが合う)
 	}
@@ -31,8 +32,12 @@ func TestFileExcluder(t *testing.T) {
 		{"cmd/**/main.go", []string{"main"}},
 		{"**/mock_*.go", []string{"mock"}},
 		{"./pkg/mock_*.go", []string{"mock"}},
-		{"**", []string{"deep", "gen", "legacy", "main", "mock", "out"}}, // / を含まないので、ファイル名で比べる
+		{"**", []string{"deep", "gen", "legacy", "main", "mock", "out", "root"}}, // / を含まないので、ファイル名で比べる
 		{"x.go", []string{"legacy"}},
+		{"main.go", []string{"main", "root"}},
+		{"./main.go", []string{"root"}}, // ./ を付けると、カレントディレクトリからの相対パス
+		{"./*.go", []string{"gen", "root"}},
+		{"./", []string{"deep", "gen", "legacy", "main", "mock", "root"}},
 	} {
 		ex, err := newFileExcluder(dir, []string{c.pattern})
 		if err != nil {

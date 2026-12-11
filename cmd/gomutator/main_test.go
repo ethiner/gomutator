@@ -493,7 +493,7 @@ func TestRunSilenceFlags(t *testing.T) {
 	if !strings.Contains(stdout.String(), "ログなどの呼び出しの文 3 個は、STMT で消していません") {
 		t.Errorf("stdout に外した呼び出しの数がありません:\n%s", stdout.String())
 	}
-	args := []string{"run", "--exclude-files", "*_gen.go,internal/legacy/", "--exclude-files=mock_*.go",
+	args := []string{"run", "--exclude-files", "*_gen.go, internal/legacy/", "--exclude-files=mock_*.go",
 		"--skip-calls", "default", "--skip-calls=example.com/obs.Inc", "./..."}
 	if code := run(args, &stdout, &stderr, fake); code != 0 {
 		t.Fatalf("%q: 終了コード %d\nstderr:\n%s", args, code, stderr.String())

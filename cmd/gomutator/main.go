@@ -261,7 +261,9 @@ func parseRunArgs(args []string) (runOptions, error) {
 			if err := takeValue("'*_gen.go,internal/legacy/'"); err != nil {
 				return o, err
 			}
-			o.excludeFiles = append(o.excludeFiles, strings.Split(value, ",")...)
+			for _, p := range strings.Split(value, ",") {
+				o.excludeFiles = append(o.excludeFiles, strings.TrimSpace(p)) // 「a.go, b.go」の空白
+			}
 		case "skip-calls":
 			if err := takeValue("default,example.com/metrics.Inc"); err != nil {
 				return o, err
