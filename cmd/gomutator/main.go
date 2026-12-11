@@ -131,9 +131,11 @@ run のフラグ:
 
 変異を止めるソースの注釈(止めたミュータントは判定せず、Ignored として理由と一緒に出す。スコアには入れない):
   //gomutator:ignore <mutator,…|all> <理由>
-                       行の末尾に書くとその行、関数(トップレベルの宣言)の doc コメントに書くとその全体、
-                       独立した行に書くと次の行のミュータントを止める。mutator は ROR,STMT のようにカンマで区切る。
-                       ROR:<= や COND:true のように、置換を 1 つに絞れる(等価な置換だけを止めるため)
+                       行の末尾に書くとその行(とその行で始まるか終わる文)、関数(トップレベルの宣言)の doc
+                       コメントに書くとその全体、独立した行に書くと次の行(とその行で始まる文)のミュータントを
+                       止める。文は複数行の全体で、if や for や case は本体の前まで、関数リテラルの本体は除く。
+                       mutator は ROR,STMT のようにカンマで区切る。ROR:<= や COND:true のように、置換(結果の
+                       → の右側)を 1 つに絞れる。AOR:-→+ のように元も選べる(ROR と AOR)
   //gomutator:file-ignore <mutator,…|all> <理由>
                        ファイルの全体のミュータントを止める
 `, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()), wrapList(mutators.DefaultSkipCalls, 23, 72))

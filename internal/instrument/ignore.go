@@ -6,6 +6,8 @@ import (
 	"go/token"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ethiner/gomutator/internal/mutators"
 )
@@ -16,16 +18,21 @@ import (
 //	//gomutator:ignore <対象,…|all> <理由>       行、または関数(トップレベルの宣言)に効く
 //	//gomutator:file-ignore <対象,…|all> <理由>  ファイル全体に効く
 //
-// 対象は mutator の名前(ROR など)か、置換を 1 つに絞った「名前:置換」(ROR:<=、COND:true など)です。置換を選べるのは、
-// 1 か所に複数のミュータントを作る ROR(< <= > >= == !=)と COND(true false)と、1 行に複数の場所があり得る AOR
-// (+ - * / += -= *= /=)です。等価な変異はふつう置換の 1 つだけなので、ほかの置換を道連れにしないためです。
+// 対象は mutator の名前(ROR など)か、置換を 1 つに絞った「名前:置換」(ROR:<=、COND:true など)か、元と置換を
+// 絞った「名前:元→置換」(AOR:-→+。→ の代わりに -> も書ける)です。置換は、結果の行の「→」の右側です(AOR:- は
+// + → - を止め、- → + は止めない)。置換を選べるのは、1 か所に複数のミュータントを作る ROR(< <= > >= == !=)と
+// COND(true false)と、1 行に複数の場所があり得る AOR(+ - * / += -= *= /=)です。等価な変異はふつう置換の 1 つ
+// だけなので、ほかの置換を道連れにしないためです。元を選べるのは ROR と AOR です(AOR の / と % はどちらも * に
+// なるので、% だけを選ぶには AOR:%→* と書く)。
 //
 // ignore の効く範囲は、置き場所で決まります。
-//   - 行の末尾(同じ行の前にコードがある): その行。
+//   - 行の末尾(同じ行の前にコードがある): その行と、その行で始まるか終わる文。
 //   - トップレベルの宣言の doc コメントの中: その宣言の全体(関数なら本体のすべて)。
-//   - それ以外の独立した行: そのコメントのまとまり(続けて書いたコメント)の次の行。
+//   - それ以外の独立した行: そのコメントのまとまり(続けて書いたコメント)の次の行と、その行で始まる文。
 //
-// 行は、ミュータントを報告する位置(Mutant.Pos。//line を無視した元ファイルの行)で比べます。
+// 文は複数の行にわたるものも全体です。ただし if、for、switch、select、case は本体の前
+// (条件や式の終わりの { か :)まで、関数リテラルの本体は除きます(本体の文には、それぞれ注釈を書く)。
+// 行と文の範囲は、//line を無視した元ファイルの位置(Mutant.Pos)で比べます。
 const (
 	directivePrefix = "//gomutator:"
 	directiveIgnore = "ignore"
@@ -54,9 +61,47 @@ type Notice struct {
 	Msg string
 }
 
-// target は、注釈の対象の 1 つです。replacement が空なら、その mutator のすべての置換です。
+// pairs は、注釈の「名前:元→置換」で選べる組です(mutators が作る組)。
+var pairs = func() map[string][][2]string {
+	out := map[string][][2]string{}
+	for _, o := range mutators.Comparisons {
+		for _, r := range mutators.Comparisons {
+			if o != r {
+				out[mutators.RORName] = append(out[mutators.RORName], [2]string{o.String(), r.String()})
+			}
+		}
+	}
+	for _, o := range mutators.Arith {
+		r, _ := mutators.AORReplacement(o)
+		out[mutators.AORName] = append(out[mutators.AORName], [2]string{o.String(), r.String()})
+	}
+	for _, o := range mutators.Arith {
+		r, _ := mutators.AORReplacement(o)
+		out[mutators.AORName] = append(out[mutators.AORName], [2]string{o.String() + "=", r.String() + "="})
+	}
+	return out
+}()
+
+// target は、注釈の対象の 1 つです。replacement が空なら、その mutator のすべての置換です。original が空なら、
+// 元の演算子を選びません。
 type target struct {
-	mutator, replacement string
+	mutator, original, replacement string
+}
+
+func (t target) String() string {
+	switch {
+	case t.original != "":
+		return fmt.Sprintf("%s:%s→%s", t.mutator, t.original, t.replacement)
+	case t.replacement != "":
+		return t.mutator + ":" + t.replacement
+	}
+	return t.mutator
+}
+
+// matches は、t がミュータント m の mutator と置換(と元)に合うかを返します。
+func (t target) matches(m Mutant) bool {
+	return t.mutator == m.Mutator && (t.replacement == "" || t.replacement == m.Replacement) &&
+		(t.original == "" || t.original == m.Original)
 }
 
 // directive は、ファイルの中の 1 つの注釈です。
@@ -65,12 +110,34 @@ type directive struct {
 	name    string   // directiveIgnore か directiveFile
 	targets []target // nil ならすべて(all)
 	reason  string
-	// 効く範囲。file なら全体、decl なら [from, to) のオフセット、どちらでもなければ line の行。
+	// 効く範囲。file なら全体、decl なら [from, to) のオフセット、どちらでもなければ line の行と、heads の文。
 	file     bool
 	decl     bool
 	from, to int
 	line     int
+	heads    []head
 	used     bool
+}
+
+// head は、行の注釈を広げる文の範囲です。from と to は元ファイルのオフセット([from, to))で、if などは本体の前
+// まで、holes はその中の関数リテラルの本体([from, to))です。first と last は、//line を無視した行です。
+type head struct {
+	from, to    int
+	first, last int
+	holes       [][2]int
+}
+
+// contains は、オフセット off が、h の範囲の、関数リテラルの本体の外にあるかを返します。
+func (h head) contains(off int) bool {
+	if off < h.from || off >= h.to {
+		return false
+	}
+	for _, r := range h.holes {
+		if r[0] <= off && off < r[1] {
+			return false
+		}
+	}
+	return true
 }
 
 // scope は、注釈の範囲の広さです(狭いほど小さい)。同じミュータントに複数の注釈が当たったら、狭いものの理由を使います。
@@ -86,18 +153,21 @@ func (d *directive) scope() int {
 
 // covers は、注釈 d がミュータント m に効くかを返します。
 func (d *directive) covers(m Mutant) bool {
-	if d.targets != nil && !slices.ContainsFunc(d.targets, func(t target) bool {
-		return t.mutator == m.Mutator && (t.replacement == "" || t.replacement == m.Replacement)
-	}) {
+	if d.targets != nil && !slices.ContainsFunc(d.targets, func(t target) bool { return t.matches(m) }) {
 		return false
 	}
+	return d.inScope(m)
+}
+
+// inScope は、ミュータント m が注釈 d の範囲(対象の mutator によらない)にあるかを返します。
+func (d *directive) inScope(m Mutant) bool {
 	switch {
 	case d.file:
 		return true
 	case d.decl:
 		return d.from <= m.Pos.Offset && m.Pos.Offset < d.to
 	}
-	return d.line == m.Pos.Line
+	return d.line == m.Pos.Line || slices.ContainsFunc(d.heads, func(h head) bool { return h.contains(m.Pos.Offset) })
 }
 
 // parseDirectives は、ファイル f の注釈を読みます。書き方の誤りは知らせにして、その注釈は効かせません。
@@ -117,6 +187,7 @@ func parseDirectives(f *ast.File, tf *token.File, src []byte) ([]*directive, []N
 	}
 	var dirs []*directive
 	var notices []Notice
+	var heads []stmtHead // 行の注釈があるときだけ作る
 	for _, g := range f.Comments {
 		for _, c := range g.List {
 			rest, ok := strings.CutPrefix(c.Text, directivePrefix)
@@ -130,16 +201,27 @@ func parseDirectives(f *ast.File, tf *token.File, src []byte) ([]*directive, []N
 				continue
 			}
 			d.pos = pos
+			isTrailing := trailing(tf, src, c.Slash)
 			switch {
 			case d.name == directiveFile:
 				d.file = true
-			case trailing(tf, src, c.Slash):
-				d.line = pos.Line
-			case docOf[g] != nil:
+			case !isTrailing && docOf[g] != nil:
 				decl := docOf[g]
 				d.decl, d.from, d.to = true, tf.Offset(decl.Pos()), tf.Offset(decl.End())
 			default:
+				// 行の末尾ならその行で始まるか終わる文、独立した行なら次の行で始まる文にも効かせる。
 				d.line = tf.PositionFor(g.End(), false).Line + 1
+				if isTrailing {
+					d.line = pos.Line
+				}
+				if heads == nil {
+					heads = stmtHeads(f, tf)
+				}
+				for _, h := range heads {
+					if h.first == d.line || (isTrailing && h.last == d.line) {
+						d.heads = append(d.heads, h.head(tf))
+					}
+				}
 			}
 			dirs = append(dirs, d)
 		}
@@ -175,7 +257,8 @@ func parseDirective(rest string) (*directive, string) {
 	return d, ""
 }
 
-// parseTarget は、注釈の対象の 1 つ(「名前」か「名前:置換」)を読みます。誤りがあれば、知らせの文の一部を返します。
+// parseTarget は、注釈の対象の 1 つ(「名前」か「名前:置換」か「名前:元→置換」)を読みます。誤りがあれば、知らせの文の
+// 一部を返します。
 func parseTarget(item string) (target, string) {
 	name, repl, hasRepl := strings.Cut(item, ":")
 	i := slices.IndexFunc(mutators.All, func(m string) bool { return strings.EqualFold(m, name) })
@@ -191,21 +274,150 @@ func parseTarget(item string) (target, string) {
 	if len(choices) == 0 {
 		return target{}, fmt.Sprintf(" %s は置換が 1 つだけなので、置換を選べません: %s", t.mutator, item)
 	}
+	orig, r, hasOrig := strings.Cut(repl, "→")
+	if !hasOrig {
+		orig, r, hasOrig = strings.Cut(repl, "->")
+	}
+	if hasOrig {
+		ps := pairs[t.mutator]
+		if len(ps) == 0 {
+			return target{}, fmt.Sprintf(" %s は元を選べません: %s(置換だけを書いてください)", t.mutator, item)
+		}
+		if !slices.Contains(ps, [2]string{orig, r}) {
+			var list []string
+			for _, p := range ps {
+				list = append(list, p[0]+"→"+p[1])
+			}
+			hint := strings.Join(list, " ") + " から選んでください"
+			if t.mutator == mutators.RORName {
+				hint = "元と置換は " + strings.Join(choices, " ") + " の違うもの"
+			}
+			return target{}, fmt.Sprintf(" %s の組が正しくありません: %s→%s(%s)", t.mutator, orig, r, hint)
+		}
+		t.original, t.replacement = orig, r
+		return t, ""
+	}
 	// 置換も大文字と小文字を区別しない(COND:True)。
 	j := slices.IndexFunc(choices, func(c string) bool { return strings.EqualFold(c, repl) })
 	if j < 0 {
-		return target{}, fmt.Sprintf(" %s の置換が正しくありません: %s(%s から選んでください)", t.mutator, repl, strings.Join(choices, " "))
+		msg := fmt.Sprintf(" %s の置換が正しくありません: %s(%s から選んでください", t.mutator, repl, strings.Join(choices, " "))
+		if len(pairs[t.mutator]) > 0 {
+			msg += "。置換は → の右側です。元の演算子で選ぶときは " + t.mutator + ":元→置換 と書きます"
+		}
+		return target{}, msg + ")"
 	}
 	t.replacement = choices[j]
 	return t, ""
 }
 
-// cutSpace は、s を最初の空白(スペースかタブ)の前と後ろに分けます。後ろは前後の空白を除きます。
+// ambiguousTargets は、置換だけで選んだ ROR と AOR の対象(AOR:-)のうち、範囲に、元がその置換と同じミュータント
+// (- → +)を止めずに残すものを知らせます(置換は結果の → の右側なので、AOR:- は + → - を
+// 止め、- → + は止めない。元の - を止めるつもりで書きやすい)。知らせた注釈を返します(止めるミュータントがない
+// という知らせを重ねないため)。
+func ambiguousTargets(sites []*Site, dirs []*directive, notices *[]Notice) map[*directive]bool {
+	hinted := map[*directive]bool{}
+	for _, d := range dirs {
+		for _, t := range d.targets {
+			if t.original != "" || t.replacement == "" || len(pairs[t.mutator]) == 0 {
+				continue
+			}
+			var hit, miss *Mutant
+			for _, s := range sites {
+				for i := range s.Mutants {
+					m := &s.Mutants[i]
+					if m.Mutator != t.mutator || !d.inScope(*m) {
+						continue
+					}
+					if hit == nil && m.Replacement == t.replacement {
+						hit = m
+					}
+					if miss == nil && m.Original == t.replacement && !d.covers(*m) {
+						miss = m
+					}
+				}
+			}
+			if miss == nil {
+				continue
+			}
+			hinted[d] = true
+			done := fmt.Sprintf("置換が %s のものはなく", t.replacement)
+			if hit != nil {
+				done = fmt.Sprintf("置換が %s のもの(%s → %s)を止め", t.replacement, hit.Original, hit.Replacement)
+			}
+			*notices = append(*notices, Notice{Pos: d.pos, Msg: fmt.Sprintf(
+				"%s%s の %s は、%s、元が %s のもの(%s → %s)は止めていません(置換は → の右側です。元が %s のものを止めるときは %s:%s→%s と書いてください)",
+				directivePrefix, d.name, t, done, t.replacement, miss.Original, miss.Replacement, t.replacement, t.mutator, miss.Original, miss.Replacement)})
+		}
+	}
+	return hinted
+}
+
+// cutSpace は、s を最初の空白(全角の空白などを含む)の前と後ろに分けます。後ろは前後の空白を除きます。
 func cutSpace(s string) (head, tail string) {
-	if i := strings.IndexAny(s, " \t"); i >= 0 {
-		return s[:i], strings.TrimSpace(s[i+1:])
+	if i := strings.IndexFunc(s, unicode.IsSpace); i >= 0 {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		return s[:i], strings.TrimSpace(s[i+size:])
 	}
 	return s, ""
+}
+
+// stmtHead は、文(と、トップレベルの宣言と値の宣言)の、注釈を広げる範囲です。if、for、switch、select は本体の
+// { まで、case は : までです。
+type stmtHead struct {
+	node        ast.Node
+	end         token.Pos // 範囲の終わり(含まない)
+	first, last int       // //line を無視した行
+}
+
+// stmtHeads は、ファイル f の文の範囲を集めます。
+func stmtHeads(f *ast.File, tf *token.File) []stmtHead {
+	var out []stmtHead
+	ast.Inspect(f, func(n ast.Node) bool {
+		var end token.Pos
+		switch s := n.(type) {
+		case *ast.BlockStmt, *ast.LabeledStmt, *ast.EmptyStmt:
+			return true
+		case *ast.IfStmt:
+			end = s.Body.Lbrace + 1
+		case *ast.ForStmt:
+			end = s.Body.Lbrace + 1
+		case *ast.RangeStmt:
+			end = s.Body.Lbrace + 1
+		case *ast.SwitchStmt:
+			end = s.Body.Lbrace + 1
+		case *ast.TypeSwitchStmt:
+			end = s.Body.Lbrace + 1
+		case *ast.SelectStmt:
+			end = s.Body.Lbrace + 1
+		case *ast.CaseClause:
+			end = s.Colon + 1
+		case *ast.CommClause:
+			end = s.Colon + 1
+		case ast.Stmt, *ast.GenDecl, *ast.ValueSpec:
+			end = n.End()
+		default:
+			return true
+		}
+		out = append(out, stmtHead{node: n, end: end,
+			first: tf.PositionFor(n.Pos(), false).Line, last: tf.PositionFor(end-1, false).Line})
+		return true
+	})
+	return out
+}
+
+// head は、文の範囲 s を、オフセットの範囲と、除く関数リテラルの本体にします。
+func (s stmtHead) head(tf *token.File) head {
+	h := head{from: tf.Offset(s.node.Pos()), to: tf.Offset(s.end), first: s.first, last: s.last}
+	ast.Inspect(s.node, func(n ast.Node) bool {
+		if fl, ok := n.(*ast.FuncLit); ok {
+			if fl.Body.Lbrace < s.end {
+				h.holes = append(h.holes, [2]int{tf.Offset(fl.Body.Lbrace) + 1, tf.Offset(fl.Body.Rbrace)})
+			}
+			return false
+		}
+		return true
+	})
+	return h
 }
 
 // trailing は、pos のコメントが行の末尾にあるか(同じ行の前にコードがあるか)を返します。行は元のファイルの行です
@@ -245,9 +457,10 @@ func ignoreSites(sites []*Site, dirs []*directive, checkUnused bool) (kept []*Si
 			kept = append(kept, s)
 		}
 	}
+	hinted := ambiguousTargets(sites, dirs, &notices)
 	if checkUnused {
 		for _, d := range dirs {
-			if !d.used {
+			if !d.used && !hinted[d] {
 				notices = append(notices, Notice{Pos: d.pos, Msg: fmt.Sprintf("%s%s が止めるミュータントがありません(置き場所か mutator の名前を確かめてください。いらなくなった注釈なら消してください)",
 					directivePrefix, d.name)})
 			}

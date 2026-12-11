@@ -310,7 +310,7 @@ func TestIgnoreReplacement(t *testing.T) {
 		notes = append(notes, fmt.Sprintf("%d: %s", n.Pos.Line, n.Msg))
 	}
 	for _, w := range []string{
-		"19: //gomutator:ignore の ROR の置換が正しくありません: =>(< <= > >= == != から選んでください)",
+		"19: //gomutator:ignore の ROR の置換が正しくありません: =>(< <= > >= == != から選んでください。置換は → の右側です",
 		"20: //gomutator:ignore の STMT は置換が 1 つだけなので、置換を選べません: STMT:削除",
 		"21: //gomutator:ignore の AOR の置換が正しくありません: %",
 	} {
@@ -341,7 +341,142 @@ func TestIgnoreLineDirective(t *testing.T) {
 // TestIgnoreReplacementCase は、置換の大文字と小文字も区別しないことを確かめます(COND:True)。
 func TestIgnoreReplacementCase(t *testing.T) {
 	d, msg := parseDirective("ignore COND:True,ror:<= 理由")
-	if msg != "" || len(d.targets) != 2 || d.targets[0] != (target{"COND", "true"}) || d.targets[1] != (target{"ROR", "<="}) {
+	if msg != "" || len(d.targets) != 2 || d.targets[0] != (target{mutator: "COND", replacement: "true"}) || d.targets[1] != (target{mutator: "ROR", replacement: "<="}) {
+		t.Errorf("parseDirective = %+v, %q", d, msg)
+	}
+}
+
+// ignoreOrigSrc は、置換の左側(元の演算子)も書いて選ぶ形(AOR:-→+、AOR:%->*)と、置換だけで選ぶ形の取り違えを
+// 見るソースです(AOR:- は元の + を止め、元の - は判定に残していた)。
+const ignoreOrigSrc = `package p
+
+func use(...any) {}
+
+func A(a, b, c int) {
+	use(a + b - c) //gomutator:ignore AOR:- 置換が - のもの
+	use(a + b - c) //gomutator:ignore AOR:-→+ 元が - のもの
+	use(a/b + a%c) //gomutator:ignore AOR:%->* 剰余だけ
+	use(a - b)     //gomutator:ignore AOR:+->- 元の + はない
+	use(a < b)     //gomutator:ignore ROR:<→<= 境界
+	use(a - b)     //gomutator:ignore AOR:+→* 組の誤り
+	use(a < b)     //gomutator:ignore ROR:<→< 組の誤り
+	use(a - b)     //gomutator:ignore COND:条件→true 選べない
+}
+`
+
+// TestIgnoreOriginal は、「名前:元→置換」で元の演算子も選べることと、置換だけで選んだ注釈が、同じ範囲の元の演算子が
+// その置換と同じミュータントを止めずに残すときに知らせることを確かめます。
+func TestIgnoreOriginal(t *testing.T) {
+	in, err := New([]*Package{checkPkg(t, t.TempDir(), ignoreOrigSrc)}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ignoredOf(in)
+	want := map[string]string{
+		"6:AOR:+→-":   "置換が - のもの",
+		"7:AOR:-→+":   "元が - のもの",
+		"8:AOR:%→*":   "剰余だけ",
+		"10:ROR:<→<=": "境界",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("止めたもの = %v, want %v", got, want)
+	}
+	var notes []string
+	for _, n := range in.Notices {
+		notes = append(notes, fmt.Sprintf("%d: %s", n.Pos.Line, n.Msg))
+	}
+	wantNotes := []string{
+		"6: //gomutator:ignore の AOR:- は、置換が - のもの(+ → -)を止め、元が - のもの(- → +)は止めていません(置換は → の右側です。元が - のものを止めるときは AOR:-→+ と書いてください)",
+		"9: //gomutator:ignore が止めるミュータントがありません",
+		"11: //gomutator:ignore の AOR の組が正しくありません: +→*",
+		"12: //gomutator:ignore の ROR の組が正しくありません: <→<",
+		"13: //gomutator:ignore の COND は元を選べません: COND:条件→true",
+	}
+	for _, w := range wantNotes {
+		if !slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, w) }) {
+			t.Errorf("知らせに %q がありません:\n%s", w, strings.Join(notes, "\n"))
+		}
+	}
+	if len(notes) != len(wantNotes) {
+		t.Errorf("知らせが %d 個, want %d:\n%s", len(notes), len(wantNotes), strings.Join(notes, "\n"))
+	}
+}
+
+// ignoreStmtSrc は、複数行の文に書いた注釈の範囲を見るソースです(行で比べていたので、文の
+// 終わりの行の注釈が文の先頭の STMT に当たらず、if の条件の 2 行目の ROR は黙って判定に残っていた)。
+const ignoreStmtSrc = `package p
+
+func use(...any) {}
+
+func S(a, b, c, d int, f func(func())) {
+	use(a,
+		b) //gomutator:ignore STMT 呼び出しを消しても見分けられない
+	//gomutator:ignore ROR 境界は見ない
+	if a < b &&
+		c > d {
+		use(a < b)
+	} else if a > c {
+		use(c > d)
+	}
+	//gomutator:ignore all 表
+	x := []bool{
+		a < b,
+		c > d,
+	}
+	f(func() {
+		use(a < c)
+	}) //gomutator:ignore STMT 登録は見ない
+	use(a == d)
+	use(x)
+	switch {
+	//gomutator:ignore ROR 範囲
+	case a < b,
+		c > d:
+		use(b < c)
+	}
+}
+`
+
+// TestIgnoreStatement は、行の末尾と独立した行の注釈が、その行で始まる文(行の末尾なら、その行で終わる文も)の
+// 全体に効くことを確かめます。if、for、switch、case は本体の前(条件や式)まで、関数リテラルの本体は除きます。
+// 本体、else、関数リテラルの中、次の文には効きません。
+func TestIgnoreStatement(t *testing.T) {
+	in, err := New([]*Package{checkPkg(t, t.TempDir(), ignoreStmtSrc)}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, m := range in.Ignored {
+		got[fmt.Sprintf("%d:%s", m.Pos.Line, m.Mutator)] = true
+	}
+	want := map[string]bool{"6:STMT": true, "9:ROR": true, "10:ROR": true, "17:ROR": true, "18:ROR": true,
+		"20:STMT": true, "27:ROR": true, "28:ROR": true}
+	if !maps.Equal(got, want) {
+		t.Errorf("止めたもの = %v, want %v", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)))
+	}
+	if len(in.Notices) != 0 {
+		t.Errorf("知らせ = %v, want なし", in.Notices)
+	}
+}
+
+// TestIgnoreStatementLineDirective は、//line で行を付け替えたファイルでも、文の範囲を元のファイルの位置で決める
+// ことを確かめます。
+func TestIgnoreStatementLineDirective(t *testing.T) {
+	src := "package p\n\n//line gen.tmpl:2\nfunc G(a, b, c, d int) bool {\n\t//gomutator:ignore ROR 生成元で確かめる\n\treturn a < b &&\n\t\tc > d\n}\n"
+	in, err := New([]*Package{checkPkg(t, t.TempDir(), src)}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.Ignored) != 10 || len(in.Notices) != 0 {
+		t.Errorf("止めたもの %d 個、知らせ %v; want 10 個(2 行の ROR)となし", len(in.Ignored), in.Notices)
+	}
+}
+
+// TestIgnoreWideSpace は、全角の空白も区切りとして読むことを確かめます(日本語で理由を書くと
+// 踏みやすい)。
+func TestIgnoreWideSpace(t *testing.T) {
+	d, msg := parseDirective("ignore AOR\u3000桁あふれは見ない")
+	if msg != "" || len(d.targets) != 1 || d.targets[0].mutator != "AOR" || d.reason != "桁あふれは見ない" {
 		t.Errorf("parseDirective = %+v, %q", d, msg)
 	}
 }
