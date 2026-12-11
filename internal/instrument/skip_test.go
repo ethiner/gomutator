@@ -265,6 +265,8 @@ func G(q *Queue, ch chan int, f *os.File, c *atomic.Int64, b []byte, xs []int, m
 	t.l.Info("z", "n", len(xs))
 	(log.Println)("paren")
 	log.Println(*f, -c.Load())
+	log.Println(func() { ch <- 1 })
+	slog.Info("v", "f", func() { xs[0]++ })
 }
 `
 
@@ -281,13 +283,15 @@ func TestSkipCallsSideEffects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 20 から 28 行と 32 行は副作用を持ち得る(32 行の c.Load は関数の呼び出し)。29 から 31 行は持たない。
+	// 20 から 28 行と 32 行は副作用を持ち得る(32 行の c.Load は関数の呼び出し)。29 から 31 行は持たない。33 行と
+	// 34 行の関数リテラルは、呼び出しも受信もないが、ロガーや LogValue から呼ばれ得るので、
+	// 中を見ずに副作用ありとする。
 	got := map[int]bool{}
 	for _, l := range stmtLines(in.Mutants) {
 		got[l] = true
 	}
-	for l := 20; l <= 32; l++ {
-		want := l < 29 || l == 32
+	for l := 20; l <= 34; l++ {
+		want := l < 29 || l >= 32
 		if got[l] != want {
 			t.Errorf("%d 行の STMT がある = %v, want %v", l, got[l], want)
 		}

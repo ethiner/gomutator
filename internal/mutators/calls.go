@@ -248,9 +248,11 @@ func Callee(call *ast.CallExpr, info *types.Info) *types.Func {
 }
 
 // PureOperands は、呼び出し call の受け手と引数の式(型引数を含む)に、副作用を持ち得るものがないかを返します。
-// 副作用を持ち得るのは、関数の呼び出し(型の変換と、len などの副作用のない組み込みを除く)とチャネルの受信です。
-// 関数リテラルの中も見ます(呼ばれるかもしれないので、消さないほうに倒す)。型の情報がなくて決められないものも、
-// 副作用を持ち得るとみなします。STMT で消さない呼び出しの文を、この式がすべて純粋なものに限るのに使います
+// 副作用を持ち得るのは、関数の呼び出し(型の変換と、len などの副作用のない組み込みを除く)と、チャネルの受信と、
+// 関数リテラルです。関数リテラルは、中を見ずに副作用を持ち得るとみなします(ロガーや LogValue から呼ばれ得て、本体の
+// 代入や送信も状態を変えるため)。型の情報がなくて決められないものも、
+// 副作用を持ち得るとみなします。panic し得る式(型アサーション、割り算、範囲外、nil の参照)と、ロガーが中で呼ぶ
+// メソッド(String、Error、LogValue)は見ません(どちらもまれなので、外すほうに倒す)。STMT で消さない呼び出しの文を、この式がすべて純粋なものに限るのに使います
 // (log.Println("drop", q.Pop()) の文を消すと、q.Pop() の状態の変化も消えるので、テストが見分けられる)。
 func PureOperands(call *ast.CallExpr, info *types.Info) bool {
 	exprs := slices.Clone(call.Args)
@@ -301,6 +303,8 @@ func pureExpr(e ast.Expr, info *types.Info) bool {
 			if n.Op == token.ARROW {
 				pure = false
 			}
+		case *ast.FuncLit:
+			pure = false
 		}
 		return pure
 	})
