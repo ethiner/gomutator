@@ -38,16 +38,22 @@ func TestRunCoverRetryLimitQuickFail(t *testing.T) {
 	cfg := c.config()
 	cfg.Parallel = 2
 	c.runConfig(cfg)
-	// Pos の単位は TestA と TestB。上限は 3×(2 秒 + 3 秒×2)+5 秒。
-	want := 3*(8*time.Second) + 5*time.Second
-	limits := c.f.limitsOf("example.com/inf", "Pos")
-	if len(limits) == 0 {
-		t.Fatal("Pos のミュータントを実行していません")
-	}
-	for _, l := range limits {
-		if l != want {
-			t.Errorf("Pos の上限 %v, want %v(確かめ直しの回の時間に並列の数 2 を掛ける)", l, want)
+	// TestB の起動の上限は 3×(3 秒×2)+5 秒(確かめ直しの回の時間に並列の数 2 を掛ける)、TestA は 3×2 秒+5 秒。
+	want := map[string]time.Duration{"TestB": 3*(6*time.Second) + 5*time.Second, "TestA": 3*(2*time.Second) + 5*time.Second}
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	n := 0
+	for _, r := range c.f.runs {
+		if r.src != "example.com/inf" || !strings.HasPrefix(r.name, "Pos ") {
+			continue
 		}
+		n++
+		if r.limit != want[r.tests] {
+			t.Errorf("%s(%s)の上限 %v, want %v", r.name, r.tests, r.limit, want[r.tests])
+		}
+	}
+	if n == 0 {
+		t.Fatal("Pos のミュータントを実行していません")
 	}
 }
 
@@ -63,7 +69,7 @@ func TestRunCoverRetryLimitCross(t *testing.T) {
 	cfg.Mutators, cfg.CrossPackage, cfg.Parallel = nil, true, 2
 	rep, _ := c.runConfig(cfg)
 	checkCross(t, "e2e が測定ですぐ落ちた", rep, crossAll)
-	// 下限(e2e の全テストの時間の和)も和も、3 秒×2 = 6 秒。上限は 3×6 秒+5 秒。
+	// TestZero の起動の上限は、確かめ直しの回の 3 秒に並列の数 2 を掛けた 6 秒の 3 倍に 5 秒。
 	want := 3*(6*time.Second) + 5*time.Second
 	limits := c.f.limitsOf("example.com/cross/e2e", "Pos")
 	if len(limits) == 0 {

@@ -211,14 +211,16 @@ func TestRunInfectionUnnarrowed(t *testing.T) {
 	}
 }
 
-// TestRunInfectionLimit は、上限を絞る前の単位で決めることを確かめます(絞った組で決めると短くなり、Timeout が
-// 増えて高く出る)。
+// TestRunInfectionLimit は、起動の上限を、その起動で実行するテスト 1 本の時間から決め、感染しなかったので外した
+// テストの時間を入れないことを確かめます(2026-12-12 までは、
+// 絞る前の単位で決めていた。外した TestA の 10 秒が入って 3×(10 秒 + 1 秒)+5 秒 = 38 秒)。
 func TestRunInfectionLimit(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
 	a := world["example.com/inf"][0]
 	a.uninfected = []string{"Pos >→>="}
 	a.took = 10 * time.Second
+	world["example.com/inf"][1].took = time.Second
 	c := newFakeEnv(t, infModule, world)
 	c.cacheDir = ""
 	c.run()
@@ -230,8 +232,8 @@ func TestRunInfectionLimit(t *testing.T) {
 			continue
 		}
 		found = true
-		if r.tests != "TestB" || r.limit != 35*time.Second {
-			t.Errorf("Pos >→>=: 実行したテスト %q、上限 %v; want TestB、35s(3×10s+5s)", r.tests, r.limit)
+		if r.tests != "TestB" || r.limit != 8*time.Second {
+			t.Errorf("Pos >→>=: 実行したテスト %q、上限 %v; want TestB、8s(TestB の 3×1s+5s)", r.tests, r.limit)
 		}
 	}
 	if !found {

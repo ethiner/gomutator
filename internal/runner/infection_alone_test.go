@@ -81,7 +81,8 @@ var fastModule = map[string]string{
 }
 
 // TestRunAloneFastestFirst は、感染したテストを、測った時間の短い順に(名前の順ではなく)1 本ずつ実行し、最初に
-// 落ちたところで止めることと、どの起動の上限も、絞る前の単位で決めた上限(テスト 1 本の時間で決め直さない)であることを確かめます。
+// 落ちたところで止めることと、起動ごとの上限が、その起動で実行するテスト 1 本の時間から決まることを確かめます
+// (2026-12-12 までは、絞る前の単位で決めた 1 つの値)。
 func TestRunAloneFastestFirst(t *testing.T) {
 	parallelRun(t)
 	world := map[string][]*fakeTest{
@@ -108,13 +109,13 @@ func TestRunAloneFastestFirst(t *testing.T) {
 	if l := c.f.launches("F >→>="); !slices.Equal(l, []string{"TestCFast", "TestBMid", "TestASlow"}) {
 		t.Errorf("F >→>= の起動 %v, want [TestCFast TestBMid TestASlow](速い順に全部)", l)
 	}
-	// 上限は、絞る前の単位(3 本、合計 6 秒)で決めた 1 つの値で、どの起動も同じ。
-	want := 3*(6*time.Second) + 5*time.Second
+	// 上限は、起動で実行するテストの時間の 3 倍に 5 秒(単位の 3 本の合計 6 秒からは決めない)。
+	want := map[string]time.Duration{"TestCFast": 8 * time.Second, "TestBMid": 11 * time.Second, "TestASlow": 14 * time.Second}
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()
 	for _, run := range c.f.runs {
-		if run.limit != want {
-			t.Errorf("%s(%s)の上限 %v, want %v(単位の上限)", run.name, run.tests, run.limit, want)
+		if run.limit != want[run.tests] {
+			t.Errorf("%s(%s)の上限 %v, want %v(テスト 1 本の時間の 3 倍に 5 秒)", run.name, run.tests, run.limit, want[run.tests])
 		}
 	}
 }

@@ -27,7 +27,9 @@ import (
 // FormatVersion はスナップショットの形式の版です。形式や再利用の条件を変えたら上げます。
 // gomutator のコードの変更は、ToolID(リリース版は版と sum、開発中のビルドは実行ファイルのハッシュ)で捨てます。
 // 9 は、判定もテストを 1 本ずつ単独で実行する形にして、Killed の意味を
-// 変えたときです。
+// 変えたときです。2026-12-12 に、Timeout の Limit と DefaultLimit を、ミュータント 1 個の上限から、
+// 時間切れになった起動の上限に変えましたが、形と WithinLimit の比べ方は同じなので、上げていません(前の記録は
+// ToolID で捨てる)。
 const FormatVersion = 9
 
 // FileName はスナップショットのファイル名です。
@@ -47,8 +49,9 @@ type Entry struct {
 	// TestHashes は Tests の各テストの、判定したときのハッシュです。
 	TestHashes map[string]string `json:",omitempty"`
 	Reason     string            `json:",omitempty"` // CompileError の理由
-	// Limit と DefaultLimit は Timeout のときだけ記録します。Limit はその回に使ったミュータント 1 個の上限、
-	// DefaultLimit はその回のそのミュータントの既定の上限です。
+	// Limit と DefaultLimit は Timeout のときだけ記録します。Limit は、その回に時間切れになったテストバイナリの起動の
+	// 上限(--timeout か、その起動の既定の上限)、DefaultLimit は、その起動の既定の上限です(上限は起動ごとに、その
+	// 起動で実行するテストから決まる)。
 	Limit        time.Duration `json:",omitempty"`
 	DefaultLimit time.Duration `json:",omitempty"`
 	// Narrowed は、Tests の一部を、記録で値が変わらなかった(感染しなかった)ので実行せずに判定したこと、Uninfected は
@@ -457,13 +460,14 @@ func ancestor(chain []os.FileInfo, fi os.FileInfo) int {
 	return 0
 }
 
-// WithinLimit は、前回の結果 e を、今回のミュータント 1 個の上限 timeout(0 なら既定の上限)で
-// 使い回せるかを返します。Timeout でなければ、上限によらず true です。
+// WithinLimit は、前回の結果 e を、今回の上限 timeout(--timeout。0 なら既定の上限)で使い回せるかを返します。
+// Timeout でなければ、上限によらず true です。
 //
-// Timeout は「その上限では終わらなかった」という結果なので、今回の上限のほうが長ければ
-// 使い回しません。既定の上限は変異なしの実行のあとでしか決まらないので、今回が既定なら、
-// 前回の回の既定の上限(DefaultLimit)を今回の値とみなします。そのため、既定どうしでは、実行のたびの
-// 揺れを比べずに使い回します。
+// Timeout は「時間切れになった起動が、その上限では終わらなかった」という結果なので、今回のその起動の上限のほうが
+// 長ければ使い回しません。既定の上限は測定と変異なしの実行のあとでしか決まらない
+// ので、今回が既定なら、前回の時間切れになった起動の既定の上限(DefaultLimit)を今回の値とみなします。そのため、
+// 既定どうしでは、実行のたびの揺れを比べずに使い回します。時間切れになった起動より前の起動は、前回その上限の
+// 中で通ったので、今回の上限が短くて時間切れになっても、判定は Timeout のままです。
 func (e Entry) WithinLimit(timeout time.Duration) bool {
 	if e.Status != "Timeout" {
 		return true

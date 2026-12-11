@@ -721,23 +721,49 @@ func TestRunCrossPackagePartialBaseline(t *testing.T) {
 	}
 }
 
-// TestDefaultLimitPartialBaseline は、ほかのテスト元(判定するミュータントのパッケージ自身のテスト元でない)では、
-// 上限の下限に、全テストの変異なしの実行をしたかどうかによらず、測った全テストの時間の合計を使うことを確かめます
-// (全テストを 1 本だけ実行した時間より短くしないためと、同じミュータントの上限を Run の組み立てで変えないため)。
-// 自分のテスト元では、全テストの変異なしの実行の時間 T を使います。
+// TestDefaultLimitPartialBaseline は、起動ごとの既定の上限を確かめます。
+//
+//   - 単独の起動(testLimit)は、そのテストの測った時間の 3 倍に 5 秒で、テスト元や全テストの実行によりません。
+//   - ほかのテスト元(判定するミュータントのパッケージ自身のテスト元でない)で全テストを一緒に実行する起動
+//     (togetherLimit)は、全テストの変異なしの実行をしたかどうかと並列の数によらず、測った全テストの時間の合計 S を
+//     使います(全テストを 1 本だけ実行した時間より短くしないためと、同じミュータントの上限を Run の組み立てで
+//     変えないため)。
+//   - 自分のテスト元で一緒に実行する起動は、3 × min(P × T, max(T, S)) + 5 秒です(T は全テストの変異なしの実行の時間)。
 func TestDefaultLimitPartialBaseline(t *testing.T) {
 	s := &testSource{cov: &coverage.Map{Tests: []string{"TestA", "TestB", "TestC"},
 		Durations: map[string]time.Duration{"TestA": time.Second, "TestB": 2 * time.Second, "TestC": 4 * time.Second}}}
-	u := &runUnit{src: s, tests: []string{"TestA"}}
-	if got, want := defaultLimit(s, u, false), 3*7*time.Second+5*time.Second; got != want {
+	if got, want := testLimit(s, "TestB"), 3*2*time.Second+5*time.Second; got != want {
+		t.Errorf("単独の起動: 上限 = %v, want %v(TestB の 2 秒の 3 倍に 5 秒)", got, want)
+	}
+	if got, want := togetherLimit(s, false, 2), 3*7*time.Second+5*time.Second; got != want {
 		t.Errorf("全テストの実行なし: 上限 = %v, want %v(合計 7 秒の 3 倍に 5 秒)", got, want)
 	}
 	s.took, s.baselined = 3*time.Second, true
-	if got, want := defaultLimit(s, u, false), 3*7*time.Second+5*time.Second; got != want {
-		t.Errorf("ほかのテスト元、全テストの実行あり: 上限 = %v, want %v(実行したかによらず合計)", got, want)
+	for _, p := range []int{1, 2, 6} {
+		if got, want := togetherLimit(s, false, p), 3*7*time.Second+5*time.Second; got != want {
+			t.Errorf("ほかのテスト元、全テストの実行あり、並列 %d: 上限 = %v, want %v(実行したかと並列によらず合計)", p, got, want)
+		}
 	}
-	if got, want := defaultLimit(s, u, true), 3*3*time.Second+5*time.Second; got != want {
-		t.Errorf("自分のテスト元: 上限 = %v, want %v(T の 3 倍に 5 秒)", got, want)
+	if got, want := testLimit(s, "TestB"), 3*2*time.Second+5*time.Second; got != want {
+		t.Errorf("単独の起動、全テストの実行あり: 上限 = %v, want %v", got, want)
+	}
+	for _, tc := range []struct {
+		parallel int
+		want     time.Duration
+	}{
+		{0, 3*3*time.Second + 5*time.Second}, // 並列の数がなければ 1 とみなす(T)
+		{1, 3*3*time.Second + 5*time.Second}, // P × T = 3 秒
+		{2, 3*6*time.Second + 5*time.Second}, // P × T = 6 秒
+		{6, 3*7*time.Second + 5*time.Second}, // P × T = 18 秒は max(T, S) = 7 秒を超えない
+	} {
+		if got := togetherLimit(s, true, tc.parallel); got != tc.want {
+			t.Errorf("自分のテスト元、並列 %d: 上限 = %v, want %v", tc.parallel, got, tc.want)
+		}
+	}
+	// T が S より長いときは、P × T を T までしか縮めない(3T+5 より短くしない)。
+	s.took = 10 * time.Second
+	if got, want := togetherLimit(s, true, 2), 3*10*time.Second+5*time.Second; got != want {
+		t.Errorf("自分のテスト元、T > S: 上限 = %v, want %v(T の 3 倍に 5 秒)", got, want)
 	}
 }
 

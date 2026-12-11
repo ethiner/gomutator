@@ -8,7 +8,7 @@ package runner
 //	go test -tags verify -run TestVerifyReuse -count=1 -timeout 60m ./internal/runner
 //
 // 本物の fingerprints、sourceSet.linking、testHashesFor、reuseAll、pkgRun.run(selectTests、useUnits、runMutants、
-// defaultLimit、execTest)、cache.Entry.Reusable と WithinLimit、saveSnapshot、cache.Load と Save を使います。
+// testLimit、togetherLimit、execTest)、cache.Entry.Reusable と WithinLimit、saveSnapshot、cache.Load と Save を使います。
 // テストバイナリは、外から与えた結果(合格、不合格、遅いが終わる、止まらない)を返す小さな偽物で、
 // 起動のたびに、実行されたミュータントとテストと、どこまで動いたかを記録に残します(台帳)。記録のモード
 // (感染で選ぶ)では、外から与えた感染(する、しない、1 回目だけ、2 回目以降だけ、map の順を変えた回だけ、記録が
@@ -51,8 +51,8 @@ const (
 	vTestBE = "TestBE"
 	vTestBV = "TestBV"
 
-	// vDefault は既定の上限です。本物の defaultLimit で、変異なしの時間と測ったテストの時間を 0 にした値
-	// (3×0+5 秒)です。
+	// vDefault は既定の上限です。本物の testLimit と togetherLimit で、変異なしの時間と測ったテストの時間を 0 にした値
+	// (3×0+5 秒)です(fast の世界の TestB は 10 ミリ秒で 5.03 秒)。
 	vDefault = 5 * time.Second
 	vShort   = 1000 * time.Millisecond // --timeout を付けたときの上限
 	vSlow    = 2500 * time.Millisecond // 「遅いが終わる」の実行時間。--timeout の上限を超え、既定の上限には収まる

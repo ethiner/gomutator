@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -92,7 +93,8 @@ type MutantResult struct {
 
 	units      []runUnit         // 実行するときの、テスト元ごとのテスト(Tests と同じ順)
 	testHashes map[string]string // 判定したときの Tests の各テストのハッシュ(キャッシュに保存する)
-	// limit と defaultLimit は、判定したときの上限と既定の上限です(Timeout のときにキャッシュに保存する)。
+	// limit と defaultLimit は、Timeout のとき、時間切れになった起動の上限と既定の上限です(キャッシュに保存する。
+	// 使い回した Timeout は記録の値)。
 	limit, defaultLimit time.Duration
 }
 
@@ -814,30 +816,37 @@ func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
 
 // runMutants は、results のうち添字が toRun にあるものを、テスト元 s のバイナリで並べて実行し、Status と KilledBy を
 // 埋め、ミュータントを有効にしてテストバイナリを起動した回数を返します。results[i] の s での単位(selectTests で
-// 決め、plan で実行するテストを決める)と、上限の limit は前もって決めておきます。
+// 決め、plan で実行するテストを決める)は前もって決めておきます。own は s が判定するミュータントのパッケージ自身の
+// テスト元であること、timeout は --timeout(0 なら起動ごとの既定の上限)です。
 //
 // ふつうの単位は、pick のテストを 1 本ずつ単独で(-test.run=^(TestX)$)、pick の順(測った時間の短い順)に実行し、
-// 最初に落ちたか時間切れになったところで止めます。どの起動の
-// 上限も、単位で決めた limit です。together の単位は、テスト元の全テストを 1 つのプロセスで -test.failfast で
-// 一緒に実行します(テストを単独で実行する前と同じ実行)。通り抜けたもの(Survived)は Status を Survived にし、KilledBy は空のままです。
+// 最初に落ちたか時間切れになったところで止めます。起動の既定の
+// 上限は、そのテストの時間から決めます(testLimit)。together の単位は、テスト元の全テストを 1 つのプロセスで
+// -test.failfast で一緒に実行します(テストを単独で実行する前と同じ実行。上限は togetherLimit)。通り抜けたもの(Survived)は Status を
+// Survived にし、KilledBy は空のままです。時間切れになったら、その起動の上限と既定の上限を limit と defaultLimit に
+// 入れます(キャッシュの Entry.Limit と DefaultLimit)。
 //
 // pg には、組の数と、ミュータントを 1 つ終えるたびに書きます(表示だけ。nil なら書かない)。
-func runMutants(ctx context.Context, tc toolchain, s *testSource, results []MutantResult, toRun []int, parallel int, pg *Progress) (int, error) {
+func runMutants(ctx context.Context, tc toolchain, s *testSource, results []MutantResult, toRun []int, parallel int, own bool, timeout time.Duration, pg *Progress) (int, error) {
 	pg.batchStart(len(toRun))
 	errs := make([]error, len(toRun))
 	var launches atomic.Int64
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
+	type launch struct {
+		args []string
+		def  time.Duration // 既定の上限
+	}
 	for j, i := range toRun {
 		r := &results[i]
 		u := r.unit(s)
-		var runs [][]string
+		var runs []launch
 		if u.together {
 			// 全テストを一緒に実行する(全テストの変異なしの実行で裏付ける)。
-			runs = append(runs, []string{"-test.failfast"})
+			runs = append(runs, launch{[]string{"-test.failfast"}, togetherLimit(s, own, parallel)})
 		} else {
 			for _, t := range u.pick {
-				runs = append(runs, []string{"-test.run=" + coverage.RunPattern([]string{t})})
+				runs = append(runs, launch{[]string{"-test.run=" + coverage.RunPattern([]string{t})}, testLimit(s, t)})
 			}
 		}
 		wg.Add(1)
@@ -847,9 +856,10 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 			defer func() { <-sem }()
 			defer pg.mutantDone()
 			r.Status, r.KilledBy = Survived, ""
-			for k, args := range runs {
+			for k, l := range runs {
 				launches.Add(1)
-				st, name, err := tc.runMutant(ctx, s.bin, s.dir, r.Mutant, args, r.limit)
+				limit := cmp.Or(timeout, l.def)
+				st, name, err := tc.runMutant(ctx, s.bin, s.dir, r.Mutant, l.args, limit)
 				if err != nil {
 					errs[j] = err
 					return
@@ -858,6 +868,9 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 					continue
 				}
 				r.Status = st
+				if st == Timeout {
+					r.limit, r.defaultLimit = limit, l.def
+				}
 				if st == Killed && !u.together {
 					// 単独の実行なので、落ちたのはこのテスト(出力の「--- FAIL:」は、テストが起動した子プロセスの
 					// 出力が混ざると別の名前になりうるので使わない)。

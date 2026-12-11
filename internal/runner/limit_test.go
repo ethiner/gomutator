@@ -1,0 +1,160 @@
+package runner
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// このファイルは、時間切れの上限を、起動 1 回で
+// 実行するテストから決める形を確かめます。
+
+// limModule は、F を通るテストが 2 本(速い TestFast と遅い TestSlow)のモジュールです。
+var limModule = map[string]string{
+	"go.mod": "module example.com/lim\n\ngo 1.22\n",
+	"lim.go": "package lim\n\nfunc F(x int) bool { return x > 0 }\n",
+	"lim_test.go": "package lim\n\nimport \"testing\"\n\n" +
+		"func TestFast(t *testing.T) {}\n\nfunc TestSlow(t *testing.T) {}\n",
+}
+
+// limWorld は、TestFast(測った時間 1 秒)と TestSlow(10 秒)の世界です。F >→>= はどちらも通り抜け(Survived)、
+// F >→< は TestFast を通り抜けて TestSlow で止まらなくなり(Timeout)、ほかは TestFast で落ちます。
+func limWorld() map[string][]*fakeTest {
+	return map[string][]*fakeTest{
+		"example.com/lim": {
+			{name: "TestFast", covers: []string{"F"}, took: time.Second, survive: []string{"F >→>=", "F >→<"}},
+			{name: "TestSlow", covers: []string{"F"}, took: 10 * time.Second, survive: []string{"F >→>="}, hang: []string{"F >→<"}},
+		},
+	}
+}
+
+// launchLimits は、ミュータント(「関数名 元→置換」)の起動ごとの「テスト=上限」を、起動の順に返します。
+func (f *fakeToolchain) launchLimits(name string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, r := range f.runs {
+		fn, rest, _ := strings.Cut(r.name, " ")
+		_, op, _ := strings.Cut(rest, ":")
+		if fn+" "+op == name {
+			out = append(out, fmt.Sprintf("%s=%v", r.tests, r.limit))
+		}
+	}
+	return out
+}
+
+// TestRunLimitPerLaunch は、単独の起動の既定の上限が、その起動で実行するテスト 1 本の測った時間 d の 3 倍に 5 秒を
+// 足した値であることを確かめます(同じミュータントのほかのテストの時間は入らない)。前は、ミュータントが動かす
+// テストの時間の和から決めた 1 つの値(3×(1+10)+5 = 38 秒)を、どの起動にも使っていました。
+func TestRunLimitPerLaunch(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, limModule, limWorld())
+	c.cacheDir = ""
+	_, got := c.run()
+	res := byName(got)
+	for name, want := range map[string]Status{"F >→>=": Survived, "F >→<": Timeout, "F >→<=": Killed} {
+		if r := res[name]; r.Status != want {
+			t.Errorf("%s: %s, want %s", name, r.Status, want)
+		}
+	}
+	for name, want := range map[string]string{
+		"F >→>=": "[TestFast=8s TestSlow=35s]",
+		"F >→<":  "[TestFast=8s TestSlow=35s]",
+		"F >→<=": "[TestFast=8s]",
+	} {
+		if l := fmt.Sprint(c.f.launchLimits(name)); l != want {
+			t.Errorf("%s の起動と上限 %s, want %s(テスト 1 本の時間の 3 倍に 5 秒)", name, l, want)
+		}
+	}
+	// --timeout は、どの起動にも同じ値を使う。
+	c.f.takeRuns()
+	cfg := c.config()
+	cfg.Timeout = 30 * time.Second
+	c.runConfig(cfg)
+	if l := fmt.Sprint(c.f.launchLimits("F >→>=")); l != "[TestFast=30s TestSlow=30s]" {
+		t.Errorf("--timeout 30s: F >→>= の起動と上限 %s, want [TestFast=30s TestSlow=30s]", l)
+	}
+}
+
+// TestRunLimitPerLaunchCache は、Timeout の記録の上限(Entry.Limit と DefaultLimit)が、時間切れになった起動のもので
+// あることを、使い回しで確かめます(Entry.WithinLimit は、今回の上限を、記録の起動の上限と比べる)。F >→< は、
+// TestFast(上限 8 秒)を通り抜け、TestSlow(上限 35 秒)で時間切れになります。最初の起動の上限を記録すると、
+// 実際には 35 秒待ったのに 8 秒しか待っていないことになり、--timeout 20s の回に使い回せず、逆に、--timeout 9s で
+// TestSlow を打ち切った記録を、既定の上限(TestSlow には 35 秒で、10 秒で終わる)の回に使い回してしまいます。
+func TestRunLimitPerLaunchCache(t *testing.T) {
+	parallelRun(t)
+	run := func(c *fakeEnv, timeout time.Duration) (*Report, map[string]MutantResult) {
+		t.Helper()
+		cfg := c.config()
+		cfg.Timeout = timeout
+		return c.runConfig(cfg)
+	}
+	t.Run("既定のあとに既定と--timeout", func(t *testing.T) {
+		c := newFakeEnv(t, limModule, limWorld())
+		if _, got := run(c, 0); byName(got)["F >→<"].Status != Timeout {
+			t.Fatalf("1 回目: F >→< は %s, want Timeout", byName(got)["F >→<"].Status)
+		}
+		// 既定どうしは、記録の既定の上限を今回の値とみなして使い回す。
+		rep, _ := run(c, 0)
+		expectRuns(t, "2 回目(既定)", rep, 0, 0, 0)
+		// 35 秒待って終わらなかったので、20 秒の上限でも終わらない。使い回す。
+		rep, _ = run(c, 20*time.Second)
+		expectRuns(t, "3 回目(--timeout 20s)", rep, 0, 0, 0)
+		// 40 秒は 35 秒より長いので、使い回さずに実行し直す(F >→< だけ)。
+		c.f.takeRuns()
+		rep, got := run(c, 40*time.Second)
+		if rep.TestRuns != 2 || byName(got)["F >→<"].Status != Timeout || byName(got)["F >→<"].Reused {
+			t.Errorf("4 回目(--timeout 40s): 起動 %d 回、F >→< は %s(使い回し %v), want 2 回、実行し直した Timeout",
+				rep.TestRuns, byName(got)["F >→<"].Status, byName(got)["F >→<"].Reused)
+		}
+	})
+	t.Run("--timeoutのあとに既定", func(t *testing.T) {
+		c := newFakeEnv(t, limModule, limWorld())
+		// 9 秒では、TestSlow(10 秒)が終わらないので、F >→>= も Timeout になる。
+		if _, got := run(c, 9*time.Second); byName(got)["F >→>="].Status != Timeout {
+			t.Fatalf("1 回目(--timeout 9s): F >→>= は %s, want Timeout", byName(got)["F >→>="].Status)
+		}
+		// 既定の上限では、TestSlow の上限は 35 秒で、10 秒で終わる。記録の既定の上限(35 秒)が 9 秒より長いので、
+		// 使い回さずに実行し直し、Survived になる。
+		_, got := run(c, 0)
+		if r := byName(got)["F >→>="]; r.Status != Survived || r.Reused {
+			t.Errorf("2 回目(既定): F >→>= は %s(使い回し %v), want 実行し直した Survived", r.Status, r.Reused)
+		}
+		if r := byName(got)["F >→<"]; r.Status != Timeout || r.Reused {
+			t.Errorf("2 回目(既定): F >→< は %s(使い回し %v), want 実行し直した Timeout", r.Status, r.Reused)
+		}
+	})
+}
+
+// TestRunLimitTogether は、自分のテスト元で全テストを一緒に実行する起動の既定の上限が、
+// 3 × min(P × T, max(T, S)) + 5 秒であることを確かめます。T は変異なしの全テストを 1 本だけ実行した時間
+// (偽の世界では fakeBaselineTime の 0.1 秒)、S は測った全テストの時間の和、P は --parallel です。T は負荷のない
+// ときの時間なので、P を掛けて負荷を見込み(同時に P 本動くとき、1 本が使える分は少なくとも 1/P)、前の上限
+// 3 × max(T, S) + 5 秒を超えないようにします。
+func TestRunLimitTogether(t *testing.T) {
+	parallelRun(t)
+	world := infWorld()
+	world["example.com/inf"][0].took = 2 * time.Second // TestA
+	world["example.com/inf"][1].took = 3 * time.Second // TestB
+	world["example.com/inf"] = append(world["example.com/inf"], &fakeTest{name: "TestAlone", alone: true})
+	for _, tc := range []struct {
+		parallel int
+		timeout  time.Duration
+		want     time.Duration
+	}{
+		{2, 0, 3*200*time.Millisecond + 5*time.Second}, // P × T = 0.2 秒
+		{100, 0, 3*5*time.Second + 5*time.Second},      // P × T = 10 秒は S = 5 秒より長いので、前の上限のまま
+		{2, 7 * time.Second, 7 * time.Second},          // --timeout が優先
+	} {
+		c := newFakeEnv(t, infModule, world)
+		c.cacheDir = ""
+		cfg := c.config()
+		cfg.Parallel, cfg.Timeout = tc.parallel, tc.timeout
+		c.runConfig(cfg)
+		want := fmt.Sprintf("[*=%v]", tc.want)
+		if l := fmt.Sprint(c.f.launchLimits("Pos >→<")); l != want {
+			t.Errorf("並列 %d、--timeout %v: Pos >→< の起動と上限 %s, want %s", tc.parallel, tc.timeout, l, want)
+		}
+	}
+}

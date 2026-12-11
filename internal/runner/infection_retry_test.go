@@ -185,7 +185,7 @@ func TestRunCoverRetryVerdict(t *testing.T) {
 	}
 }
 
-// TestRunCoverRetryLimit は、確かめ直しで通ったテストの上限(defaultLimit)に、測定の回(落ちた回)と確かめ直しの回の
+// TestRunCoverRetryLimit は、確かめ直しで通ったテストの起動の上限(testLimit)に、測定の回(落ちた回)と確かめ直しの回の
 // 長いほうの時間を使うことを確かめます。確かめ直しの回は負荷がなく短くなりがちで、そのまま使うと上限が縮み、終わる
 // はずのものが Timeout になって検出に数えられる(黙って高く出る)ためです。実行の順と速いテストの線引きには、
 // 確かめ直しの回の時間を使います(TestB が先に実行される)。
@@ -204,8 +204,8 @@ func TestRunCoverRetryLimit(t *testing.T) {
 	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"TestB"}) {
 		t.Errorf("Pos >→< の起動 %v, want [TestB](確かめ直しの回の時間で速い順に並べ、最初に落ちたところで止める)", l)
 	}
-	// Pos の単位は TestA と TestB。上限は 3×(2 秒 + 10 秒)+5 秒(TestB は長いほうの 10 秒)。
-	want := 3*(12*time.Second) + 5*time.Second
+	// TestB の起動の上限は 3×10 秒+5 秒(長いほうの 10 秒。確かめ直しの回の 1 秒に並列の数を掛けても 10 秒より短い)。
+	want := 3*(10*time.Second) + 5*time.Second
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()
 	for _, run := range c.f.runs {

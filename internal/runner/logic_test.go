@@ -719,10 +719,11 @@ func TestRunCacheTimeoutLimit(t *testing.T) {
 	}
 }
 
-// TestRunLimitFromTestTimes は、既定の上限が、カバレッジの測定で測ったテストごとの時間からも決まることを
+// TestRunLimitFromTestTimes は、既定の上限が、カバレッジの測定で測ったテストごとの時間から決まることを
 // 確かめます。並列の負荷で遅くなったテストは、変異なしの実行を 1 本だけで測った時間の 3 倍に 5 秒を
-// 足した上限を超えても、測定の時間の 3 倍に 5 秒を足した上限までは待ちます。上限はミュータントごとで、
-// 遅いテストを動かさないミュータントの上限は延びません。--timeout は、それより優先します。
+// 足した値を超えても、測定の時間の 3 倍に 5 秒を足した上限までは待ちます。上限は起動ごとで(2026-12-12 からは、
+// 起動で実行するテスト 1 本の時間から決める)、遅いテストを動かさないミュータントの上限は延びません。--timeout は、
+// それより優先します。
 func TestRunLimitFromTestTimes(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -730,7 +731,8 @@ func TestRunLimitFromTestTimes(t *testing.T) {
 		"a.go":      "package lt\n\nfunc Less(a, b int) bool { return a < b }\n\nfunc More(a, b int) bool { return a > b }\n",
 		"a_test.go": "package lt\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {}\n\nfunc TestMore(t *testing.T) {}\n",
 	}, map[string][]*fakeTest{"example.com/lt": {
-		// 変異なしの実行(fakeBaselineTime)から決まる上限は 5.3 秒。TestLess は 6 秒かかる(上限は 23 秒)。
+		// TestLess は 6 秒かかる(起動の上限は 23 秒。変異なしの実行の fakeBaselineTime からは決めない)。TestMore の
+		// 起動の上限は 5 秒。
 		{name: "TestLess", covers: []string{"Less"}, survive: []string{"Less <→<="}, took: 6 * time.Second},
 		{name: "TestMore", covers: []string{"More"}, survive: []string{"More >→>="}, hang: []string{"More >→<"}},
 	}})
@@ -759,7 +761,7 @@ func TestRunLimitFromTestTimes(t *testing.T) {
 		}
 	}
 	c.f.takeRuns()
-	// More >→< の Timeout は、上限 5.3 秒で出た。10 秒の --timeout のほうが長いので、使い回さずに実行し直す
+	// More >→< の Timeout は、上限 5 秒で出た。10 秒の --timeout のほうが長いので、使い回さずに実行し直す
 	// (上限がパッケージで 1 つの 23 秒なら、使い回してしまう)。ほかは Timeout でないので使い回す。
 	run("--timeout 10s", 10*time.Second, false)
 	if runs := c.f.takeRuns(); len(runs) != 1 || !strings.HasPrefix(runs[0], "More ") || !strings.HasSuffix(runs[0], ">→<") {

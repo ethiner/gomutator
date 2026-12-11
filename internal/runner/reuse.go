@@ -808,13 +808,8 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			}
 		}
 		warnings = appendNew(warnings, aloneWarnings(s, results, batch, e.cfg.NoInfection)...)
-		// 上限は、外す前の単位で決める(一緒に実行する単位は全テスト)。テスト 1 本ずつの起動にも、この値を使う。
-		for _, i := range batch {
-			r := &results[i]
-			r.defaultLimit = defaultLimit(s, r.unit(s), s == own)
-			r.limit = cmp.Or(e.cfg.Timeout, r.defaultLimit)
-		}
-		n, err := runMutants(ctx, e.tc, s, results, batch, e.cfg.Parallel, e.cfg.Progress)
+		// 上限は起動ごとに、その起動で実行するテストから決める(runMutants。testLimit と togetherLimit)。
+		n, err := runMutants(ctx, e.tc, s, results, batch, e.cfg.Parallel, s == own, e.cfg.Timeout, e.cfg.Progress)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -944,37 +939,41 @@ func togetherFor(r *MutantResult, ent cache.Entry) bool {
 	return isolatedFailures(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src.path != path }))
 }
 
-// defaultLimit は、テスト元 s での単位 u の実行 1 回の既定の上限です。s.took は s の変異なしの全テストを 1 本だけ
-// 実行した時間です。s.cov.Durations はミュータントの実行と同じ数を同時に動かして測るので、並列の負荷による
-// 遅れが入ります。
-// 確かめ直したテスト(coverage.Map.Retried)は、測定の回と確かめ直しの回の長いほうの時間を使います(LimitDuration)。
+// testLimit は、テスト元 s のテスト t だけを単独で実行する起動 1 回の既定の上限です。t をカバレッジの測定で測った
+// 時間 d の 3 倍に 5 秒を足した値です。測定はミュータントの
+// 実行と同じ数を同時に動かすので、d には並列の負荷による遅れが入ります。確かめ直したテスト(coverage.Map.Retried)は、
+// 測定の回の時間と、確かめ直しの回の時間に並列の数を掛けた値の長いほうです(LimitDuration)。
 //
-// 全テストの変異なしの実行をしていないテスト元(ほかのパッケージの判定で、使うテストだけを確かめたもの。
-// baselineTests)では、s.took の代わりに、測った全テストの時間の合計を下限にします。1 つずつ別のプロセスで、
-// 並列の負荷の下で測った時間の合計なので、全テストを 1 本だけ実行した時間より長いとみなします(上限を、全テストを
-// 実行したときより短くしないため。短くすると、終わるはずのミュータントが Timeout になり、スコアが黙って上がる)。
+// 同じミュータントのほかのテストの時間は入れません。起動 1 回で実行するのは t だけなので、ほかのテストの時間で
+// 延ばしても、止まらないミュータントを待つ時間が延びるだけです(2026-12-12 まではミュータントの全テストの和と、
+// 変異なしの全テストの時間の長いほうから決めた 1 つの値を、どの起動にも使っていた)。
+func testLimit(s *testSource, t string) time.Duration {
+	return 3*s.cov.LimitDuration(t) + 5*time.Second
+}
+
+// togetherLimit は、テスト元 s の全テストを 1 つのプロセスで一緒に実行する起動 1 回の既定の上限です。S は測った
+// 全テストの時間の和(LimitDuration の和)です。
 //
-// 下限に s.took を使うのは、判定するミュータントのパッケージ自身のテスト元(own。全テストの変異なしの実行を、
-// 上限を決める前に必ずしている)だけです。ほかのテスト元では、全テストの実行をしたかどうかが、Run の組み立て
-// (先に処理したパッケージ、--since、一緒に実行する単位があったか)で変わるので、いつも測った全テストの時間の
-// 合計を使います(同じミュータントの上限を、一緒に判定するミュータントで変えないため)。
-func defaultLimit(s *testSource, u *runUnit, own bool) time.Duration {
-	tests := u.tests
-	if u.runsAll() {
-		tests = s.cov.Tests
-	}
+// 判定するミュータントのパッケージ自身のテスト元(own。全テストの変異なしの実行を、上限を決める前に必ずしている)
+// では、3 × min(P × T, max(T, S)) + 5 秒です。T(s.took)は変異なしの全テストを 1 本だけ実行した時間で、負荷の
+// ないときの値なので、並列の数 P(parallel)を掛けて負荷を見込みます(同時に P 本動くとき、1 本が使える分は
+// 少なくとも 1/P とみなす。確かめ直したテストの LimitDuration と同じ考え)。T だけでは、並列 6 で runner の
+// 全テストが T の 3 倍を超え、偽の Timeout が出ました。min で、
+// 前の上限 3 × max(T, S) + 5 秒(S には起動ごとの固定費がテストの数だけ入り、大きく出る)を超えないようにします。
+//
+// ほかのテスト元では、3 × S + 5 秒です。全テストの変異なしの実行をしたかどうかが、Run の組み立て(先に処理した
+// パッケージ、--since、一緒に実行する単位があったか)で変わるので、T を使いません(同じミュータントの上限を、一緒に
+// 判定するミュータントで変えないため)。S は 1 つずつ別のプロセスで、並列の負荷の下で
+// 測った時間の和なので、全テストを 1 本だけ実行した時間より長いとみなします。
+func togetherLimit(s *testSource, own bool, parallel int) time.Duration {
 	var sum time.Duration
-	for _, t := range tests {
+	for _, t := range s.cov.Tests {
 		sum += s.cov.LimitDuration(t)
 	}
-	floor := s.took
 	if !own {
-		floor = 0
-		for _, t := range s.cov.Tests {
-			floor += s.cov.LimitDuration(t)
-		}
+		return 3*sum + 5*time.Second
 	}
-	return 3*max(floor, sum) + 5*time.Second
+	return 3*min(time.Duration(max(parallel, 1))*s.took, max(s.took, sum)) + 5*time.Second
 }
 
 // keptRetryWarnings は、パッケージ pkg の前回の記録 prev のうち、今回判定しなかった(entries にない)記録が使った
