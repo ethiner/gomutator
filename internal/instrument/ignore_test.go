@@ -386,7 +386,7 @@ func TestIgnoreOriginal(t *testing.T) {
 		notes = append(notes, fmt.Sprintf("%d: %s", n.Pos.Line, n.Msg))
 	}
 	wantNotes := []string{
-		"6: //gomutator:ignore の AOR:- は、置換が - のもの(+ → -)を止め、元が - のもの(- → +)は止めていません(置換は → の右側です。元が - のものを止めるときは AOR:-→+ と書いてください)",
+		"6: //gomutator:ignore の AOR:- は、置換が - のもの(+ → -)を止め、元が - のもの(- → +)は止めていません(置換は → の右側です。元が - のものを止めるときは AOR:-→+ と書いてください。置換の意味で正しいなら、AOR:+→- のように元も書くと、この知らせは出ません)",
 		"9: //gomutator:ignore が止めるミュータントがありません",
 		"11: //gomutator:ignore の AOR の組が正しくありません: +→*",
 		"12: //gomutator:ignore の ROR の組が正しくありません: <→<",
@@ -399,6 +399,87 @@ func TestIgnoreOriginal(t *testing.T) {
 	}
 	if len(notes) != len(wantNotes) {
 		t.Errorf("知らせが %d 個, want %d:\n%s", len(notes), len(wantNotes), strings.Join(notes, "\n"))
+	}
+}
+
+// ignoreAmbigSrc は、置換だけで選んだ注釈の取り違えの知らせが、正しく書いた注釈に出ない
+// ことを見るソースです。関数と file の範囲には注釈と関係のない元の演算子がふつうに
+// あるので、置換で当たったものがあれば知らせない。ほかの注釈が止めているミュータントは「止めていない」に数えない。
+// ROR は元 1 つに置換が 5 つあるので、元で選ぶ勧めは ROR:元→*(その元のすべての置換)にする。
+const ignoreAmbigSrc = `package p
+
+func use(...any) {}
+
+//gomutator:ignore ROR:<= 境界を <= にする変異は等価
+func A(a, b int) bool {
+	if a < b {
+		return true
+	}
+	return a <= b
+}
+
+//gomutator:ignore ROR:<= 置換が <= のものがない
+func B(a, b int) bool {
+	return a <= b
+}
+
+func C(a, b, c int) {
+	use(a < b || a <= c) //gomutator:ignore ROR:<= 境界
+	//gomutator:ignore ROR 全部
+	use(a < b || a <= c) //gomutator:ignore ROR:<= ほかの注釈が元の <= を止める
+	use(a == b)          //gomutator:ignore ROR:== 等価
+	use(a == b)          //gomutator:ignore ROR:==→* 元が == のものすべて
+	use(a < b || a <= c) //gomutator:ignore ROR:<→<= 元も書いた
+	use(a - b)           //gomutator:ignore AOR:-→* AOR の * は掛け算
+}
+`
+
+func TestIgnoreAmbiguousScope(t *testing.T) {
+	in, err := New([]*Package{checkPkg(t, t.TempDir(), ignoreAmbigSrc)}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	perLine := map[int]int{}
+	for k := range ignoredOf(in) {
+		var line int
+		fmt.Sscanf(k, "%d:", &line)
+		perLine[line]++
+	}
+	got := ignoredOf(in)
+	for _, k := range []string{"7:ROR:<→<=", "19:ROR:<→<=", "24:ROR:<→<="} {
+		if _, ok := got[k]; !ok {
+			t.Errorf("%s を止めていません", k)
+		}
+	}
+	if want := map[int]int{7: 1, 19: 1, 21: 10, 23: 5, 24: 1}; !maps.Equal(perLine, want) {
+		t.Errorf("行ごとに止めた数 = %v, want %v", perLine, want)
+	}
+	var notes []string
+	for _, n := range in.Notices {
+		notes = append(notes, fmt.Sprintf("%d: %s", n.Pos.Line, n.Msg))
+	}
+	wantNotes := []string{
+		"13: //gomutator:ignore の ROR:<= は、置換が <= のものはなく、元が <= のもの(<= → ",
+		"19: //gomutator:ignore の ROR:<= は、置換が <= のもの(< → <=)を止め、元が <= のもの(<= → ",
+		"22: //gomutator:ignore の ROR:== は、置換が == のものはなく、元が == のもの(== → ",
+		"25: //gomutator:ignore の AOR の組が正しくありません: -→*",
+	}
+	for _, w := range wantNotes {
+		if !slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, w) }) {
+			t.Errorf("知らせに %q がありません:\n%s", w, strings.Join(notes, "\n"))
+		}
+	}
+	if len(notes) != len(wantNotes) {
+		t.Errorf("知らせが %d 個, want %d:\n%s", len(notes), len(wantNotes), strings.Join(notes, "\n"))
+	}
+	// 勧めは、ROR では元のすべての置換(ROR:元→*)。置換で当たったものがあれば、元も書けば消えることを添える。
+	for _, n := range notes {
+		switch {
+		case strings.HasPrefix(n, "13:") && !strings.Contains(n, "元が <= のものを止めるときは ROR:<=→* と書いてください)"),
+			strings.HasPrefix(n, "22:") && !strings.Contains(n, "元が == のものを止めるときは ROR:==→* と書いてください)"),
+			strings.HasPrefix(n, "19:") && !strings.Contains(n, "元が <= のものを止めるときは ROR:<=→* と書いてください。置換の意味で正しいなら、ROR:<→<= のように元も書くと、この知らせは出ません)"):
+			t.Errorf("勧めが違います: %s", n)
+		}
 	}
 }
 

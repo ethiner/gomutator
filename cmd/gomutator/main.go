@@ -138,7 +138,8 @@ run のフラグ:
                        コメントに書くとその全体、独立した行に書くと次の行(とその行で始まる文)のミュータントを
                        止める。文は複数行の全体で、if や for や case は本体の前まで、関数リテラルの本体は除く。
                        mutator は ROR,STMT のようにカンマで区切る。ROR:<= や COND:true のように、置換(結果の
-                       → の右側)を 1 つに絞れる。AOR:-→+ のように元も選べる(ROR と AOR)
+                       → の右側)を 1 つに絞れる。AOR:-→+ のように元も選べる(ROR と AOR。ROR:==→* は元が
+                       == のもののすべての置換)
   //gomutator:file-ignore <mutator,…|all> <理由>
                        ファイルの全体のミュータントを止める
 `, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()), wrapList(mutators.DefaultSkipCalls, 23, 72))

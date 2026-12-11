@@ -1,6 +1,7 @@
 package instrument
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -19,7 +20,8 @@ import (
 //	//gomutator:file-ignore <対象,…|all> <理由>  ファイル全体に効く
 //
 // 対象は mutator の名前(ROR など)か、置換を 1 つに絞った「名前:置換」(ROR:<=、COND:true など)か、元と置換を
-// 絞った「名前:元→置換」(AOR:-→+。→ の代わりに -> も書ける)です。置換は、結果の行の「→」の右側です(AOR:- は
+// 絞った「名前:元→置換」(AOR:-→+。→ の代わりに -> も書ける)か、元のすべての置換を選ぶ「名前:元→*」(ROR:==→*。
+// AOR の * は掛け算の置換なので ROR だけ)です。置換は、結果の行の「→」の右側です(AOR:- は
 // + → - を止め、- → + は止めない)。置換を選べるのは、1 か所に複数のミュータントを作る ROR(< <= > >= == !=)と
 // COND(true false)と、1 行に複数の場所があり得る AOR(+ - * / += -= *= /=)です。等価な変異はふつう置換の 1 つ
 // だけなので、ほかの置換を道連れにしないためです。元を選べるのは ROR と AOR です(AOR の / と % はどちらも * に
@@ -82,8 +84,8 @@ var pairs = func() map[string][][2]string {
 	return out
 }()
 
-// target は、注釈の対象の 1 つです。replacement が空なら、その mutator のすべての置換です。original が空なら、
-// 元の演算子を選びません。
+// target は、注釈の対象の 1 つです。replacement が空なら、その mutator のすべての置換です(original があれば、その元の
+// すべての置換。ROR:==→*)。original が空なら、元の演算子を選びません。
 type target struct {
 	mutator, original, replacement string
 }
@@ -91,7 +93,7 @@ type target struct {
 func (t target) String() string {
 	switch {
 	case t.original != "":
-		return fmt.Sprintf("%s:%s→%s", t.mutator, t.original, t.replacement)
+		return fmt.Sprintf("%s:%s→%s", t.mutator, t.original, cmp.Or(t.replacement, "*"))
 	case t.replacement != "":
 		return t.mutator + ":" + t.replacement
 	}
@@ -283,6 +285,11 @@ func parseTarget(item string) (target, string) {
 		if len(ps) == 0 {
 			return target{}, fmt.Sprintf(" %s は元を選べません: %s(置換だけを書いてください)", t.mutator, item)
 		}
+		// 元→*: その元のすべての置換(ROR は元 1 つに置換が 5 つある)。* が置換の演算子でもある AOR では読まない。
+		if r == "*" && !slices.Contains(choices, "*") && slices.ContainsFunc(ps, func(p [2]string) bool { return p[0] == orig }) {
+			t.original = orig
+			return t, ""
+		}
 		if !slices.Contains(ps, [2]string{orig, r}) {
 			var list []string
 			for _, p := range ps {
@@ -314,8 +321,18 @@ func parseTarget(item string) (target, string) {
 // (- → +)を止めずに残すものを知らせます(置換は結果の → の右側なので、AOR:- は + → - を
 // 止め、- → + は止めない。元の - を止めるつもりで書きやすい)。知らせた注釈を返します(止めるミュータントがない
 // という知らせを重ねないため)。
+//
+// 正しく書いた注釈に毎回出ないように、次のものは知らせません。
+//   - 関数と file の範囲で、置換で当たったものがあるもの(広い範囲には、注釈と関係のない元の演算子がふつうにある)。
+//   - 残ったミュータントが、ほかの注釈で止まっているもの(「止めていない」が事実と違う)。
+//
+// 元で選ぶ勧めは、元 1 つに置換が 1 つの AOR では AOR:-→+、置換が 5 つの ROR では ROR:==→*(その元のすべて)です。
+// 置換で当たったものがあれば、置換の意味で正しいときに知らせを消す書き方(元も書く)を添えます。
 func ambiguousTargets(sites []*Site, dirs []*directive, notices *[]Notice) map[*directive]bool {
 	hinted := map[*directive]bool{}
+	covered := func(m Mutant) bool {
+		return slices.ContainsFunc(dirs, func(o *directive) bool { return o.covers(m) })
+	}
 	for _, d := range dirs {
 		for _, t := range d.targets {
 			if t.original != "" || t.replacement == "" || len(pairs[t.mutator]) == 0 {
@@ -331,12 +348,12 @@ func ambiguousTargets(sites []*Site, dirs []*directive, notices *[]Notice) map[*
 					if hit == nil && m.Replacement == t.replacement {
 						hit = m
 					}
-					if miss == nil && m.Original == t.replacement && !d.covers(*m) {
+					if miss == nil && m.Original == t.replacement && !covered(*m) {
 						miss = m
 					}
 				}
 			}
-			if miss == nil {
+			if miss == nil || (d.file || d.decl) && hit != nil {
 				continue
 			}
 			hinted[d] = true
@@ -344,9 +361,17 @@ func ambiguousTargets(sites []*Site, dirs []*directive, notices *[]Notice) map[*
 			if hit != nil {
 				done = fmt.Sprintf("置換が %s のもの(%s → %s)を止め", t.replacement, hit.Original, hit.Replacement)
 			}
-			*notices = append(*notices, Notice{Pos: d.pos, Msg: fmt.Sprintf(
-				"%s%s の %s は、%s、元が %s のもの(%s → %s)は止めていません(置換は → の右側です。元が %s のものを止めるときは %s:%s→%s と書いてください)",
-				directivePrefix, d.name, t, done, t.replacement, miss.Original, miss.Replacement, t.replacement, t.mutator, miss.Original, miss.Replacement)})
+			fix := target{mutator: t.mutator, original: miss.Original, replacement: miss.Replacement}
+			if n := len(slices.DeleteFunc(slices.Clone(pairs[t.mutator]), func(p [2]string) bool { return p[0] != miss.Original })); n > 1 {
+				fix.replacement = ""
+			}
+			hint := fmt.Sprintf("置換は → の右側です。元が %s のものを止めるときは %s と書いてください", t.replacement, fix)
+			if hit != nil {
+				hint += fmt.Sprintf("。置換の意味で正しいなら、%s のように元も書くと、この知らせは出ません",
+					target{mutator: t.mutator, original: hit.Original, replacement: hit.Replacement})
+			}
+			*notices = append(*notices, Notice{Pos: d.pos, Msg: fmt.Sprintf("%s%s の %s は、%s、元が %s のもの(%s → %s)は止めていません(%s)",
+				directivePrefix, d.name, t, done, t.replacement, miss.Original, miss.Replacement, hint)})
 		}
 	}
 	return hinted
