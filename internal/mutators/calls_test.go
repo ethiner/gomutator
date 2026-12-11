@@ -32,9 +32,10 @@ func TestSkipCallsDefault(t *testing.T) {
 		f    *types.Func
 		want bool
 	}{
-		{fakeFunc("fmt", "", false, "Println"), true},
-		{fakeFunc("fmt", "", false, "Printf"), true},
-		{fakeFunc("fmt", "", false, "Print"), true},
+		// 標準出力への表示は、CLI の出力や Example で見る出力そのものなので、既定では外さない。
+		{fakeFunc("fmt", "", false, "Println"), false},
+		{fakeFunc("fmt", "", false, "Printf"), false},
+		{fakeFunc("fmt", "", false, "Print"), false},
 		{fakeFunc("fmt", "", false, "Fprintln"), false}, // 本当の出力(HTTP の応答など)
 		{fakeFunc("fmt", "", false, "Sprintf"), false},
 		{fakeFunc("log", "", false, "Printf"), true},

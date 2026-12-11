@@ -10,15 +10,17 @@ import (
 	"strings"
 )
 
-// DefaultSkipCalls は、STMT で消さない呼び出しの既定です(CLI の --skip-calls を省いたとき)。ログと、標準出力への
-// 表示だけです。消してもテストで見分けにくく、見分けたい振る舞いでもないため、Survived の雑音になります。
+// DefaultSkipCalls は、STMT で消さない呼び出しの既定です(CLI の --skip-calls を省いたとき)。log と log/slog の
+// ログだけです。診断のためのログは、消してもテストで見分けにくく、見分けたい振る舞いでもないため、Survived の
+// 雑音になります。受け手か引数の式に副作用を持ち得る文は、合っても外しません(PureOperands)。
 //
 // 次のものは入れません。
-//   - log.Fatal*、log.Panic*(と Logger の同じメソッド): プログラムを止めるので、消すと制御の流れが変わる。
+//   - fmt.Print*: CLI(main パッケージ)の出力や、Example の // Output: で見る出力そのものです。
+//     外すときは --skip-calls default,fmt.Print* と書きます。
 //   - fmt.Fprint*: HTTP の応答やファイルへの書き込みなど、本当の出力のことが多い。
+//   - log.Fatal*、log.Panic*(と Logger の同じメソッド): プログラムを止めるので、消すと制御の流れが変わる。
 //   - log.SetOutput、slog.SetDefault などの設定: 出力そのものではない。
 var DefaultSkipCalls = []string{
-	"fmt.Print*",
 	"log.Print*",
 	"log.Logger.Print*",
 	"log/slog.Debug*",

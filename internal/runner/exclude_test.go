@@ -186,12 +186,12 @@ func TestRunSkipCalls(t *testing.T) {
 		"go.mod": "module example.com/sk\n\ngo 1.22\n",
 		"a.go": `package sk
 
-import "fmt"
+import "log"
 
 var count int
 
 func Hello(name string) string {
-	fmt.Println("hello", name)
+	log.Println("hello", name)
 	count++
 	return "hello " + name
 }
@@ -221,7 +221,7 @@ func Hello(name string) string {
 	if l := stmts(first); !slices.Equal(l, []int{9}) || rep.SkippedCalls != 1 {
 		t.Fatalf("既定: STMT の行 %v、外した呼び出し %d; want [9] と 1", l, rep.SkippedCalls)
 	}
-	// 外さないと、fmt.Println の STMT だけを判定する。
+	// 外さないと、log.Println の STMT だけを判定する。
 	rep, got := run(nil)
 	if l := stmts(got); !slices.Equal(l, []int{8, 9}) || rep.SkippedCalls != 0 || rep.Builds != 1 || rep.Reused != len(first) {
 		t.Errorf("外さない: STMT の行 %v、外した呼び出し %d、ビルド %d、使い回し %d; want [8 9]、0、1、%d", l, rep.SkippedCalls, rep.Builds, rep.Reused, len(first))

@@ -93,11 +93,11 @@ func TestSkipCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := stmtLines(in.Mutants); !slices.Equal(got, []int{15, 16}) {
-		t.Errorf("STMT の行 = %v, want [15 16](Fprintln と *n++)", got)
+	if got := stmtLines(in.Mutants); !slices.Equal(got, []int{11, 15, 16}) {
+		t.Errorf("STMT の行 = %v, want [11 15 16](Println、Fprintln と *n++)", got)
 	}
-	if in.SkippedCalls != 4 {
-		t.Errorf("外した呼び出し = %d, want 4", in.SkippedCalls)
+	if in.SkippedCalls != 3 {
+		t.Errorf("外した呼び出し = %d, want 3", in.SkippedCalls)
 	}
 	if len(in.Ignored) != 1 || in.Ignored[0].Pos.Line != 18 || len(in.Notices) != 0 {
 		t.Errorf("止めたもの %v、知らせ %v; want 18 行の 1 個と、知らせなし", in.Ignored, in.Notices)
@@ -114,7 +114,7 @@ func TestSkipCalls(t *testing.T) {
 	}
 	// 外した場所は埋め込まない。
 	for _, s := range in.Sites {
-		if l := s.Mutants[0].Pos.Line; s.Mutants[0].Mutator == mutators.StmtName && l >= 11 && l <= 14 {
+		if l := s.Mutants[0].Pos.Line; s.Mutants[0].Mutator == mutators.StmtName && l >= 12 && l <= 14 {
 			t.Errorf("外した %d 行の文を埋め込みます", l)
 		}
 	}
@@ -126,8 +126,8 @@ func TestSkipCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if in.Filtered["example.com/p"] || in.SkippedCalls != 5 {
-		t.Errorf("Filtered %v、外した呼び出し %d; want false と 5", in.Filtered, in.SkippedCalls)
+	if in.Filtered["example.com/p"] || in.SkippedCalls != 4 {
+		t.Errorf("Filtered %v、外した呼び出し %d; want false と 4", in.Filtered, in.SkippedCalls)
 	}
 }
 

@@ -71,11 +71,11 @@ func mustConfig() Config { ... }
   - どのファイルにも当たらないパターンは、書き誤りかもしれないので警告を出します。
 - `--skip-calls <パターン,…>` は、その関数を呼ぶだけの文を STMT で消しません。何度でも書けます。
   - パッケージパス(`log/slog`)か、`パッケージパス.名前`(`fmt.Print*`)で書きます。メソッドは `型.名前`(`log.Logger.Print*`)です。名前には `*` などのパターンを使えます。
-  - 省略したときは、次の既定のリストを使います。ログと標準出力への表示は、消してもテストで見分けにくく、見分けたい振る舞いでもないので、Survived の雑音になるためです。
-    - `fmt.Print*`
+  - 省略したときは、次の既定のリスト(`log` と `log/slog` のログ)を使います。診断のためのログは、引数に副作用がなければ、消してもテストで見分けにくく、見分けたい振る舞いでもないので、Survived の雑音になるためです。
     - `log.Print*`、`log.Logger.Print*`
     - `log/slog.Debug*`、`log/slog.Info*`、`log/slog.Warn*`、`log/slog.Error*`、`log/slog.Log*`、`log/slog.Logger.*`
   - 既定のリストに入れていないものがあります。
+    - `fmt.Print*` は、CLI の出力や、Example の `// Output:` で確かめる出力そのもののことがあります。標準出力への表示を外したいときは、`--skip-calls default,fmt.Print*` と書きます。
     - `log.Fatal*` と `log.Panic*` は、プログラムを止めるので、消すと制御の流れが変わります。
     - `fmt.Fprint*` は、HTTP の応答やファイルへの書き込みのような本当の出力のことが多いです。
     - `log.SetOutput` などの設定は、出力そのものではありません。
