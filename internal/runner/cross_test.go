@@ -726,9 +726,9 @@ func TestRunCrossPackagePartialBaseline(t *testing.T) {
 //   - 単独の起動(testLimit)は、そのテストの測った時間(切り替え用のバイナリで変異なしに通った時間のほうが長ければ、
 //     そちら)の 3 倍に 5 秒で、テスト元や全テストの実行によりません。
 //   - ほかのテスト元(判定するミュータントのパッケージ自身のテスト元でない)で全テストを一緒に実行する起動
-//     (togetherLimit)は、全テストの変異なしの実行をしたかどうかと並列の数によらず、測った全テストの時間の合計 S を
-//     使います(全テストを 1 本だけ実行した時間より短くしないためと、同じミュータントの上限を Run の組み立てで
-//     変えないため)。
+//     (togetherLimit)は、測った全テストの時間の合計 S と、全テストの変異なしの実行の時間 T の長いほうから、
+//     3 × max(S, T) + 5 秒です。並列の数によりません。一緒の起動の前には全テストの実行が必ず通っているので、T は
+//     いつもあります(T がなければ S だけ)。自分のテスト元の式(P × T)は当てず、今の 3 × S + 5 秒より短くしません。
 //   - 自分のテスト元で一緒に実行する起動は、3 × min(P × T, max(T, S)) + 5 秒です(T は全テストの変異なしの実行の時間)。
 func TestDefaultLimitPartialBaseline(t *testing.T) {
 	s := &testSource{cov: &coverage.Map{Tests: []string{"TestA", "TestB", "TestC"},
@@ -744,7 +744,7 @@ func TestDefaultLimitPartialBaseline(t *testing.T) {
 	s.took, s.baselined = 3*time.Second, true
 	for _, p := range []int{1, 2, 6} {
 		if got, want := togetherLimit(s, false, p), 3*7*time.Second+5*time.Second; got != want {
-			t.Errorf("ほかのテスト元、全テストの実行あり、並列 %d: 上限 = %v, want %v(実行したかと並列によらず合計)", p, got, want)
+			t.Errorf("ほかのテスト元、T < S、並列 %d: 上限 = %v, want %v(並列によらず S。P × T では縮めない)", p, got, want)
 		}
 	}
 	for _, own := range []bool{false, true} {
@@ -770,6 +770,13 @@ func TestDefaultLimitPartialBaseline(t *testing.T) {
 	s.took = 10 * time.Second
 	if got, want := togetherLimit(s, true, 2), 3*10*time.Second+5*time.Second; got != want {
 		t.Errorf("自分のテスト元、T > S: 上限 = %v, want %v(T の 3 倍に 5 秒)", got, want)
+	}
+	// ほかのテスト元でも、T が S より長ければ T を使う(切り替え用のバイナリで全テストが S の 3 倍を超えても、変異なし
+	// の一緒の起動を時間切れにしない)。
+	for _, p := range []int{1, 2, 6} {
+		if got, want := togetherLimit(s, false, p), 3*10*time.Second+5*time.Second; got != want {
+			t.Errorf("ほかのテスト元、T > S、並列 %d: 上限 = %v, want %v(T の 3 倍に 5 秒)", p, got, want)
+		}
 	}
 }
 

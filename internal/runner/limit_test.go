@@ -2,6 +2,7 @@ package runner
 
 import (
 	"fmt"
+	"maps"
 	"runtime"
 	"strings"
 	"testing"
@@ -243,6 +244,41 @@ func TestRunLimitSwitchBinaryCross(t *testing.T) {
 	}
 	if l := fmt.Sprint(c.f.launchLimits("Pos >→>=")); !strings.HasPrefix(l, "[TestSign=2m5s ") {
 		t.Errorf("Pos >→>= の起動と上限 %s, want a.TestSign は 125 秒(記録のモードの 40 秒の 3 倍に 5 秒。ほかのテスト元は T で抑えない)", l)
+	}
+}
+
+// TestRunLimitCrossTogether は、ほかのパッケージのテスト元(--cross-package)で全テストを一緒に実行する起動の上限に、
+// 変異なしの全テストの時間 T を使うことを確かめます。e2e(テストファイルだけの
+// パッケージで、自分のテスト元にならない)の TestZero は単独で落ちる(soloBroken)ので、e2e の単位は一緒の起動です。
+// TestZero は、測定では 1 秒、切り替え用のバイナリでは 10 秒です。b.Pos の >→>= はどのテストでも生き残るので、
+// 本当の判定は Survived です。測った全テストの時間の和 S(1.01 秒)だけで決めると、上限は 8.03 秒で、変異なしでも
+// 10 秒かかる一緒の起動が Timeout に化けます。一緒の起動の前には全テストの変異なしの実行が必ず通っているので、
+// 上限は 3 × max(S, T) + 5 = 35 秒です。
+func TestRunLimitCrossTogether(t *testing.T) {
+	parallelRun(t)
+	world := crossWorld()
+	z := world["example.com/cross/e2e"][0]
+	z.took, z.runTook, z.soloBroken = time.Second, 10*time.Second, true
+	z.survive = []string{"example.com/cross/b.Pos >→>="}
+	// soloBroken は 1 本だけの実行で落ちるので、e2e の全テストの実行が 2 本になるよう、軽いテストを足す
+	world["example.com/cross/e2e"] = append(world["example.com/cross/e2e"], &fakeTest{name: "TestLight",
+		covers: []string{"example.com/cross/b.Pos"}, took: 10 * time.Millisecond, survive: []string{"example.com/cross/b.Pos >→>="}})
+	mod := maps.Clone(crossModule)
+	mod["e2e/e2e_test.go"] += "\nfunc TestLight(t *testing.T) {}\n"
+	c := newFakeEnv(t, mod, world)
+	c.f.list = memoList(realToolchain{}.listDeps) // テスト元とリンク先は go list から決める(newCrossEnv と同じ)
+	rep, _ := c.runConfig(c.crossConfig(true, "./..."))
+	var r MutantResult
+	for _, x := range rep.Results {
+		if crossKey(x) == "b/Pos:>→>=" {
+			r = x
+		}
+	}
+	if r.Status != Survived {
+		t.Errorf("b.Pos >→>=: %s(%s), want Survived(e2e の一緒の起動が時間切れに化けない)", r.Status, r.KilledBy)
+	}
+	if l := fmt.Sprint(c.f.launchLimits("Pos >→>=")); !strings.HasSuffix(l, " *=35s]") {
+		t.Errorf("Pos >→>= の起動と上限 %s, want e2e の一緒の起動は 35 秒(T の 10 秒の 3 倍に 5 秒)", l)
 	}
 }
 
