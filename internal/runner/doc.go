@@ -43,7 +43,8 @@
 // そのテストをカバレッジの測定で測った時間と、切り替え用のバイナリで変異なしにそのテストだけを実行して通った時間
 // (記録か単独の確かめ。switchTook。自分のテスト元では、変異なしの全テストの時間 T で抑える)の長いほうの 3 倍に
 // 5 秒(testLimit)、全テストを一緒に実行する起動は、T と測った全テストの時間の和 S と並列の数 P から
-// 3 × min(P × T, max(T, S)) + 5 秒(ほかのテスト元は 3 × S + 5 秒。togetherLimit)です。Config.Timeout(CLI の --timeout)で、全部の起動に同じ値を指定できます。
+// 3 × min(P × T, max(T, S)) + 5 秒(ほかのテスト元は 3 × max(S, T) + 5 秒。togetherLimit)です。
+// Config.Timeout(CLI の --timeout)で、全部の起動に同じ値を指定できます。
 // 同時に実行する数は CPU の数の半分で、6 までです(DefaultParallel)。Config.Parallel(CLI の --parallel)で
 // 変えられます。
 //
