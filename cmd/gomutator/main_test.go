@@ -503,21 +503,22 @@ func TestRunSilenceFlags(t *testing.T) {
 		}
 	}
 	args := []string{"run", "--exclude-files", "*_gen.go, internal/legacy/", "--exclude-files=mock_*.go",
-		"--skip-calls", "default", "--skip-calls=example.com/obs.Inc", "./..."}
+		"--skip-calls", "default, example.com/obs.Inc", "--skip-calls= example.com/obs.Dec ", "./..."}
 	if code := run(args, &stdout, &stderr, fake); code != 0 {
 		t.Fatalf("%q: 終了コード %d\nstderr:\n%s", args, code, stderr.String())
 	}
 	if want := []string{"*_gen.go", "internal/legacy/", "mock_*.go"}; !slices.Equal(got.ExcludeFiles, want) {
 		t.Errorf("ExcludeFiles = %q, want %q", got.ExcludeFiles, want)
 	}
-	if want := append(slices.Clone(mutators.DefaultSkipCalls), "example.com/obs.Inc"); !slices.Equal(got.SkipCalls, want) {
+	// --skip-calls も、カンマのあとの空白を除く(--exclude-files と --mutators は除いていた)。
+	if want := append(slices.Clone(mutators.DefaultSkipCalls), "example.com/obs.Inc", "example.com/obs.Dec"); !slices.Equal(got.SkipCalls, want) {
 		t.Errorf("SkipCalls = %q, want %q", got.SkipCalls, want)
 	}
 	if code := run([]string{"run", "--skip-calls", "none", "./..."}, &stdout, &stderr, fake); code != 0 || got.SkipCalls == nil || len(got.SkipCalls) != 0 {
 		t.Errorf("--skip-calls none: 終了コード %d、SkipCalls %q; want 空", code, got.SkipCalls)
 	}
 	for _, args := range [][]string{{"--exclude-files"}, {"--exclude-files="}, {"--skip-calls"}, {"--skip-calls", "none,fmt.Print*"},
-		{"--skip-calls", "fmt.Print["}, {"--skip-calls", "fmt.Print*,"}} {
+		{"--skip-calls", "fmt.Print["}, {"--skip-calls", "fmt.Print*,"}, {"--skip-calls", "fmt.Print*, "}} {
 		if _, err := parseRunArgs(args); err == nil {
 			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
 		}

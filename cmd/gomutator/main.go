@@ -279,7 +279,9 @@ func parseRunArgs(args []string) (runOptions, error) {
 			if err := takeValue("default,example.com/metrics.Inc"); err != nil {
 				return o, err
 			}
-			skipCalls = append(skipCalls, strings.Split(value, ",")...)
+			for _, p := range strings.Split(value, ",") {
+				skipCalls = append(skipCalls, strings.TrimSpace(p)) // 「default, example.com/obs.Inc」の空白
+			}
 		case "format":
 			if err := takeValue("json"); err != nil {
 				return o, err
