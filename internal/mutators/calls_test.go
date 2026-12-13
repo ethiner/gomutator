@@ -52,6 +52,16 @@ func TestSkipCallsDefault(t *testing.T) {
 		{fakeFunc("log/slog", "", false, "SetDefault"), false}, // 出力ではなく設定
 		{fakeFunc("log/slog", "Logger", true, "InfoContext"), true},
 		{fakeFunc("log/slog", "Logger", true, "Log"), true},
+		{fakeFunc("log/slog", "Logger", true, "LogAttrs"), true},
+		{fakeFunc("log/slog", "Logger", true, "Debug"), true},
+		{fakeFunc("log/slog", "Logger", true, "WarnContext"), true},
+		{fakeFunc("log/slog", "Logger", true, "Error"), true},
+		// Logger のほかのメソッドは、ログを書かないので入れない(Logger.* だと、これからの
+		// Go で足されるメソッドまで黙って外す)。
+		{fakeFunc("log/slog", "Logger", true, "With"), false},
+		{fakeFunc("log/slog", "Logger", true, "WithGroup"), false},
+		{fakeFunc("log/slog", "Logger", true, "Enabled"), false},
+		{fakeFunc("log/slog", "Logger", true, "Handler"), false},
 		{fakeFunc("example.com/log", "", false, "Printf"), false},
 		{fakeFunc("example.com/p", "T", false, "Printf"), false},
 	} {

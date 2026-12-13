@@ -29,7 +29,13 @@ var DefaultSkipCalls = []string{
 	"log/slog.Warn*",
 	"log/slog.Error*",
 	"log/slog.Log*",
-	"log/slog.Logger.*",
+	// Logger はログを書くメソッドだけです(With、Enabled などは入れない。Logger.* だと、これからの Go で足される
+	// メソッドまで黙って外すため)。
+	"log/slog.Logger.Debug*",
+	"log/slog.Logger.Info*",
+	"log/slog.Logger.Warn*",
+	"log/slog.Logger.Error*",
+	"log/slog.Logger.Log*",
 }
 
 // 呼び出しのパターンの特別な値です。

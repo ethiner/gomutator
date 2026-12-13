@@ -84,7 +84,8 @@ func mustConfig() Config { ... }
   - パッケージは、コードでの呼び方(`slog.Info`)ではなくパス(`log/slog.Info`)で書きます。どの呼び出しの文にも合わないパターンは、書き誤りかもしれないので警告を出します(既定のリストのものは出しません)。
   - 省略したときは、次の既定のリスト(`log` と `log/slog` のログ)を使います。診断のためのログは、引数に副作用がなければ、消してもテストで見分けにくく、見分けたい振る舞いでもないので、Survived の雑音になるためです。
     - `log.Print*`、`log.Logger.Print*`
-    - `log/slog.Debug*`、`log/slog.Info*`、`log/slog.Warn*`、`log/slog.Error*`、`log/slog.Log*`、`log/slog.Logger.*`
+    - `log/slog.Debug*`、`log/slog.Info*`、`log/slog.Warn*`、`log/slog.Error*`、`log/slog.Log*`
+    - `log/slog.Logger.Debug*`、`log/slog.Logger.Info*`、`log/slog.Logger.Warn*`、`log/slog.Logger.Error*`、`log/slog.Logger.Log*`(`With` や `Enabled` などのログを書かないメソッドは入れません)
   - 既定のリストに入れていないものがあります。
     - `fmt.Print*` は、CLI の出力や、Example の `// Output:` で確かめる出力そのもののことがあります。標準出力への表示を外したいときは、`--skip-calls default,fmt.Print*` と書きます。
     - `log.Fatal*` と `log.Panic*` は、プログラムを止めるので、消すと制御の流れが変わります。
