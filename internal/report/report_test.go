@@ -81,6 +81,13 @@ func TestTextSince(t *testing.T) {
 	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n"; got != want {
 		t.Errorf("出力 = %q, want %q", got, want)
 	}
+	// 変更が --exclude-files で外したファイルだけのときも、外した数の行を出す
+	// (0 個の行だけで返していたので、広すぎるパターンで変更が丸ごと外れても見えなかった)。
+	buf.Reset()
+	Text(&buf, "dir", &runner.Report{Since: "main", Total: 20, ExcludedFiles: 1, ExcludedMutants: 2})
+	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n--exclude-files で外したファイル 1 個(ミュータント 2 個。判定せず、結果にも出していません)\n"; got != want {
+		t.Errorf("外したファイルだけ: 出力 = %q, want %q", got, want)
+	}
 	buf.Reset()
 	Text(&buf, "dir", &runner.Report{Since: "main", Total: 20, Results: []runner.MutantResult{{Status: runner.Killed}}})
 	if !strings.HasPrefix(buf.String(), "--since main: 全体 20 個のうち、変更と交差する 1 個を判定しました\n") {
@@ -417,6 +424,14 @@ func TestGitHubSinceNone(t *testing.T) {
 	}
 	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n"; got != want {
 		t.Errorf("出力 = %q, want %q", got, want)
+	}
+	// 変更が --exclude-files で外したファイルだけのときも、外した数の行を出す。
+	buf.Reset()
+	if err := GitHub(&buf, t.TempDir(), "", &runner.Report{Since: "main", Total: 20, ExcludedFiles: 1, ExcludedMutants: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n--exclude-files で外したファイル 1 個(ミュータント 2 個。判定せず、結果にも出していません)\n"; got != want {
+		t.Errorf("外したファイルだけ: 出力 = %q, want %q", got, want)
 	}
 }
 

@@ -16,11 +16,13 @@ import (
 // 最後にスコアの行を ::notice で出します。GitHub はアノテーションの表示数に上限があるので、
 // 全体の数はこの行で見ます。
 // 範囲が複数の行にわたるときは、列を付けません(GitHub は開始行と終了行が違うと列を受け付けない)。
-// --since で 0 個のときは、その旨の 1 行だけを出します(変更のたびに 0% の通知を付けないため)。
+// --since で 0 個のときは、その旨の 1 行と、--exclude-files で外した数の行(あれば)だけを出します(変更のたびに 0% の
+// 通知を付けないため。外した数は、変更が外したファイルだけのときに、外れていることに気づけるように出す)。
 func GitHub(w io.Writer, dir, dirFromRoot string, rep *runner.Report) error {
 	if rep.Since != "" {
 		if len(rep.Results) == 0 {
 			fmt.Fprintln(w, noneLine(rep))
+			silencedLines(w, rep) // 変更が、外したファイルだけのときも出す
 			return nil
 		}
 		fmt.Fprintln(w, sinceLine(rep))

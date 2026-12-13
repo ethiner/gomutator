@@ -17,6 +17,9 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 	if rep.Since != "" {
 		if len(rep.Results) == 0 {
 			fmt.Fprintln(w, noneLine(rep))
+			// 変更が --exclude-files で外したファイルだけのときも、外した数を出す(広すぎるパターンで、変更が丸ごと
+			// 外れていることに気づけるように)。
+			silencedLines(w, rep)
 			return
 		}
 		fmt.Fprintln(w, sinceLine(rep))
