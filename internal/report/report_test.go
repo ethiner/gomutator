@@ -672,17 +672,18 @@ func TestTextIgnored(t *testing.T) {
 
 	// --since: 交差するもののうち、止めたものは判定していない。判定した数は、止めたものを除いた数です
 	// (「1 個を判定しました(うち 1 個は判定していません)」と読めていた)。
+	// 「のうち」も重ねない。
 	buf.Reset()
 	rep.Since, rep.Total = "main", 9
 	Text(&buf, "dir", rep)
-	if want := "--since main: 全体 9 個のうち、変更と交差する 2 個のうち 1 個を判定しました(Ignored の 1 個は判定していません)\n"; !strings.HasPrefix(buf.String(), want) {
+	if want := "--since main: 全体 9 個のうち、変更と交差するのは 2 個で、1 個を判定しました(Ignored の 1 個は判定していません)\n"; !strings.HasPrefix(buf.String(), want) {
 		t.Errorf("出力 = %q, want %q で始まる", buf.String(), want)
 	}
 	only := *rep
 	only.Results = rep.Results[1:] // 止めたものだけ
 	buf.Reset()
 	Text(&buf, "dir", &only)
-	if want := "--since main: 全体 9 個のうち、変更と交差する 1 個のうち 0 個を判定しました(Ignored の 1 個は判定していません)\n"; !strings.HasPrefix(buf.String(), want) {
+	if want := "--since main: 全体 9 個のうち、変更と交差するのは 1 個で、0 個を判定しました(Ignored の 1 個は判定していません)\n"; !strings.HasPrefix(buf.String(), want) {
 		t.Errorf("止めたものだけ: 出力 = %q, want %q で始まる", buf.String(), want)
 	}
 
