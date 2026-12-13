@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -213,5 +214,34 @@ func TestRunIgnoredBrokenTestFile(t *testing.T) {
 		if ok == 0 || only == 0 {
 			t.Errorf("%s: ok の Killed %d 個、only の NoCoverage %d 個; want どちらも 1 個以上", step, ok, only)
 		}
+	}
+}
+
+// TestRunConstrainedWarningSince は、--since のとき、テストファイルがすべてビルド制約で外れる警告を、変更と交差する
+// ミュータントのあるパッケージにだけ出すことを確かめます(--since で
+// 絞る前のミュータントで決めていたので、変更していないパッケージにも毎回出していた)。--since なしでは出します。
+func TestRunConstrainedWarningSince(t *testing.T) {
+	parallelRun(t)
+	c := fakeSinceRepo(t) // sample.go の IsAdult の行を変えた
+	// タグの付いたテストしかないパッケージを足してコミットする(変更には入らない)。
+	writeModule(t, c.dir, map[string]string{
+		"integ/integ.go":  "package integ\n\nfunc Neg(x int) bool { return x < 0 }\n",
+		"integ/x_test.go": "//go:build integration\n\npackage integ\n\nimport \"testing\"\n\nfunc TestNeg(t *testing.T) {}\n",
+	})
+	for _, args := range [][]string{{"add", "integ"}, {"commit", "-q", "-m", "integ"}} {
+		cmd := exec.Command("git", append([]string{"-c", "user.name=gomutator-test", "-c", "user.email=test@example.invalid",
+			"-c", "core.autocrlf=false", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = c.dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	c.f.list = memoList(realToolchain{}.listDeps)
+	warning := "example.com/sample/integ のテストファイルは、今のビルドの設定(GOFLAGS の -tags、GOOS など)ですべて外れるので、テストのないパッケージとして判定します(タグの付いたテストを使うなら、GOFLAGS=-tags=… を付けて実行してください)"
+	if rep := c.since("HEAD"); slices.Contains(rep.Warnings, warning) {
+		t.Errorf("--since(integ は変えていない): 警告 = %q, want integ の警告なし", rep.Warnings)
+	}
+	if rep, _ := c.run(); !slices.Contains(rep.Warnings, warning) {
+		t.Errorf("--since なし: 警告 = %q, want %q を含む", rep.Warnings, warning)
 	}
 }

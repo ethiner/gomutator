@@ -411,7 +411,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	sources := sourcesFor(pkgs, deps, cfg.CrossPackage)
 	// テストファイルがビルド制約ですべて外れるパッケージ。タグの付け忘れに気づけるよう、毎回出す(キャッシュに残さない)。
-	rep.warn(constrainedWarnings(pkgs, deps, in.Mutants)...)
+	// --since では、変更と交差するミュータントのあるパッケージだけ。
+	rep.warn(constrainedWarnings(pkgs, deps, sinceSelect(changes, in.Mutants))...)
 	sources.all = !cfg.CrossUncovered
 
 	// キャッシュ。保存先が空なら使わない。
