@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ethiner/gomutator/internal/runner"
 )
@@ -147,8 +148,18 @@ func fitLine(s runner.ProgressState) string {
 		if room < 8 {
 			return truncate(head+pkg+tail, maxLineWidth)
 		}
-		// 頭を落とす(パスの終わりのほうが見分けやすい)。パスは ASCII とみなす。
-		pkg = "..." + pkg[len(pkg)-(room-3):]
+		// 頭を落とす(パスの終わりのほうが見分けやすい)。文字の途中で切らないよう、終わりから 1 文字ずつ幅を数える
+		// (バイトで切っていたので、日本語などのパスで壊れた UTF-8 を出していた)。
+		start, w := len(pkg), 0
+		for start > 0 {
+			r, size := utf8.DecodeLastRuneInString(pkg[:start])
+			rw := displayWidth(string(r))
+			if w+rw > room-3 {
+				break
+			}
+			start, w = start-size, w+rw
+		}
+		pkg = "..." + pkg[start:]
 	}
 	return head + pkg + tail
 }

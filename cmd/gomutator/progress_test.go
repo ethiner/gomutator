@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ethiner/gomutator/internal/runner"
 )
@@ -147,5 +148,27 @@ func TestRunProgressFlag(t *testing.T) {
 	}
 	if _, err := parseRunArgs([]string{"--no-progress=1"}); err == nil {
 		t.Error("--no-progress=1 がエラーになりません")
+	}
+}
+
+// TestFitLineNonASCII は、日本語などを含む長いパッケージのパスの頭を落とすとき、文字の途中で切らないことを
+// 確かめます(バイトで切っていたので、端末に壊れた UTF-8 を出していた)。落としたあとも
+// 79 桁に収まり、ほぼいっぱいまで使います(幅 2 の文字の分、1 桁空くことがある)。
+func TestFitLineNonASCII(t *testing.T) {
+	for n := 5; n < 15; n++ {
+		for _, last := range []string{"pkg", "pkgx", "pkgxy"} {
+			s := runner.ProgressState{Packages: 1, Index: 1, Package: "example.com/" + strings.Repeat("日本語/", n) + last, Phase: "ビルド", Elapsed: 10 * time.Second}
+			line := fitLine(s)
+			if full := "[1/1] " + s.Package + " ビルド 10s"; displayWidth(full) <= maxLineWidth {
+				if line != full {
+					t.Errorf("%d 個(%s): %q, want 落とさずに %q", n, last, line, full)
+				}
+				continue
+			}
+			w := displayWidth(line)
+			if !utf8.ValidString(line) || w > maxLineWidth || w < maxLineWidth-1 || !strings.HasPrefix(line, "[1/1] ...") || !strings.HasSuffix(line, "/"+last+" ビルド 10s") {
+				t.Errorf("%d 個(%s): %q(幅 %d、UTF-8 として正しい %v)", n, last, line, w, utf8.ValidString(line))
+			}
+		}
 	}
 }
