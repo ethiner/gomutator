@@ -167,11 +167,13 @@ func sinceLine(rep *runner.Report) string {
 	if rep.DryRun {
 		return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差するのは %d 個です", rep.Since, rep.Total, len(rep.Results))
 	}
-	line := fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差する %d 個を判定しました", rep.Since, rep.Total, len(rep.Results))
-	if n := rep.Count(runner.Ignored); n > 0 {
-		line += fmt.Sprintf("(うち Ignored の %d 個は判定していません)", n)
+	n := rep.Count(runner.Ignored)
+	if n == 0 {
+		return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差する %d 個を判定しました", rep.Since, rep.Total, len(rep.Results))
 	}
-	return line
+	// 判定した数は、止めたものを除いた数です。
+	return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差する %d 個のうち %d 個を判定しました(Ignored の %d 個は判定していません)",
+		rep.Since, rep.Total, len(rep.Results), len(rep.Results)-n, n)
 }
 
 // scoreLine は判定ごとの数とスコアの 1 行です。CompileError と Ignored(注釈で止めたものと、--skip-calls で外した
