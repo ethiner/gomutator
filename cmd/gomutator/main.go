@@ -183,7 +183,7 @@ type runOptions struct {
 	format    string        // formats のどれか
 	output    string        // 空なら標準出力
 	minScore  float64       // 0 から 100。スコアがこれを下回ったら終了コードを 1 にする(0 なら下回らない)
-	timeout   time.Duration // テストバイナリの起動 1 回の上限。0 なら変異なしの実行時間から決める
+	timeout   time.Duration // テストバイナリの起動 1 回の上限。0 なら起動ごとに、その起動で実行するテストの時間から決める
 	parallel  int           // 同時に実行する数。0 なら runner.DefaultParallel
 	dryRun    bool          // 判定せずに一覧だけを出す
 	noProg    bool          // --no-progress(進み具合を出さない)
