@@ -107,3 +107,65 @@ func TestRunCoverRetryWarningStage2(t *testing.T) {
 		t.Errorf("4 回目(判定し直した)の警告 = %q, want なし", rep.Warnings)
 	}
 }
+
+// TestRunCoverRetryWarningPartial は、一部のミュータントしか判定しない回(partial。注釈で止めたものがある)のあとも、
+// 判定しなかった記録が使ったテストの確かめ直しの警告を、キャッシュに残すことを確かめます。
+// 2 回目に Pos を注釈で止めると、Pos の記録は 1 回目のまま残るのに、警告は 2 回目のもの(TestB は一発で通った)で
+// 上書きして消していました。3 回目に注釈を外すと、Pos の 1 回目の判定を 2 段目で使い回すのに、揺れたテストで出した
+// 判定である警告を出さなかった。判定し直した記録だけが使ったテストの警告は残しません。
+func TestRunCoverRetryWarningPartial(t *testing.T) {
+	parallelRun(t)
+	world := infWorld()
+	world["example.com/inf"][1].coverFlaky = true // TestB
+	c := newFakeEnv(t, infModule, world)
+	want := coverRetryWarning("example.com/inf", "TestB")
+	if rep, _ := c.run(); !slices.Equal(rep.Warnings, []string{want}) {
+		t.Fatalf("1 回目の警告 = %q, want [%q]", rep.Warnings, want)
+	}
+	// 2 回目: TestB は測定で一発で通る。Pos を注釈で止め、Neg を変えて判定する。
+	c.f.test("example.com/inf", "TestB").coverFlaky = false
+	c.edit("inf.go", "func Pos(x int) bool { return x > 0 }", "//gomutator:ignore all テスト\nfunc Pos(x int) bool { return x > 0 }")
+	c.edit("inf.go", "func Neg(x int) bool { return x < 0 }", "func Neg(x int) bool { return 0 > x }")
+	rep, got := c.run()
+	if r := byName(got)["Pos >→<"]; r.Status != Ignored {
+		t.Fatalf("2 回目: Pos >→< は %v, want Ignored", r.Status)
+	}
+	if len(rep.Warnings) != 0 {
+		t.Errorf("2 回目(Pos は判定しない)の警告 = %q, want なし", rep.Warnings)
+	}
+	// 3 回目: 注釈を外す。Pos は 1 回目の判定を 2 段目で使い回すので、警告を出し直す。
+	c.edit("inf.go", "//gomutator:ignore all テスト\n", "")
+	rep, got = c.run()
+	if r := byName(got)["Pos >→<"]; !r.Reused {
+		t.Fatalf("3 回目: Pos >→< を使い回していません(2 段目の形になっていない)")
+	}
+	if !slices.Equal(rep.Warnings, []string{want}) {
+		t.Errorf("3 回目(注釈を外して 2 段目で使い回す)の警告 = %q, want [%q]", rep.Warnings, want)
+	}
+	// 判定し直した記録だけが使ったテストの警告は残さない。1 回目のあと、Neg を注釈で止めて TestB を変えると、Pos は
+	// 一発で通る TestB で判定し直し(Pos を変えるとミュータントの Key が変わり、前の記録が別の Key で残るので、
+	// テストを変える)、止めた Neg の記録が使うのは TestC だけです。注釈を外して Pos と Neg の記録を 2 段目で使い回す
+	// 回に、TestB の警告を出しません(前回の警告を丸ごと残すと出る)。
+	world = infWorld()
+	world["example.com/inf"][1].coverFlaky = true
+	c = newFakeEnv(t, infModule, world)
+	c.run()
+	c.f.test("example.com/inf", "TestB").coverFlaky = false
+	c.edit("inf.go", "func Neg(x int) bool { return x < 0 }", "//gomutator:ignore all テスト\nfunc Neg(x int) bool { return x < 0 }")
+	c.edit("inf_test.go", "func TestB(t *testing.T) {}", "func TestB(t *testing.T) { _ = 1 }")
+	rep, got = c.run()
+	if r := byName(got)["Pos >→<"]; r.Reused || r.Status != Killed {
+		t.Fatalf("TestB を変えた回: Pos >→< は %v(使い回し %v), want 判定し直して Killed", r.Status, r.Reused)
+	}
+	if len(rep.Warnings) != 0 {
+		t.Errorf("Pos を判定し直した回の警告 = %q, want なし", rep.Warnings)
+	}
+	c.edit("inf.go", "//gomutator:ignore all テスト\n", "")
+	rep, got = c.run()
+	if r := byName(got)["Neg <→>"]; !r.Reused {
+		t.Fatalf("注釈を外した回: Neg <→> を使い回していません")
+	}
+	if len(rep.Warnings) != 0 {
+		t.Errorf("注釈を外した回(使い回す判定は、どれも揺れていないテストで出したもの)の警告 = %q, want なし", rep.Warnings)
+	}
+}

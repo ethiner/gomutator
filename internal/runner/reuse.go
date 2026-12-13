@@ -977,6 +977,32 @@ func defaultLimit(s *testSource, u *runUnit, own bool) time.Duration {
 	return 3*max(floor, sum) + 5*time.Second
 }
 
+// keptRetryWarnings は、パッケージ pkg の前回の記録 prev のうち、今回判定しなかった(entries にない)記録が使った
+// テストの確かめ直しの警告(coverRetryWarning)を、prev.Warnings の順で返します。記録のテストは MutantResult.Tests の
+// 形です(pkg のテストは名前だけ、ほかのテスト元は「パッケージパス.テスト名」。テスト名にドットはない)。
+func keptRetryWarnings(pkg string, prev *cache.Package, entries map[string]cache.Entry) []string {
+	used := map[string]bool{}
+	for k, e := range prev.Mutants {
+		if _, ok := entries[k]; ok {
+			continue
+		}
+		for _, t := range e.Tests {
+			src := pkg
+			if i := strings.LastIndex(t, "."); i >= 0 {
+				src, t = t[:i], t[i+1:]
+			}
+			used[coverRetryWarning(src, t)] = true
+		}
+	}
+	var out []string
+	for _, w := range prev.Warnings {
+		if used[w] {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
 func subset(m map[string]string, keys []string) map[string]string {
 	if m == nil {
 		return nil
@@ -1000,7 +1026,9 @@ func subset(m map[string]string, keys []string) map[string]string {
 //
 // partial にあるパッケージ(--since で一部のミュータントしか判定していない)は、前回の記録に
 // キーごとに併合します。判定しなかったミュータントの記録は、前のパッケージのハッシュのまま残るので、
-// それらを含む次の実行は 1 段目に入らず、2 段目の条件で確かめ直します。
+// それらを含む次の実行は 1 段目に入らず、2 段目の条件で確かめ直します。警告は今回のものに、前回の警告のうち、
+// 判定しなかった記録が使ったテストの確かめ直しの警告(coverRetryWarning)を足します(keptRetryWarnings。その記録を
+// 2 段目で使い回すとき、retryWarnings が出し直すため)。
 func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, partial, unstamped map[string]bool) {
 	byPkg := map[string]map[string]cache.Entry{}
 	for _, r := range results {
@@ -1034,15 +1062,17 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 	for pkg, entries := range byPkg {
 		if partial[pkg] {
 			merged := map[string]cache.Entry{}
+			ws := slices.Clone(warnings[pkg])
 			if prev := snap.Packages[pkg]; prev != nil {
 				for k, e := range prev.Mutants {
 					merged[k] = e
 				}
+				ws = appendNew(ws, keptRetryWarnings(pkg, prev, entries)...)
 			}
 			for k, e := range entries {
 				merged[k] = e
 			}
-			snap.Packages[pkg] = &cache.Package{Mutants: merged, Warnings: warnings[pkg]}
+			snap.Packages[pkg] = &cache.Package{Mutants: merged, Warnings: ws}
 			continue
 		}
 		snap.Packages[pkg] = &cache.Package{Mutants: entries, Warnings: warnings[pkg]}
