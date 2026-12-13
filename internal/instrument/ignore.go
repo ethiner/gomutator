@@ -184,7 +184,9 @@ func (d *directive) inScope(m Mutant) bool {
 
 // parseDirectives は、ファイル f の注釈を読みます。書き方の誤りは知らせにして、その注釈は効かせません。
 func parseDirectives(f *ast.File, tf *token.File, src []byte) ([]*directive, []Notice) {
-	docOf := map[*ast.CommentGroup]ast.Decl{}
+	// docOf は、doc コメントから宣言への表です。var ( ... ) の中の宣言の doc も入れ、その宣言全体に効かせる
+	// (入れないと、独立した行の注釈として 1 行目にしか効かなかった)。
+	docOf := map[*ast.CommentGroup]ast.Node{}
 	for _, d := range f.Decls {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
@@ -194,6 +196,11 @@ func parseDirectives(f *ast.File, tf *token.File, src []byte) ([]*directive, []N
 		case *ast.GenDecl:
 			if d.Doc != nil {
 				docOf[d.Doc] = d
+			}
+			for _, s := range d.Specs {
+				if s, ok := s.(*ast.ValueSpec); ok && s.Doc != nil {
+					docOf[s.Doc] = s
+				}
 			}
 		}
 	}

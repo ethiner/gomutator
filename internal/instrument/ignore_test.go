@@ -636,3 +636,43 @@ func TestIgnoreWideSpace(t *testing.T) {
 		t.Errorf("parseDirective = %+v, %q", d, msg)
 	}
 }
+
+// TestIgnoreGroupSpec は、var ( ... ) の中の宣言の上に書いた注釈が、その宣言全体に効くことを確かめます
+// (宣言の doc を見ていなかったので、独立した行の注釈として 1 行目にしか効かず、関数リテラルの
+// 中を止めずに「止めるミュータントがありません」と知らせていた)。同じ組のほかの宣言には効きません。
+func TestIgnoreGroupSpec(t *testing.T) {
+	src := `package p
+
+var (
+	//gomutator:ignore all 表の関数
+	f = func(x int) bool {
+		return x < 10
+	}
+	h = func(x int) bool {
+		return x > 10
+	}
+)
+
+//gomutator:ignore all 単独の宣言
+var g = func(x int) bool {
+	return x < 10
+}
+`
+	in, err := New([]*Package{checkPkg(t, t.TempDir(), src)}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ignored, left := map[int]int{}, map[int]int{}
+	for _, m := range in.Ignored {
+		ignored[m.Pos.Line]++
+	}
+	for _, m := range in.Mutants {
+		left[m.Pos.Line]++
+	}
+	if ignored[6] == 0 || ignored[15] == 0 || left[6] != 0 || left[15] != 0 || ignored[9] != 0 || left[9] == 0 {
+		t.Errorf("行ごとに止めた数 %v、残した数 %v; want 6 行と 15 行はすべて止め、9 行は止めない", ignored, left)
+	}
+	if len(in.Notices) != 0 {
+		t.Errorf("知らせ = %v, want なし", in.Notices)
+	}
+}
