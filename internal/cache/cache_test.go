@@ -2,6 +2,7 @@ package cache
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -63,7 +64,7 @@ func TestTestHashes(t *testing.T) {
 	}
 	hashes := func() (map[string]string, string) {
 		t.Helper()
-		h, all, err := TestHashes(dir, "")
+		h, all, err := TestHashes(dir, nil, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -149,6 +150,66 @@ func TestTestHashes(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "testdata", "in.txt"), "x")
 	if h, _ := hashes(); h["TestA"] == h0["TestA"] {
 		t.Error("testdata の変更で、テストが変わるはず")
+	}
+}
+
+// TestTestHashesFiles は、読むテストファイルの一覧(go list の TestGoFiles と XTestGoFiles)を渡したら、そのファイル
+// だけを読むことを確かめます。ビルド制約で外れるファイルの同じ名前のテストに上書きされず、
+// //go:build ignore の壊れたファイルで止まりません。制約のないパッケージでは、一覧を渡してもディレクトリで見ても
+// 同じハッシュです(前回の記録をそのまま使える)。
+func TestTestHashesFiles(t *testing.T) {
+	hashes := func(dir string, files []string) (map[string]string, string) {
+		t.Helper()
+		h, all, err := TestHashes(dir, files, "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h, all
+	}
+
+	// 制約のないパッケージ: 一覧の順によらず、ディレクトリで見たときと同じ。
+	plain := t.TempDir()
+	writeFile(t, filepath.Join(plain, "p_test.go"), "package p\n\nimport \"testing\"\n\nfunc helper() {}\n\nfunc TestA(t *testing.T) { helper() }\n")
+	writeFile(t, filepath.Join(plain, "q_test.go"), "package p_test\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) {}\n")
+	hg, ag := hashes(plain, nil)
+	hl, al := hashes(plain, []string{"q_test.go", "p_test.go"})
+	if !maps.Equal(hg, hl) || ag != al || len(hg) != 2 {
+		t.Errorf("一覧を渡したとき %v %s、ディレクトリで見たとき %v %s; want 同じ 2 個", hl, al, hg, ag)
+	}
+
+	dir := t.TempDir()
+	on := filepath.Join(dir, "a_on_test.go")
+	off := filepath.Join(dir, "b_off_test.go")
+	writeFile(t, on, "//go:build !gm_off\n\npackage p\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) {}\n")
+	writeFile(t, off, "//go:build gm_off\n\npackage p\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) { t.Log(1) }\n")
+	writeFile(t, filepath.Join(dir, "broken_test.go"), "//go:build ignore\n\npackage p\n\nfunc broken( {\n")
+	list := []string{"a_on_test.go"}
+	h0, _ := hashes(dir, list)
+	writeFile(t, off, "//go:build gm_off\n\npackage p\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) { t.Log(2) }\n")
+	if h, _ := hashes(dir, list); h["TestPos"] != h0["TestPos"] {
+		t.Error("使わない b_off_test.go の TestPos を変えたら、TestPos のハッシュが変わりました")
+	}
+	writeFile(t, on, "//go:build !gm_off\n\npackage p\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) { t.Log(3) }\n")
+	if h, _ := hashes(dir, list); h["TestPos"] == h0["TestPos"] {
+		t.Error("使う a_on_test.go の TestPos を変えても、TestPos のハッシュが変わりませんでした(b_off_test.go に上書きされる)")
+	}
+	// 空の一覧(テストファイルがすべて外れる)では何も読まない。
+	if h, _ := hashes(dir, []string{}); len(h) != 0 {
+		t.Errorf("空の一覧で %v, want テストなし", h)
+	}
+
+	// go list の結果がないとき(ディレクトリで見る): go がいつも無視する _ で始まる名前は読まず、同じ名前のテストは
+	// どちらを変えても変わる。
+	if err := os.Rename(filepath.Join(dir, "broken_test.go"), filepath.Join(dir, "_broken_test.go")); err != nil {
+		t.Fatal(err)
+	}
+	g0, _ := hashes(dir, nil)
+	writeFile(t, on, "//go:build !gm_off\n\npackage p\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) { t.Log(4) }\n")
+	g1, _ := hashes(dir, nil)
+	writeFile(t, off, "//go:build gm_off\n\npackage p\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) { t.Log(5) }\n")
+	g2, _ := hashes(dir, nil)
+	if g1["TestPos"] == g0["TestPos"] || g2["TestPos"] == g1["TestPos"] {
+		t.Error("ディレクトリで見るとき、同じ名前の 2 つの TestPos のどちらかを変えても、TestPos のハッシュが変わりませんでした")
 	}
 }
 

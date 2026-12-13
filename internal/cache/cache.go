@@ -225,8 +225,14 @@ func EnvKey(goEnv map[string]string, goMods []string, goWork, toolVersion, tool 
 	return identity.Hash(parts...), nil
 }
 
-// TestHashes は、ディレクトリ dir の *_test.go にあるトップレベルのテスト(Test、Example、Fuzz)の
+// TestHashes は、ディレクトリ dir のテストファイルにあるトップレベルのテスト(Test、Example、Fuzz)の
 // ハッシュと、テストファイル全体のハッシュを返します。
+//
+// files は読むテストファイルの名前(dir からの相対)で、go list の TestGoFiles と XTestGoFiles(今のビルドの設定で
+// ビルド制約を満たすもの)を渡します。外れるファイルまで読むと、反対のタグを持つ 2 つのファイルにある同じ名前の
+// テストが、使うほうのハッシュを上書きしたり(書き換えたテストを実行せずに前回の判定を使い回す)、//go:build ignore の
+// 壊れたファイルで止まったりするためです。空(nil でない)なら何も読みません。nil なら(go list の結果がないとき)、
+// ディレクトリの *_test.go のうち、go がいつも無視する _ と . で始まる名前のもの以外をすべて読みます。
 //
 // テストのハッシュには、テスト関数そのもの(Example は // Output: のコメントも)に加え、
 // テストファイルのほかの宣言(ヘルパー、TestMain、変数、import)と dir/testdata の中身を含めます。
@@ -234,17 +240,32 @@ func EnvKey(goEnv map[string]string, goMods []string, goWork, toolVersion, tool 
 //
 // extra は、テストの共通部分に足すハッシュです(テストだけが import するパッケージや、
 // go:embed で埋め込むファイルのハッシュ。呼び出し側で求める)。
-func TestHashes(dir, extra string) (tests map[string]string, all string, err error) {
-	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
-	if err != nil {
-		return nil, "", err
+//
+// 同じ名前のテストが 2 つ以上あれば(go list の結果がないときの反対のタグのファイルなど)、どれを変えてもそのテストが
+// 変わったとみなすよう、ファイルの名前の順にまとめてハッシュします。1 つだけの名前のハッシュは変わりません。
+func TestHashes(dir string, files []string, extra string) (tests map[string]string, all string, err error) {
+	var paths []string
+	if files == nil {
+		m, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+		if err != nil {
+			return nil, "", err
+		}
+		for _, path := range m {
+			if name := filepath.Base(path); !strings.HasPrefix(name, "_") && !strings.HasPrefix(name, ".") {
+				paths = append(paths, path)
+			}
+		}
+	} else {
+		for _, name := range files {
+			paths = append(paths, filepath.Join(dir, name))
+		}
 	}
-	sort.Strings(files)
+	sort.Strings(paths)
 	fset := token.NewFileSet()
 	type fn struct{ name, hash string }
 	var fns []fn
 	var support []string
-	for _, path := range files {
+	for _, path := range paths {
 		src, err := os.ReadFile(path)
 		if err != nil {
 			return nil, "", err
@@ -273,10 +294,20 @@ func TestHashes(dir, extra string) (tests map[string]string, all string, err err
 		return nil, "", err
 	}
 	supportHash := identity.Hash(append(support, td, extra)...)
+	same := map[string][]string{}
+	for _, f := range fns {
+		same[f.name] = append(same[f.name], f.hash)
+	}
 	tests = map[string]string{}
 	allParts := []string{supportHash}
 	for _, f := range fns {
-		tests[f.name] = identity.Hash(f.hash, supportHash)
+		if _, ok := tests[f.name]; !ok {
+			h := f.hash
+			if hs := same[f.name]; len(hs) > 1 {
+				h = identity.Hash(hs...)
+			}
+			tests[f.name] = identity.Hash(h, supportHash)
+		}
 		allParts = append(allParts, f.name, tests[f.name])
 	}
 	return tests, identity.Hash(allParts...), nil

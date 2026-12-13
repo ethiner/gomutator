@@ -79,7 +79,13 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 		// go.mod を環境のキーに入れないので、読み込んだパッケージの言語の版はここでしか追えない。
 		lang := "go " + p.GoVersion
 		parts := append([]string{env, p.PkgPath, p.Name, lang, "files " + deps.code[p.PkgPath]}, decls...)
-		th, all, err := cache.TestHashes(p.Dir, identity.Hash(lang, deps.tests[p.PkgPath]))
+		// テストファイルは、go list の結果があれば、今のビルドの設定で使うものだけを読む(ビルド制約で外れる
+		// ファイルの同じ名前のテストに、使うほうのハッシュを上書きさせない)。なければディレクトリで見る。
+		var files []string
+		if lp, ok := deps.local[p.PkgPath]; ok {
+			files = lp.testFiles()
+		}
+		th, all, err := cache.TestHashes(p.Dir, files, identity.Hash(lang, deps.tests[p.PkgPath]))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -135,7 +141,7 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 				return nil, nil, err
 			}
 			srcCode[s.path] = h
-			th, all, err := cache.TestHashes(s.dir, identity.Hash("go "+s.goVersion, deps.tests[s.path]))
+			th, all, err := cache.TestHashes(s.dir, lp.testFiles(), identity.Hash("go "+s.goVersion, deps.tests[s.path]))
 			if err != nil {
 				return nil, nil, err
 			}

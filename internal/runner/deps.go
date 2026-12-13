@@ -203,6 +203,12 @@ func (p *listedPkg) hashSource() (string, error) {
 	return identity.Hash(h, "go "+p.Module.GoVersion), nil
 }
 
+// testFiles は、今のビルドの設定で使うテストファイル(TestGoFiles と XTestGoFiles)です。すべてビルド制約で外れる
+// ときも nil でなく空を返します(cache.TestHashes は、nil ならディレクトリの *_test.go をすべて読む)。
+func (p *listedPkg) testFiles() []string {
+	return append(append([]string{}, p.TestGoFiles...), p.XTestGoFiles...)
+}
+
 // stripVariant は「example.com/p [example.com/p.test]」から「example.com/p」を取り出します。
 func stripVariant(path string) string {
 	if i := strings.Index(path, " ["); i >= 0 {

@@ -125,3 +125,93 @@ func TestHasTestFilesIgnored(t *testing.T) {
 		}
 	}
 }
+
+// constrainedTestsModule は、反対のビルド制約を持つ 2 つのテストファイルに、同じ名前のテスト TestPos がある
+// モジュールです。今のビルドの設定(タグなし)で使うのは a_on_test.go で、名前の順で後ろの b_off_test.go は外れます。
+var constrainedTestsModule = map[string]string{
+	"go.mod":        "module example.com/ct\n\ngo 1.22\n",
+	"ct.go":         "package ct\n\nfunc Pos(x int) bool { return x > 0 }\n",
+	"a_on_test.go":  "//go:build !gm_off\n\npackage ct\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) { _ = Pos(1) }\n",
+	"b_off_test.go": "//go:build gm_off\n\npackage ct\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) {\n\tif !Pos(1) || Pos(0) {\n\t\tt.Fatal(\"Pos\")\n\t}\n}\n",
+}
+
+// TestRunTestHashesBuildConstraints は、ビルド制約で外れるテストファイルを、テストのハッシュに入れないことを
+// 確かめます。ディレクトリの *_test.go をすべて読んでいたので、外れる b_off_test.go の TestPos が、
+// 使う a_on_test.go の TestPos のハッシュを上書きしていました。a_on_test.go の TestPos を書き換えても、2 段目で
+// 「TestPos は変わっていない」とみなし、書き換えたテストを一度も実行せずに前回の Survived を使い回していた。
+// 逆に、外れるほうの TestPos を変えても、前回の結果を使い回します(読むのは go list が出すテストファイルだけ)。
+func TestRunTestHashesBuildConstraints(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, constrainedTestsModule, map[string][]*fakeTest{
+		"example.com/ct": {{name: "TestPos", covers: []string{"Pos"}, weak: true}},
+	})
+	// 使うテストファイルは go list から決めるので、本物を使う。
+	c.f.list = memoList(realToolchain{}.listDeps)
+	_, got := c.run()
+	if len(got) == 0 {
+		t.Fatal("ミュータントがありません")
+	}
+	for _, r := range got {
+		if r.Status != Survived {
+			t.Fatalf("1 回目: %s %s→%s が %v, want Survived(TestPos は何も確かめない)", r.Mutator, r.Original, r.Replacement, r.Status)
+		}
+	}
+	// 使うほうの TestPos を、Pos を確かめるように書き換える。
+	c.f.test("example.com/ct", "TestPos").weak = false
+	c.edit("a_on_test.go", "func TestPos(t *testing.T) { _ = Pos(1) }", "func TestPos(t *testing.T) {\n\tif !Pos(1) || Pos(0) {\n\t\tt.Fatal(\"Pos\")\n\t}\n}")
+	_, got = c.run()
+	for _, r := range got {
+		if r.Status != Killed || r.Reused {
+			t.Errorf("TestPos を書き換えたあと: %s %s→%s が %v(使い回し %v), want 実行し直して Killed", r.Mutator, r.Original, r.Replacement, r.Status, r.Reused)
+		}
+	}
+	c.edit("b_off_test.go", "t.Fatal(\"Pos\")", "t.Fatal(\"Pos!\")")
+	_, got = c.run()
+	for _, r := range got {
+		if r.Status != Killed || !r.Reused {
+			t.Errorf("外れる b_off_test.go を変えたあと: %s %s→%s が %v(使い回し %v), want 前回の Killed を使い回す", r.Mutator, r.Original, r.Replacement, r.Status, r.Reused)
+		}
+	}
+}
+
+// ignoredBrokenModule は、//go:build ignore の付いた、構文の壊れたテストファイルのあるモジュールです。ok には
+// ふつうのテストもあり、only は壊れたファイルがただ 1 つの *_test.go です。
+var ignoredBrokenModule = map[string]string{
+	"go.mod":              "module example.com/ib\n\ngo 1.22\n",
+	"ok/ok.go":            "package ok\n\nfunc Pos(x int) bool { return x > 0 }\n",
+	"ok/ok_test.go":       "package ok\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) {\n\tif !Pos(1) || Pos(0) {\n\t\tt.Fatal(\"Pos\")\n\t}\n}\n",
+	"ok/broken_test.go":   "//go:build ignore\n\npackage ok\n\nfunc broken( {\n",
+	"only/only.go":        "package only\n\nfunc Neg(x int) bool { return x < 0 }\n",
+	"only/broken_test.go": "//go:build ignore\n\npackage only\n\nfunc broken( {\n",
+}
+
+// TestRunIgnoredBrokenTestFile は、//go:build ignore の付いた壊れたテストファイルがあっても、実行全体が止まらないことを
+// 確かめます(go test は通るのに、テストのハッシュを求めるときに読めずに止まっていた)。
+// 前回の結果を使い回す 2 回目も見ます。
+func TestRunIgnoredBrokenTestFile(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, ignoredBrokenModule, map[string][]*fakeTest{
+		"example.com/ib/ok": {{name: "TestPos", covers: []string{"Pos"}}},
+	})
+	c.f.list = memoList(realToolchain{}.listDeps)
+	for _, step := range []string{"1 回目", "2 回目(使い回す回)"} {
+		rep, err := Run(context.Background(), c.config())
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		var ok, only int
+		for _, r := range rep.Results {
+			switch {
+			case r.PkgPath == "example.com/ib/ok" && r.Status == Killed:
+				ok++
+			case r.PkgPath == "example.com/ib/only" && r.Status == NoCoverage:
+				only++
+			default:
+				t.Errorf("%s: %s の %s %s→%s が %v", step, r.PkgPath, r.Mutator, r.Original, r.Replacement, r.Status)
+			}
+		}
+		if ok == 0 || only == 0 {
+			t.Errorf("%s: ok の Killed %d 個、only の NoCoverage %d 個; want どちらも 1 個以上", step, ok, only)
+		}
+	}
+}
