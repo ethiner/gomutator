@@ -133,6 +133,11 @@ func TestRunCoverRetryWarningPartial(t *testing.T) {
 	if len(rep.Warnings) != 0 {
 		t.Errorf("2 回目(Pos は判定しない)の警告 = %q, want なし", rep.Warnings)
 	}
+	// 何も変えずにもう一度回すと 1 段目で使い回す。出す警告は 2 回目と同じ(残した警告は、2 段目で判定を使い回す
+	// ときだけ出す)。
+	if rep, _ := c.run(); len(rep.Warnings) != 0 {
+		t.Errorf("2 回目と同じ入力の回(1 段目)の警告 = %q, want なし(2 回目と同じ)", rep.Warnings)
+	}
 	// 3 回目: 注釈を外す。Pos は 1 回目の判定を 2 段目で使い回すので、警告を出し直す。
 	c.edit("inf.go", "//gomutator:ignore all テスト\n", "")
 	rep, got = c.run()

@@ -80,6 +80,10 @@ func (e Entry) ReusableIn(noInfection bool) bool {
 type Package struct {
 	Mutants  map[string]Entry // MutantKey → 結果
 	Warnings []string         `json:",omitempty"` // 使い回すときに出し直す警告
+	// Kept は、一部のミュータントしか判定しなかった回(runner の partial)に、判定しなかった記録のために残した、
+	// テストの確かめ直しの警告です。Warnings と違って 1 段目では出さず、2 段目でその記録を使い回すときだけ
+	// 出し直します(runner の retryWarnings。1 段目で出すと、同じ入力の 2 回で警告が食い違う)。
+	Kept []string `json:",omitempty"`
 }
 
 // Snapshot は保存する結果の全体です。

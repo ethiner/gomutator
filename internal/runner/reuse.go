@@ -650,7 +650,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 					r.limit, r.defaultLimit = ent.Limit, ent.DefaultLimit
 					r.Narrowed, r.Uninfected, r.noInfection, r.together = ent.Narrowed, ent.Uninfected, ent.NoInfection, ent.Together
 					results[i] = r
-					warnings = appendNew(warnings, retryWarnings(pr.prev.Warnings, r.units)...)
+					warnings = appendNew(warnings, retryWarnings(slices.Concat(pr.prev.Warnings, pr.prev.Kept), r.units)...)
 					continue
 				}
 			}
@@ -978,8 +978,8 @@ func defaultLimit(s *testSource, u *runUnit, own bool) time.Duration {
 }
 
 // keptRetryWarnings は、パッケージ pkg の前回の記録 prev のうち、今回判定しなかった(entries にない)記録が使った
-// テストの確かめ直しの警告(coverRetryWarning)を、prev.Warnings の順で返します。記録のテストは MutantResult.Tests の
-// 形です(pkg のテストは名前だけ、ほかのテスト元は「パッケージパス.テスト名」。テスト名にドットはない)。
+// テストの確かめ直しの警告(coverRetryWarning)を、prev.Warnings と prev.Kept の順で返します。記録のテストは
+// MutantResult.Tests の形です(pkg のテストは名前だけ、ほかのテスト元は「パッケージパス.テスト名」。テスト名にドットはない)。
 func keptRetryWarnings(pkg string, prev *cache.Package, entries map[string]cache.Entry) []string {
 	used := map[string]bool{}
 	for k, e := range prev.Mutants {
@@ -995,9 +995,9 @@ func keptRetryWarnings(pkg string, prev *cache.Package, entries map[string]cache
 		}
 	}
 	var out []string
-	for _, w := range prev.Warnings {
+	for _, w := range slices.Concat(prev.Warnings, prev.Kept) {
 		if used[w] {
-			out = append(out, w)
+			out = appendNew(out, w)
 		}
 	}
 	return out
@@ -1026,9 +1026,10 @@ func subset(m map[string]string, keys []string) map[string]string {
 //
 // partial にあるパッケージ(--since で一部のミュータントしか判定していない)は、前回の記録に
 // キーごとに併合します。判定しなかったミュータントの記録は、前のパッケージのハッシュのまま残るので、
-// それらを含む次の実行は 1 段目に入らず、2 段目の条件で確かめ直します。警告は今回のものに、前回の警告のうち、
-// 判定しなかった記録が使ったテストの確かめ直しの警告(coverRetryWarning)を足します(keptRetryWarnings。その記録を
-// 2 段目で使い回すとき、retryWarnings が出し直すため)。
+// それらを含む次の実行は 1 段目に入らず、2 段目の条件で確かめ直します。警告は今回のものを Warnings に入れ、前回の
+// 警告のうち、判定しなかった記録が使ったテストの確かめ直しの警告(coverRetryWarning)を Kept に残します
+// (keptRetryWarnings。その記録を 2 段目で使い回すとき、retryWarnings が出し直すため)。
+// Warnings に足すと、何も変えずにもう一度回した 1 段目で出し、その回の警告と食い違うので、分けて持ちます。
 func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, partial, unstamped map[string]bool) {
 	byPkg := map[string]map[string]cache.Entry{}
 	for _, r := range results {
@@ -1062,17 +1063,21 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 	for pkg, entries := range byPkg {
 		if partial[pkg] {
 			merged := map[string]cache.Entry{}
-			ws := slices.Clone(warnings[pkg])
+			var kept []string
 			if prev := snap.Packages[pkg]; prev != nil {
 				for k, e := range prev.Mutants {
 					merged[k] = e
 				}
-				ws = appendNew(ws, keptRetryWarnings(pkg, prev, entries)...)
+				for _, w := range keptRetryWarnings(pkg, prev, entries) {
+					if !slices.Contains(warnings[pkg], w) {
+						kept = append(kept, w)
+					}
+				}
 			}
 			for k, e := range entries {
 				merged[k] = e
 			}
-			snap.Packages[pkg] = &cache.Package{Mutants: merged, Warnings: ws}
+			snap.Packages[pkg] = &cache.Package{Mutants: merged, Warnings: warnings[pkg], Kept: kept}
 			continue
 		}
 		snap.Packages[pkg] = &cache.Package{Mutants: entries, Warnings: warnings[pkg]}
