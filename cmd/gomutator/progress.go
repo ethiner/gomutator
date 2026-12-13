@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -40,6 +41,7 @@ type progressPrinter struct {
 	quiet time.Duration // 端末でないときに、初めに何も出さない間
 
 	stop, done chan struct{}
+	stopOnce   sync.Once     // Stop を 2 回呼んでも、stop を 1 度だけ閉じる
 	lastWidth  int           // 端末: 前に書いた行の幅
 	shownSeq   int           // 端末でない: 最後に始まりの行を出したパッケージ(ProgressState.Seq)
 	lastPrint  time.Duration // 端末でない: 最後に行を出した経過時間
@@ -86,12 +88,12 @@ func (pp *progressPrinter) loop() {
 	}
 }
 
-// Stop は、表示を止め、端末なら行を消します。nil なら何もしません。戻ったあとは w に書きません。
+// Stop は、表示を止め、端末なら行を消します。nil なら何もしません。戻ったあとは w に書きません。2 回呼んでもかまいません。
 func (pp *progressPrinter) Stop() {
 	if pp == nil {
 		return
 	}
-	close(pp.stop)
+	pp.stopOnce.Do(func() { close(pp.stop) })
 	<-pp.done
 }
 

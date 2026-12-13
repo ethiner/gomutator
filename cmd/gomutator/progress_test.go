@@ -172,3 +172,12 @@ func TestFitLineNonASCII(t *testing.T) {
 		}
 	}
 }
+
+// TestProgressStopTwice は、Stop を 2 回呼んでも止まらないことを確かめます(defer と
+// 明示の呼び出しを重ねたときに、閉じたチャネルを閉じて panic していた)。
+func TestProgressStopTwice(t *testing.T) {
+	var buf bytes.Buffer
+	pp := startProgress(&buf, runner.NewProgress())
+	pp.Stop()
+	pp.Stop()
+}
