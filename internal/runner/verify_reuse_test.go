@@ -1269,6 +1269,106 @@ func timeoutScope() vScope {
 	return vScope{first: ws, firstCfg: configs(both, both, offOnly), change: change, second: configs(both, both, offOnly)}
 }
 
+// TestVerifyReuseLedger は、手で作った台帳を backed に渡して、単独の確かめの止まりの直し(vToolchain と
+// aloneFailedIn。2026-12-15)の 3 つの守りを 1 つずつ確かめます。台帳だけを使うので、時間にも機械にも左右されません。
+// 3 つ目の守り(単独の起動を、すべての実行の台帳でも見る)は、範囲と止まりのテストの合否を変えないので、ここだけが
+// 押さえます。
+//
+//  1. 止められた単独の確かめは、その実行の台帳で時間切れにする(withStops。通った行は外す)。
+//  2. 一緒の起動は、その起動と同じ実行の台帳で、同じテスト元のテストのどれかが単独で通ることを裏付けられなかった
+//     ときだけ認める(ほかのテスト元の止まりでは認めない)。
+//  3. 単独の起動は、すべての実行の台帳でも、そのテスト元のどのテストも裏付けられなかったとわからないときだけ認める。
+func TestVerifyReuseLedger(t *testing.T) {
+	// base は変異なしの単独の確かめの行、run はミュータント id の判定の起動の行です。step は何回目の実行かです。
+	base := func(w vWorld, step int, test, result string) vExec {
+		return vExec{id: -1, test: test, version: w.version(test), result: result, base: true, alone: true, step: step}
+	}
+	run := func(w vWorld, step, id int, test, result string, alone bool, ran time.Duration) vExec {
+		return vExec{id: id, sv: w.sv(id), test: test, version: w.version(test), result: result, alone: alone, step: step, ran: ran}
+	}
+	killed := func(by string, tests ...string) verdict {
+		return verdict{id: 0, status: "Killed", killedBy: by, tests: tests, fresh: true}
+	}
+	survived := func(id int, tests ...string) verdict {
+		return verdict{id: id, status: "Survived", tests: tests, fresh: true}
+	}
+	timeout := func(tests ...string) verdict { return verdict{id: 0, status: "Timeout", tests: tests, fresh: true} }
+	hangF := vWorld{out0B: "fail", inf0B: "failhang", out0A: "pass", out1A: "pass"}
+	hangP := vWorld{out0B: "pass", inf0B: "failhang", out0A: "pass", out1A: "pass"}
+	plainF := vWorld{out0B: "fail", out0A: "pass", out1A: "pass"}
+	plainP := vWorld{out0B: "pass", out0A: "pass", out1A: "pass"}
+	trio := vWorld{trio: true, out0B: "pass", outBE: "pass", outBV: "fail", out0A: "pass", out1A: "pass"}
+	crossW := vWorld{out0B: "pass", out0A: "fail", out1A: "pass"}
+	const ok = "" // 破れない
+	for _, x := range []struct {
+		name   string
+		w      vWorld
+		c      vConfig
+		ledger []vExec
+		v      verdict
+		want   string // 破れる性質
+	}{
+		// 守り 3: ほかの実行で確かめが時間切れになったか落ちたテストを、この実行で確かめずに単独で使う。
+		{"守り 3、Killed", hangF, vConfig{}, []vExec{base(hangF, 0, vTestB, "timeout"), run(hangF, 1, 0, vTestB, "fail", true, 0)},
+			killed(vTestB, vTestB), "Killed の裏付け"},
+		{"守り 3、Survived", hangP, vConfig{}, []vExec{base(hangP, 0, vTestB, "timeout"), run(hangP, 1, 0, vTestB, "pass", true, 0)},
+			survived(0, vTestB), "Survived の裏付け"},
+		{"守り 3、A が変異なしで落ちていた実行のあとで直った実行", plainP, vConfig{cross: true},
+			[]vExec{base(plainP, 0, vTestA, "fail"), run(plainP, 1, 1, vTestA, "pass", true, 0)}, survived(1, vTestA), "Survived の裏付け"},
+		{"守り 3 の対照、同じ実行の時間切れと一緒の起動", hangF, vConfig{},
+			[]vExec{base(hangF, 1, vTestB, "timeout"), run(hangF, 1, 0, vTestB, "fail", false, 0)}, killed(vTestB, vTestB), ok},
+		// 守り 2(同じ実行): 前の実行で単独で通っても、この実行の確かめが止まれば一緒に実行してよい。
+		{"守り 2、同じ実行の止まりで一緒の起動を認める", plainF, vConfig{},
+			[]vExec{base(plainF, 0, vTestB, "pass"), base(plainF, 1, vTestB, "timeout"), run(plainF, 1, 0, vTestB, "fail", false, 0)},
+			killed(vTestB, vTestB), ok},
+		{"守り 2、止まりのない実行の一緒の起動は認めない", plainF, vConfig{},
+			[]vExec{base(plainF, 0, vTestB, "pass"), run(plainF, 1, 0, vTestB, "fail", false, 0)}, killed(vTestB, vTestB), "Killed の裏付け"},
+		{"守り 2、止まった実行の単独の起動は認めない", plainF, vConfig{},
+			[]vExec{base(plainF, 0, vTestB, "pass"), base(plainF, 1, vTestB, "timeout"), run(plainF, 1, 0, vTestB, "fail", true, 0)},
+			killed(vTestB, vTestB), "Killed の裏付け"},
+		// 守り 2(単位ごと): 同じテスト元のほかのテストの確かめが止まれば一緒に実行してよい。ほかのテスト元では認めない。
+		{"守り 2、単位のほかのテストの止まりで一緒の起動を認める", trio, vConfig{},
+			[]vExec{base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "timeout"), base(trio, 0, vTestBV, "pass"),
+				run(trio, 0, 0, vTestBV, "fail", false, 0)}, killed(vTestBV, vTestB, vTestBE, vTestBV), ok},
+		{"守り 2、単位に止まりがなければ一緒の起動は認めない", trio, vConfig{},
+			[]vExec{base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "pass"), base(trio, 0, vTestBV, "pass"),
+				run(trio, 0, 0, vTestBV, "fail", false, 0)}, killed(vTestBV, vTestB, vTestBE, vTestBV), "Killed の裏付け"},
+		{"守り 2、ほかのテスト元の止まりでは一緒の起動を認めない", crossW, vConfig{cross: true, all: true},
+			[]vExec{base(crossW, 0, vTestB, "timeout"), base(crossW, 0, vTestA, "pass"), run(crossW, 0, 0, vTestA, "fail", false, 0)},
+			killed(vTestA, vTestB, vTestA), "Killed の裏付け"},
+		// Timeout: 変異なしの単独の時間切れの行(止まりから足す行も)は、Timeout を裏付けない。一緒の起動の時間切れは、
+		// 同じ実行に止まりがあるときだけ認める。
+		{"Timeout、変異なしの行だけ(既定の上限)", plainP, vConfig{},
+			[]vExec{{id: -1, test: vTestB, version: plainP.version(vTestB), result: "timeout", base: true, alone: true, ran: 6 * time.Second}},
+			timeout(vTestB), "Timeout の裏付け"},
+		{"Timeout、変異なしの行だけ(--timeout 1s)", plainP, vConfig{short: true},
+			[]vExec{{id: -1, test: vTestB, version: plainP.version(vTestB), result: "timeout", base: true, alone: true, ran: 6 * time.Second}},
+			timeout(vTestB), "Timeout の裏付け"},
+		{"Timeout、単独の起動", plainP, vConfig{}, []vExec{run(plainP, 0, 0, vTestB, "timeout", true, 4900*time.Millisecond)},
+			timeout(vTestB), ok},
+		{"Timeout、同じ実行の止まりと一緒の起動", plainP, vConfig{},
+			[]vExec{base(plainP, 0, vTestB, "timeout"), run(plainP, 0, 0, vTestB, "timeout", false, 4900*time.Millisecond)}, timeout(vTestB), ok},
+		{"Timeout、止まりのない一緒の起動", plainP, vConfig{}, []vExec{run(plainP, 0, 0, vTestB, "timeout", false, 4900*time.Millisecond)},
+			timeout(vTestB), "Timeout の裏付け"},
+		{"Timeout、ほかの実行の止まりと一緒の起動", plainP, vConfig{},
+			[]vExec{base(plainP, 0, vTestB, "timeout"), run(plainP, 1, 0, vTestB, "timeout", false, 4900*time.Millisecond)},
+			timeout(vTestB), "Timeout の裏付け"},
+	} {
+		if rule, why := backed(x.w, x.c, x.v, x.ledger); rule != x.want {
+			t.Errorf("%s: 破れた性質が「%s」(%s)で、期待は「%s」", x.name, rule, why, x.want)
+		}
+	}
+	// 守り 1: 止められた確かめの通った行を外して時間切れの行を足し、ほかのテストの行は残す。
+	tc := &vToolchain{stops: [][2]string{{"dirB", vTestB}}}
+	got := tc.withStops(trio, map[string]string{"dirB": "", "dirA": vPkgA + "."},
+		[]vExec{base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "pass")})
+	if slices.ContainsFunc(got, func(e vExec) bool { return e.test == vTestB && e.result == "pass" }) ||
+		!slices.ContainsFunc(got, func(e vExec) bool { return e.test == vTestB && e.base && e.alone && e.result == "timeout" }) ||
+		!slices.ContainsFunc(got, func(e vExec) bool { return e.test == vTestBE && e.result == "pass" }) {
+		t.Errorf("守り 1: withStops が、止められた TestB の通った行を時間切れに替え、TestBE の行を残していない: %+v", got)
+	}
+}
+
 // TestVerifyReuseAloneStall は、単独の確かめが上限で止められても(機械のファイルの操作が止まった形)、一緒に実行した
 // 判定を台帳で裏付けられることを確かめます(vToolchain)。偽のバイナリは、GOMUTATOR_VERIFY_STALL があると、単独の
 // 確かめで 1 秒止まります(上限は 0.8 秒)。start はログの最初の行を書く前(台帳に何も残らない)、end は最後の行を
