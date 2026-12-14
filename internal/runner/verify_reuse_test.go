@@ -321,7 +321,10 @@ type vExec struct {
 // vFake は偽のテストバイナリです。作業ディレクトリの tests.txt のテストのうち -test.run に合うものを宣言の順に実行し、
 // outcome.txt(「ID 結果 テスト名」の行)で結果を、state.txt でテストどうしの状態を決めます。作業ディレクトリに起動ごとの
 // ログ(開始、テストごとの始まりと 20ms ごとの経過と結果、終わり)を書きます。記録のモードでは、infect.txt(「ID 感染
-// テスト名」の行)の感染を書きます。
+// テスト名」の行)の感染を書きます。GOMUTATOR_VERIFY_STALL が start なら、単独の確かめ(変異なしでテスト 1 本だけを
+// 実行する起動)では、ログを作ったあと、最初の行を書く前に 1 秒止まります。end なら、通った単独の確かめが、ログの
+// 最後の行を書いたあと、終わる前に 1 秒止まります(どちらも機械のファイルの操作が止まった形。TestVerifyReuseAloneStall)。
+// 「start TestBE」のようにテストの名前を続けると、そのテストの単独の確かめだけが止まります。
 const vFake = `package main
 
 import (
@@ -392,6 +395,16 @@ func main() {
 	if err != nil {
 		os.Exit(3)
 	}
+	stall := ""
+	if id == "" && run != "*" && len(selected) == 1 {
+		pos, only, _ := strings.Cut(os.Getenv("GOMUTATOR_VERIFY_STALL"), " ")
+		if only == "" || only == selected[0] {
+			stall = pos
+		}
+	}
+	if stall == "start" {
+		time.Sleep(time.Second)
+	}
 	fmt.Fprintf(log, "start %s %s\n", id, run)
 	dirty, failed := false, false
 	for _, t := range selected {
@@ -434,6 +447,9 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Fprintln(log, "end pass")
+	if stall == "end" {
+		time.Sleep(time.Second)
+	}
 	log.Close()
 }
 
@@ -720,7 +736,8 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		cfg.Timeout = vShort
 	}
 	b := &builder{excluded: map[int]string{}}
-	env := &runEnv{cfg: cfg, dir: dir, tmp: dir, rep: &Report{}, b: b, tc: realToolchain{}}
+	tc := &vToolchain{}
+	env := &runEnv{cfg: cfg, dir: dir, tmp: dir, rep: &Report{}, b: b, tc: tc}
 	var results []MutantResult
 	var warnings []string
 	done, dropped := false, false
@@ -750,10 +767,12 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	execs, err := readLedger(w, map[string]string{dirB: "", dirA: vPkgA + "."})
+	ledgerDirs := map[string]string{dirB: "", dirA: vPkgA + "."}
+	execs, err := readLedger(w, ledgerDirs)
 	if err != nil {
 		return nil, err
 	}
+	execs = tc.withStops(w, ledgerDirs, execs)
 	return &vRun{results: results, fp: fps[vPkgB], snap: saved, execs: execs}, nil
 }
 
@@ -843,6 +862,61 @@ func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 	return execs, nil
 }
 
+// vToolchain は本物の toolchain で、単独の確かめ(変異なしでテスト 1 本だけを実行する baseline)が上限で
+// 止められたことを覚えます。偽のテストバイナリは起動のたびにログを書きますが、ログを作る前か、最初の行を書く前に
+// 止められると、台帳に何も残りません。2026-12-15 に Windows の PC で、ファイルの操作が約 1 秒止まり、上限 0.8 秒
+// (vAloneTimeout)の単独の確かめが空のログだけを残しました。runner は設計どおり、そのテストを単独で通ることを
+// 裏付けられないとみなして全テストを一緒に実行しますが、台帳からは時間切れが見えず、一緒に実行した判定を
+// 裏付けられずに「Killed の裏付け」と「Survived の裏付け」が破れていました。ログの最後の行を書いたあと、終わる前に
+// 止められたときは、逆に、runner が時間切れとみなした確かめが、台帳では通ったことになります。
+//
+// そこで、上限の下側(vAloneTimeout から slack を引いた時間)以上動いてから上限で止められた単独の確かめを、
+// 台帳の変異なしの単独の起動の「時間切れ」にします(withStops)。その実行の台帳にそのテストの単独の確かめが
+// 通った行があれば、止められた確かめのログなので外し、時間切れの行を足します(runner は単独の確かめの結果を
+// testSource.alone に覚え、同じ実行で同じテストを 2 度は確かめない。包みを外してやり直す道は、検査の世界にない)。
+// 止められなかった起動は、これまでどおり偽のバイナリのログだけで裏付けます。単独の確かめをせずに一緒に実行する壊し方は、変える行がないので、これまでどおり捕まえます。
+// 時間切れを通ったとみなす壊し方は、時間切れの行が増えるだけなので、これまでどおり捕まえます。
+type vToolchain struct {
+	realToolchain
+	mu    sync.Mutex
+	stops [][2]string // (作業ディレクトリ, テスト名)
+}
+
+func (tc *vToolchain) baseline(ctx context.Context, bin, pkgDir string, args []string) (time.Duration, error) {
+	start := time.Now()
+	took, err := tc.realToolchain.baseline(ctx, bin, pkgDir, args)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && time.Since(start) >= vAloneTimeout-slack(vAloneTimeout) && len(args) == 1 {
+		if pat, ok := strings.CutPrefix(args[0], "-test.run=^("); ok {
+			if test, ok := strings.CutSuffix(pat, ")$"); ok && !strings.Contains(test, "|") {
+				tc.mu.Lock()
+				tc.stops = append(tc.stops, [2]string{pkgDir, test})
+				tc.mu.Unlock()
+			}
+		}
+	}
+	return took, err
+}
+
+// withStops は、1 つの実行の台帳 execs に、上限で止められた単独の確かめを、変異なしの単独の起動(時間切れ)として
+// 入れたものを返します。止められたテストの、単独の確かめが通った行は外します。dirs は readLedger と同じ
+// (ディレクトリ → そのテスト元のテストの ID の接頭辞)です。
+func (tc *vToolchain) withStops(w vWorld, dirs map[string]string, execs []vExec) []vExec {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	for _, st := range tc.stops {
+		prefix, ok := dirs[st[0]]
+		if !ok {
+			continue
+		}
+		test := prefix + st[1]
+		execs = slices.DeleteFunc(execs, func(e vExec) bool {
+			return e.base && e.alone && e.test == test && e.result == "pass"
+		})
+		execs = append(execs, vExec{id: -1, test: test, version: w.version(test), result: "timeout", base: true, alone: true})
+	}
+	return execs
+}
+
 // slack は、上限 l で止められた起動が、台帳に l よりどれだけ短く残りうるかです(起動にかかる時間と、
 // 20ms ごとの記録の分)。いまの上限で止められた起動と、その半分以下の上限で止められた起動を取り違えない
 // 大きさです(400ms → 200ms、1s → 250ms、2s → 500ms)。
@@ -876,18 +950,34 @@ type verdict struct {
 //     --no-infection の回は、どの判定にも narrowed の印がない(感染で絞って出した判定を使い回さない)。
 //   - Killed: 失敗したテストが、いま判定に使うべきテストで、いまの内容で、このミュータントに対して単独で失敗し、
 //     いまの内容で変異なしに単独で通ったことがある(自然の順の 2 回の記録か、単独の確かめ)。
-//   - 単独で通ることを裏付けられなかったテスト(記録が落ち、変異なしの単独の確かめも落ちたか時間切れ。aloneFailed)は、
-//     単独の起動でなく、テスト元の全テストを一緒に実行した起動で裏付ける(そのテストを単独で
-//     通ったとみなして単独で使う壊し方を捕まえる)。
+//   - 同じテスト元の判定に使うべきテストのどれかが、単独で通ることを裏付けられなかった(記録が落ち、変異なしの単独の
+//     確かめも落ちたか時間切れ。判定の起動と同じ実行の台帳で見る。aloneFailedIn)なら、そのテスト元のテストは、
+//     単独の起動でなく、テスト元の全テストを一緒に実行した起動で裏付ける(runner の plan は単位の
+//     どれか 1 本でも裏付けられなければ単位を一緒に実行する。そのテストを単独で通ったとみなして単独で使う壊し方を
+//     捕まえる)。単独の起動で裏付けるのは、同じ実行でも、すべての実行の台帳(aloneFailed)
+//     でも、そのテスト元のどのテストも裏付けられなかったとわからないときだけ(ほかの実行で確かめが落ちたテストを、
+//     確かめずに単独で使う壊し方を捕まえる)。
 //   - Timeout: 判定に使うべきテストのどれかが、いまの内容で、いまの上限以上の時間、終わらなかった。
 //   - NoCoverage: 判定に使うべきテストがない。
 func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	cand := w.candidates(c, v.id)
+	// unitFailed は、test か、test と同じテスト元の判定に使うべきテストのどれかが、failed かです(runner の単位)。
+	unitFailed := func(test string, failed func(string) bool) bool {
+		return failed(test) || slices.ContainsFunc(cand, func(u string) bool {
+			return strings.HasPrefix(u, vPkgA+".") == strings.HasPrefix(test, vPkgA+".") && failed(u)
+		})
+	}
 	ran := func(result, test string, least time.Duration) bool {
-		together := aloneFailed(w, test, ledger)
 		return slices.ContainsFunc(ledger, func(e vExec) bool {
-			return !e.rec && !e.base && e.alone != together && e.id == v.id && e.sv == w.sv(v.id) && e.test == test &&
-				e.version == w.version(test) && e.result == result && e.ran >= least
+			if e.rec || e.base || e.id != v.id || e.sv != w.sv(v.id) || e.test != test || e.version != w.version(test) ||
+				e.result != result || e.ran < least {
+				return false
+			}
+			together := unitFailed(test, func(u string) bool { return aloneFailedIn(w, u, ledger, e.step) })
+			if e.alone {
+				return !together && !unitFailed(test, func(u string) bool { return aloneFailed(w, u, ledger) })
+			}
+			return together
 		})
 	}
 	if v.status != "Survived" && v.uninfected {
@@ -1179,6 +1269,75 @@ func timeoutScope() vScope {
 	return vScope{first: ws, firstCfg: configs(both, both, offOnly), change: change, second: configs(both, both, offOnly)}
 }
 
+// TestVerifyReuseAloneStall は、単独の確かめが上限で止められても(機械のファイルの操作が止まった形)、一緒に実行した
+// 判定を台帳で裏付けられることを確かめます(vToolchain)。偽のバイナリは、GOMUTATOR_VERIFY_STALL があると、単独の
+// 確かめで 1 秒止まります(上限は 0.8 秒)。start はログの最初の行を書く前(台帳に何も残らない)、end は最後の行を
+// 書いたあと(台帳には通ったと残る)です。B に 3 本あり、1 本だけが止まる形(state の範囲の世界)も確かめます。
+func TestVerifyReuseAloneStall(t *testing.T) {
+	h := newVHarness(t)
+	for _, pos := range []string{"start", "end"} {
+		t.Setenv("GOMUTATOR_VERIFY_STALL", pos)
+		for _, c := range []vConfig{{noInf: true}, {cross: true, noInf: true}} {
+			for _, out := range []string{"pass", "fail"} {
+				w := vWorld{out0B: out, out0A: "pass", out1A: "pass"}
+				r, err := h.run(w, c, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// 止まりが効いて、単独の確かめが時間切れになり、M0 を一緒に実行したこと(効いていなければ、この検査は
+				// 何も確かめない)。
+				if !slices.ContainsFunc(r.results, func(m MutantResult) bool { return m.ID == 0 && m.together }) {
+					t.Errorf("%s で止まる。%s。%s: M0 を一緒に実行していない(単独の確かめが止まっていない): %s", pos, c, w, describe(r.results))
+				}
+				for rule, why := range check([]vStep{{w, c, r}}, false) {
+					t.Errorf("%s で止まる。%s。%s: 性質「%s」が破れました: %s", pos, c, w, rule, why)
+				}
+			}
+		}
+		// B に 3 本あり、TestBE の単独の確かめだけが止まる形。runner は単位を一緒に実行するので、単独で通った TestB と
+		// TestBV の判定も、一緒に実行した起動で裏付ける。
+		t.Setenv("GOMUTATOR_VERIFY_STALL", pos+" "+vTestBE)
+		for _, out := range []string{"pass", "fail"} {
+			w := vWorld{trio: true, dirty: true, out0B: "pass", outBE: "pass", outBV: out, out0A: "pass", out1A: "pass"}
+			c := vConfig{noInf: true}
+			r, err := h.run(w, c, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(r.results, func(m MutantResult) bool { return m.ID == 0 && m.together }) {
+				t.Errorf("%s で TestBE だけ止まる。%s。%s: M0 を一緒に実行していない: %s", pos, c, w, describe(r.results))
+			}
+			for rule, why := range check([]vStep{{w, c, r}}, false) {
+				t.Errorf("%s で TestBE だけ止まる。%s。%s: 性質「%s」が破れました: %s", pos, c, w, rule, why)
+			}
+		}
+		// 1 回目は止まらずに記録で単独で通り、F0 を書き換えた 2 回目(--no-infection。単独の確かめをする)だけ単独の
+		// 確かめが止まる形。2 回目は一緒に実行するので、2 回目の台帳で裏付ける(前の実行で単独で通ったことは使わない)。
+		for _, out := range []string{"pass", "fail"} {
+			w1 := vWorld{out0B: out, out0A: "pass", out1A: "pass"}
+			c1, c2 := vConfig{}, vConfig{noInf: true}
+			t.Setenv("GOMUTATOR_VERIFY_STALL", "")
+			r1, err := h.run(w1, c1, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w2 := w1
+			w2.sv0 = 1
+			t.Setenv("GOMUTATOR_VERIFY_STALL", pos)
+			r2, err := h.run(w2, c2, r1.snap)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(r2.results, func(m MutantResult) bool { return m.ID == 0 && m.together && !m.Reused }) {
+				t.Errorf("%s で止まる。%s → %s: 2 回目に M0 を一緒に実行していない: %s", pos, w1, w2, describe(r2.results))
+			}
+			for rule, why := range check([]vStep{{w1, c1, r1}, {w2, c2, r2}}, false) {
+				t.Errorf("%s で止まる。%s → %s: 性質「%s」が破れました: %s", pos, w1, w2, rule, why)
+			}
+		}
+	}
+}
+
 func TestVerifyReuse(t *testing.T) {
 	h := newVHarness(t)
 	for _, sc := range []struct {
@@ -1323,6 +1482,21 @@ func passedAlone(w vWorld, t string, ledger []vExec) bool {
 		}
 	}
 	return false
+}
+
+// aloneFailedIn は aloneFailed を、実行 step(台帳の行の step)の行だけで見たものです。runner は、単独で通るかを
+// 実行ごとに、その実行の記録と単独の確かめで決めるので(testSource.rec と alone)、判定の起動がテストを一緒に
+// 実行したか単独で実行したかは、その起動と同じ実行の裏付けで決まります。決定的な世界では、同じ内容のテストの
+// 裏付けはどの実行でも同じですが、機械が止まって単独の確かめが時間切れになると(vToolchain)、前の実行で単独で
+// 通ったテストでも、その実行では一緒に実行します。
+func aloneFailedIn(w vWorld, t string, ledger []vExec, step int) bool {
+	var in []vExec
+	for _, e := range ledger {
+		if e.step == step {
+			in = append(in, e)
+		}
+	}
+	return aloneFailed(w, t, in)
 }
 
 // aloneFailed は、テスト t が、いまの内容で、単独で通ることを裏付けられなかった(記録がどれも落ちず通ったことがなく、
