@@ -68,7 +68,7 @@ func TestRunCrossPackageWrapBroken(t *testing.T) {
 	cfg.CrossPackage = true
 	rep, got := c.runConfig(cfg)
 	for _, w := range rep.Warnings {
-		if strings.Contains(w, "failed both while recording infection and when run alone with no mutant active") || strings.Contains(w, "failed in the baseline run") {
+		if strings.Contains(w, "failed both while recording infection and when run alone with no mutant active") || strings.Contains(w, "the tests fail with no mutant active") {
 			t.Errorf("false warning: %q", w)
 		}
 	}
