@@ -86,6 +86,48 @@ func fakeRunName(r MutantResult) string {
 	return r.Scope[strings.LastIndex(r.Scope, " ")+1:] + " " + key(r)
 }
 
+// TestRunParallel checks, for several of the worlds that the other tests evaluate one launch at a
+// time, that 4 at once give the same results and warnings, also in a second run that reuses some of
+// them because only code that no mutant is in was added.
+func TestRunParallel(t *testing.T) {
+	for name, tc := range map[string]struct {
+		module map[string]string
+		file   string // gets the new code
+		world  func() map[string][]*fakeTest
+		change func(world map[string][]*fakeTest)
+	}{
+		"cache":     {cacheModule, "a.go", cacheWorld, func(map[string][]*fakeTest) {}},
+		"infection": {infModule, "inf.go", infWorld, func(w map[string][]*fakeTest) { w["example.com/inf"][1].soloBroken = true }},
+		"state":     {stateModule, "st.go", cancelWorld, func(w map[string][]*fakeTest) { w["example.com/st"][1].alone = true }},
+		"cross":     {crossModule, "b/b.go", crossWorld, func(map[string][]*fakeTest) {}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			parallelRun(t)
+			run := func(parallel int) string {
+				world := tc.world()
+				tc.change(world)
+				c := newFakeEnv(t, tc.module, world)
+				c.f.list = memoList(realToolchain{}.listDeps)
+				cfg := c.config("./...")
+				cfg.Mutators, cfg.CrossPackage, cfg.Parallel = nil, true, parallel
+				var out strings.Builder
+				for range 2 {
+					rep, _ := c.runConfig(cfg)
+					for _, r := range rep.Results {
+						fmt.Fprintf(&out, "%s %s: %s(%s), tests %v, Narrowed %v, Uninfected %v, together %v, reused %v\n", r.PkgPath, fakeRunName(r), r.Status, r.KilledBy, r.Tests, r.Narrowed, r.Uninfected, r.together, r.Reused)
+					}
+					fmt.Fprintf(&out, "warnings %q\n", rep.Warnings)
+					writeModule(t, c.dir, map[string]string{tc.file: tc.module[tc.file] + "\nfunc more() {}\n"})
+				}
+				return out.String()
+			}
+			if one, four := run(1), run(4); one != four {
+				t.Errorf("4 at once:\n%s\none at a time:\n%s", four, one)
+			}
+		})
+	}
+}
+
 // cacheWorld is the world of cacheModule's tests. The verdicts are the same as those derived by
 // hand for the real tests.
 func cacheWorld() map[string][]*fakeTest {

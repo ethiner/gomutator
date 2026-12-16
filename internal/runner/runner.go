@@ -225,6 +225,9 @@ type Report struct {
 // togetherNote says in warnings what is done for a test that fails when run alone.
 const togetherNote = "may depend on other tests, so a mutant they cover that survives the other tests is also evaluated by running all tests of this package together once in one process (Killed can then mean that a test fails only when all of them run)"
 
+// oftenFailsNote says in warnings what a test that has failed once can do to verdicts.
+const oftenFailsNote = "a failure with a mutant active only counts if it happens twice, but if the test often fails even when run alone, mutants may become Killed regardless of the mutation"
+
 // isolatedFailureWarning is the warning for when the test source pkgPath has tests that failed when
 // run alone in the coverage measurement and failed again in the retry after it
 // (coverage.Map.Failed).
@@ -235,15 +238,15 @@ func isolatedFailureWarning(pkgPath string, tests []string) string {
 // coverRetryWarning is the notice for when the test test of the test source pkgPath failed when run
 // alone in the coverage measurement but passed when run alone once more after it
 // (coverage.Map.Retried), so that it is not treated as a test that fails alone. The retry is there
-// for tests that flake under the load of the parallel measurement, but a test that sometimes fails
-// alone may cause Killed regardless of the mutation, so the notice names the test (like
-// recheckWarning). It is created at the time of the measurement, so it does not say how the test
-// was used for evaluation (alone, together for some other reason, or not at all because the test
-// source was dropped), in order not to contradict other warnings. It contains nothing that changes
-// from run to run (output or times), because it is kept in the cache and printed again in stage 1.
+// for tests that flake under the load of the parallel measurement, but a test that often fails alone
+// may cause Killed regardless of the mutation, so the notice names the test (like recheckWarning).
+// It is created at the time of the measurement, so it does not say how the test was used for
+// evaluation (alone, together for some other reason, or not at all because the test source was
+// dropped), in order not to contradict other warnings. It contains nothing that changes from run to
+// run (output or times), because it is kept in the cache and printed again in stage 1.
 func coverRetryWarning(pkgPath, test string) string {
-	return fmt.Sprintf("%s: test %s failed when run alone during coverage measurement, but passed when run alone once more afterwards, so it is not treated as a test that fails alone (if it sometimes fails even when run alone, mutants may become Killed regardless of the mutation)",
-		pkgPath, test)
+	return fmt.Sprintf("%s: test %s failed when run alone during coverage measurement, but passed when run alone once more afterwards, so it is not treated as a test that fails alone (%s)",
+		pkgPath, test, oftenFailsNote)
 }
 
 // aloneFailureWarning is the warning for when the test test of the test source pkgPath failed both
@@ -262,11 +265,11 @@ func aloneFailureWarning(pkgPath, test string, noInf bool) string {
 
 // recheckWarning is the notice for when the test test of the test source pkgPath failed in the
 // record mode but passed the alone check with no mutant active, and was therefore run alone and
-// used for evaluation (this is fine if the test fails only in the record mode, but a test that
-// sometimes fails alone may cause Killed regardless of the mutation, so the notice names the test).
+// used for evaluation (this is fine if the test fails only in the record mode, but a test that often
+// fails alone may cause Killed regardless of the mutation, so the notice names the test).
 func recheckWarning(pkgPath, test string) string {
-	return fmt.Sprintf("%s: test %s failed in infection record mode, but passed when run alone with no mutant active, so it was run alone to evaluate mutants (if it sometimes fails even when run alone, mutants may become Killed regardless of the mutation)",
-		pkgPath, test)
+	return fmt.Sprintf("%s: test %s failed in infection record mode, but passed when run alone with no mutant active, so it was run alone to evaluate mutants (%s)",
+		pkgPath, test, oftenFailsNote)
 }
 
 // baselineFailureWarning is the warning for when the baseline run of all tests of the test source

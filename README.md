@@ -52,7 +52,7 @@ Mutants: 34 (Killed 30, Survived 4, Timeout 0, NoCoverage 0, CompileError 0). Sc
 
 | Verdict | Meaning | Score |
 |---|---|---|
-| `Killed` | One of the covering tests fails when it is run alone with the mutant active | detected |
+| `Killed` | With the mutant active, a covering test fails when it is run alone, or, if one of them [depends on other tests](#what-killed-means), a run of all tests of the package fails | detected |
 | `Timeout` | A test binary did not finish within its [limit](#timeouts-and-parallelism) | detected |
 | `Survived` | No test detected the mutant | not detected |
 | `NoCoverage` | No test covers the mutant | not detected |

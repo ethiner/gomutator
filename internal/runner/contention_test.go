@@ -143,6 +143,32 @@ func TestRunContendedPass(t *testing.T) {
 	}
 }
 
+// TestRunContendedOnlyWithoutMutant checks that TestB is run again, with nothing else running, for the
+// mutants that survived it only because other tests were running, if the only sign that others
+// disturb it is a run with no mutant active that failed and then passed: a recording, or an alone
+// check. With a mutant active, TestB never fails while others are running.
+func TestRunContendedOnlyWithoutMutant(t *testing.T) {
+	parallelRun(t)
+	for _, noInf := range []bool{false, true} {
+		c := newFakeEnv(t, contendedModule, map[string][]*fakeTest{contendedPkg: {
+			{name: "TestB", covers: []string{"Pos"}, crowdFails: true, crowdPasses: true},
+			{name: "TestC", covers: []string{"Neg"}, weak: true},
+		}})
+		c.cacheDir, c.f.crowd = "", true
+		cfg := c.config()
+		cfg.Parallel, cfg.NoInfection = 2, noInf
+		rep, got := c.runConfig(cfg)
+		for name, r := range byName(got) {
+			if strings.HasPrefix(name, "Pos ") && (r.Status != Killed || r.KilledBy != "TestB") {
+				t.Errorf("--no-infection %v: %s: %s(%s), want Killed(TestB)", noInf, name, r.Status, r.KilledBy)
+			}
+		}
+		if len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[len(rep.Warnings)-1], "with nothing else running: TestB (") {
+			t.Errorf("--no-infection %v: warnings %q, want one about TestB", noInf, rep.Warnings)
+		}
+	}
+}
+
 // TestRunContendedCheck checks that a test that fails its recording and, only while another test
 // binary is running, its alone check is not taken for a test that fails alone. The two ways to
 // evaluate differ for Pos >→>=: each test passes alone, but run together, TestD fails because TestC
