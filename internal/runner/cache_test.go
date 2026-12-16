@@ -95,12 +95,12 @@ func editFile(t *testing.T, dir, name, old, new string) {
 	}
 }
 
-// expectRuns checks the number of runs and the number of builds.
+// expectRuns checks the number of runs (firstRuns) and the number of builds.
 func expectRuns(t *testing.T, step string, rep *Report, builds, coverBuilds, runs int) {
 	t.Helper()
-	if rep.Builds != builds || rep.CoverBuilds != coverBuilds || rep.TestRuns != runs {
+	if rep.Builds != builds || rep.CoverBuilds != coverBuilds || firstRuns(rep) != runs {
 		t.Errorf("%s: builds %d (for coverage %d), runs %d; want %d, %d, %d",
-			step, rep.Builds, rep.CoverBuilds, rep.TestRuns, builds, coverBuilds, runs)
+			step, rep.Builds, rep.CoverBuilds, firstRuns(rep), builds, coverBuilds, runs)
 	}
 }
 

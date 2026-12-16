@@ -61,7 +61,7 @@ func (f *fakeToolchain) runsOf() map[string]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := map[string]string{}
-	for _, r := range f.runs {
+	for _, r := range f.firstRuns() {
 		fn, rest, _ := strings.Cut(r.name, " ")
 		_, op, _ := strings.Cut(rest, ":")
 		k := fn + " " + op
@@ -122,8 +122,8 @@ func TestRunInfectionSelect(t *testing.T) {
 	}
 	// One launch per test: one each for Pos >→< and >→!=, two each for >→<= and >→==, and one each
 	// for the 5 mutants of Neg.
-	if rep.TestRuns != 11 {
-		t.Errorf("got %d runs with a mutant active, want 11", rep.TestRuns)
+	if firstRuns(rep) != 11 {
+		t.Errorf("got %d runs with a mutant active, want 11", firstRuns(rep))
 	}
 	// Each test is recorded exactly 4 times (twice in natural order, then ascending and
 	// descending).
@@ -144,8 +144,8 @@ func TestRunInfectionSelect(t *testing.T) {
 	if r := res["Pos >→>="]; r.Status != Killed || r.KilledBy != "TestB" || r.Uninfected || r.Narrowed {
 		t.Errorf("--no-infection: Pos >→>=: %s(%s), Uninfected %v, Narrowed %v; want Killed(TestB)", r.Status, r.KilledBy, r.Uninfected, r.Narrowed)
 	}
-	if rep.TestRuns != 15 || len(c.f.records) != 0 || rep.AloneChecks != 3 {
-		t.Errorf("--no-infection: %d runs, %d recordings, %d alone checks; want 15, 0, 3", rep.TestRuns, len(c.f.records), rep.AloneChecks)
+	if firstRuns(rep) != 15 || len(c.f.records) != 0 || rep.AloneChecks != 3 {
+		t.Errorf("--no-infection: %d runs, %d recordings, %d alone checks; want 15, 0, 3", firstRuns(rep), len(c.f.records), rep.AloneChecks)
 	}
 }
 
@@ -305,8 +305,8 @@ func TestRunInfectionCache(t *testing.T) {
 	rep, got := c.run()
 	check("second run", got, true)
 	saved("second run")
-	if rep.TestRuns != 0 || len(c.f.takeRuns()) != 0 {
-		t.Errorf("second run: TestRuns = %d, want 0", rep.TestRuns)
+	if firstRuns(rep) != 0 || len(c.f.takeRuns()) != 0 {
+		t.Errorf("second run: TestRuns = %d, want 0", firstRuns(rep))
 	}
 
 	// Rewrite Neg: the package hash changes, so this is stage 2. The entries of Pos are reused in
@@ -334,13 +334,13 @@ func TestRunInfectionCache(t *testing.T) {
 	}
 	// The same --no-infection again: the entries come from running everything, so stage 1 reuses
 	// them.
-	if rep, _ = c.runConfig(cfg); rep.TestRuns != 0 || rep.Reused != 10 {
-		t.Errorf("second --no-infection run: TestRuns %d, Reused %d; want 0 and 10", rep.TestRuns, rep.Reused)
+	if rep, _ = c.runConfig(cfg); firstRuns(rep) != 0 || rep.Reused != 10 {
+		t.Errorf("second --no-infection run: TestRuns %d, Reused %d; want 0 and 10", firstRuns(rep), rep.Reused)
 	}
 	// Back to the default: entries that come from running everything may be used (without the
 	// mark).
-	if rep, _ = c.run(); rep.TestRuns != 0 || rep.Reused != 10 {
-		t.Errorf("back to the default: TestRuns %d, Reused %d; want 0 and 10", rep.TestRuns, rep.Reused)
+	if rep, _ = c.run(); firstRuns(rep) != 0 || rep.Reused != 10 {
+		t.Errorf("back to the default: TestRuns %d, Reused %d; want 0 and 10", firstRuns(rep), rep.Reused)
 	}
 }
 
@@ -491,8 +491,8 @@ func expectUninfected(t *testing.T, rep *Report, before int) {
 	if ran+n != before {
 		t.Errorf("%d mutants run and %d not run add up to %d, want %d", ran, n, ran+n, before)
 	}
-	if rep.TestRuns < ran {
-		t.Errorf("%d launches, fewer than the %d mutants run", rep.TestRuns, ran)
+	if firstRuns(rep) < ran {
+		t.Errorf("%d launches, fewer than the %d mutants run", firstRuns(rep), ran)
 	}
 }
 

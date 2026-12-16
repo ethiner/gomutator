@@ -12,12 +12,23 @@ import (
 // toolchain records.
 
 // launches returns the tests of each launch of a mutant ("function original→replacement"), in
-// launch order.
+// launch order, without those that just confirm a failure (firstRuns).
 func (f *fakeToolchain) launches(name string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return launchesOf(f.firstRuns(), name)
+}
+
+// allLaunches is launches including those that confirm a failure.
+func (f *fakeToolchain) allLaunches(name string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return launchesOf(f.runs, name)
+}
+
+func launchesOf(runs []fakeRun, name string) []string {
 	var out []string
-	for _, r := range f.runs {
+	for _, r := range runs {
 		fn, rest, _ := strings.Cut(r.name, " ")
 		_, op, _ := strings.Cut(rest, ":")
 		if fn+" "+op == name {

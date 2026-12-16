@@ -16,7 +16,7 @@ func (f *fakeToolchain) limitsOf(src, fn string) []time.Duration {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []time.Duration
-	for _, r := range f.runs {
+	for _, r := range f.firstRuns() {
 		if r.src == src && strings.HasPrefix(r.name, fn+" ") {
 			out = append(out, r.limit)
 		}

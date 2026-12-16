@@ -36,8 +36,7 @@ func newFakeEnv(t *testing.T, module map[string]string, world map[string][]*fake
 }
 
 // config returns the configuration to pass to Run in this environment (ROR only). It runs one
-// launch at a time so that the number of launches does not depend on the machine: with more, each
-// failure is confirmed by another launch.
+// launch at a time so that the order of the launches does not depend on the machine.
 func (c *fakeEnv) config(patterns ...string) Config {
 	return Config{Mutators: rorOnly, Dir: c.dir, Patterns: patterns, CacheDir: c.cacheDir, ToolVersion: "test", Parallel: 1, tools: c.f}
 }
@@ -208,8 +207,8 @@ func TestRunCache(t *testing.T) {
 	// With sub only, cm is not loaded, so the package hash of sub changes and its coverage is
 	// measured again.
 	rep, got = c.run()
-	if rep.Builds != 0 || rep.TestRuns != 0 {
-		t.Errorf("after sub only: builds = %d, test runs = %d, want 0 for both", rep.Builds, rep.TestRuns)
+	if rep.Builds != 0 || firstRuns(rep) != 0 {
+		t.Errorf("after sub only: builds = %d, test runs = %d, want 0 for both", rep.Builds, firstRuns(rep))
 	}
 	c.expectRan("after sub only", got)
 	sameStatus(t, "after sub only", afterAdd, got)
@@ -239,12 +238,12 @@ func TestRunCacheBroken(t *testing.T) {
 		t.Fatal(err)
 	}
 	rep, _ := c.run()
-	if rep.Reused != 0 || rep.TestRuns != 5 {
-		t.Errorf("reused = %d, test runs = %d, want 0 and 5", rep.Reused, rep.TestRuns)
+	if rep.Reused != 0 || firstRuns(rep) != 5 {
+		t.Errorf("reused = %d, test runs = %d, want 0 and 5", rep.Reused, firstRuns(rep))
 	}
 	rep, _ = c.run()
-	if rep.Reused != 5 || rep.TestRuns != 0 {
-		t.Errorf("second run: reused = %d, test runs = %d, want 5 and 0", rep.Reused, rep.TestRuns)
+	if rep.Reused != 5 || firstRuns(rep) != 0 {
+		t.Errorf("second run: reused = %d, test runs = %d, want 5 and 0", rep.Reused, firstRuns(rep))
 	}
 }
 
@@ -703,8 +702,8 @@ func TestRunCacheToolUnreadable(t *testing.T) {
 	}, map[string][]*fakeTest{"example.com/tu": {{name: "TestLess", covers: []string{"Less"}}}})
 	for i := range 2 {
 		rep, _ := c.run()
-		if rep.TestRuns != 5 || rep.Reused != 0 {
-			t.Errorf("run %d: test runs = %d, reused = %d, want 5 and 0", i+1, rep.TestRuns, rep.Reused)
+		if firstRuns(rep) != 5 || rep.Reused != 0 {
+			t.Errorf("run %d: test runs = %d, reused = %d, want 5 and 0", i+1, firstRuns(rep), rep.Reused)
 		}
 		if len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "could not read the gomutator executable") {
 			t.Errorf("run %d: warnings = %q", i+1, rep.Warnings)
@@ -747,8 +746,8 @@ func TestRunCacheTimeoutLimit(t *testing.T) {
 	// The default limit of a launch (3 times the time of its test + 5 seconds) is longer than 1ns,
 	// so the results are not reused and the mutants are run again.
 	rep := run(0)
-	if rep.TestRuns != 5 || rep.Count(Timeout) != 0 {
-		t.Errorf("fourth run: test runs = %d, Timeout = %d, want 5 and 0", rep.TestRuns, rep.Count(Timeout))
+	if firstRuns(rep) != 5 || rep.Count(Timeout) != 0 {
+		t.Errorf("fourth run: test runs = %d, Timeout = %d, want 5 and 0", firstRuns(rep), rep.Count(Timeout))
 	}
 }
 
@@ -886,13 +885,13 @@ func TestRunMutatorsSubsetCache(t *testing.T) {
 		return rep
 	}
 	// Lower case and duplicates are accepted too.
-	if rep := run([]string{"ror", "ROR"}); len(rep.Results) != 20 || rep.TestRuns != 20 {
-		t.Fatalf("first run (ROR only): results = %d, test runs = %d, want 20 and 20", len(rep.Results), rep.TestRuns)
+	if rep := run([]string{"ror", "ROR"}); len(rep.Results) != 20 || firstRuns(rep) != 20 {
+		t.Fatalf("first run (ROR only): results = %d, test runs = %d, want 20 and 20", len(rep.Results), firstRuns(rep))
 	}
 	c.f.takeRuns()
 	rep := run(nil)
-	if len(rep.Results) != 34 || rep.Reused != 20 || rep.TestRuns != 14 {
-		t.Errorf("second run (all): results = %d, reused = %d, test runs = %d; want 34, 20, 14", len(rep.Results), rep.Reused, rep.TestRuns)
+	if len(rep.Results) != 34 || rep.Reused != 20 || firstRuns(rep) != 14 {
+		t.Errorf("second run (all): results = %d, reused = %d, test runs = %d; want 34, 20, 14", len(rep.Results), rep.Reused, firstRuns(rep))
 	}
 	for _, name := range c.f.takeRuns() {
 		if strings.Contains(name, ":<") || strings.Contains(name, ":>") {
@@ -905,9 +904,9 @@ func TestRunMutatorsSubsetCache(t *testing.T) {
 		if use != nil {
 			want = 20
 		}
-		if len(rep.Results) != want || rep.Reused != want || rep.Builds != 0 || rep.CoverBuilds != 0 || rep.TestRuns != 0 {
+		if len(rep.Results) != want || rep.Reused != want || rep.Builds != 0 || rep.CoverBuilds != 0 || firstRuns(rep) != 0 {
 			t.Errorf("run %d: results = %d, reused = %d, builds = %d (coverage: %d), test runs = %d; want %d, %d, 0, 0, 0",
-				i+3, len(rep.Results), rep.Reused, rep.Builds, rep.CoverBuilds, rep.TestRuns, want, want)
+				i+3, len(rep.Results), rep.Reused, rep.Builds, rep.CoverBuilds, firstRuns(rep), want, want)
 		}
 	}
 	if _, err := Run(context.Background(), Config{Mutators: []string{}, Dir: dir, tools: c.f}); err == nil {
@@ -938,8 +937,8 @@ func TestRunSinceCache(t *testing.T) {
 	parallelRun(t)
 	c := fakeSinceRepo(t)
 	rep := c.since("HEAD")
-	if len(rep.Results) != 5 || rep.TestRuns != 5 {
-		t.Fatalf("--since: results = %d, test runs = %d, want 5 and 5", len(rep.Results), rep.TestRuns)
+	if len(rep.Results) != 5 || firstRuns(rep) != 5 {
+		t.Fatalf("--since: results = %d, test runs = %d, want 5 and 5", len(rep.Results), firstRuns(rep))
 	}
 	for _, name := range c.f.takeRuns() {
 		if !strings.HasPrefix(name, "IsAdult ") {
@@ -948,14 +947,14 @@ func TestRunSinceCache(t *testing.T) {
 	}
 	// The same --since again: if nothing changed, nothing is built or tested.
 	rep = c.since("HEAD")
-	if len(rep.Results) != 5 || rep.Reused != 5 || rep.TestRuns != 0 || rep.CoverBuilds != 0 || rep.Builds != 0 {
+	if len(rep.Results) != 5 || rep.Reused != 5 || firstRuns(rep) != 0 || rep.CoverBuilds != 0 || rep.Builds != 0 {
 		t.Errorf("second --since: results = %d, reused = %d, test runs = %d, builds = %d (coverage: %d); want 5, 5, 0, 0, 0",
-			len(rep.Results), rep.Reused, rep.TestRuns, rep.Builds, rep.CoverBuilds)
+			len(rep.Results), rep.Reused, firstRuns(rep), rep.Builds, rep.CoverBuilds)
 	}
 	// Full run: reuse the 5 mutants evaluated with --since and evaluate the remaining 15.
 	rep = c.since("")
-	if len(rep.Results) != 20 || rep.Reused != 5 || rep.TestRuns != 15 {
-		t.Errorf("full run: results = %d, reused = %d, test runs = %d; want 20, 5, 15", len(rep.Results), rep.Reused, rep.TestRuns)
+	if len(rep.Results) != 20 || rep.Reused != 5 || firstRuns(rep) != 15 {
+		t.Errorf("full run: results = %d, reused = %d, test runs = %d; want 20, 5, 15", len(rep.Results), rep.Reused, firstRuns(rep))
 	}
 	for _, name := range c.f.takeRuns() {
 		if strings.HasPrefix(name, "IsAdult ") {
@@ -967,9 +966,9 @@ func TestRunSinceCache(t *testing.T) {
 	}
 	// Another full run does nothing.
 	rep = c.since("")
-	if rep.Builds != 0 || rep.CoverBuilds != 0 || rep.TestRuns != 0 || rep.Reused != 20 {
+	if rep.Builds != 0 || rep.CoverBuilds != 0 || firstRuns(rep) != 0 || rep.Reused != 20 {
 		t.Errorf("second full run: builds = %d (coverage: %d), test runs = %d, reused = %d; want 0, 0, 0, 20",
-			rep.Builds, rep.CoverBuilds, rep.TestRuns, rep.Reused)
+			rep.Builds, rep.CoverBuilds, firstRuns(rep), rep.Reused)
 	}
 }
 
@@ -978,8 +977,8 @@ func TestRunSinceCache(t *testing.T) {
 func TestRunSinceAfterFull(t *testing.T) {
 	parallelRun(t)
 	c := fakeSinceRepo(t)
-	if rep := c.since(""); rep.TestRuns != 20 {
-		t.Fatalf("first full run: test runs = %d, want 20", rep.TestRuns)
+	if rep := c.since(""); firstRuns(rep) != 20 {
+		t.Fatalf("first full run: test runs = %d, want 20", firstRuns(rep))
 	}
 	for i, since := range []string{"HEAD", "HEAD", ""} {
 		rep := c.since(since)
@@ -987,9 +986,9 @@ func TestRunSinceAfterFull(t *testing.T) {
 		if since != "" {
 			want = 5
 		}
-		if len(rep.Results) != want || rep.Reused != want || rep.Builds != 0 || rep.CoverBuilds != 0 || rep.TestRuns != 0 {
+		if len(rep.Results) != want || rep.Reused != want || rep.Builds != 0 || rep.CoverBuilds != 0 || firstRuns(rep) != 0 {
 			t.Errorf("run %d (--since=%q): results = %d, reused = %d, builds = %d (coverage: %d), test runs = %d; want %d, %d, 0, 0, 0",
-				i+2, since, len(rep.Results), rep.Reused, rep.Builds, rep.CoverBuilds, rep.TestRuns, want, want)
+				i+2, since, len(rep.Results), rep.Reused, rep.Builds, rep.CoverBuilds, firstRuns(rep), want, want)
 		}
 	}
 }
@@ -1043,8 +1042,8 @@ func TestNeedsSet(t *testing.T) {
 			t.Errorf("%s: %s (AllTests=%v), want Less evaluated with all tests and Unused as NoCoverage", key(r), r.Status, r.AllTests)
 		}
 	}
-	if rep.TestRuns != 5 {
-		t.Errorf("mutant runs = %d, want 5", rep.TestRuns)
+	if firstRuns(rep) != 5 {
+		t.Errorf("mutant runs = %d, want 5", firstRuns(rep))
 	}
 	for _, r := range c.f.runs {
 		if r.tests != "*" {

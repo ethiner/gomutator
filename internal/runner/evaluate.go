@@ -5,10 +5,11 @@ package runner
 //
 // Test binaries that run at the same time can disturb each other: tests that use the same fixed
 // port or file fail, wait for each other, or pass because they reach the server that another one
-// has started, and tests that depend on timing fail under load. None of this has anything to do
-// with the mutation. So tests run in parallel only to find out what passes. A failure there only
-// makes a mutant a suspect, and the verdict comes from a launch that has the machine to itself, as
-// far as this run is concerned (a quiet launch).
+// has started, and tests that depend on timing fail under load. A launch that is killed at its limit
+// can also leave something behind, such as a socket file, that makes the next launch of the test
+// fail, even if launches never overlap. None of this has anything to do with the mutation. So a
+// failure only makes a mutant a suspect, at any parallelism. The verdict comes from another launch
+// that has the machine to itself, as far as this run is concerned (a quiet launch).
 
 import (
 	"cmp"
@@ -23,9 +24,9 @@ import (
 	"github.com/ethiner/gomutator/internal/coverage"
 )
 
-// confirmRuns is how many times a test that failed while other tests were running must pass with
-// nothing else running before the failure is discarded. A test that fails with the probability p
-// regardless of other tests is then still detected with p × (1 − (1 − p)³) instead of p × p.
+// confirmRuns is how many times a test that failed must pass with nothing else running before the
+// failure is discarded. A mutant that makes a test fail with the probability p is then detected with
+// the probability p × (1 − (1 − p)³) instead of p × p.
 const confirmRuns = 3
 
 // recheckFloor and recheckShare limit the time spent on running contended tests again for the
@@ -51,7 +52,7 @@ type evaluation struct {
 	u *runUnit
 	// passes holds the launches that passed, of the first tests of u.pick.
 	passes []testPass
-	// suspect means that the next test of u.pick failed while other tests were running.
+	// suspect means that the next test of u.pick failed, which has to be confirmed.
 	suspect bool
 	// stall is the launch of the next test that stalled, or nil (evaluator.launch).
 	stall *launch
@@ -101,10 +102,10 @@ func (l *launch) stalled() bool { return l.status == Timeout && l.cpu < l.limit/
 //  2. Each failure is then confirmed with nothing else running (confirm). If it does not happen
 //     again, the rest of the tests of the mutant go into the next round.
 //
-// If only one mutant runs at once, a failure needs no confirmation. A launch that stalled
-// (launch.stalled) is made again in the next round, and only a second timeout counts.
+// A launch that stalled (launch.stalled) is made again in the next round, and only a second timeout
+// counts.
 //
-// The mutants that survived these rounds are then run again, with nothing else running:
+// The mutants that survived these rounds are then run again, with nothing else running (again):
 //
 //   - With the tests that are known by now to be affected by other tests, if other tests were
 //     running when they passed (recheck).
@@ -160,7 +161,6 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 					return 0, err
 				}
 				if e.r.Status == Survived {
-					s.contend(t)
 					e.passes = append(e.passes, testPass{quiet: true})
 				}
 				settled(e)
@@ -176,11 +176,9 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 	}
 	for _, e := range all {
 		if e.r.Status == Survived && e.u.together {
-			l, err := v.quietly(ctx, e, "")
-			if err != nil {
+			if err := v.again(ctx, e, ""); err != nil {
 				return 0, err
 			}
-			e.settle(s, l)
 		}
 		finished(e)
 	}
@@ -188,8 +186,8 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 }
 
 // advance runs the tests of e that are left, one at a time, until the verdict is settled, all of
-// them have passed, or something has to wait for the end of the round: a test that failed although
-// the round is not quiet (e.suspect), or one whose launch has to be made again.
+// them have passed, or something has to wait for the end of the round: a test that failed
+// (e.suspect), or one whose launch has to be made again. quiet means that nothing else is running.
 func (v *evaluator) advance(ctx context.Context, e *evaluation, quiet bool) error {
 	for !e.done() {
 		l, err := v.launch(ctx, e, e.u.pick[len(e.passes)])
@@ -200,7 +198,7 @@ func (v *evaluator) advance(ctx context.Context, e *evaluation, quiet bool) erro
 			return nil
 		case l.status == Survived:
 			e.passes = append(e.passes, testPass{took: l.took, quiet: quiet})
-		case l.status == Killed && !quiet:
+		case l.status == Killed:
 			e.suspect = true
 			return nil
 		default:
@@ -210,8 +208,9 @@ func (v *evaluator) advance(ctx context.Context, e *evaluation, quiet bool) erro
 	return nil
 }
 
-// confirm settles the verdict of e, for which test has failed, by running test again with nothing
-// else running. If it passes confirmRuns times, the failure is discarded: the verdict is still open.
+// confirm settles the verdict of e, for which test has failed (or all tests together if test is
+// empty), by running it again with nothing else running. If it passes confirmRuns times, the failure
+// is discarded, the verdict stays open, and the test is remembered as contended.
 func (v *evaluator) confirm(ctx context.Context, e *evaluation, test string) error {
 	for range confirmRuns {
 		l, err := v.quietly(ctx, e, test)
@@ -223,13 +222,28 @@ func (v *evaluator) confirm(ctx context.Context, e *evaluation, test string) err
 			return nil
 		}
 	}
+	v.s.contend(test)
+	return nil
+}
+
+// again runs test (or all tests together if test is empty) for e with nothing else running, and
+// settles the verdict of e unless it passes. A failure is confirmed like any other.
+func (v *evaluator) again(ctx context.Context, e *evaluation, test string) error {
+	l, err := v.quietly(ctx, e, test)
+	if err != nil {
+		return err
+	}
+	if l.status == Killed {
+		return v.confirm(ctx, e, test)
+	}
+	e.settle(v.s, l)
 	return nil
 }
 
 // recheck runs, for the mutants that survived, the contended tests again that passed while other
-// tests were running. A test that fails only because of other tests may also pass only because of
-// them (for example, if it connects to the server that another one has started on the same port). A
-// failure is confirmed like any other, because such a test may just be unreliable.
+// tests were running (again). A test that fails only because of other tests may also pass only
+// because of them (for example, if it connects to the server that another one has started on the
+// same port).
 //
 // This runs one test binary at a time, so it stops being worth it for slow tests that cover many
 // mutants. The tests are taken from the shortest to the longest total time of these passes, as long
@@ -264,13 +278,7 @@ func (v *evaluator) recheck(ctx context.Context, all []*evaluation, budget time.
 			if e.r.Status != Survived {
 				continue // settled by another test
 			}
-			l, err := v.quietly(ctx, e, t)
-			if err == nil && l.status == Killed {
-				err = v.confirm(ctx, e, t)
-			} else if err == nil {
-				e.settle(v.s, l)
-			}
-			if err != nil {
+			if err := v.again(ctx, e, t); err != nil {
 				return err
 			}
 		}

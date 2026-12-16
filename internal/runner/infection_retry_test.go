@@ -102,8 +102,8 @@ func TestRunCoverRetrySoloBroken(t *testing.T) {
 	if r := byName(got)["Pos >→<"]; r.Status != Killed || !r.together || !r.AllTests {
 		t.Errorf("Pos >→<: %s, together %v, AllTests %v; want Killed, true, true", r.Status, r.together, r.AllTests)
 	}
-	if rep.AloneChecks != 1 {
-		t.Errorf("got %d alone checks, want 1 (TestB)", rep.AloneChecks)
+	if rep.AloneChecks != 2 {
+		t.Errorf("got %d alone checks, want 2 (TestB, and again because it failed)", rep.AloneChecks)
 	}
 	want := []string{coverRetryWarning("example.com/inf", "TestB"), aloneFailureWarning("example.com/inf", "TestB", false)}
 	if !sameStrings(rep.Warnings, want) {

@@ -195,9 +195,9 @@ type Report struct {
 	Builds      int
 	CoverBuilds int // number of times coverage test binaries were built
 	TestRuns    int // number of test binary launches with a mutant active, including those that confirm a failure (one per test run alone; launches for recording infection and for alone checks are not included)
-	RecordRuns  int // number of test binary launches for recording infection (2 or 4 per test; see recordPasses, and skipOrder for skipping the runs that vary the order; runs made again because they failed while others were running, and tests recorded again after the wrappers were removed, are counted again)
+	RecordRuns  int // number of test binary launches for recording infection (2 or 4 per test; see recordPasses, and skipOrder for skipping the runs that vary the order; runs made again because they failed, and tests recorded again after the wrappers were removed, are counted again)
 	RecordSkips int // number of recording runs with varied map order that were skipped (2 for each test that did not reach a wrapped map range in its two natural-order runs)
-	AloneChecks int // number of test binary launches for checking tests alone with no mutant active (tests that could not be recorded and tests used with --no-infection; one per test, and one more if it failed while others were running)
+	AloneChecks int // number of test binary launches for checking tests alone with no mutant active (tests that could not be recorded and tests used with --no-infection; one per test, and one more if it failed)
 	Reused      int // number of mutants whose previous result was used
 	// Total is the number of mutants before narrowing with --since. Since is the value of --since.
 	Total int

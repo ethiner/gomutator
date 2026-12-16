@@ -3,6 +3,7 @@ package runner
 import (
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -157,81 +158,112 @@ func TestRunContendedCheck(t *testing.T) {
 	}
 }
 
-// TestRunConfirm checks which launches settle the verdict of Pos >→>= when TestA behaves differently
-// from launch to launch. With a parallelism of 2, the first launch happens while another one is
-// running, so a failure must happen again in one of 3 more launches. A launch that waits without
-// using the CPU counts only if the next one times out too.
-func TestRunConfirm(t *testing.T) {
-	const mutant = "Pos >→>="
-	for _, tc := range []struct {
-		parallel int
-		script   string // what TestA does, launch by launch (fakeTest.script); after that it passes
-		hang     bool   // after that, it uses the CPU until the limit
-		launches string
-		want     string
-	}{
-		{1, "", false, "TestA TestB", "Survived()"},
-		{1, "F", false, "TestA", "Killed(TestA)"},
-		{1, "", true, "TestA", "Timeout()"},
-		{1, "S", false, "TestA TestA TestB", "Survived()"},
-		{1, "SF", false, "TestA TestA", "Killed(TestA)"},
-		{1, "SS", false, "TestA TestA", "Timeout()"},
-		{1, "S", true, "TestA TestA", "Timeout()"},
-		{2, "", false, "TestA TestB", "Survived()"},
-		{2, "FF", false, "TestA TestA", "Killed(TestA)"},
-		{2, "FPPF", false, "TestA TestA TestA TestA", "Killed(TestA)"},
-		{2, "FPPPF", false, "TestA TestA TestA TestA TestB", "Survived()"},
-		{2, "", true, "TestA", "Timeout()"},
-		{2, "F", true, "TestA TestA", "Timeout()"},
-		{2, "S", false, "TestA TestA TestB", "Survived()"},
-		{2, "SS", false, "TestA TestA", "Timeout()"},
-		{2, "FSS", false, "TestA TestA TestA", "Timeout()"},
-		{2, "FSPPP", false, "TestA TestA TestA TestA TestA TestB", "Survived()"},
-		{2, "FPSPF", false, "TestA TestA TestA TestA TestA", "Killed(TestA)"},
-	} {
-		t.Run(fmt.Sprintf("parallel %d %q hang %v", tc.parallel, tc.script, tc.hang), func(t *testing.T) {
-			parallelRun(t)
-			a := &fakeTest{name: "TestA", covers: []string{"Pos"}, script: map[string]string{mutant: tc.script}, survive: []string{mutant}}
-			if tc.hang {
-				a.hang = a.survive
-			}
-			c := newFakeEnv(t, contendedModule, map[string][]*fakeTest{contendedPkg: {
-				a,
-				{name: "TestB", covers: []string{"Pos"}, weak: true, took: time.Second},
-			}})
-			c.cacheDir = ""
-			cfg := c.config()
-			cfg.Parallel = tc.parallel
-			rep, got := c.runConfig(cfg)
-			r := byName(got)[mutant]
-			if v := fmt.Sprintf("%s(%s)", r.Status, r.KilledBy); v != tc.want {
-				t.Errorf("got %s, want %s", v, tc.want)
-			}
-			if l := strings.Join(c.f.launches(mutant), " "); l != tc.launches {
-				t.Errorf("launches %s, want %s", l, tc.launches)
-			}
-			// A warning names TestA if a failure or a stall was discarded.
-			var want []string
-			if survived := r.Status == Survived; survived && strings.Contains(tc.script, "F") {
-				want = append(want, contendedPkg+": tests that failed only while other tests were running: TestA (1 time). They passed with nothing else running, so these failures were not counted. Such a test may use a fixed port or file, or be sensitive to load")
-			}
-			if strings.Contains(tc.script, "SP") || tc.script == "S" && !tc.hang {
-				want = append(want, contendedPkg+": test runs that reached the time limit while hardly using the CPU, but finished when run again: TestA (1 time, limit 5s, CPU time at most 0s). They were not counted as Timeout. Something outside the mutated code held them up, such as another test or a busy machine")
-			}
-			if !slices.Equal(rep.Warnings, want) {
-				t.Errorf("warnings %q, want %q", rep.Warnings, want)
-			}
-		})
+// TestRunLitter checks that a mutant is not Killed only because the launch before it left something
+// behind that makes the next launch of the test fail, whatever the mutation. This happens with
+// nothing else running too. With Pos >→<=, TestA hangs and is killed before it can clean up. With
+// Neg <→<=, TestD, which fails alone, does so in the launch that runs all tests together.
+func TestRunLitter(t *testing.T) {
+	parallelRun(t)
+	got := sameAtAnyParallelism(t, func() map[string][]*fakeTest {
+		return map[string][]*fakeTest{contendedPkg: {
+			{name: "TestA", covers: []string{"Pos"}, survive: []string{"Pos >→<", "Pos >→>=", "Pos >→==", "Pos >→!="}, hang: []string{"Pos >→<="}, litters: []string{"Pos >→<="}},
+			{name: "TestD", covers: []string{"Neg"}, alone: true, survive: []string{"Neg <→>", "Neg <→>=", "Neg <→==", "Neg <→!="}, hang: []string{"Neg <→<="}, litters: []string{"Neg <→<="}},
+		}}
+	})
+	for m, want := range map[string]string{"Pos >→<=": "Timeout()", "Neg <→<=": "Timeout()"} {
+		if got[m] != want {
+			t.Errorf("%s: %s, want %s", m, got[m], want)
+		}
+		delete(got, m)
+	}
+	for m, v := range got {
+		if v != "Survived()" {
+			t.Errorf("%s: %s, want Survived()", m, v)
+		}
 	}
 }
 
-// TestRunConfirmTogether checks that the launch that runs all tests together, which happens with
-// nothing else running, settles the verdict at once, unless it waits without using the CPU.
+// TestRunConfirm checks which launches settle the verdict of Pos >→>= when TestA behaves differently
+// from launch to launch. A failure must happen again in one of 3 more launches. A launch that waits
+// without using the CPU counts only if the next one times out too. The parallelism makes no
+// difference: if it is 1, the first launch happens with nothing else running, and the rule is the
+// same.
+func TestRunConfirm(t *testing.T) {
+	const mutant = "Pos >→>="
+	for _, tc := range []struct {
+		script   string // what TestA does, launch by launch (fakeTest.script); after that it passes
+		hang     bool   // after that, it uses the CPU until the limit
+		launches int    // of TestA
+		want     string
+	}{
+		{"", false, 1, "Survived()"},
+		{"F", false, 4, "Survived()"},
+		{"FF", false, 2, "Killed(TestA)"},
+		{"FPPF", false, 4, "Killed(TestA)"},
+		{"FPPPF", false, 4, "Survived()"},
+		{"", true, 1, "Timeout()"},
+		{"F", true, 2, "Timeout()"},
+		{"S", false, 2, "Survived()"},
+		{"S", true, 2, "Timeout()"},
+		{"SS", false, 2, "Timeout()"},
+		{"SF", false, 5, "Survived()"},
+		{"SFF", false, 3, "Killed(TestA)"},
+		{"FSS", false, 3, "Timeout()"},
+		{"FSPPP", false, 5, "Survived()"},
+		{"FPSPF", false, 5, "Killed(TestA)"},
+	} {
+		for _, parallel := range []int{1, 2} {
+			t.Run(fmt.Sprintf("parallel %d %q hang %v", parallel, tc.script, tc.hang), func(t *testing.T) {
+				parallelRun(t)
+				a := &fakeTest{name: "TestA", covers: []string{"Pos"}, script: map[string]string{mutant: tc.script}, survive: []string{mutant}}
+				after := "P"
+				if tc.hang {
+					a.hang, after = a.survive, "H"
+				}
+				c := newFakeEnv(t, contendedModule, map[string][]*fakeTest{contendedPkg: {
+					a,
+					{name: "TestB", covers: []string{"Pos"}, weak: true, took: time.Second},
+				}})
+				c.cacheDir = ""
+				cfg := c.config()
+				cfg.Parallel = parallel
+				rep, got := c.runConfig(cfg)
+				r := byName(got)[mutant]
+				if v := fmt.Sprintf("%s(%s)", r.Status, r.KilledBy); v != tc.want {
+					t.Errorf("got %s, want %s", v, tc.want)
+				}
+				launches := slices.Repeat([]string{"TestA"}, tc.launches)
+				if r.Status == Survived {
+					launches = append(launches, "TestB")
+				}
+				if l := c.f.allLaunches(mutant); !slices.Equal(l, launches) {
+					t.Errorf("launches %v, want %v", l, launches)
+				}
+				// A warning names TestA if a failure or a stall was discarded.
+				var want []string
+				did := (tc.script + strings.Repeat(after, 5))[:tc.launches]
+				if r.Status == Survived && strings.Contains(did, "F") {
+					want = append(want, contendedPkg+": tests that failed, but passed when run again with nothing else running: TestA (1 time). These failures were not counted. Such a test may use a fixed port or file, which another test may be using or may have left behind, or be sensitive to load")
+				}
+				if regexp.MustCompile("SF*P").MatchString(did) {
+					want = append(want, contendedPkg+": test runs that reached the time limit while hardly using the CPU, but finished when run again: TestA (1 time, limit 5s, CPU time at most 0s). They were not counted as Timeout. Something outside the mutated code held them up, such as another test or a busy machine")
+				}
+				if !slices.Equal(rep.Warnings, want) {
+					t.Errorf("warnings %q, want %q", rep.Warnings, want)
+				}
+			})
+		}
+	}
+}
+
+// TestRunConfirmTogether checks that the same rules apply to the launch that runs all tests
+// together.
 func TestRunConfirmTogether(t *testing.T) {
 	const mutant = "Pos >→>="
 	for _, tc := range []struct{ script, launches, want string }{
 		{"", "TestA *", "Survived()"},
-		{"F", "TestA *", "Killed(TestB)"},
+		{"F", "TestA * * * *", "Survived()"},
+		{"FF", "TestA * *", "Killed(TestB)"},
 		{"S", "TestA * *", "Survived()"},
 		{"SS", "TestA * *", "Timeout()"},
 	} {
@@ -244,20 +276,25 @@ func TestRunConfirmTogether(t *testing.T) {
 			c.cacheDir = ""
 			cfg := c.config()
 			cfg.Parallel = 2
-			_, got := c.runConfig(cfg)
+			rep, got := c.runConfig(cfg)
 			r := byName(got)[mutant]
 			if v := fmt.Sprintf("%s(%s)", r.Status, r.KilledBy); v != tc.want {
 				t.Errorf("got %s, want %s", v, tc.want)
 			}
-			if l := strings.Join(c.f.launches(mutant), " "); l != tc.launches {
+			if l := strings.Join(c.f.allLaunches(mutant), " "); l != tc.launches {
 				t.Errorf("launches %s, want %s", l, tc.launches)
+			}
+			if discarded := slices.ContainsFunc(rep.Warnings, func(w string) bool {
+				return strings.Contains(w, "tests that failed, but passed when run again with nothing else running: all tests together (1 time)")
+			}); discarded != (tc.script == "F") {
+				t.Errorf("warnings %q: discarded failure named = %v", rep.Warnings, discarded)
 			}
 		})
 	}
 }
 
-// TestRunRecheckLimit checks that the passes of a test that failed only while other tests were
-// running are made again only if this does not take too long. TestA and TestB are such tests, each
+// TestRunRecheckLimit checks that the passes of a test that is known to be affected by other tests
+// are made again only if this does not take too long. TestA and TestB are such tests, each
 // because of one mutant. Making the other passes again takes 4 times 1 second for TestA and 3 times
 // 3 seconds for TestB, and the limit for both is a little more than 10 seconds.
 func TestRunRecheckLimit(t *testing.T) {
@@ -270,13 +307,13 @@ func TestRunRecheckLimit(t *testing.T) {
 	cfg := c.config()
 	cfg.Parallel = 2
 	rep, _ := c.runConfig(cfg)
-	if l := strings.Join(c.f.launches("Pos >→<"), " "); l != "TestA TestB TestA" {
+	if l := strings.Join(c.f.allLaunches("Pos >→<"), " "); l != "TestA TestB TestA" {
 		t.Errorf("Pos >→<: launches %s, want TestA TestB TestA (only TestA is run again)", l)
 	}
-	if l := strings.Join(c.f.launches("Pos >→>="), " "); strings.Count(l, "TestA") != 4 {
+	if l := strings.Join(c.f.allLaunches("Pos >→>="), " "); strings.Count(l, "TestA") != 4 {
 		t.Errorf("Pos >→>=: launches %s, want TestA 4 times (it has already passed with nothing else running)", l)
 	}
-	want := contendedPkg + ": tests that fail only while other tests are running may also pass only then, but running these again for the mutants that survived them would have taken too long: TestB. Mutants that they detect may be reported as Survived (--parallel 1 avoids this)"
+	want := contendedPkg + ": tests whose failures did not happen again may also have passed only because of other tests that were running, but running these again for the mutants that survived them would have taken too long: TestB. Mutants that they detect may be reported as Survived (--parallel 1 avoids this)"
 	if len(rep.Warnings) != 2 || rep.Warnings[1] != want {
 		t.Errorf("warnings %q, want the second one to be %q", rep.Warnings, want)
 	}

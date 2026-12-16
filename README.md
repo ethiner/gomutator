@@ -199,7 +199,7 @@ Neither flag is part of the key of the previous results. When you stop excluding
 3. **Measure coverage.** A coverage binary is built from the original sources, and each test of the package is run alone to find the tests that cover each mutant. Previous results are then reused for the mutants whose function and covering tests have not changed (for a Killed mutant, the test that detected it is enough).
 4. **Build.** One test binary that contains all mutants of the package is built. If the build fails, the site that causes the error is excluded (its mutants become CompileError), and the build is tried again.
 5. **Record.** The covering tests are run alone with no mutant active to find the mutants whose value each test changes.
-6. **Evaluate.** For each mutant, those tests and the fast ones are run alone, one at a time, with the mutant selected by an environment variable. The first failure or timeout ends the evaluation of that mutant. Several mutants are evaluated at the same time, and each failure is then [confirmed with nothing else running](#tests-that-disturb-each-other).
+6. **Evaluate.** For each mutant, those tests and the fast ones are run alone, one at a time, with the mutant selected by an environment variable. The first failure or timeout ends the evaluation of that mutant. Several mutants are evaluated at the same time, and each failure has to [happen again with nothing else running](#tests-that-disturb-each-other).
 
 Steps 2 to 6 are done for one package at a time. The results are then saved in `.gomutator/`.
 
@@ -231,25 +231,26 @@ Tests that do not pass reliably are handled as follows.
 
 - A test whose recording failed is run alone with no mutant active to check that it passes before it is used, and a warning names it.
 - A test that failed during the coverage measurement (which runs in parallel) is run alone once more after the measurement. If it passes, it does not count as a test that fails alone and is used like any other test, and a warning names it.
-- A test that fails alone (and fails again when retried), or that failed both the recording and the check alone, may depend on what other tests leave behind. Such a test is never run alone to evaluate a mutant. A mutant that it covers is first evaluated with the other covering tests as usual. If it survives them, all tests of the package are run together once in one process, with nothing else running at the same time. If that run fails, the mutant is Killed, which then means "fails when all tests run together". A warning names these tests, and all tests of the package count as used for the verdict of such a mutant.
+- A test that fails alone (and fails again when retried), or that failed both the recording and the check alone, may depend on what other tests leave behind. Such a test is never run alone to evaluate a mutant. A mutant that it covers is first evaluated with the other covering tests as usual. If it survives them, all tests of the package are run together once in one process, with nothing else running at the same time. If that run fails, and fails again when repeated, the mutant is Killed, which then means "fails when all tests run together". A warning names these tests, and all tests of the package count as used for the verdict of such a mutant.
 - What a test that fails alone covers cannot be measured by running it alone. Instead, all tests are run together once with and once without these tests, and the code whose execution counts differ is taken to be covered by them.
 
 ### Tests that disturb each other
 
-gomutator runs several test binaries at once (`--parallel`). Tests that use the same fixed port or file can then make each other fail, and tests that depend on timing can fail under load. Such a failure says nothing about the mutation, so it does not count. "With nothing else running" below means that gomutator runs no other test binary at that time.
+gomutator runs several test binaries at once (`--parallel`). Tests that use the same fixed port or file can then make each other fail, and tests that depend on timing can fail under load. A test that is stopped at its time limit cannot clean up, and what it leaves behind, such as a socket file, can make the next test fail. Such failures say nothing about the mutation, so they do not count. "With nothing else running" below means that gomutator runs no other test binary at that time.
 
-- If a test fails while others are running, it is run again with nothing else running. If it fails again, the mutant is Killed. If it passes 3 times in a row, the failure is discarded, and the evaluation of the mutant goes on with the next test.
-- A test that fails only because of others may also pass only because of them, for example by connecting to a server that another test has started on the same port. For the mutants that survived, the passes of such a test are therefore repeated with nothing else running. This takes at most 10 seconds plus 10% of the time spent on these mutants so far. A warning names the tests for which it would take longer.
+- If a test fails, it is run again with nothing else running. If it fails again, the mutant is Killed. If it passes 3 times in a row, the failure is discarded, and the evaluation of the mutant goes on with the next test.
+- A test whose failure was discarded may also pass only because of others, for example by connecting to a server that another test has started on the same port. For the mutants that survived, the passes of such a test are therefore repeated with nothing else running. This takes at most 10 seconds plus 10% of the time spent on these mutants so far. A warning names the tests for which it would take longer.
 - If a test binary reaches its limit but has used the CPU for less than half of that time, something outside the mutated code may have held it up. It is run again, and only a second timeout counts.
-- Recordings and checks with no mutant active that fail while others are running are also repeated with nothing else running.
+- Checks with no mutant active that fail are also repeated with nothing else running. A recording that fails is repeated only if other tests were running. Otherwise, the test is simply run for every mutant that it covers.
 
-Warnings name these tests. With `--parallel 1`, nothing ever runs at the same time, so failures are not confirmed and count at once.
+Failures and timeouts count in the same way with any `--parallel`. Warnings name the tests whose failures or timeouts did not count.
 
 Some cases remain:
 
 - A test that passes because of another one, but never fails because of one, is not noticed. `--parallel 1` avoids this.
 - gomutator does not know about other programs, such as a development server that uses the same port.
-- If a mutation makes a test fail only sometimes, the mutant is a little more likely to survive than with `--parallel 1`, because the failure has to happen twice.
+- If something that a test left behind makes it fail every time from then on, and not just once, the failure happens again. Mutants evaluated after that are then Killed regardless of the mutation.
+- If a mutation makes a test fail only sometimes, the mutant can survive although the test failed once, because the failure has to happen twice.
 
 ### Turning off the selection
 

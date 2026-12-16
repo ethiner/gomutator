@@ -235,7 +235,7 @@ func TestRunCrossPackage(t *testing.T) {
 	}
 	// Only >→>= runs in the binary of e2e.
 	var e2e []string
-	for _, run := range c.f.runs {
+	for _, run := range c.f.firstRuns() {
 		if run.src == "example.com/cross/e2e" {
 			e2e = append(e2e, run.name)
 		}
@@ -455,9 +455,8 @@ func TestRunCrossPackageReal(t *testing.T) {
 	checkCross(t, "./...", rep, crossAll)
 	// In a.TestSign (Sign(5) and Sign(-5)), the value of b.Pos >→>= does not change, so it is not
 	// run in a; it is run in e2e.TestZero (Pos(0)) and detected (the earlier method would need 10
-	// runs). Every run fails, and each failure is confirmed by another run, except that one: it is
-	// the only run with e2e, so nothing else was running.
-	expectRuns(t, "./...", rep, 2, 2, 9+8)
+	// runs).
+	expectRuns(t, "./...", rep, 2, 2, 9)
 	for _, r := range rep.Results {
 		if crossKey(r) == "b/Pos:>→>=" && (r.Uninfected || !r.Narrowed) {
 			t.Errorf("b.Pos >→>=: Uninfected = %v, Narrowed = %v; want false, true (Killed with the tests of a left out)", r.Uninfected, r.Narrowed)
@@ -842,7 +841,7 @@ func TestRunCrossPackageScope(t *testing.T) {
 	all["b/Pos:>→>="] = crossWant{Killed, "e2e.TestZero"}
 	ranElsewhere := func() []string {
 		var out []string
-		for _, r := range c.f.runs {
+		for _, r := range c.f.firstRuns() {
 			if strings.HasPrefix(r.name, "Pos ") && r.src != "example.com/cross/b" {
 				out = append(out, r.src)
 			}

@@ -5,8 +5,10 @@ package runner
 // This file checks verdicts and the reuse of previous results in every case of a fixed scope. Run
 // it before committing a change to how verdicts are decided, how previous results are reused, or
 // how they are saved. It is excluded from go test ./... by the build tag verify because the whole
-// check takes a little over an hour on a machine with 20 logical CPUs. To run one scope only, add its
-// name (see TestVerifyReuse) to -run, as in -run TestVerifyReuse/contention.
+// check takes between half an hour and a little over an hour on a machine with 20 logical CPUs. If
+// the machine is busy with something else, the timeouts scope may fail because a launch starts too
+// late (see slack). To run one scope only, add its name (see TestVerifyReuse) to -run, as in
+// -run TestVerifyReuse/contention.
 //
 //	go test -tags verify -run TestVerifyReuse -count=1 -timeout 180m ./internal/runner
 //
@@ -1299,14 +1301,14 @@ func contended(w vWorld, t string, ledger []vExec) bool {
 //     active (passedAlone), and it does not fail alone in the current world. Then only launches that
 //     run it alone count.
 //   - It does not: it fails alone in the current world (it would be in coverage.Map.Failed now), or
-//     it failed or timed out in an alone check in ledger without evidence that it passes. Then only
-//     launches that run all tests of its test source together count.
+//     its alone checks in ledger failed or timed out (aloneFailed). Then only launches that run all
+//     tests of its test source together count.
 //
 // A test in neither state (for example, one that failed alone in the coverage measurement of that
 // run but passes now, or one whose alone check is missing) backs nothing.
 //
-// A failure while another launch was running (vExec.loud) backs nothing, and neither does a launch
-// of all tests together while another one was running.
+// A failure counts only if it happens twice, the second time while no other launch is running
+// (vExec.loud). A launch of all tests together while another one was running does not count.
 //
 //   - Survived: there is at least one candidate test. Every one that passes alone ran alone with its
 //     current content against this mutant (in its current scope) and passed. With the mark of
@@ -1317,10 +1319,10 @@ func contended(w vWorld, t string, ledger []vExec) bool {
 //     is exactly the candidate tests and all tests of the test sources that ran together. A test
 //     that failed against this mutant while another launch was running passed confirmRuns times with
 //     nothing else running, and one that is contended passed at least once that way.
-//   - Killed: the test that failed is a candidate test that passes alone, and it failed alone with
-//     its current content against this mutant. Or it failed when all tests of its test source ran
-//     together, some candidate test of that test source does not pass alone, and those that do all
-//     passed alone or were left out (running together comes last).
+//   - Killed: the test that failed is a candidate test that passes alone, and it failed alone
+//     (twice, see above) with its current content against this mutant. Or it did when all tests of
+//     its test source ran together, some candidate test of that test source does not pass alone, and
+//     those that do all passed alone or were left out (running together comes last).
 //   - Timeout: two launches of a candidate test (alone, or together, as above) ran for at least the
 //     current limit (minus slack) without finishing (the fake test binary uses no CPU while it
 //     waits).
@@ -1347,8 +1349,9 @@ func backedIn(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string)
 		}
 		return n
 	}
-	ran := func(alone bool, result, test string) bool {
-		return count(alone, !alone || result == "fail", result, test, 0) > 0
+	passed := func(alone bool, test string) bool { return count(alone, !alone, "pass", test, 0) > 0 }
+	failed := func(alone bool, test string) bool {
+		return count(alone, !alone, "fail", test, 0) >= 2 && count(alone, true, "fail", test, 0) > 0
 	}
 	timedOut := func(alone bool, test string) bool {
 		return count(alone, !alone, "timeout", test, c.limit()-slack(c.limit())) >= 2
@@ -1361,9 +1364,9 @@ func backedIn(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string)
 			return fmt.Sprintf("Uninfected, but %s was not recorded in all the passes it needs with its current content without infecting this mutant", t)
 		case count(true, false, "fail", t, 0) > 0 && count(true, true, "pass", t, 0) < confirmRuns:
 			return fmt.Sprintf("%s failed against this mutant, but did not then pass %d times with nothing else running", t, confirmRuns)
-		case ran(true, "pass", t) && contended(w, t, ledger) && count(true, true, "pass", t, 0) == 0:
+		case passed(true, t) && contended(w, t, ledger) && count(true, true, "pass", t, 0) == 0:
 			return fmt.Sprintf("%s fails only while other launches are running, but passed against this mutant only while one was running", t)
-		case ran(true, "pass", t), (v.narrowed || v.uninfected || together(t)) && uninfected(w, v.id, t, ledger):
+		case passed(true, t), (v.narrowed || v.uninfected || together(t)) && uninfected(w, v.id, t, ledger):
 			return ""
 		}
 		return fmt.Sprintf("%s did not pass alone with its current content against this mutant (and no recording shows that it was not infected)", t)
@@ -1373,7 +1376,7 @@ func backedIn(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string)
 		if len(cand) == 0 {
 			return "Survived is backed", "Survived, but there are no candidate tests"
 		}
-		if w.fast && slices.Contains(cand, vTestB) && !ran(true, "pass", vTestB) {
+		if w.fast && slices.Contains(cand, vTestB) && !passed(true, vTestB) {
 			return "fast tests are run", fmt.Sprintf("%s is fast, but it did not run and pass with its current content against this mutant", vTestB)
 		}
 		tests := slices.Clone(cand)
@@ -1393,7 +1396,7 @@ func backedIn(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string)
 				return "marks are backed", fmt.Sprintf("Uninfected, but %s does not pass alone, so it was not recorded", t)
 			}
 			for _, u := range w.testsOf(t) {
-				if !ran(false, "pass", u) {
+				if !passed(false, u) {
 					return "Survived is backed", fmt.Sprintf("%s does not pass alone, and %s did not pass together with all tests of its test source against this mutant", t, u)
 				}
 				if !slices.Contains(tests, u) {
@@ -1405,11 +1408,11 @@ func backedIn(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string)
 			return "Survived is backed", fmt.Sprintf("Tests is %v, not %v", v.tests, tests)
 		}
 	case "Killed":
-		if slices.Contains(cand, v.killedBy) && alone(v.killedBy) && ran(true, "fail", v.killedBy) {
+		if slices.Contains(cand, v.killedBy) && alone(v.killedBy) && failed(true, v.killedBy) {
 			return "", ""
 		}
-		if !together(v.killedBy) || !ran(false, "fail", v.killedBy) {
-			return "Killed is backed", fmt.Sprintf("%q did not fail with its current content against this mutant in a launch that counts (with nothing else running, and alone if it passes alone, or else together with all tests; candidate tests %v)", v.killedBy, cand)
+		if !together(v.killedBy) || !failed(false, v.killedBy) {
+			return "Killed is backed", fmt.Sprintf("%q did not fail with its current content against this mutant in launches that count (twice, the second time with nothing else running, and alone if it passes alone, or else together with all tests; candidate tests %v)", v.killedBy, cand)
 		}
 		for _, t := range cand {
 			if alone(t) && slices.Contains(w.testsOf(v.killedBy), t) {
@@ -1683,8 +1686,9 @@ func timeoutScope() vScope {
 //     alone.
 //  4. For a test that fails alone in the coverage measurement, what counts is whether it does in the
 //     current world.
-//  5. What happens while another launch is running backs neither a failure nor, for a test that
-//     fails only then, a pass. A timeout counts only if it happens twice.
+//  5. A failure and a timeout count only if they happen twice, the second time with nothing else
+//     running for a failure. What happens while another launch is running does not back a pass of a
+//     test that fails only then.
 func TestVerifyReuseLedger(t *testing.T) {
 	// base makes the line of an alone check with no mutant active, and run the line of an
 	// evaluation launch of mutant id. step is the number of the run.
@@ -1719,6 +1723,8 @@ func TestVerifyReuseLedger(t *testing.T) {
 	failed := vExec{id: -1, test: vTestBV, version: depP.version(vTestBV), result: "fail", base: true, alone: true, cov: true}
 	passAll := []vExec{run(depP, 0, 0, vTestB, "pass", false, 0), run(depP, 0, 0, vTestBE, "pass", false, 0), run(depP, 0, 0, vTestBV, "pass", false, 0)}
 	crossW := vWorld{out0B: "pass", out0A: "fail", out1A: "pass"}
+	// twice repeats the last line, as for a failure or timeout that happened again.
+	twice := func(es ...vExec) []vExec { return append(es, es[len(es)-1]) }
 	// loud marks lines as launches during which another one was running.
 	loud := func(es ...vExec) []vExec {
 		for i := range es {
@@ -1744,45 +1750,49 @@ func TestVerifyReuseLedger(t *testing.T) {
 	}{
 		// Guard 3: a test is used alone in this run without checking it (its check timed out or
 		// failed in another run).
-		{"guard 3, Killed", hangF, vConfig{}, []vExec{base(hangF, 0, vTestB, "timeout"), run(hangF, 1, 0, vTestB, "fail", true, 0)},
+		{"guard 3, Killed", hangF, vConfig{}, slices.Concat(twice(base(hangF, 0, vTestB, "timeout")), twice(run(hangF, 1, 0, vTestB, "fail", true, 0))),
 			killed(vTestB, vTestB), "Killed is backed"},
-		{"guard 3, Survived", hangP, vConfig{}, []vExec{base(hangP, 0, vTestB, "timeout"), run(hangP, 1, 0, vTestB, "pass", true, 0)},
+		{"guard 3, Survived", hangP, vConfig{}, append(twice(base(hangP, 0, vTestB, "timeout")), run(hangP, 1, 0, vTestB, "pass", true, 0)),
 			survived(0, vTestB), "Survived is backed"},
 		{"guard 3, run where A is fixed after a run where it failed with no mutant active", plainP, vConfig{cross: true},
-			[]vExec{base(plainP, 0, vTestA, "fail"), run(plainP, 1, 1, vTestA, "pass", true, 0)}, survived(1, vTestA), "Survived is backed"},
+			append(twice(base(plainP, 0, vTestA, "fail")), run(plainP, 1, 1, vTestA, "pass", true, 0)), survived(1, vTestA), "Survived is backed"},
 		{"control for guard 3, timeout and together launch in the same run", hangF, vConfig{},
-			[]vExec{base(hangF, 1, vTestB, "timeout"), run(hangF, 1, 0, vTestB, "fail", false, 0)}, killed(vTestB, vTestB), ok},
+			append(twice(base(hangF, 1, vTestB, "timeout")), twice(run(hangF, 1, 0, vTestB, "fail", false, 0))...), killed(vTestB, vTestB), ok},
+		{"control for guard 3, together launch that failed only once", hangF, vConfig{},
+			append(twice(base(hangF, 1, vTestB, "timeout")), run(hangF, 1, 0, vTestB, "fail", false, 0)), killed(vTestB, vTestB), "Killed is backed"},
+		{"control for guard 3, only one timeout of the check", hangF, vConfig{},
+			append(twice(run(hangF, 1, 0, vTestB, "fail", false, 0)), base(hangF, 1, vTestB, "timeout")), killed(vTestB, vTestB), "Killed is backed"},
 		// Guard 2 (same run): even if the test passed alone in an earlier run, the tests may run
 		// together if the check of this run stalls.
 		{"guard 2, stall in the same run allows a together launch", plainF, vConfig{},
-			[]vExec{base(plainF, 0, vTestB, "pass"), base(plainF, 1, vTestB, "timeout"), run(plainF, 1, 0, vTestB, "fail", false, 0)},
+			append(twice(base(plainF, 0, vTestB, "pass"), base(plainF, 1, vTestB, "timeout")), twice(run(plainF, 1, 0, vTestB, "fail", false, 0))...),
 			killed(vTestB, vTestB), ok},
 		{"guard 2, run without a stall does not allow a together launch", plainF, vConfig{},
-			[]vExec{base(plainF, 0, vTestB, "pass"), run(plainF, 1, 0, vTestB, "fail", false, 0)}, killed(vTestB, vTestB), "Killed is backed"},
+			twice(base(plainF, 0, vTestB, "pass"), run(plainF, 1, 0, vTestB, "fail", false, 0)), killed(vTestB, vTestB), "Killed is backed"},
 		{"guard 2, run with a stall does not allow an alone launch", plainF, vConfig{},
-			[]vExec{base(plainF, 0, vTestB, "pass"), base(plainF, 1, vTestB, "timeout"), run(plainF, 1, 0, vTestB, "fail", true, 0)},
+			append(twice(base(plainF, 0, vTestB, "pass"), base(plainF, 1, vTestB, "timeout")), twice(run(plainF, 1, 0, vTestB, "fail", true, 0))...),
 			killed(vTestB, vTestB), "Killed is backed"},
 		// Guard 2 (per unit): the tests may run together if the check of another test of the same
 		// test source stalls. A stall in another test source does not allow it.
 		{"guard 2, stall of a test of the unit allows a together launch", trio, vConfig{},
-			[]vExec{base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "timeout"), base(trio, 0, vTestBV, "pass"),
-				run(trio, 0, 0, vTestB, "pass", true, 0), run(trio, 0, 0, vTestBV, "pass", true, 0), run(trio, 0, 0, vTestBE, "fail", false, 0)},
+			append(twice(base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBV, "pass"), base(trio, 0, vTestBE, "timeout")),
+				twice(run(trio, 0, 0, vTestB, "pass", true, 0), run(trio, 0, 0, vTestBV, "pass", true, 0), run(trio, 0, 0, vTestBE, "fail", false, 0))...),
 			killed(vTestBE, vTestB, vTestBE, vTestBV), ok},
 		{"guard 2, unit without a stall does not allow a together launch", trio, vConfig{},
-			[]vExec{base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "pass"), base(trio, 0, vTestBV, "pass"),
-				run(trio, 0, 0, vTestBE, "fail", false, 0)}, killed(vTestBE, vTestB, vTestBE, vTestBV), "Killed is backed"},
+			twice(base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "pass"), base(trio, 0, vTestBV, "pass"),
+				run(trio, 0, 0, vTestBE, "fail", false, 0)), killed(vTestBE, vTestB, vTestBE, vTestBV), "Killed is backed"},
 		{"guard 2, together launch before the tests that pass alone", trio, vConfig{},
-			[]vExec{base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "timeout"), base(trio, 0, vTestBV, "pass"),
-				run(trio, 0, 0, vTestB, "pass", true, 0), run(trio, 0, 0, vTestBE, "fail", false, 0)},
+			append(twice(base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBV, "pass"), base(trio, 0, vTestBE, "timeout")),
+				twice(run(trio, 0, 0, vTestB, "pass", true, 0), run(trio, 0, 0, vTestBE, "fail", false, 0))...),
 			killed(vTestBE, vTestB, vTestBE, vTestBV), "running together comes last"},
 		// A test that fails alone in the coverage measurement (TestBV in depP and depF).
 		{"fails alone, all tests pass together", depP, vConfig{}, slices.Concat(pass2, []vExec{failed}, passAll),
 			survived(0, vTestB, vTestBE, vTestBV), ok},
 		{"fails alone, no together launch", depP, vConfig{}, slices.Concat(pass2, []vExec{failed}),
 			survived(0, vTestB, vTestBE, vTestBV), "Survived is backed"},
-		{"fails alone, fails together", depF, vConfig{}, slices.Concat(pass2, []vExec{failed, run(depF, 0, 0, vTestBV, "fail", false, 0)}),
+		{"fails alone, fails together", depF, vConfig{}, slices.Concat(pass2, twice(failed, run(depF, 0, 0, vTestBV, "fail", false, 0))),
 			killed(vTestBV, vTestB, vTestBE, vTestBV), ok},
-		{"fails alone, its alone launch does not count", depF, vConfig{}, slices.Concat(pass2, []vExec{failed, run(depF, 0, 0, vTestBV, "fail", true, 0)}),
+		{"fails alone, its alone launch does not count", depF, vConfig{}, slices.Concat(pass2, twice(failed, run(depF, 0, 0, vTestBV, "fail", true, 0))),
 			killed(vTestBV, vTestB, vTestBE, vTestBV), "Killed is backed"},
 		{"failed alone at the time and passes alone now", trioP, vConfig{}, slices.Concat(pass2, []vExec{failed}, passAll),
 			survived(0, vTestB, vTestBE, vTestBV), "Survived is backed"},
@@ -1790,7 +1800,7 @@ func TestVerifyReuseLedger(t *testing.T) {
 			slices.Concat(pass2, []vExec{base(depP, 0, vTestBV, "pass"), run(depP, 0, 0, vTestBV, "pass", true, 0)}),
 			survived(0, vTestB, vTestBE, vTestBV), "Survived is backed"},
 		{"guard 2, stall in another test source does not allow a together launch", crossW, vConfig{cross: true, all: true},
-			[]vExec{base(crossW, 0, vTestB, "timeout"), base(crossW, 0, vTestA, "pass"), run(crossW, 0, 0, vTestA, "fail", false, 0)},
+			append(twice(base(crossW, 0, vTestA, "pass"), base(crossW, 0, vTestB, "timeout")), twice(run(crossW, 0, 0, vTestA, "fail", false, 0))...),
 			killed(vTestA, vTestB, vTestA), "Killed is backed"},
 		// Timeout: the line of an alone timeout with no mutant active (including the lines added
 		// for stalls) does not back Timeout. The timeout of a together launch is accepted only if
@@ -1804,13 +1814,17 @@ func TestVerifyReuseLedger(t *testing.T) {
 		{"Timeout, alone launch", plainP, vConfig{}, []vExec{base(plainP, 0, vTestB, "pass"), hung, hung}, timeout(vTestB), ok},
 		{"Timeout, only one launch", plainP, vConfig{}, []vExec{base(plainP, 0, vTestB, "pass"), hung}, timeout(vTestB), "Timeout is backed"},
 		{"Timeout, together launch with a stall in the same run", plainP, vConfig{},
-			[]vExec{base(plainP, 0, vTestB, "timeout"), hungAll, hungAll}, timeout(vTestB), ok},
+			append(twice(base(plainP, 0, vTestB, "timeout")), hungAll, hungAll), timeout(vTestB), ok},
 		{"Timeout, together launch without a stall", plainP, vConfig{}, []vExec{hungAll, hungAll}, timeout(vTestB), "Timeout is backed"},
 		{"Timeout, together launch with a stall in another run", plainP, vConfig{},
-			[]vExec{base(plainP, 0, vTestB, "timeout"), run(plainP, 1, 0, vTestB, "timeout", false, 4900*time.Millisecond), run(plainP, 1, 0, vTestB, "timeout", false, 4900*time.Millisecond)},
+			append(twice(base(plainP, 0, vTestB, "timeout")), twice(run(plainP, 1, 0, vTestB, "timeout", false, 4900*time.Millisecond))...),
 			timeout(vTestB), "Timeout is backed"},
-		// While another launch is running.
-		{"loud failure", plainF, vConfig{}, append(loud(run(plainF, 0, 0, vTestB, "fail", true, 0)), base(plainF, 0, vTestB, "pass")),
+		// Failures, and what happens while another launch is running.
+		{"one failure", plainF, vConfig{}, []vExec{base(plainF, 0, vTestB, "pass"), run(plainF, 0, 0, vTestB, "fail", true, 0)},
+			killed(vTestB, vTestB), "Killed is backed"},
+		{"two failures", plainF, vConfig{}, twice(base(plainF, 0, vTestB, "pass"), run(plainF, 0, 0, vTestB, "fail", true, 0)),
+			killed(vTestB, vTestB), ok},
+		{"two loud failures", plainF, vConfig{}, append(loud(twice(run(plainF, 0, 0, vTestB, "fail", true, 0))...), base(plainF, 0, vTestB, "pass")),
 			killed(vTestB, vTestB), "Killed is backed"},
 		{"loud failure, then a quiet one", plainF, vConfig{},
 			append(loud(run(plainF, 0, 0, vTestB, "fail", true, 0)), base(plainF, 0, vTestB, "pass"), run(plainF, 0, 0, vTestB, "fail", true, 0)),
@@ -1823,7 +1837,7 @@ func TestVerifyReuseLedger(t *testing.T) {
 		{"loud pass of such a test, then a quiet one", plainP, vConfig{},
 			append(loud(run(plainP, 0, 0, vTestB, "pass", true, 0), base(plainP, 0, vTestB, "fail")), passB(1)...), survived(0, vTestB), ok},
 		{"loud failure of the alone check does not allow a together launch", plainF, vConfig{},
-			append(loud(base(plainF, 0, vTestB, "fail")), run(plainF, 0, 0, vTestB, "fail", false, 0)), killed(vTestB, vTestB), "Killed is backed"},
+			append(loud(twice(base(plainF, 0, vTestB, "fail"))...), twice(run(plainF, 0, 0, vTestB, "fail", false, 0))...), killed(vTestB, vTestB), "Killed is backed"},
 		{"loud together launch", depP, vConfig{}, slices.Concat(pass2, []vExec{failed}, loud(slices.Clone(passAll)...)),
 			survived(0, vTestB, vTestBE, vTestBV), "Survived is backed"},
 	} {
@@ -2083,12 +2097,20 @@ func passedAlone(w vWorld, t string, ledger []vExec) bool {
 
 // aloneFailed reports whether ledger, the ledger of one run, shows that there was no evidence that
 // test t passes alone with its current content: an alone check with no mutant active failed or timed
-// out with nothing else running, and nothing else shows that it passes. A failure in the coverage
-// measurement does not count (whether the test fails there now depends on the current world).
+// out twice, the second time with nothing else running, and nothing else shows that it passes. A
+// failure in the coverage measurement does not count (whether the test fails there now depends on
+// the current world).
 func aloneFailed(w vWorld, t string, ledger []vExec) bool {
-	return !passedAlone(w, t, ledger) && slices.ContainsFunc(ledger, func(e vExec) bool {
-		return e.base && !e.cov && !e.loud && e.test == t && e.version == w.version(t) && e.result != "pass"
-	})
+	all, quiet := 0, 0
+	for _, e := range ledger {
+		if e.base && !e.cov && e.test == t && e.version == w.version(t) && e.result != "pass" {
+			all++
+			if !e.loud {
+				quiet++
+			}
+		}
+	}
+	return !passedAlone(w, t, ledger) && all >= 2 && quiet > 0
 }
 
 // uninfected reports whether ledger, the ledger of one run, backs that test t was recorded with its

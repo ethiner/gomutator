@@ -220,7 +220,9 @@ func (s *testSource) candidates(results []MutantResult, batch []int, want func(t
 // runs without reaching a wrapped map range, the two runs that vary the order are skipped;
 // skipOrder). A run that fails while others are running is made again with nothing else running, so
 // that tests that disturb each other do not change which tests are run for a mutant. (One that
-// reaches its limit is not, because that would take too long.)
+// reaches its limit is not, because that would take too long.) A run that fails with nothing else
+// running is not made again: without it, the test is not left out for any mutant, which is safe,
+// while one pass after a failure is weak evidence that the test does not infect a mutant.
 func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
 	tests := s.candidates(results, batch, func(t string) bool { return s.rec[t] == nil })
 	if len(tests) == 0 {
@@ -318,10 +320,10 @@ func (s *testSource) recordedAlone(t string) bool {
 // recording failed, timed out, or could not be read; with --no-infection, which does not record,
 // all tests). It runs each of them alone with the switch binary and no mutant active and remembers
 // the result in s.alone (once per test per Run). The limit is the same as for recording
-// (recordTimeout), and exceeding it counts as a failure. A test that fails while others are running
-// is checked again with nothing else running, and only that result counts: a test that fails alone
-// is evaluated in a different way, so a wrong result here can change verdicts. Cancellation and
-// failure to launch are errors.
+// (recordTimeout), and exceeding it counts as a failure. A test that fails is checked again with
+// nothing else running, and only that result counts: a test that fails alone is evaluated in a
+// different way, so a wrong result here can change verdicts. Cancellation and failure to launch are
+// errors.
 func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
 	tests := s.candidates(results, batch, func(t string) bool {
 		_, done := s.alone[t]
@@ -355,18 +357,16 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 		return err
 	}
 	e.rep.AloneChecks += len(tests)
-	if !isQuiet(e.cfg.Parallel, len(tests)) {
-		for j, t := range tests {
-			if ok[j] {
-				continue
-			}
-			if err := one(j); err != nil {
-				return err
-			}
-			e.rep.AloneChecks++
-			if ok[j] {
-				s.contend(t)
-			}
+	for j, t := range tests {
+		if ok[j] {
+			continue
+		}
+		if err := one(j); err != nil {
+			return err
+		}
+		e.rep.AloneChecks++
+		if ok[j] {
+			s.contend(t)
 		}
 	}
 	if s.alone == nil {

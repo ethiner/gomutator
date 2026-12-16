@@ -38,7 +38,7 @@ func (f *fakeToolchain) launchLimits(name string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []string
-	for _, r := range f.runs {
+	for _, r := range f.firstRuns() {
 		fn, rest, _ := strings.Cut(r.name, " ")
 		_, op, _ := strings.Cut(rest, ":")
 		if fn+" "+op == name {
@@ -113,9 +113,9 @@ func TestRunLimitPerLaunchCache(t *testing.T) {
 		// >→<).
 		c.f.takeRuns()
 		rep, got := run(c, 40*time.Second)
-		if rep.TestRuns != 2 || byName(got)["F >→<"].Status != Timeout || byName(got)["F >→<"].Reused {
+		if firstRuns(rep) != 2 || byName(got)["F >→<"].Status != Timeout || byName(got)["F >→<"].Reused {
 			t.Errorf("fourth run (--timeout 40s): %d launches, F >→<: %s (reused %v), want 2 launches and Timeout, run again",
-				rep.TestRuns, byName(got)["F >→<"].Status, byName(got)["F >→<"].Reused)
+				firstRuns(rep), byName(got)["F >→<"].Status, byName(got)["F >→<"].Reused)
 		}
 	})
 	t.Run("--timeout, then default", func(t *testing.T) {

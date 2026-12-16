@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -86,7 +87,6 @@ type fakeToolchain struct {
 	baselines                 []fakeBaseline
 	records                   []string       // runs in record mode ("package test")
 	recordCalls               map[string]int // "package test" → number of recording passes (counted across Runs)
-	naturalCalls              map[string]int // "package test" → number of natural-order recording passes (tells the first from the second)
 	mutantCalls               map[string]int // "package test mutant" → number of launches that selected the test with the mutant active
 }
 
@@ -171,6 +171,11 @@ type fakeTest struct {
 	// connects to the server that a test in the other launch has started on that port). With both, a
 	// mutant that it detects makes it pass, and it fails otherwise.
 	crowdFails, crowdPasses bool
+	// litters lists the mutants under which a launch of the test leaves something behind, such as a
+	// socket file: the next launch that runs the test, with any mutant, fails and cleans up. It
+	// stands in for a test that cleans up at its end and is killed before that.
+	litters  []string
+	littered bool // something is left behind now
 	// script gives, for a mutant, what the test does in the first launches with it, one letter for
 	// each: P (passes), F (fails), or S (waits until the limit without using the CPU). After that, the
 	// test behaves as configured.
@@ -195,8 +200,8 @@ type fakeTest struct {
 	// two-element map, where the two natural-order passes happened to see the same order.
 	orderOnly  []string
 	recordFail bool // the recording run fails (record returns nil, as on a timeout or when the record cannot be read)
-	// recordFailPass, if 1 to 4, makes only that recording pass fail (the other passes follow the
-	// infection settings; 3 and 4 are the ascending and descending passes).
+	// recordFailPass, if 1 to 4, makes only that recording pass fail, also when it is made again (the
+	// other passes follow the infection settings; 3 and 4 are the ascending and descending passes).
 	recordFailPass int
 	// noMap makes every recording pass miss the wrapped map ranges (no map line is written). If
 	// mapOnly is 1 or 2, only that one of the natural-order passes reaches them (the passes with a
@@ -242,6 +247,29 @@ type fakeRun struct {
 	src   string // package of the test binary that was run
 	tests string // tests that were run, or "*" for all tests
 	limit time.Duration
+	// failed means that a test failed. confirms means that the same launch was made right before and
+	// failed, so that this one confirms the failure.
+	failed, confirms bool
+}
+
+// firstRuns returns the launches in the log that do not just confirm a failure. (Every failure is
+// confirmed by another launch. Most tests are about which tests are run for a mutant, so they look
+// only at these.) The caller holds f.mu if launches may be running.
+func (f *fakeToolchain) firstRuns() []fakeRun {
+	return slices.DeleteFunc(slices.Clone(f.runs), func(r fakeRun) bool { return r.confirms })
+}
+
+// firstRuns returns the number of launches with a mutant active in rep, without those that just
+// confirm a failure. It assumes that every failure happens again at once, so that there is one such
+// launch for each mutant that was found to be Killed in this run.
+func firstRuns(rep *Report) int {
+	n := rep.TestRuns
+	for _, r := range rep.Results {
+		if r.Status == Killed && !r.Reused {
+			n--
+		}
+	}
+	return n
 }
 
 // fakeRunTime is the time one run of a fake test binary takes. If the limit is no longer than this,
@@ -687,23 +715,13 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 		f.recordCalls = map[string]int{}
 	}
 	f.recordCalls[key]++
-	// The pass is determined by the order (passOrders). The other passes start only after the first
-	// natural-order pass of every test has finished, so from the second pass on, the passes of one
-	// test can come in any order. The two natural-order passes are told apart by the number of
-	// natural-order calls (alternating across Runs).
-	var pass int
-	switch order {
-	case "asc", "desc":
-		pass = slices.Index(passOrders[:], order) + 1
-	case "":
-		if f.naturalCalls == nil {
-			f.naturalCalls = map[string]int{}
-		}
-		f.naturalCalls[key]++
-		pass = (f.naturalCalls[key]-1)%2 + 1
-	default:
-		return nil, 0, fmt.Errorf("unknown map order %q", order)
+	// The name of the file ends with the index of the pass (runEnv.record). A pass that failed is
+	// made again with the same file.
+	pass, err := strconv.Atoi(strings.TrimPrefix(filepath.Ext(strings.TrimSuffix(file, ".txt")), "."))
+	if err != nil || pass < 0 || pass >= recordPasses || passOrders[pass] != order {
+		return nil, 0, fmt.Errorf("pass %d of %s has the map order %q", pass, file, order)
 	}
+	pass++
 	for _, t := range f.pkgs[src].tests {
 		if t.name != test {
 			continue
@@ -745,7 +763,7 @@ func (t *fakeTest) verdict(src string, m instrument.Mutant) fakeVerdict {
 	return fakeFail
 }
 
-func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument.Mutant, args []string, timeout time.Duration) (launchResult, error) {
+func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument.Mutant, args []string, timeout time.Duration) (res launchResult, err error) {
 	crowded := f.overlaps()
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -781,7 +799,14 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 	if run != nil {
 		rec.tests = strings.Join(names, ",")
 	}
+	for _, r := range slices.Backward(f.runs) {
+		if r.key == rec.key && r.src == rec.src && r.tests == rec.tests {
+			rec.confirms = r.failed && !r.confirms
+			break
+		}
+	}
 	f.runs = append(f.runs, rec)
+	defer func(i int) { f.runs[i].failed = res.status == Killed }(len(f.runs) - 1)
 	took := fakeRunTime
 	for _, t := range selected {
 		took += t.runTime()
@@ -814,6 +839,10 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 		case crowded && t.crowdFails:
 			v = fakeFail
 		}
+		if t.littered {
+			v = fakeFail
+		}
+		t.littered = slices.Contains(t.litters, name)
 		if t.after != "" && ran[t.after] || t.failsIfDirty && dirty || (t.soloBroken || t.alone) && len(selected) == 1 || t.wrapBroken && f.wrapped[bin] {
 			v = fakeFail // fails regardless of the mutation: order dependency, dirty state, flaky when alone, or wrapping
 		}

@@ -54,7 +54,7 @@ type testSource struct {
 	baselineErr     error
 	baselineWarning string
 
-	contention // tests that behave differently while other tests are running
+	contention // failures and timeouts that did not happen again
 }
 
 func (s *testSource) binPath(tmp, kind string) string {

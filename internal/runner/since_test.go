@@ -100,9 +100,9 @@ func TestRunSince(t *testing.T) {
 	}
 	// Big has no tests. >=→>, whose boundary no test reaches, is not infected, but it is run because
 	// the tests are fast (keepFast is set to a large value so that this does not depend on the
-	// speed of the machine). The other 4 are Killed, each by a failure confirmed by another run.
-	if rep.TestRuns != 5+4 {
-		t.Errorf("got %d test runs, want 5 + 4 (Big has no tests; >=→> is not infected but is run because the tests are fast; 4 failures are confirmed)", rep.TestRuns)
+	// speed of the machine).
+	if n := firstRuns(rep); n != 5 {
+		t.Errorf("got %d test runs, want 5 (Big has no tests; >=→> is not infected but is run because the tests are fast)", n)
 	}
 	expectUninfected(t, rep, 5)
 
