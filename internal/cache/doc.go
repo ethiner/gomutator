@@ -16,12 +16,15 @@
 //  2. Otherwise, the coverage is measured again, and Entry.Reusable decides for each mutant.
 //
 // Conditions for reuse in stage 2:
-//   - Killed: ScopeHash is the same, and the test that killed the mutant still exists, is
-//     unchanged, and still covers the position (if that test is unknown, the conditions are those
-//     of Survived)
-//   - Survived, Timeout: ScopeHash, the set of covering tests, and their contents are the same. For
-//     Timeout, this run's limit must also not be longer than the recorded one (the limit of the
-//     launch that timed out; Entry.WithinLimit, which is checked in stage 1 too)
+//   - Killed by a test that was run alone: ScopeHash is the same, and the test that killed the
+//     mutant still exists, is unchanged, still covers the position, and does not fail alone
+//   - Killed when all tests of a package were run together in one process (Entry.Together), or by an
+//     unknown test: the conditions are those of Survived, because the failure can depend on what the
+//     other tests do
+//   - Survived, Timeout: ScopeHash, the set of covering tests (or of all tests, if they are also run
+//     together), and their contents are the same, and so are the packages whose tests are run
+//     together. For Timeout, this run's limit must also not be longer than the recorded one (the
+//     limit of the launch that timed out; Entry.WithinLimit, which is checked in stage 1 too)
 //   - NoCoverage, CompileError: not used, because they can be determined again without running
 //     anything
 //   - Survived from a run that does not select by infection (--no-infection; Entry.NoInfection):
@@ -32,10 +35,6 @@
 //     conditions as the respective verdicts (with the same code and the same tests, the set of
 //     infecting tests is assumed to be the same). When reused, the marks (Narrowed and Uninfected)
 //     are carried over
-//   - Verdicts from running all tests together in one process (Entry.Together): Killed means
-//     something different from running tests alone, so they are used only if the mutant is
-//     evaluated in the same way this time (checked by the caller, internal/runner). In stage 1, if
-//     the package hash is the same, they are reused like any other verdict
 //
 // The contents of a test also include the other declarations in the test files (helpers, TestMain,
 // and so on), the contents of testdata, local packages imported only by tests (and their testdata),

@@ -11,35 +11,63 @@ import (
 )
 
 func TestReusable(t *testing.T) {
-	hashes := map[string]string{"TestA": "a1", "TestB": "b1"}
-	killed := Entry{ScopeHash: "s", Status: "Killed", Tests: []string{"TestA", "TestB"}, KilledBy: "TestB", TestHashes: map[string]string{"TestA": "a0", "TestB": "b1"}}
-	survived := Entry{ScopeHash: "s", Status: "Survived", Tests: []string{"TestA", "TestB"}, TestHashes: map[string]string{"TestA": "a1", "TestB": "b1"}}
+	now := map[string]string{"TestA": "a1", "TestB": "b1"}
+	both := []string{"TestA", "TestB"}
+	// Evaluated with TestA, of which the contents have changed since, and TestB.
+	killed := Entry{ScopeHash: "s", Status: "Killed", Tests: both, KilledBy: "TestB", TestHashes: map[string]string{"TestA": "a0", "TestB": "b1"}}
+	survived := Entry{ScopeHash: "s", Status: "Survived", Tests: both, TestHashes: now}
+	same := Plan{ScopeHash: "s", Tests: both, Alone: both, TestHashes: now}
+	// Evaluated with all tests of p run together too.
+	with := func(e Entry, paths ...string) Entry {
+		e.Together, e.TestHashes = paths, now
+		return e
+	}
+	plan := func(change func(*Plan)) Plan {
+		p := same
+		change(&p)
+		return p
+	}
+	together := func(paths ...string) Plan { return plan(func(p *Plan) { p.Together = paths }) }
 	tests := []struct {
-		name     string
-		e        Entry
-		scope    string
-		tests    []string
-		allTests bool
-		hashes   map[string]string
-		want     bool
+		name string
+		e    Entry
+		p    Plan
+		want bool
 	}{
-		{"Killed: same failing test (other tests may change)", killed, "s", []string{"TestA", "TestB"}, false, hashes, true},
-		{"Killed: different ScopeHash", killed, "x", []string{"TestA", "TestB"}, false, hashes, false},
-		{"Killed: the failing test changed", killed, "s", []string{"TestA", "TestB"}, false, map[string]string{"TestA": "a1", "TestB": "b2"}, false},
-		{"Killed: the failing test no longer covers the mutant", killed, "s", []string{"TestA"}, false, hashes, false},
-		{"Killed: the failing test is gone", killed, "s", []string{"TestA", "TestB"}, false, map[string]string{"TestA": "a1"}, false},
-		{"Survived: same", survived, "s", []string{"TestB", "TestA"}, false, hashes, true},
-		{"Survived: a test was added", survived, "s", []string{"TestA", "TestB", "TestC"}, false, map[string]string{"TestA": "a1", "TestB": "b1", "TestC": "c1"}, false},
-		{"Survived: the contents of a test changed", survived, "s", []string{"TestA", "TestB"}, false, map[string]string{"TestA": "a2", "TestB": "b1"}, false},
-		{"Survived: changed to all tests", survived, "s", []string{"TestA", "TestB"}, true, hashes, false},
-		{"Killed: unknown failing test (same conditions as Survived)", Entry{ScopeHash: "s", Status: "Killed", Tests: []string{"TestA"}, TestHashes: map[string]string{"TestA": "a1"}}, "s", []string{"TestA"}, false, hashes, true},
-		{"Timeout: the contents changed", Entry{ScopeHash: "s", Status: "Timeout", Tests: []string{"TestA"}, TestHashes: map[string]string{"TestA": "a0"}}, "s", []string{"TestA"}, false, hashes, false},
-		{"CompileError is not reused", Entry{ScopeHash: "s", Status: "CompileError"}, "s", nil, false, hashes, false},
-		{"NoCoverage is not reused", Entry{ScopeHash: "s", Status: "NoCoverage"}, "s", nil, false, hashes, false},
+		{"Killed: same failing test (other tests may change)", killed, same, true},
+		{"Killed: different ScopeHash", killed, plan(func(p *Plan) { p.ScopeHash = "x" }), false},
+		{"Killed: the failing test changed", killed, plan(func(p *Plan) { p.TestHashes = map[string]string{"TestA": "a1", "TestB": "b2"} }), false},
+		{"Killed: the failing test no longer covers the mutant", killed, plan(func(p *Plan) { p.Tests, p.Alone = []string{"TestA"}, []string{"TestA"} }), false},
+		{"Killed: the failing test would not be run alone", killed, plan(func(p *Plan) { p.Alone, p.Together = []string{"TestA"}, []string{"p"} }), false},
+		{"Killed: another test would not be run alone", killed, plan(func(p *Plan) { p.Alone, p.Together = []string{"TestB"}, []string{"p"} }), true},
+		{"Killed: the failing test is gone", killed, plan(func(p *Plan) { p.TestHashes = map[string]string{"TestA": "a1"} }), false},
+		{"Killed together: same", with(killed, "p"), together("p"), true},
+		{"Killed together: the tests would not be run together", with(killed, "p"), same, false},
+		{"Killed together: the tests of another package would be run together too", with(killed, "p"), together("p", "q"), false},
+		{"Killed together: another test changed", with(killed, "p"), plan(func(p *Plan) {
+			p.Together, p.TestHashes = []string{"p"}, map[string]string{"TestA": "a2", "TestB": "b1"}
+		}), false},
+		{"Killed together: a test was added", with(killed, "p"), plan(func(p *Plan) {
+			p.Together, p.Tests, p.TestHashes = []string{"p"}, []string{"TestA", "TestB", "TestC"}, map[string]string{"TestA": "a1", "TestB": "b1", "TestC": "c1"}
+		}), false},
+		{"Survived: same", survived, plan(func(p *Plan) { p.Tests = []string{"TestB", "TestA"} }), true},
+		{"Survived: a test was added", survived, plan(func(p *Plan) {
+			p.Tests, p.TestHashes = []string{"TestA", "TestB", "TestC"}, map[string]string{"TestA": "a1", "TestB": "b1", "TestC": "c1"}
+		}), false},
+		{"Survived: the contents of a test changed", survived, plan(func(p *Plan) { p.TestHashes = map[string]string{"TestA": "a2", "TestB": "b1"} }), false},
+		{"Survived: changed to all tests", survived, plan(func(p *Plan) { p.AllTests = true }), false},
+		{"Survived: the tests would also be run together", survived, together("p"), false},
+		{"Survived: the tests of another package would be run together", with(survived, "p"), together("q"), false},
+		{"Survived: the tests are run together again", with(survived, "p", "q"), together("p", "q"), true},
+		{"Killed: unknown failing test (same conditions as Survived)", Entry{ScopeHash: "s", Status: "Killed", Tests: both, TestHashes: now}, same, true},
+		{"Killed: unknown failing test, and a test changed", Entry{ScopeHash: "s", Status: "Killed", Tests: both, TestHashes: map[string]string{"TestA": "a0", "TestB": "b1"}}, same, false},
+		{"Timeout: the contents changed", Entry{ScopeHash: "s", Status: "Timeout", Tests: both, TestHashes: map[string]string{"TestA": "a0", "TestB": "b1"}, Limit: 1}, same, false},
+		{"CompileError is not reused", Entry{ScopeHash: "s", Status: "CompileError"}, plan(func(p *Plan) { p.Tests, p.Alone = nil, nil }), false},
+		{"NoCoverage is not reused", Entry{ScopeHash: "s", Status: "NoCoverage"}, plan(func(p *Plan) { p.Tests, p.Alone = nil, nil }), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.e.Reusable(tt.scope, tt.tests, tt.allTests, tt.hashes, 0); got != tt.want {
+			if got := tt.e.Reusable(tt.p); got != tt.want {
 				t.Errorf("Reusable = %v, want %v", got, tt.want)
 			}
 		})
@@ -357,8 +385,10 @@ func TestWithinLimit(t *testing.T) {
 		})
 	}
 	e := Entry{ScopeHash: "s", Status: "Timeout", Tests: []string{"TestA"}, TestHashes: map[string]string{"TestA": "a1"}, Limit: time.Second, DefaultLimit: 8 * time.Second}
-	hashes := map[string]string{"TestA": "a1"}
-	if !e.Reusable("s", []string{"TestA"}, false, hashes, time.Second) || e.Reusable("s", []string{"TestA"}, false, hashes, 0) {
+	p := Plan{ScopeHash: "s", Tests: []string{"TestA"}, TestHashes: map[string]string{"TestA": "a1"}, Timeout: time.Second}
+	byDefaultLimit := p
+	byDefaultLimit.Timeout = 0
+	if !e.Reusable(p) || e.Reusable(byDefaultLimit) {
 		t.Error("Reusable does not check the limit")
 	}
 }

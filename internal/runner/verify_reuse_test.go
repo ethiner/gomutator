@@ -1895,7 +1895,7 @@ func TestVerifyReuseAloneStall(t *testing.T) {
 				}
 				// The stall must take effect: the alone check times out and M0 is evaluated by
 				// running the tests together (otherwise this test checks nothing).
-				if !slices.ContainsFunc(r.results, func(m MutantResult) bool { return m.ID == 0 && m.together }) {
+				if !slices.ContainsFunc(r.results, func(m MutantResult) bool { return m.ID == 0 && len(m.together) != 0 }) {
 					t.Errorf("stall at %s; %s; %s: M0 was not run together (the alone check did not stall): %s", pos, c, w, describe(r.results))
 				}
 				for rule, why := range check([]vStep{{w, c, r}}, false) {
@@ -1913,7 +1913,7 @@ func TestVerifyReuseAloneStall(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.ContainsFunc(r.results, func(m MutantResult) bool { return m.ID == 0 && m.together == (out == "pass") }) {
+			if !slices.ContainsFunc(r.results, func(m MutantResult) bool { return m.ID == 0 && len(m.together) != 0 == (out == "pass") }) {
 				t.Errorf("stall at %s of TestBE only; %s; %s: want M0 run together only if it survives TestBV: %s", pos, c, w, describe(r.results))
 			}
 			for rule, why := range check([]vStep{{w, c, r}}, false) {
@@ -1939,7 +1939,7 @@ func TestVerifyReuseAloneStall(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.ContainsFunc(r2.results, func(m MutantResult) bool { return m.ID == 0 && m.together && !m.Reused }) {
+			if !slices.ContainsFunc(r2.results, func(m MutantResult) bool { return m.ID == 0 && len(m.together) != 0 && !m.Reused }) {
 				t.Errorf("stall at %s; %s -> %s: M0 was not run together in the second run: %s", pos, w1, w2, describe(r2.results))
 			}
 			for rule, why := range check([]vStep{{w1, c1, r1}, {w2, c2, r2}}, false) {

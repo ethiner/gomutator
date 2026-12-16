@@ -96,11 +96,10 @@ type MutantResult struct {
 	// tests may have caused, because making them again would have taken too long
 	// (evaluator.recheck).
 	unchecked bool
-	// together means, for Killed, that the test failed when all tests of its test source were run
-	// together in one process, and not when it was run alone. For any other verdict, it means that
-	// for some test source, running all its tests together is part of the evaluation
-	// (runUnit.together; saved to the cache, cache.Entry.Together).
-	together bool
+	// together holds the paths of the test sources for which running all their tests together in one
+	// process is part of the evaluation (runUnit.together). It is empty if the mutant was Killed by a
+	// test that was run alone (saved to the cache, cache.Entry.Together).
+	together []string
 
 	units      []runUnit         // tests for each test source when running (in the same order as Tests)
 	testHashes map[string]string // hash of each test in Tests at the time of evaluation (saved to the cache)

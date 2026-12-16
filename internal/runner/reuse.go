@@ -668,12 +668,10 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 		r.testHashes = subset(pr.testHashes, r.Tests)
 		if pr.prev != nil {
-			// Use the entry only if it was evaluated in the same way as it would be this time
-			// (sameWay). A unit that becomes together only because of a test that fails its alone
-			// check is not known at this point, so such an entry may be evaluated again instead of
-			// being used (this only runs more than necessary).
-			if ent, ok := pr.prev.Mutants[m.Key]; ok && ent.ReusableIn(e.cfg.NoInfection) && sameWay(&r, ent) &&
-				ent.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, e.cfg.Timeout) {
+			// A unit that becomes together only because of a test that fails its alone check is not
+			// known at this point, so such an entry may be evaluated again instead of being used (this
+			// only runs more than necessary).
+			if ent, ok := pr.prev.Mutants[m.Key]; ok && ent.ReusableIn(e.cfg.NoInfection) && ent.Reusable(cachePlan(&r, pr.testHashes, e.cfg.Timeout)) {
 				if st, ok := statusFromString(ent.Status); ok {
 					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
 					r.limit, r.defaultLimit, r.took, r.cpu = ent.Limit, ent.DefaultLimit, ent.Took, ent.CPU
@@ -813,7 +811,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		e.rep.TestRuns += n
 		for _, i := range batch {
 			// If all tests were run together in the end, none was left out after all.
-			if r, u := &results[i], results[i].unit(s); u.together && u.picked && r.Status != Survived && !r.together {
+			if r, u := &results[i], results[i].unit(s); u.together && u.picked && r.Status != Survived && len(r.together) == 0 {
 				narrowed[i] = true
 			}
 		}
@@ -827,7 +825,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		if r := &results[i]; !excluded(i) && r.Status != NoCoverage {
 			r.noInfection = e.cfg.NoInfection
 			if r.Status != Killed { // for Killed, set by runMutants
-				r.together = anyTogether(r.units)
+				r.together = together(r.units)
 			}
 			r.Narrowed = narrowed[i]
 			r.Uninfected = r.Status == Survived && planned[i] && !infected[i]
@@ -919,28 +917,18 @@ func retryWarnings(prev []string, units []runUnit) []string {
 	return out
 }
 
-// sameWay reports whether r, whose tests have just been selected, will be evaluated in the same way
-// as the previous entry ent was, as far as running tests alone or together is concerned (Killed
-// means something different in the two cases).
-//
-// For Killed with a known test, only the test source of that test matters. If the test failed when
-// all tests were run together, they must run together for this mutant again. If it failed when run
-// alone, it must still be a test that can be run alone. For anything else, the tests run together
-// for some test source either both times or neither time.
-func sameWay(r *MutantResult, ent cache.Entry) bool {
-	if ent.Status != Killed.String() || ent.KilledBy == "" {
-		return ent.Together == anyTogether(r.units)
-	}
-	path, test := r.PkgPath, ent.KilledBy
-	if i := strings.LastIndex(test, "."); i >= 0 {
-		path, test = test[:i], test[i+1:] // a test of another test source is "package path.test name" (test names contain no dots)
-	}
+// cachePlan returns how r, whose tests have just been selected, will be evaluated, for deciding
+// whether a previous verdict can be used instead.
+func cachePlan(r *MutantResult, testHashes map[string]string, timeout time.Duration) cache.Plan {
+	p := cache.Plan{ScopeHash: r.ScopeHash, Tests: r.Tests, AllTests: r.AllTests, Together: together(r.units), TestHashes: testHashes, Timeout: timeout}
 	for _, u := range r.units {
-		if u.src.path == path {
-			return ent.Together && u.together || !ent.Together && !u.src.failsAlone(test)
+		for _, t := range u.cands {
+			if !u.src.failsAlone(t) {
+				p.Alone = append(p.Alone, u.src.testName(r.PkgPath, t))
+			}
 		}
 	}
-	return false
+	return p
 }
 
 // testLimit returns the default limit of one launch that runs only the test t of the test source s

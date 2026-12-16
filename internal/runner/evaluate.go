@@ -321,7 +321,9 @@ func (e *evaluation) settle(s *testSource, l launch) {
 	case Timeout:
 		r.limit, r.defaultLimit, r.took, r.cpu = l.limit, l.def, l.took, l.cpu
 	case Killed:
-		r.together = l.test == ""
+		if l.test == "" {
+			r.together = together(r.units)
+		}
 		// If the test was run alone, it is this one that failed (the "--- FAIL:" line in the output
 		// is not used, because it can have a different name if the output of a child process started
 		// by the test is mixed in).

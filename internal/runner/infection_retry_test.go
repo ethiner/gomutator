@@ -38,7 +38,7 @@ func TestRunCoverRetryAlone(t *testing.T) {
 	c := newFakeEnv(t, infModule, world)
 	rep, got := c.run()
 	r := byName(got)["Pos >→<"]
-	if r.Status != Killed || r.KilledBy != "TestB" || r.together || r.AllTests {
+	if r.Status != Killed || r.KilledBy != "TestB" || len(r.together) != 0 || r.AllTests {
 		t.Errorf("Pos >→<: %s(%s), together %v, AllTests %v; want Killed(TestB), false, false", r.Status, r.KilledBy, r.together, r.AllTests)
 	}
 	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"TestA", "TestB"}) {
@@ -73,7 +73,7 @@ func TestRunCoverRetryWithFailed(t *testing.T) {
 	c := newFakeEnv(t, infModule, world)
 	c.cacheDir = ""
 	rep, got := c.run()
-	if r := byName(got)["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" || r.together {
+	if r := byName(got)["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" || len(r.together) != 0 {
 		t.Errorf("Pos >→<: %s(%s), together %v; want Killed(TestB), false", r.Status, r.KilledBy, r.together)
 	}
 	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"TestA", "TestB"}) {
@@ -99,7 +99,7 @@ func TestRunCoverRetrySoloBroken(t *testing.T) {
 	c := newFakeEnv(t, infModule, world)
 	c.cacheDir = ""
 	rep, got := c.run()
-	if r := byName(got)["Pos >→<"]; r.Status != Killed || !r.together || !r.AllTests {
+	if r := byName(got)["Pos >→<"]; r.Status != Killed || len(r.together) == 0 || !r.AllTests {
 		t.Errorf("Pos >→<: %s, together %v, AllTests %v; want Killed, true, true", r.Status, r.together, r.AllTests)
 	}
 	if rep.AloneChecks != 2 {
@@ -123,7 +123,7 @@ func TestRunCoverRetryNoInfection(t *testing.T) {
 	cfg := c.config()
 	cfg.NoInfection = true
 	rep, got := c.runConfig(cfg)
-	if r := byName(got)["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" || r.together {
+	if r := byName(got)["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" || len(r.together) != 0 {
 		t.Errorf("Pos >→<: %s(%s), together %v; want Killed(TestB), false", r.Status, r.KilledBy, r.together)
 	}
 	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"TestA", "TestB"}) {
@@ -177,7 +177,7 @@ func TestRunCoverRetryVerdict(t *testing.T) {
 	c := newFakeEnv(t, stateModule, world(true, false))
 	c.cacheDir = ""
 	rep, got := c.run()
-	if r := byName(got)["Pos >→>="]; r.Status != Survived || r.together {
+	if r := byName(got)["Pos >→>="]; r.Status != Survived || len(r.together) != 0 {
 		t.Errorf("Pos >→>=: %s(%s), together %v; want Survived, false", r.Status, r.KilledBy, r.together)
 	}
 	if g := c.f.groupLaunches(); len(g) != 0 {
@@ -191,7 +191,7 @@ func TestRunCoverRetryVerdict(t *testing.T) {
 	c = newFakeEnv(t, stateModule, world(false, true))
 	c.cacheDir = ""
 	_, got = c.run()
-	if r := byName(got)["Pos >→>="]; r.Status != Killed || r.KilledBy != "TestV" || !r.together {
+	if r := byName(got)["Pos >→>="]; r.Status != Killed || r.KilledBy != "TestV" || len(r.together) == 0 {
 		t.Errorf("TestE fails the retry too: Pos >→>=: %s(%s), together %v; want Killed(TestV), true", r.Status, r.KilledBy, r.together)
 	}
 }

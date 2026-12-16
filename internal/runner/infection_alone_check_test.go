@@ -35,7 +35,7 @@ func TestRunAloneTogetherTests(t *testing.T) {
 	snap := readSnapshot(t, c.cacheDir)
 	for _, pkg := range snap.Packages {
 		for _, e := range pkg.Mutants {
-			if e.Status == "Killed" && e.KilledBy == "TestB" && e.Together {
+			if e.Status == "Killed" && e.KilledBy == "TestB" && len(e.Together) != 0 {
 				var keys []string
 				for k := range e.TestHashes {
 					keys = append(keys, k)
@@ -153,7 +153,7 @@ func TestRunCrossPackageDroppedTogether(t *testing.T) {
 	n := 0
 	for _, pkg := range snap.Packages {
 		for key, e := range pkg.Mutants {
-			if e.Together {
+			if len(e.Together) != 0 {
 				t.Errorf("%s: %s(%s) has Together set (e2e was dropped, so nothing ran together)", key, e.Status, e.KilledBy)
 			}
 			n++

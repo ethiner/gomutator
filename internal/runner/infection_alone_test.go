@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -275,7 +276,7 @@ func TestRunAloneIsolatedFailure(t *testing.T) {
 		{"Neg <→>", "TestC", []string{"TestC"}, false, []string{"TestC"}},
 	} {
 		r := res[tc.name]
-		if r.Status != Killed || r.KilledBy != tc.killedBy || r.together != tc.together || !slices.Equal(r.Tests, tc.tests) {
+		if r.Status != Killed || r.KilledBy != tc.killedBy || len(r.together) > 0 != tc.together || !slices.Equal(r.Tests, tc.tests) {
 			t.Errorf("%s: %s(%s), together %v, Tests %v; want Killed(%s), %v, %v", tc.name, r.Status, r.KilledBy, r.together, r.Tests, tc.killedBy, tc.together, tc.tests)
 		}
 		if l := c.f.launches(tc.name); !slices.Equal(l, tc.launches) {
@@ -305,16 +306,126 @@ func TestRunAloneIsolatedFailureReuse(t *testing.T) {
 	c.edit("inf_test.go", "func TestA(t *testing.T) {}", "func TestA(t *testing.T) { _ = 1 }") // keeps stage 1 from reusing everything
 	c.f.takeRuns()
 	_, got := c.run()
-	if r := byName(got)["Pos >→<"]; !r.Reused || r.Status != Killed || r.together {
+	if r := byName(got)["Pos >→<"]; !r.Reused || r.Status != Killed || len(r.together) != 0 {
 		t.Errorf("Pos >→<: %s(%s), reused %v, together %v; want Killed(TestB), true, false", r.Status, r.KilledBy, r.Reused, r.together)
 	}
-	if r := byName(got)["Pos >→>="]; r.Reused || r.Status != Killed || r.KilledBy != "TestD" || !r.together {
+	if r := byName(got)["Pos >→>="]; r.Reused || r.Status != Killed || r.KilledBy != "TestD" || len(r.together) == 0 {
 		t.Errorf("Pos >→>=: %s(%s), reused %v, together %v; want Killed(TestD), false, true", r.Status, r.KilledBy, r.Reused, r.together)
 	}
-	// The verdict of the run of all tests is reused as long as TestD fails alone.
+	// The verdict of the run of all tests depends on all of them, so it is made again although TestD,
+	// which fails in it, has not changed.
 	c.edit("inf_test.go", "{ _ = 1 }", "{ _ = 2 }")
-	if _, got := c.run(); !byName(got)["Pos >→>="].Reused {
-		t.Errorf("third run: Pos >→>= was run again, want it reused")
+	if _, got := c.run(); byName(got)["Pos >→>="].Reused || !byName(got)["Pos >→<"].Reused {
+		t.Errorf("third run: Pos >→>= reused %v and Pos >→< %v, want false and true", byName(got)["Pos >→>="].Reused, byName(got)["Pos >→<"].Reused)
+	}
+}
+
+// TestRunTogetherReuse checks that the verdicts of a second run, which may reuse those of the first
+// one, are the same as without a cache if what changes in between changes which tests are run alone
+// and which together for b.Pos, or what they do when run together. The code of b.Pos never changes.
+// The tests of a and b cover it. Most of them detect nothing by themselves, but with Pos >→< active,
+// TestLeave leaves something behind that makes TestFind fail if both run in one process.
+func TestRunTogetherReuse(t *testing.T) {
+	parallelRun(t)
+	const a, b = "example.com/tog/a", "example.com/tog/b"
+	module := map[string]string{
+		"go.mod":      "module example.com/tog\n\ngo 1.22\n",
+		"b/b.go":      "package b\n\nfunc Pos(x int) bool { return x > 0 }\n",
+		"b/more.go":   "package b\n\nfunc more() {}\n",
+		"b/b_test.go": "package b\n\nimport \"testing\"\n\nfunc TestLeave(t *testing.T) {}\n\nfunc TestFind(t *testing.T) {}\n",
+		"a/a.go":      "package a\n\nimport _ \"example.com/tog/b\"\n",
+		"a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestLeave(t *testing.T) {}\n\nfunc TestFind(t *testing.T) {}\n",
+	}
+	// leave and find name the package of the test that they change.
+	leave := func(w map[string][]*fakeTest, pkg string) *fakeTest { return w[pkg][0] }
+	find := func(w map[string][]*fakeTest, pkg string) *fakeTest { return w[pkg][1] }
+	world := func(setup func(map[string][]*fakeTest)) map[string][]*fakeTest {
+		w := map[string][]*fakeTest{}
+		for _, pkg := range []string{a, b} {
+			pos := strings.TrimPrefix(b+".Pos", pkg+".")
+			w[pkg] = []*fakeTest{
+				{name: "TestLeave", covers: []string{pos}, weak: true, dirtiesUnder: []string{pos + " >→<"}},
+				{name: "TestFind", covers: []string{pos}, weak: true, failsIfDirty: true},
+			}
+		}
+		setup(w)
+		return w
+	}
+	code := []string{"b/more.go", "func more() {}", "func more() { _ = 1 }"}
+	for _, tc := range []struct {
+		name          string
+		cross         bool
+		first, second func(map[string][]*fakeTest) // the second one is called after the first one
+		edit          []string                     // file, old text, new text
+		want          string                       // verdicts of the two runs
+		reused        bool
+	}{
+		{
+			name:   "nothing that matters",
+			first:  func(w map[string][]*fakeTest) { find(w, b).alone = true },
+			second: func(map[string][]*fakeTest) {},
+			edit:   code, want: "Killed(TestFind) Killed(TestFind)", reused: true,
+		},
+		{
+			name:   "the test that detects the mutant alone stops covering it",
+			first:  func(w map[string][]*fakeTest) { leave(w, b).weak, find(w, b).alone = false, true },
+			second: func(w map[string][]*fakeTest) { leave(w, b).covers, leave(w, b).dirtiesUnder = nil, nil },
+			edit:   code, want: "Killed(TestLeave) Survived()",
+		},
+		{
+			name:   "the test on which the failing test depends is changed",
+			first:  func(w map[string][]*fakeTest) { find(w, b).alone = true },
+			second: func(w map[string][]*fakeTest) { leave(w, b).dirtiesUnder = nil },
+			edit:   []string{"b/b_test.go", "func TestLeave(t *testing.T) {}", "func TestLeave(t *testing.T) { _ = 1 }"}, want: "Killed(TestFind) Survived()",
+		},
+		{
+			name:   "a test starts to fail alone",
+			first:  func(map[string][]*fakeTest) {},
+			second: func(w map[string][]*fakeTest) { find(w, b).alone = true },
+			edit:   code, want: "Survived() Killed(TestFind)",
+		},
+		{
+			name:  "a test of another package starts to fail alone, and one of this package stops",
+			cross: true,
+			first: func(w map[string][]*fakeTest) { find(w, b).alone, leave(w, b).dirtiesUnder = true, nil },
+			second: func(w map[string][]*fakeTest) {
+				find(w, b).alone, find(w, a).alone = false, true
+			},
+			edit: code, want: "Survived() Killed(" + a + ".TestFind)",
+		},
+	} {
+		verdict := func(step string, rep *Report) MutantResult {
+			i := slices.IndexFunc(rep.Results, func(r MutantResult) bool { return mutantName(r.Mutant) == "Pos >→<" })
+			if i < 0 {
+				t.Fatalf("%s, %s: no result for Pos >→<", tc.name, step)
+			}
+			return rep.Results[i]
+		}
+		run := func(c *fakeEnv) *Report {
+			c.f.list = memoList(realToolchain{}.listDeps)
+			cfg := c.config("./...")
+			cfg.CrossPackage = tc.cross
+			rep, _ := c.runConfig(cfg)
+			return rep
+		}
+		both := func(w map[string][]*fakeTest) { tc.first(w); tc.second(w) }
+		c := newFakeEnv(t, module, world(tc.first))
+		first := verdict("first run", run(c))
+		c.edit(tc.edit[0], tc.edit[1], tc.edit[2])
+		for pkg, tests := range world(both) {
+			c.f.pkgs[pkg].tests = tests
+		}
+		second := verdict("second run", run(c))
+		fresh := newFakeEnv(t, module, world(both))
+		fresh.cacheDir = ""
+		third := verdict("without a cache", run(fresh))
+		got := fmt.Sprintf("%s(%s) %s(%s)", first.Status, first.KilledBy, second.Status, second.KilledBy)
+		if got != tc.want || second.Reused != tc.reused {
+			t.Errorf("%s: %s, reused %v; want %s, %v", tc.name, got, second.Reused, tc.want, tc.reused)
+		}
+		if second.Status != third.Status || second.KilledBy != third.KilledBy {
+			t.Errorf("%s: %s(%s) without a cache", tc.name, third.Status, third.KilledBy)
+		}
 	}
 }
 

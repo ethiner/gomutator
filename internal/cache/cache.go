@@ -31,8 +31,7 @@ import (
 // DefaultLimit of Timeout changed from the limit of a whole mutant to the limit of the launch that
 // timed out, but the version was not bumped because the format and the comparison in WithinLimit
 // are the same (older entries are discarded by ToolID). Version 10 is when a test that fails alone
-// stopped making every mutant of its package run all tests together, which changed the meaning of
-// Together.
+// stopped making every mutant of its package run all tests together, and Together became a list.
 const FormatVersion = 10
 
 // FileName is the name of the snapshot file.
@@ -73,12 +72,11 @@ type Entry struct {
 	// (--no-infection). A run that selects by infection does not use such an entry, because reusing
 	// it would leave the result without the "value unchanged while recording" mark.
 	NoInfection bool `json:",omitempty"`
-	// Together means, for Killed, that the test failed when all tests of its test source were run
-	// together in one process, and not when it was run alone. For any other verdict, it means that
-	// the evaluation included such a run for at least one test source (because a test that covers the
-	// mutant fails alone). Stage 2 uses the entry only if the mutant is evaluated in the same way
-	// this time (the runner decides).
-	Together bool `json:",omitempty"`
+	// Together holds the import paths of the test sources (packages whose tests were used) of which
+	// all tests were also to be run together in one process, because a test that covers the mutant
+	// fails alone. It is empty if the mutant was Killed by a test that was run alone: the verdict
+	// then depends only on that test.
+	Together []string `json:",omitempty"`
 }
 
 // ReusableIn reports whether the entry e can be used in a run that selects by infection
@@ -513,45 +511,53 @@ func (e Entry) WithinLimit(timeout time.Duration) bool {
 	return e.Limit > 0 && timeout <= e.Limit
 }
 
+// Plan says how a mutant would be evaluated this time, as far as it is known after the coverage has
+// been measured (Entry.Reusable).
+type Plan struct {
+	ScopeHash string
+	// Tests, AllTests, and Together are what an entry would hold under the same names. TestHashes can
+	// hold the hashes of more tests.
+	Tests      []string
+	AllTests   bool
+	Together   []string
+	TestHashes map[string]string
+	// Alone holds those of Tests that would be run alone: they cover the mutant and do not fail
+	// alone.
+	Alone   []string
+	Timeout time.Duration // --timeout (0 means the default limit of each launch; WithinLimit)
+}
+
 // Reusable reports whether the previous result e can be used as is after the coverage has been
 // measured again.
 //
 //   - It cannot be used if ScopeHash has changed.
 //   - CompileError and NoCoverage are not reused, because they can be determined again without
 //     running anything.
-//   - Killed with a known failed test can be used if that test still covers the position and its
-//     content has not changed.
-//   - Anything else (Survived, Timeout, Killed without a known failed test) can be used if the set
-//     of covering tests is the same and none of them has changed. Timeout additionally requires
-//     WithinLimit.
-//
-// tests and allTests are the tests used to evaluate the mutant this time, testHashes are the hashes
-// of the tests this time, and timeout is this run's --timeout (0 means the default limit per
-// launch; see WithinLimit).
-func (e Entry) Reusable(scopeHash string, tests []string, allTests bool, testHashes map[string]string, timeout time.Duration) bool {
-	if e.ScopeHash != scopeHash || !e.WithinLimit(timeout) {
+//   - Killed by a test that was run alone can be used if that test would be run alone for the mutant
+//     again and its content has not changed.
+//   - Anything else (Survived, Timeout, Killed when all tests were run together, Killed without a
+//     known failed test) can depend on all tests. It can be used if the tests are the same, none of
+//     them has changed, and all tests would be run together for the same test sources. Timeout
+//     additionally requires WithinLimit.
+func (e Entry) Reusable(p Plan) bool {
+	if e.ScopeHash != p.ScopeHash || !e.WithinLimit(p.Timeout) {
 		return false
+	}
+	same := func(test string) bool {
+		h, ok := p.TestHashes[test]
+		return ok && h == e.TestHashes[test]
 	}
 	switch e.Status {
 	case "Killed":
-		if e.KilledBy != "" {
-			h, ok := testHashes[e.KilledBy]
-			return ok && h == e.TestHashes[e.KilledBy] && slices.Contains(tests, e.KilledBy)
+		if e.KilledBy != "" && len(e.Together) == 0 {
+			return slices.Contains(p.Alone, e.KilledBy) && same(e.KilledBy)
 		}
 	case "Survived", "Timeout":
 	default:
 		return false
 	}
-	if allTests != e.AllTests || !sameSet(tests, e.Tests) {
-		return false
-	}
-	for _, t := range tests {
-		h, ok := testHashes[t]
-		if !ok || h != e.TestHashes[t] {
-			return false
-		}
-	}
-	return true
+	return p.AllTests == e.AllTests && sameSet(p.Tests, e.Tests) && sameSet(p.Together, e.Together) &&
+		!slices.ContainsFunc(p.Tests, func(t string) bool { return !same(t) })
 }
 
 func sameSet(a, b []string) bool {

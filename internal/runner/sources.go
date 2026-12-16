@@ -206,9 +206,15 @@ func (u *runUnit) runTogether() {
 	u.tests, u.all, u.together = u.src.cov.Tests, true, true
 }
 
-// anyTogether reports whether one of units runs all tests of its test source together.
-func anyTogether(units []runUnit) bool {
-	return slices.ContainsFunc(units, func(u runUnit) bool { return u.together })
+// together returns the paths of the test sources of those of units that run all tests together.
+func together(units []runUnit) []string {
+	var paths []string
+	for _, u := range units {
+		if u.together {
+			paths = append(paths, u.src.path)
+		}
+	}
+	return paths
 }
 
 // failsAlone reports whether the test t failed alone in the coverage measurement, both at first and
