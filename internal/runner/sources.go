@@ -196,8 +196,8 @@ type runUnit struct {
 	// a test may depend on others, so it is not in pick. If the tests in pick all pass, all tests of
 	// the test source are run together once in one process. This is backed by the baseline run of
 	// all tests (with a subset, a set containing only tests that fail alone would fail regardless
-	// of the mutation).
-	together bool
+	// of the mutation). ranAll means that this was done.
+	together, ranAll bool
 }
 
 // runTogether sets together, and tests to all tests of the test source, which then all affect the

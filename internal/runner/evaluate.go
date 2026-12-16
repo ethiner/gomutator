@@ -177,6 +177,7 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 	}
 	for _, e := range all {
 		if e.r.Status == Survived && e.u.together {
+			e.u.ranAll = true
 			if err := v.decide(ctx, e, "", Survived); err != nil {
 				return 0, err
 			}

@@ -197,6 +197,33 @@ func TestRunAloneSoloBroken(t *testing.T) {
 	}
 }
 
+// TestRunAloneNarrowed checks which verdicts say that covering tests were left out, if TestD is left
+// out (it infects no mutant) and TestE fails alone, so that all tests, including TestD, are run
+// together for the mutants that survive TestV: only the verdict that TestV reaches by itself.
+func TestRunAloneNarrowed(t *testing.T) {
+	parallelRun(t)
+	all := []string{"Pos >→<", "Pos >→<=", "Pos >→>=", "Pos >→==", "Pos >→!="}
+	c := newFakeEnv(t, stateModule, map[string][]*fakeTest{"example.com/st": {
+		{name: "TestD", covers: []string{"Pos"}, weak: true, uninfected: all},
+		{name: "TestE", covers: []string{"Pos"}, alone: true, hang: []string{"Pos >→<"}, survive: []string{"Pos >→<=", "Pos >→!="}},
+		{name: "TestV", covers: []string{"Pos"}, survive: []string{"Pos >→<", "Pos >→<=", "Pos >→>=", "Pos >→!="}},
+	}})
+	_, got := c.run()
+	res := byName(got)
+	for name, want := range map[string]string{
+		"Pos >→==": "Killed(TestV) true",
+		"Pos >→>=": "Killed(TestE) false",
+		"Pos >→<":  "Timeout() false",
+		"Pos >→<=": "Survived() false",
+		"Pos >→!=": "Survived() false",
+	} {
+		r := res[name]
+		if v := fmt.Sprintf("%s(%s) %v", r.Status, r.KilledBy, r.Narrowed); v != want {
+			t.Errorf("%s: %s, want %s", name, v, want)
+		}
+	}
+}
+
 // TestRunAloneSoloBrokenOnly checks that mutants covered only by a test that is unstable when run
 // alone do not become Killed regardless of the mutation (if the set to run together were just that
 // test, the launch would be the same as the alone check that failed with no mutant active). All

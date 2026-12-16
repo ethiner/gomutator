@@ -703,13 +703,6 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	for _, i := range pending {
 		results[i].Status = Survived
 	}
-	// narrowed holds the mutants for which some test source left out tests based on the recordings
-	// (the marks are decided at the end).
-	narrowed := map[int]bool{}
-	// planned holds the mutants for which the tests to run were decided with some test source, and
-	// infected those among them for which some unit had a test that infected the mutant in the
-	// recordings (or a test that the recordings could not decide) (the Uninfected mark).
-	planned, infected := map[int]bool{}, map[int]bool{}
 	for _, s := range sources {
 		var batch []int
 		for _, i := range pending {
@@ -788,8 +781,6 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			r := &results[i]
 			plan(s, r, e.cfg.NoInfection, cmp.Or(e.cfg.keepFast, fastTestLimit))
 			u := r.unit(s)
-			planned[i] = true
-			infected[i] = infected[i] || !u.uninfected
 			if u.together {
 				// All tests of the test source affect the verdict, so Tests and the test hashes
 				// hold all of them (so that the number shown and coveredBy in the JSON include
@@ -798,7 +789,6 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 				r.testHashes = subset(pr.testHashes, r.Tests)
 				return false
 			}
-			narrowed[i] = narrowed[i] || u.picked
 			return len(u.pick) == 0
 		})
 		warnings = appendNew(warnings, aloneWarnings(s, results, batch, e.cfg.NoInfection)...)
@@ -809,26 +799,21 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			return nil, nil, err
 		}
 		e.rep.TestRuns += n
-		for _, i := range batch {
-			// If all tests were run together in the end, none was left out after all.
-			if r, u := &results[i], results[i].unit(s); u.together && u.picked && r.Status != Survived && len(r.together) == 0 {
-				narrowed[i] = true
-			}
-		}
 		pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
 	}
 	// Marks: Narrowed, on any verdict, means that some covering tests were not run because they did
-	// not infect the mutant (not reused with --no-infection). Uninfected, on Survived, means that
-	// no test infected the mutant in the recordings (slow tests were not run; fast tests were run
-	// and passed; fastTestLimit).
+	// not infect the mutant (not reused with --no-infection). If all tests were run together in the
+	// end, none was left out after all. Uninfected, on Survived, means that no test infected the
+	// mutant in the recordings (slow tests were not run; fast tests were run and passed;
+	// fastTestLimit).
 	for _, i := range toRun {
 		if r := &results[i]; !excluded(i) && r.Status != NoCoverage {
 			r.noInfection = e.cfg.NoInfection
 			if r.Status != Killed { // for Killed, set by runMutants
 				r.together = together(r.units)
 			}
-			r.Narrowed = narrowed[i]
-			r.Uninfected = r.Status == Survived && planned[i] && !infected[i]
+			r.Narrowed = slices.ContainsFunc(r.units, func(u runUnit) bool { return u.picked && !u.ranAll })
+			r.Uninfected = r.Status == Survived && !slices.ContainsFunc(r.units, func(u runUnit) bool { return !u.uninfected })
 		}
 	}
 	return results, warnings, nil
