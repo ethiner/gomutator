@@ -87,7 +87,7 @@ type vWorld struct {
 	sv0     int  // version of F0 (M0's scope)
 	tvB     int  // version of B's test file
 	tvA     int  // version of A's test file
-	brokenA bool // A's tests fail with no mutant active (written in A's test file)
+	brokenA bool // A's tests fail with no mutant active (broken.txt exists in A's directory)
 	acode   int  // version of A's non-test code; if 0, A's G calls F0 (TestA covers M0)
 	// bver is the version of another function of B (F2, which has no mutants). If 1, TestB does not
 	// cover M0 (this stands for TestB having called F0 through F2). The hash of B's own tests does
@@ -332,7 +332,8 @@ func (c vConfig) limit() time.Duration {
 	return vDefault
 }
 
-// vExec is one line of the ledger: one launch of the fake test binary.
+// vExec is one line of the ledger: the run of one test in one launch of the fake test binary (a
+// launch that runs all tests together gives one line per test).
 type vExec struct {
 	id, sv  int
 	test    string // test ID
@@ -1019,7 +1020,7 @@ type verdict struct {
 //     that evidence was missing for any test of that test source (this catches the breakage that
 //     uses a test alone without checking it after its check failed in another run).
 //   - Timeout: some candidate test ran with its current content for at least the current limit
-//     without finishing.
+//     (minus slack) without finishing.
 //   - NoCoverage: there is no candidate test.
 func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	cand := w.candidates(c, v.id)
@@ -1077,7 +1078,7 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 			switch {
 			case v.uninfected:
 				if !uninfected(w, v.id, t, ledger) {
-					return "marks are backed", fmt.Sprintf("Uninfected, but %s was never recorded 4 times with its current content without infecting this mutant", t)
+					return "marks are backed", fmt.Sprintf("Uninfected, but %s was never recorded in all the passes it needs with its current content without infecting this mutant", t)
 				}
 			case ran("pass", t, 0):
 			case v.narrowed && uninfected(w, v.id, t, ledger):

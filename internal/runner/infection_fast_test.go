@@ -32,8 +32,8 @@ func TestRunInfectionKeepFast(t *testing.T) {
 		// A test that was not measured (0) is not considered fast (in the fake world and the verify
 		// model, times are 0).
 		{"tests with time 0 are dropped", func(a, b *fakeTest) {}, "", Survived, true, true},
-		// The infected test (TestB, the slower one) comes first, and the fast test that was kept
-		// (TestA) comes after it.
+		// Both are fast. The infected test (TestB, the slower of the two) comes first, and the
+		// uninfected test that was kept because it is fast (TestA) comes after it.
 		{"infected tests come first", func(a, b *fakeTest) {
 			a.took, b.took = fast, fastTestLimit/2
 			a.weak, b.uninfected = false, nil

@@ -109,8 +109,9 @@ type MutantResult struct {
 type Config struct {
 	Dir      string   // base directory for resolving package patterns
 	Patterns []string // patterns of the target packages; ./... if empty
-	// Timeout is the limit for running one mutant. If it is 0, the limit is decided from the time
-	// of the baseline run.
+	// Timeout is the limit of each launch of a test binary that evaluates a mutant. If it is 0,
+	// each launch gets its own limit, decided from the times of the tests it runs (testLimit and
+	// togetherLimit).
 	Timeout time.Duration
 	// Parallel is the number of test binaries to run at once. It applies both to running mutants
 	// and to measuring coverage. 0 means DefaultParallel.
@@ -828,13 +829,8 @@ func Baseline(ctx context.Context, bin, pkgDir string, args ...string) (time.Dur
 	return time.Since(start), nil
 }
 
-// maxRunPattern is the maximum length of the regular expression passed to -test.run. The command
-// line on Windows is limited to 32767 characters, so, with some margin, all tests are run if it is
-// longer than this.
-const maxRunPattern = 16 << 10
-
-// maxCoverPkg is the maximum length of the value passed to -coverpkg (for the same reason as
-// maxRunPattern).
+// maxCoverPkg is the maximum length of the value passed to -coverpkg. The command line on Windows is
+// limited to 32767 characters, so this leaves some margin.
 const maxCoverPkg = 16 << 10
 
 // coverPkgs returns what to pass to -coverpkg in the coverage build of a test source: normally

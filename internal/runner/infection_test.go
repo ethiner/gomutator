@@ -346,7 +346,8 @@ func TestRunInfectionCache(t *testing.T) {
 
 // TestRunInfectionCrossPackage checks that tests are narrowed by infection for other test sources
 // too, and that the mark is set only if the mutant infected no test in any test source
-// (--cross-package=all). Each test of a test source is recorded only twice per Run.
+// (--cross-package=all). Each test of a test source is recorded only once per Run (in recordPasses
+// passes).
 func TestRunInfectionCrossPackage(t *testing.T) {
 	parallelRun(t)
 	for _, tc := range []struct {
@@ -696,7 +697,7 @@ func TestRunInfectionMarkFirst(t *testing.T) {
 func TestRunInfectionLongPattern(t *testing.T) {
 	parallelRun(t)
 	var tests []*fakeTest
-	for i := 0; len(tests)*100 <= maxRunPattern+100; i++ {
+	for i := 0; len(tests)*100 <= longRunPattern+100; i++ {
 		tests = append(tests, &fakeTest{name: fmt.Sprintf("TestLess%095d", i), covers: []string{"Less"}, survive: []string{"Less <→<="}})
 	}
 	// Only the first test is not infected by Less <→<=. The remaining set is too long as well.

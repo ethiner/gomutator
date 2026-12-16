@@ -98,8 +98,8 @@ type fakeTest struct {
 	covers []string // names of the covered functions (methods without the receiver)
 	alone  bool     // fails when run alone (passes when all tests run in order)
 	broken bool     // fails even with no mutant active (both alone and in the baseline run)
-	// baselineBroken makes the test fail only in runs with no mutant active, where the test binary
-	// runs its tests in parallel (it passes in the coverage measurement).
+	// baselineBroken makes the test fail in every launch of the switch binary with no mutant active
+	// (the baseline run, recording, and the alone check). It passes in the coverage measurement.
 	baselineBroken bool
 	// after, if not empty, makes the test fail when it runs after the test of that name in the same
 	// run (an order dependency between tests; it passes alone, so it passes in the coverage

@@ -6,8 +6,8 @@
 //   - GitHub: GitHub Actions workflow commands that attach a warning to the source line of each
 //     undetected mutant
 //
-// For a mutant that is covered by tests but was marked Survived without being run, because no test
-// ever changed the value at the mutation site (no test infected it;
+// For a Survived mutant that is covered by tests but whose value at the mutation site no test
+// changed in the recording (no test infected it, so the slow tests were not run;
 // runner.MutantResult.Uninfected), every format says so (Text at the end of the line and in the
 // count line at the end, JSON in statusReason, GitHub in the warning message). For Survived after
 // running only some of the covering tests (runner.MutantResult.Narrowed), the output also avoids

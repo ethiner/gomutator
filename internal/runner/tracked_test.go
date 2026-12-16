@@ -23,7 +23,8 @@ import (
 // The tests in this file check that previous results are not reused as they are after a change to
 // something outside the AST of the declarations that affects how a package builds or how its tests
 // behave (go.work, the selected module versions, non-Go files, cgo files, and the testdata of
-// test-only dependencies). go list is the real one.
+// test-only dependencies). Tests that depend on what go list reports use the real one; the others
+// start no go command.
 
 // expectRedo checks that no previous result was used, and that there were one build, one coverage
 // measurement and runs mutant runs (after a change to the environment key or the test hashes).

@@ -421,8 +421,8 @@ func TestGitHubMultiline(t *testing.T) {
 	}
 }
 
-// TestGitHubSinceNone checks that when --since leaves no mutants, only the one line saying so is
-// printed.
+// TestGitHubSinceNone checks that when --since leaves no mutants, only the line saying so is printed
+// (followed by the count of excluded files, if there are any).
 func TestGitHubSinceNone(t *testing.T) {
 	var buf bytes.Buffer
 	if err := GitHub(&buf, t.TempDir(), "", &runner.Report{Since: "main", Total: 20}); err != nil {
@@ -453,7 +453,7 @@ func TestEscape(t *testing.T) {
 
 // TestJSONSample evaluates testdata/sample with all the mutators, writes the results as JSON, and
 // checks that the JSON has the required fields of the schema and that the number of mutants and the
-// verdicts are the same as in the text output.
+// verdicts are those of testdata/sample/README.md.
 func TestJSONSample(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs go test -c; skipped with -short")

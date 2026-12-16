@@ -62,8 +62,9 @@ func TestRunCoverRetryLimitQuickFail(t *testing.T) {
 }
 
 // TestRunCoverRetryLimitCross checks that the time of a retried test includes room for load in the
-// other test sources of --cross-package too (not own; the floor of the limit is also the sum of the
-// measured times). TestZero of e2e fails after 0.1s during measurement and takes 3s in the retry.
+// other test sources of --cross-package too (not own; there too, the limit of a launch comes from
+// the time of the one test it runs). TestZero of e2e fails after 0.1s during measurement and takes 3s
+// in the retry.
 // Pos >→>= of b survives a.TestSign and is evaluated with e2e.
 func TestRunCoverRetryLimitCross(t *testing.T) {
 	parallelRun(t)

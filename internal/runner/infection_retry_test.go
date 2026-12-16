@@ -196,11 +196,11 @@ func TestRunCoverRetryVerdict(t *testing.T) {
 }
 
 // TestRunCoverRetryLimit checks that the limit (testLimit) of launches of a test that passed the
-// retry uses the longer of the times of the measurement (the pass that failed) and the retry. The
-// retry runs without load and tends to be short; using its time as is would shrink the limit, and
-// launches that would finish would become Timeout and count as detected, silently inflating the
-// score. The run order and the threshold for fast tests use the time of the retry (TestB runs
-// first).
+// retry uses the longer of the time in the measurement (the run that failed) and the time of the
+// retry multiplied by the parallelism of the measurement. The retry runs without load and tends to
+// be short; using its time as is would shrink the limit, and launches that would finish would become
+// Timeout and count as detected, silently inflating the score. The run order and the threshold for
+// fast tests use the time of the retry (TestB runs first).
 func TestRunCoverRetryLimit(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()

@@ -382,8 +382,9 @@ func TestParseRunArgsTimeoutParallel(t *testing.T) {
 
 // TestRunTimeoutFlag checks that --timeout and --no-infection reach the run. With a limit of 1ns,
 // the timeout expires before the test binary is launched, so every mutant that is run becomes
-// Timeout. When tests are selected by infection, >= → > is not run and becomes Survived, because
-// TestIsAdult (30 and 5) does not change its value.
+// Timeout. When tests are selected by infection, TestIsAdult (30 and 5) does not infect >= → >, so
+// that mutant is Survived if the test counts as slow, and Timeout if the test is fast enough to be
+// run anyway.
 func TestRunTimeoutFlag(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs go test -c; skipped with -short")

@@ -464,12 +464,12 @@ func TestRunCacheChain(t *testing.T) {
 	}
 }
 
-// fitToggle edits a far package in chainModule or replaceModule to toggle whether TestFit reaches
-// Other, and checks that the package at the near end, dd (rp), measured coverage again. If Other is
-// now reached, only its 5 mutants are run; if it is no longer reached, Other goes back to
-// NoCoverage without running anything. Fit is reused in both cases. If the previous results were
-// reused without measuring again, there would be neither a build nor a coverage measurement (0, 0,
-// 0).
+// fitToggle edits something that the tests of package pkg depend on (code of a package it imports,
+// possibly in another module, go.mod, or a non-Go file) to toggle whether TestFit of pkg reaches
+// Other, and checks that pkg measured coverage again. If Other is now reached, only its 5 mutants
+// are run; if it is no longer reached, Other goes back to NoCoverage without running anything. Fit
+// is reused in both cases. If the previous results were reused without measuring again, there would
+// be neither a build nor a coverage measurement (0, 0, 0).
 func (c *fakeEnv) fitToggle(pkg, step, file, old, new string, reachOther bool, patterns ...string) {
 	c.t.Helper()
 	c.edit(file, old, new)
@@ -740,8 +740,8 @@ func TestRunCacheTimeoutLimit(t *testing.T) {
 			t.Errorf("%s: reused = %d, want 5", step, rep.Reused)
 		}
 	}
-	// The default limit (3 times the time of the baseline run + 5 seconds) is longer than 1ns, so
-	// the results are not reused and the mutants are run again.
+	// The default limit of a launch (3 times the time of its test + 5 seconds) is longer than 1ns,
+	// so the results are not reused and the mutants are run again.
 	rep := run(0)
 	if rep.TestRuns != 5 || rep.Count(Timeout) != 0 {
 		t.Errorf("fourth run: test runs = %d, Timeout = %d, want 5 and 0", rep.TestRuns, rep.Count(Timeout))
@@ -810,18 +810,24 @@ func TestRunLimitFromTestTimes(t *testing.T) {
 	}
 }
 
-// TestRunLimitLongPattern checks that the limit of a mutant that runs all tests because the
-// -test.run regular expression is too long is derived from the times of all tests, not of the
-// selected ones.
+// longRunPattern is half of the limit of a command line on Windows (32767 characters). In the
+// previous design, the tests of a unit were run in one launch, and all tests were run if the
+// regular expression for -test.run was longer than this. The tests that use it check that a unit
+// with that many tests runs them one at a time like any other.
+const longRunPattern = 16 << 10
+
+// TestRunLimitLongPattern checks that mutants covered by so many tests that a -test.run listing them
+// would be too long are evaluated with the covering tests only, one at a time (AllTests is false),
+// and not by running all tests, which would include the slow test that does not cover them.
 func TestRunLimitLongPattern(t *testing.T) {
 	parallelRun(t)
 	// Create as many tests that cover Less as it takes for the total length of their names to
-	// exceed maxRunPattern. All of them are fast.
+	// exceed longRunPattern. All of them are fast.
 	var tests []*fakeTest
-	for i := 0; len(tests)*100 <= maxRunPattern; i++ {
+	for i := 0; len(tests)*100 <= longRunPattern; i++ {
 		tests = append(tests, &fakeTest{name: fmt.Sprintf("TestLess%095d", i), covers: []string{"Less"}, survive: []string{"Less <→<="}})
 	}
-	// A slow test that does not cover Less. It also runs when all tests are run.
+	// A slow test that does not cover Less. It would run if all tests were run.
 	tests = append(tests, &fakeTest{name: "TestSlow", took: 6 * time.Second})
 	c := newFakeEnv(t, map[string]string{
 		"go.mod":    "module example.com/lp\n\ngo 1.22\n",
@@ -844,8 +850,10 @@ func TestRunLimitLongPattern(t *testing.T) {
 	}
 }
 
-// sampleWorld is the world of the tests of testdata/sample (the same verdicts as the table in
-// testdata/sample/README.md).
+// sampleWorld is the world of the tests of testdata/sample. The verdicts are those of the tables in
+// testdata/sample/README.md, except that all three returns of Clamp survive being replaced with the
+// zero value (in the tables, only return lo does), because the rules name a mutant by its function
+// and replacement and cannot tell the three apart.
 func sampleWorld() map[string][]*fakeTest {
 	return map[string][]*fakeTest{"example.com/sample": {
 		{name: "TestClamp", covers: []string{"Clamp"}, survive: []string{"Clamp <→<=", "Clamp >→>=", "Clamp return→zero value"}},

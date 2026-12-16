@@ -163,7 +163,8 @@ func TestSkipCallsStarDot(t *testing.T) {
 // TestSkipCallsUnused checks that Unused returns the patterns that matched no call. It does not
 // return patterns of the default list (so that projects that write no logs do not get a notice on
 // every run). For a pattern written with the package name (slog.Info), it suggests the form with
-// the package path, taken from the package path of a call that matched.
+// the package path, taken from the package paths of all calls passed to Match, whether or not they
+// matched.
 func TestSkipCallsUnused(t *testing.T) {
 	m, err := NewCallMatcher(append(slices.Clone(DefaultSkipCalls), "slog.Info", "example.com/metrics.Inc", "example.com/metrics.Incr", "example.com/none"))
 	if err != nil {

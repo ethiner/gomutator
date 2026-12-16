@@ -610,11 +610,13 @@ func S(a, b, c, d int, f func(func())) {
 }
 `
 
-// TestIgnoreStatement checks that trailing directives and directives on their own line apply to the
-// whole of a statement that starts on that line (for trailing ones, also a statement that ends on
-// it). For if, for, switch and case the scope stops before the body (it covers the condition or the
-// expressions), and the bodies of function literals are excluded. Directives do not apply to the
-// body, else, the inside of function literals or the next statement.
+// TestIgnoreStatement checks which parts of a multi-line statement a directive applies to. A
+// directive on its own line applies to the whole of a statement that starts on the next line. A
+// trailing directive applies to its own line and to the STMT mutant of a statement that starts or
+// ends on that line, but not to operators on the other lines of the statement. For if, for, switch
+// and case the scope stops before the body (it covers the condition or the expressions), and the
+// bodies of function literals are excluded. Directives do not apply to the body, else, the inside of
+// function literals or the next statement.
 func TestIgnoreStatement(t *testing.T) {
 	in, err := New([]*Package{checkPkg(t, t.TempDir(), ignoreStmtSrc)}, Options{})
 	if err != nil {

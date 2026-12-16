@@ -12,8 +12,8 @@ import (
 	"github.com/ethiner/gomutator/internal/coverage"
 )
 
-// crossModule is a module where b has no tests and only the tests of a cover it. e2e is a package
-// with only test files, and it checks b.Pos(0).
+// crossModule is a module where b has no tests and only the tests of other packages, a and e2e,
+// cover it. e2e is a package with only test files, and it checks b.Pos(0).
 var crossModule = map[string]string{
 	"go.mod": "module example.com/cross\n\ngo 1.22\n",
 	"b/b.go": `package b
@@ -768,7 +768,8 @@ func TestRunCrossPackagePartialBaseline(t *testing.T) {
 //
 //   - A launch that runs one test alone (testLimit) gets 3 times the measured time of that test (or
 //     the time in which it passed in the switch binary with no mutant active, if longer) plus 5
-//     seconds, regardless of the test source and of the run of all tests.
+//     seconds. The run of all tests never lowers the measured time. In the own test source, its
+//     time T only caps the time in the switch binary.
 //   - A launch that runs all tests together in another test source (not the test source of the
 //     package of the mutants being evaluated) (togetherLimit) gets 3 × max(S, T) + 5 seconds, from
 //     the longer of S, the sum of the measured times of all tests, and T, the time of the baseline

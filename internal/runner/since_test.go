@@ -98,11 +98,11 @@ func TestRunSince(t *testing.T) {
 			t.Errorf("%s %s was evaluated although it is not a target", r.Scope, key(r))
 		}
 	}
-	// Big has no tests. >→>, whose boundary no test reaches, does not infect, but it is run because
+	// Big has no tests. >=→>, whose boundary no test reaches, is not infected, but it is run because
 	// the tests are fast (keepFast is set to a large value so that this does not depend on the
 	// speed of the machine).
 	if rep.TestRuns != 5 {
-		t.Errorf("got %d test runs, want 5 (Big has no tests; >→> does not infect but is run because the tests are fast)", rep.TestRuns)
+		t.Errorf("got %d test runs, want 5 (Big has no tests; >=→> is not infected but is run because the tests are fast)", rep.TestRuns)
 	}
 	expectUninfected(t, rep, 5)
 

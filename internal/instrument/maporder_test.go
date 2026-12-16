@@ -418,7 +418,7 @@ func main() {
 // TestRecordMapRange checks that, in record mode, only a test that iterates over a wrapped map
 // range writes the map line to the recording file, and only once per process (next to the lines
 // with infected IDs; the runner skips the passes that vary the map order if neither of the two
-// natural-order passes has a map line). Nothing is written when not recording.
+// natural-order passes has a map line).
 func TestRecordMapRange(t *testing.T) {
 	if testing.Short() {
 		t.Skip("uses go build")

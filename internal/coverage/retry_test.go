@@ -36,10 +36,11 @@ func buildModule(t *testing.T, pkgPath string, files map[string]string) (dir, bi
 
 // retryTests holds the tests for checking the retry. TestFlaky1 and TestFlaky2 fail only the first
 // time, during the measurement (when the mark file does not exist). The first time they sleep for
-// 600ms and fail; in the retry they sleep for 300ms and pass (the longer one is used for the
-// limit). In the retry they also check that nothing else is running at the same time (the running
-// mark does not exist) and fail if something is (this checks that retries run one at a time).
-// TestBroken always fails, and TestOK always passes.
+// 600ms and fail; in the retry they sleep for 300ms and pass (the limit uses the longer of the
+// first time and the time of the retry multiplied by the parallelism; Map.LimitDuration). In the
+// retry they also check that nothing else is running at the same time (the running mark does not
+// exist) and fail if something is (this checks that retries run one at a time). TestBroken always
+// fails, and TestOK always passes.
 const retryTests = `package m
 
 import (
