@@ -390,3 +390,7 @@ The package comments (mostly in `doc.go`) explain the design of each package. St
 ## Acknowledgments
 
 gomutator is modeled on [mizchi/mutator](https://github.com/mizchi/mutator), a mutation testing tool for TypeScript: its stable IDs, per-function hashes, and cache are the starting point of the design here. It also takes ideas from these Go tools: [mutest](https://github.com/fchimpan/mutest) (mutant switching with an overlay), [gorgon](https://github.com/aclfe/gorgon) (finding the mutant that breaks the build by bisection), [mutago](https://github.com/quality-gates/mutago) and [turango](https://github.com/jh125486/turango) (per-test coverage), and [gremlins](https://github.com/go-gremlins/gremlins) (stopping processes on Windows).
+
+## License
+
+[MIT](LICENSE)
