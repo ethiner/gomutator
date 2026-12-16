@@ -69,8 +69,8 @@ func recordTest(ctx context.Context, bin, dir, test, file, order string, timeout
 	switch {
 	case ctx.Err() != nil:
 		return nil, 0, ctx.Err()
-	case tctx.Err() != nil, errors.As(err, &exitErr):
-		return nil, took, nil // timed out or failed
+	case errors.As(err, &exitErr), errors.Is(err, context.DeadlineExceeded):
+		return nil, took, nil // failed or timed out (if it was killed, the error is an exit error too)
 	case err != nil:
 		return nil, 0, fmt.Errorf("could not run the test binary: %w", err)
 	}

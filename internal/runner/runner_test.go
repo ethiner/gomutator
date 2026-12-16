@@ -332,12 +332,15 @@ func TestExecTest(t *testing.T) {
 			t.Parallel()
 			env := append(os.Environ(), "GOMUTATOR_HELPER="+tt.mode)
 			start := time.Now()
-			got, killer, err := execTest(context.Background(), os.Args[0], t.TempDir(), []string{"-test.run=^TestHelperProcess$"}, env, tt.timeout)
+			got, err := execTest(context.Background(), os.Args[0], t.TempDir(), []string{"-test.run=^TestHelperProcess$"}, env, tt.timeout)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != tt.want || killer != tt.wantKiller {
-				t.Errorf("verdict = %s(%q), want %s(%q)", got, killer, tt.want, tt.wantKiller)
+			if got.status != tt.want || got.failed != tt.wantKiller {
+				t.Errorf("verdict = %s(%q), want %s(%q)", got.status, got.failed, tt.want, tt.wantKiller)
+			}
+			if got.took <= 0 || tt.mode == "sleep" && (got.took < tt.timeout || got.cpu > tt.timeout/2) {
+				t.Errorf("took %v, CPU time %v (limit %v)", got.took, got.cpu, tt.timeout)
 			}
 			if d := time.Since(start); d > 30*time.Second {
 				t.Errorf("took %v; the process may not have been killed on timeout", d)
@@ -369,10 +372,10 @@ func TestExecTestStopsGrandchild(t *testing.T) {
 				}()
 			}
 			start := time.Now()
-			got, _, err := execTest(ctx, os.Args[0], t.TempDir(), []string{"-test.run=^TestHelperProcess$"}, env, 2*time.Minute)
+			got, err := execTest(ctx, os.Args[0], t.TempDir(), []string{"-test.run=^TestHelperProcess$"}, env, 2*time.Minute)
 			switch {
-			case mode == "pass" && (err != nil || got != Survived):
-				t.Errorf("verdict = %s, err = %v, want Survived", got, err)
+			case mode == "pass" && (err != nil || got.status != Survived):
+				t.Errorf("verdict = %s, err = %v, want Survived", got.status, err)
 			case mode == "sleep" && !errors.Is(err, context.Canceled):
 				t.Errorf("err = %v, want context.Canceled", err)
 			}

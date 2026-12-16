@@ -56,6 +56,11 @@ type Entry struct {
 	// tests it runs).
 	Limit        time.Duration `json:",omitempty"`
 	DefaultLimit time.Duration `json:",omitempty"`
+	// Took and CPU are recorded only for Timeout: the wall-clock time and the CPU time of the launch
+	// that timed out. They tell a loop that never stops (CPU close to Took) from a launch that
+	// waited or was stalled (CPU close to 0). Nothing depends on them.
+	Took time.Duration `json:",omitempty"`
+	CPU  time.Duration `json:",omitempty"`
 	// Narrowed means that some of Tests were not run because they did not change the value (did not
 	// infect the mutant) while recording. Uninfected, for Survived, means that no test infected the
 	// mutant while recording (slow tests were not run; fast tests were run and passed). A run that

@@ -3,6 +3,7 @@ package proctree
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,12 +26,19 @@ import (
 //   - nested: a child. It starts the grandchild with proctree.Run (a nested Job) and, once the
 //     grandchild's PID is written, never exits
 //   - escape: a child. Same as exit, but it puts the grandchild outside the tree (setsid on Unix)
+//   - fail: a process that exits by itself with code 1, without starting a grandchild
+//   - wait: a process that never exits, without starting a grandchild
 func TestHelperProcess(t *testing.T) {
 	mode := os.Getenv("PROCTREE_HELPER")
 	pidFile := os.Getenv("PROCTREE_PIDFILE")
 	switch mode {
 	case "":
 		t.Skip("runs only when launched as a child process")
+	case "fail":
+		os.Exit(1)
+	case "wait":
+		time.Sleep(5 * time.Minute)
+		return
 	case "sleep":
 		os.Stdout.WriteString("grandchild\n")
 		tmp := pidFile + ".tmp"
@@ -134,6 +142,47 @@ func TestRunExitStopsGrandchild(t *testing.T) {
 	}
 	if !strings.Contains(out, "grandchild") || !strings.Contains(out, "child\n") {
 		t.Errorf("the output of the child and the grandchild was not read: %q", out)
+	}
+}
+
+// TestRunErrKilled checks that Run tells a process that it killed from one that exited by itself. A
+// process that exits by itself with code 1 does not count as killed even if the context is done
+// before cmd.Wait notices the exit.
+func TestRunErrKilled(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := helper(ctx, "wait", "")
+	time.AfterFunc(200*time.Millisecond, cancel)
+	if err := Run(cmd); !errors.Is(err, ErrKilled) {
+		t.Errorf("killed by the context: err = %v, want ErrKilled", err)
+	}
+	if cmd.ProcessState == nil {
+		t.Error("killed by the context: no process state")
+	}
+
+	var exitErr *exec.ExitError
+	if err := Run(helper(context.Background(), "fail", "")); errors.Is(err, ErrKilled) || !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Errorf("exited by itself: err = %v, want exit status 1 without ErrKilled", err)
+	}
+
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	cmd = helper(ctx, "fail", "")
+	tr, err := start(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.stop()
+	// Wait for the process without cmd.Wait, so that the context is done after the process has exited
+	// but before cmd.Wait looks at it.
+	waitExit(t, cmd.Process.Pid)
+	cancel()
+	for !tr.canceled.Load() {
+		time.Sleep(time.Millisecond)
+	}
+	if err := cmd.Wait(); err == nil || tr.killed(cmd.ProcessState) {
+		t.Errorf("context done after the process exited: err = %v, killed %v, want exit status 1 and false", err, tr.killed(cmd.ProcessState))
 	}
 }
 

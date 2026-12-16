@@ -6,12 +6,14 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"sync/atomic"
 	"syscall"
 )
 
 // tree is the process group led by the child.
 type tree struct {
-	pgid int
+	pgid     int
+	canceled *atomic.Bool // set once cmd.Cancel was called
 }
 
 // start starts cmd in a new process group. The group is created between fork and exec, so
@@ -21,13 +23,24 @@ func start(cmd *exec.Cmd) (*tree, error) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.Setpgid = true
+	canceled := &atomic.Bool{}
 	cmd.Cancel = func() error {
+		canceled.Store(true)
 		return killGroup(cmd.Process.Pid)
 	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	return &tree{pgid: cmd.Process.Pid}, nil
+	return &tree{pgid: cmd.Process.Pid, canceled: canceled}, nil
+}
+
+// killed reports whether the child, which ended with the state s, was killed by cmd.Cancel.
+func (t *tree) killed(s *os.ProcessState) bool {
+	if s == nil || !t.canceled.Load() {
+		return false
+	}
+	ws, ok := s.Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL
 }
 
 // stop kills all processes that remain in the group.

@@ -684,16 +684,16 @@ func (t *fakeTest) verdict(src string, m instrument.Mutant) fakeVerdict {
 	return fakeFail
 }
 
-func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument.Mutant, args []string, timeout time.Duration) (Status, string, error) {
+func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument.Mutant, args []string, timeout time.Duration) (launchResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	src, ok := f.bins[bin]
 	if !ok {
-		return 0, "", fmt.Errorf("switch binary was never built: %s", bin)
+		return launchResult{}, fmt.Errorf("switch binary was never built: %s", bin)
 	}
 	p := f.pkgs[src]
 	if p == nil {
-		return 0, "", fmt.Errorf("no such fake package: %s", src)
+		return launchResult{}, fmt.Errorf("no such fake package: %s", src)
 	}
 	var run *regexp.Regexp
 	failfast := false
@@ -704,7 +704,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 		case strings.HasPrefix(a, "-test.run="):
 			run = regexp.MustCompile(strings.TrimPrefix(a, "-test.run="))
 		default:
-			return 0, "", fmt.Errorf("unknown argument for the fake test binary: %s", a)
+			return launchResult{}, fmt.Errorf("unknown argument for the fake test binary: %s", a)
 		}
 	}
 	var selected []*fakeTest
@@ -725,7 +725,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 		took += t.runTime()
 	}
 	if timeout <= took {
-		return Timeout, "", nil
+		return launchResult{status: Timeout, took: timeout, cpu: timeout}, nil
 	}
 	// The tests run one at a time, in order. When a test hangs, nothing after it runs.
 	killedBy := ""
@@ -744,18 +744,18 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 		dirty = (dirty || t.dirties || slices.Contains(t.dirtiesUnder, name)) && !t.cleans
 		switch v {
 		case fakeHang:
-			return Timeout, "", nil
+			return launchResult{status: Timeout, took: timeout, cpu: timeout}, nil
 		case fakeFail:
 			if killedBy == "" {
 				killedBy = cmp.Or(t.failName, t.name)
 			}
 			if failfast {
-				return Killed, killedBy, nil
+				return launchResult{status: Killed, failed: killedBy, took: took}, nil
 			}
 		}
 	}
 	if killedBy != "" {
-		return Killed, killedBy, nil
+		return launchResult{status: Killed, failed: killedBy, took: took}, nil
 	}
-	return Survived, "", nil
+	return launchResult{status: Survived, took: took}, nil
 }

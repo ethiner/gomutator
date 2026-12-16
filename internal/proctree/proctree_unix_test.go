@@ -4,6 +4,7 @@ package proctree
 
 import (
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -12,6 +13,19 @@ import (
 
 func detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+}
+
+// waitExit waits until the process pid, a child that was not waited for, has exited.
+func waitExit(t *testing.T, pid int) {
+	t.Helper()
+	for i := 0; i < 6000; i++ {
+		out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+		if err != nil || strings.HasPrefix(strings.TrimSpace(string(out)), "Z") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the process did not exit")
 }
 
 // TestRunEscapedGrandchild checks the case of a grandchild that called setsid. It is outside the

@@ -307,7 +307,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 		}
 		results[i] = MutantResult{
 			Mutant: m, Status: st, Tests: e.Tests, AllTests: e.AllTests, KilledBy: e.KilledBy,
-			Reason: e.Reason, Reused: true, testHashes: e.TestHashes, limit: e.Limit, defaultLimit: e.DefaultLimit,
+			Reason: e.Reason, Reused: true, testHashes: e.TestHashes, limit: e.Limit, defaultLimit: e.DefaultLimit, took: e.Took, cpu: e.CPU,
 			Narrowed: e.Narrowed, Uninfected: e.Uninfected, noInfection: e.NoInfection, together: e.Together,
 		}
 	}
@@ -707,7 +707,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 				ent.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, e.cfg.Timeout) {
 				if st, ok := statusFromString(ent.Status); ok {
 					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
-					r.limit, r.defaultLimit = ent.Limit, ent.DefaultLimit
+					r.limit, r.defaultLimit, r.took, r.cpu = ent.Limit, ent.DefaultLimit, ent.Took, ent.CPU
 					r.Narrowed, r.Uninfected, r.noInfection, r.together = ent.Narrowed, ent.Uninfected, ent.NoInfection, ent.Together
 					results[i] = r
 					warnings = appendNew(warnings, retryWarnings(slices.Concat(pr.prev.Warnings, pr.prev.Kept), r.units)...)
@@ -1187,7 +1187,7 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 		if r.Status == Timeout {
 			// A reused Timeout also inherits the limit of its previous entry (if it were set to 0,
 			// the next run could not compare limits).
-			e.Limit, e.DefaultLimit = r.limit, r.defaultLimit
+			e.Limit, e.DefaultLimit, e.Took, e.CPU = r.limit, r.defaultLimit, r.took, r.cpu
 		}
 		if unstamped[r.PkgPath] {
 			e.Fingerprint = ""

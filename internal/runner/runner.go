@@ -103,6 +103,9 @@ type MutantResult struct {
 	// limit and defaultLimit are, for Timeout, the limit and the default limit of the launch that
 	// timed out (saved to the cache; a reused Timeout has the values of its entry).
 	limit, defaultLimit time.Duration
+	// took and cpu are, for Timeout, the wall-clock time and the CPU time of that launch (saved to
+	// the cache for investigating timeouts; they have no effect on anything).
+	took, cpu time.Duration
 }
 
 // Config holds the settings of Run.
@@ -930,19 +933,20 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 			for k, l := range runs {
 				launches.Add(1)
 				limit := cmp.Or(timeout, l.def)
-				st, name, err := tc.runMutant(ctx, s.bin, s.dir, r.Mutant, l.args, limit)
+				res, err := tc.runMutant(ctx, s.bin, s.dir, r.Mutant, l.args, limit)
 				if err != nil {
 					errs[j] = err
 					return
 				}
-				if st == Survived {
+				if res.status == Survived {
 					continue
 				}
-				r.Status = st
-				if st == Timeout {
-					r.limit, r.defaultLimit = limit, l.def
+				r.Status = res.status
+				if res.status == Timeout {
+					r.limit, r.defaultLimit, r.took, r.cpu = limit, l.def, res.took, res.cpu
 				}
-				if st == Killed && !u.together {
+				name := res.failed
+				if res.status == Killed && !u.together {
 					// The test was run alone, so it is this one that failed (the "--- FAIL:" line
 					// in the output is not used, because it can have a different name if the output
 					// of a child process started by the test is mixed in).
@@ -959,14 +963,27 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 	return int(launches.Load()), errors.Join(errs...)
 }
 
-// execTest runs the test binary once and returns the verdict. For Killed, it also returns the name
-// of the first top-level test that failed, taken from the "--- FAIL: name" lines in the output.
+// launchResult is the result of one launch of a test binary with a mutant active.
+type launchResult struct {
+	status Status // Killed, Survived, or Timeout
+	// failed is, for Killed, the name of the first top-level test that failed, taken from the "---
+	// FAIL: name" lines in the output. It is empty if there was no such line.
+	failed string
+	// took is the wall-clock time, and cpu the CPU time of the test process (user and system; on
+	// Windows without its child processes).
+	took, cpu time.Duration
+}
+
+// execTest runs the test binary once.
+//
+// Timeout means that the process was killed because of the limit. A process that exited by itself
+// counts as finished even if the limit passed before its output was read to the end.
 //
 // Both on timeout and on normal exit, it kills even the grandchild processes started by the tests
 // (proctree).
-func execTest(ctx context.Context, bin, dir string, args, env []string, timeout time.Duration) (Status, string, error) {
+func execTest(ctx context.Context, bin, dir string, args, env []string, timeout time.Duration) (launchResult, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, "", err
+		return launchResult{}, err
 	}
 	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -977,20 +994,27 @@ func execTest(ctx context.Context, bin, dir string, args, env []string, timeout 
 	fw := &failWatcher{}
 	cmd.Stdout = fw
 	cmd.Stderr = fw
+	start := time.Now()
 	err := proctree.Run(cmd)
-	switch {
-	case ctx.Err() != nil:
-		return 0, "", ctx.Err()
-	case tctx.Err() != nil:
-		return Timeout, "", nil
-	case err == nil:
-		return Survived, "", nil
+	res := launchResult{took: time.Since(start)}
+	if s := cmd.ProcessState; s != nil {
+		res.cpu = s.UserTime() + s.SystemTime()
 	}
 	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return Killed, fw.name(), nil
+	switch {
+	case ctx.Err() != nil:
+		return launchResult{}, ctx.Err()
+	case err == nil:
+		res.status = Survived
+	case errors.Is(err, proctree.ErrKilled), errors.Is(err, context.DeadlineExceeded):
+		// The latter is the error if the limit passed before the process was started.
+		res.status = Timeout
+	case errors.As(err, &exitErr):
+		res.status, res.failed = Killed, fw.name()
+	default:
+		return launchResult{}, fmt.Errorf("could not run the test binary: %w", err)
 	}
-	return 0, "", fmt.Errorf("could not run the test binary: %w", err)
+	return res, nil
 }
 
 // failWatcher looks for "--- FAIL: name (time)" at the start of a line in the test output and

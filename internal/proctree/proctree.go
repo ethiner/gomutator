@@ -9,6 +9,7 @@ package proctree
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -20,9 +21,19 @@ import (
 // pipe.
 const drainLimit = time.Second
 
+// ErrKilled means that the process did not exit by itself but was killed because the Context of cmd
+// was done.
+var ErrKilled = errors.New("killed because its context was done")
+
 // Run starts cmd, waits for it to exit, kills the remaining descendants, and returns the error of
 // cmd.Wait. cmd must be created with exec.CommandContext. Run overwrites cmd.Cancel and parts of
 // cmd.SysProcAttr.
+//
+// If the process was killed because the Context was done, the error wraps ErrKilled too. If the
+// process exited by itself, it does not, even if the Context is done by the time Run returns (for
+// example, while the output is read to the end). The state of the Context alone does not tell the two
+// apart. If the Context is done before the process could be started, the error is that of the
+// Context.
 func Run(cmd *exec.Cmd) error {
 	out, err := redirect(cmd)
 	if err != nil {
@@ -35,9 +46,19 @@ func Run(cmd *exec.Cmd) error {
 		return err
 	}
 	err = cmd.Wait()
+	if s := cmd.ProcessState; s != nil && s.Success() {
+		// The Context was done just after the process had exited. The error is only about the attempt
+		// to kill it.
+		err = nil
+	}
+	killed := t.killed(cmd.ProcessState)
 	t.stop()
-	if derr := out.drain(drainLimit); err == nil {
-		err = derr
+	derr := out.drain(drainLimit)
+	switch {
+	case killed:
+		return fmt.Errorf("%w: %w", ErrKilled, err)
+	case err == nil:
+		return derr
 	}
 	return err
 }

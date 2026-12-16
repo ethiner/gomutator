@@ -2,7 +2,9 @@ package proctree
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -24,6 +26,11 @@ const (
 	processSuspendResume              = 0x0800
 	jobObjectExtendedLimitInformation = 9
 	jobObjectLimitKillOnJobClose      = 0x00002000
+
+	// killedCode is the exit code given to the processes that this package kills. A process that
+	// exits by itself keeps its own exit code (1 and 2 for a test binary that fails), so the two can
+	// be told apart.
+	killedCode = 0x676d6b
 )
 
 // jobExtendedLimit is JOBOBJECT_EXTENDED_LIMIT_INFORMATION.
@@ -49,7 +56,8 @@ type jobExtendedLimit struct {
 
 // tree is the Job Object that contains the child and its descendants.
 type tree struct {
-	job syscall.Handle
+	job      syscall.Handle
+	canceled *atomic.Bool // set once cmd.Cancel was called
 }
 
 // start starts cmd suspended, puts it into the job, and then resumes it. Because it is suspended
@@ -63,9 +71,13 @@ func start(cmd *exec.Cmd) (*tree, error) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.CreationFlags |= createSuspended
+	canceled := &atomic.Bool{}
 	cmd.Cancel = func() error {
+		canceled.Store(true)
 		terminateJob(job)
-		// Kill the child itself too, in case of a timeout before it is put into the job.
+		// Kill the child itself too, in case of a timeout before it is put into the job (with the
+		// same exit code, which Process.Kill would not use).
+		terminateProcess(cmd.Process.Pid)
 		return cmd.Process.Kill()
 	}
 	if err := cmd.Start(); err != nil {
@@ -76,9 +88,17 @@ func start(cmd *exec.Cmd) (*tree, error) {
 		cmd.Process.Kill()
 		cmd.Wait()
 		syscall.CloseHandle(job)
+		if canceled.Load() {
+			return nil, ErrKilled // killed while it was still suspended
+		}
 		return nil, fmt.Errorf("could not assign the test process to a Job Object: %w", err)
 	}
-	return &tree{job: job}, nil
+	return &tree{job: job, canceled: canceled}, nil
+}
+
+// killed reports whether the child, which ended with the state s, was killed by cmd.Cancel.
+func (t *tree) killed(s *os.ProcessState) bool {
+	return s != nil && t.canceled.Load() && s.ExitCode() == killedCode
 }
 
 // stop kills all processes that remain in the job and closes the job.
@@ -120,5 +140,16 @@ func attach(job syscall.Handle, pid int) error {
 }
 
 func terminateJob(job syscall.Handle) {
-	procTerminateJobObject.Call(uintptr(job), 1)
+	procTerminateJobObject.Call(uintptr(job), killedCode)
+}
+
+// terminateProcess kills the process pid. The caller holds a handle to it (os.Process), so the PID
+// cannot have been given to another process.
+func terminateProcess(pid int) {
+	h, err := syscall.OpenProcess(syscall.PROCESS_TERMINATE, false, uint32(pid))
+	if err != nil {
+		return
+	}
+	defer syscall.CloseHandle(h)
+	syscall.TerminateProcess(h, killedCode)
 }
