@@ -26,23 +26,28 @@
 // no test infects it, it is marked Survived without running the slow tests, and
 // MutantResult.Uninfected is set. If the recordings of some test disagree about infection, nothing
 // is left out of that unit. A test whose recording failed, timed out, or could not be read is first
-// run alone once with no mutant active (checkAlone; a warning names it). A unit that uses a test
-// that fails or times out in this check runs all tests of the test source together in one process
-// (the same as before tests were run alone; Tests and the test hashes then cover all tests too). A
-// test source with a test that fails alone also runs all its tests together. A test that fails
-// alone is one that failed both in the coverage measurement and in the retry after it
-// (coverage.Map.Failed). One that passed the retry (coverage.Map.Retried) is used like any other
-// test, and a warning names it (coverRetryWarning). Tests and the test hashes are determined by the
-// unit before any tests are left out. Config.NoInfection (--no-infection of the CLI) turns off only
-// the selection by infection, so that all covering tests are run alone, one at a time.
+// run alone once with no mutant active (checkAlone; a warning names it). Tests and the test hashes
+// are determined by the unit before any tests are left out. Config.NoInfection (--no-infection of
+// the CLI) turns off only the selection by infection, so that all covering tests are run alone, one
+// at a time.
+//
+// Tests that fail alone: a test that failed both in the coverage measurement and in the retry after
+// it (coverage.Map.Failed), or that failed or timed out in checkAlone, may depend on what other
+// tests leave behind. It is never run alone to evaluate a mutant, because its failure would say
+// nothing about the mutation. A mutant that it covers is evaluated with the other tests first. If it
+// survives them, all tests of the test source are run together once in one process, with nothing
+// else running (runUnit.together). Tests and the test hashes then cover all tests of the test
+// source. What a test that fails alone covers is measured by running all tests with and without it
+// (internal/coverage). A test that passed the retry (coverage.Map.Retried) is used like any other
+// test, and a warning names it (coverRetryWarning).
 //
 // Verdicts:
 //   - No covering tests: NoCoverage (nothing is run)
 //   - There are covering tests, but none infects the mutant: Survived (slow tests are not run; fast
 //     tests were run and passed. Uninfected; a run with --no-infection does not show the mark, even
 //     on reused verdicts)
-//   - One of the tests failed when run alone: Killed
-//   - All tests passed when run alone: Survived
+//   - A test failed, either alone or when all tests were run together: Killed
+//   - All launches passed: Survived
 //   - Timeout: Timeout (the whole process tree is killed)
 //   - The build fails with the mutant embedded: CompileError (not run, and not part of the score)
 //
@@ -56,11 +61,10 @@
 // measurement and the time it took to pass when run alone with the switch binary and no mutant
 // active (recording or alone check; switchTook; for the mutant's own test source, capped at T, the
 // time of the baseline run of all tests), plus 5 seconds (testLimit). For a launch that runs all
-// tests together, it is computed from T, the sum S of the measured times of all tests, and the
-// parallelism P as 3 × min(P × T, max(T, S)) + 5 seconds (for other test sources, 3 × max(S, T) + 5
-// seconds; togetherLimit). Config.Timeout (--timeout of the CLI) sets the same value for all
-// launches. The number of launches at once is half the number of CPUs, up to 6 (DefaultParallel).
-// It can be changed with Config.Parallel (--parallel of the CLI).
+// tests together, it is 3 times T plus 5 seconds, with T of that test source (togetherLimit).
+// Config.Timeout (--timeout of the CLI) sets the same value for all launches. The number of
+// launches at once is half the number of CPUs, up to 6 (DefaultParallel). It can be changed with
+// Config.Parallel (--parallel of the CLI).
 //
 // go env and go list -deps -test run at the same time as the packages are loaded. For packages
 // without previous entries, the switch binary is built at the same time as the coverage build and

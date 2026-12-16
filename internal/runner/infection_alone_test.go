@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -155,10 +156,10 @@ func TestRunAloneRecordFailChecked(t *testing.T) {
 	}
 }
 
-// TestRunAloneSoloBroken checks that a unit that uses a test that could not be recorded and also
-// fails its alone check with no mutant active is evaluated by running all tests of the test source
-// together in one process, with a warning (treated like a test that fails alone). Units that do not
-// use that test still run tests alone.
+// TestRunAloneSoloBroken checks that a test that could not be recorded and also fails its alone
+// check with no mutant active is not run alone to evaluate mutants, with a warning (treated like a
+// test that fails alone). A unit that uses it runs its other tests alone, and then all tests of the
+// test source together in one process. Units that do not use that test only run tests alone.
 func TestRunAloneSoloBroken(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -170,8 +171,8 @@ func TestRunAloneSoloBroken(t *testing.T) {
 	if r := res["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" {
 		t.Errorf("Pos >→<: %s(%s), want Killed(TestB)", r.Status, r.KilledBy)
 	}
-	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"*"}) {
-		t.Errorf("Pos >→< launches %v, want [*] (all tests together, once)", l)
+	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"TestA", "*"}) {
+		t.Errorf("Pos >→< launches %v, want [TestA *] (the test that passes alone, then all tests together, once)", l)
 	}
 	if r := res["Pos >→<"]; r.Narrowed {
 		t.Errorf("Pos >→<: Narrowed although all tests ran together")
@@ -205,9 +206,9 @@ func TestRunAloneSoloBrokenOnly(t *testing.T) {
 
 // TestRunAloneCacheTogether checks that a verdict obtained by running all tests together is not
 // reused by a run that evaluates with tests run alone (Killed has a different meaning, and a cached
-// run must match --no-cache). While TestE fails alone, all tests run together, and with Pos >→>= V
-// fails in the state that D dirtied: Killed(TestV). Once TestE is fixed, tests run alone, and every
-// test passes alone: Survived.
+// run must match --no-cache). While TestE fails alone, all tests run together after the others have
+// passed alone, and with Pos >→>= V fails in the state that D dirtied: Killed(TestV). Once TestE is
+// fixed, tests run alone, and every test passes alone: Survived.
 func TestRunAloneCacheTogether(t *testing.T) {
 	parallelRun(t)
 	world := func(broken bool) map[string][]*fakeTest {
@@ -238,23 +239,71 @@ func TestRunAloneCacheTogether(t *testing.T) {
 	}
 }
 
-// TestRunAloneIsolatedFailureSource checks that in a test source with a test that fails alone, all
-// tests run together in one process as before, with neither recording nor alone checks.
-func TestRunAloneIsolatedFailureSource(t *testing.T) {
+// TestRunAloneIsolatedFailure checks that a test that fails alone (TestAlone, which covers Pos and
+// detects all its mutants) does not change how the other tests are used: they are recorded and run
+// alone, one at a time. Only a mutant that TestAlone covers and that survives them (Pos >→>=) is
+// also evaluated by running all tests together. TestAlone itself is neither recorded nor run alone.
+func TestRunAloneIsolatedFailure(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
-	world["example.com/inf"] = append(world["example.com/inf"], &fakeTest{name: "TestAlone", alone: true})
+	world["example.com/inf"][1].survive = []string{"Pos >→>="} // TestB
+	world["example.com/inf"] = append(world["example.com/inf"], &fakeTest{name: "TestAlone", covers: []string{"Pos"}, alone: true})
 	c := newFakeEnv(t, infModule, world)
 	c.cacheDir = ""
 	rep, got := c.run()
-	if r := byName(got)["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" {
-		t.Errorf("Pos >→<: %s(%s), want Killed(TestB)", r.Status, r.KilledBy)
+	res := byName(got)
+	all := []string{"TestA", "TestB", "TestC", "TestAlone"}
+	for _, tc := range []struct {
+		name, killedBy string
+		launches       []string
+		together       bool
+		tests          []string
+	}{
+		{"Pos >→<", "TestB", []string{"TestA", "TestB"}, false, all},
+		{"Pos >→>=", "TestAlone", []string{"TestA", "TestB", "*"}, true, all},
+		{"Neg <→>", "TestC", []string{"TestC"}, false, []string{"TestC"}},
+	} {
+		r := res[tc.name]
+		if r.Status != Killed || r.KilledBy != tc.killedBy || r.together != tc.together || !slices.Equal(r.Tests, tc.tests) {
+			t.Errorf("%s: %s(%s), together %v, Tests %v; want Killed(%s), %v, %v", tc.name, r.Status, r.KilledBy, r.together, r.Tests, tc.killedBy, tc.together, tc.tests)
+		}
+		if l := c.f.launches(tc.name); !slices.Equal(l, tc.launches) {
+			t.Errorf("%s launches %v, want %v", tc.name, l, tc.launches)
+		}
 	}
-	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"*"}) {
-		t.Errorf("Pos >→< launches %v, want [*] (all tests together)", l)
+	if rep.RecordRuns != 3*recordPasses || rep.AloneChecks != 0 || slices.Contains(c.f.records, "example.com/inf TestAlone") {
+		t.Errorf("got %d recordings (%q) and %d alone checks, want %d, without TestAlone, and 0", rep.RecordRuns, c.f.records, rep.AloneChecks, 3*recordPasses)
 	}
-	if rep.RecordRuns != 0 || rep.AloneChecks != 0 {
-		t.Errorf("got %d recordings and %d alone checks, want 0 and 0", rep.RecordRuns, rep.AloneChecks)
+}
+
+// TestRunAloneIsolatedFailureReuse checks that a verdict from tests run alone is still reused after
+// another test that covers the mutant starts to fail alone, and that a verdict of the test that now
+// fails alone is not: its launch alone would fail regardless of the mutation.
+func TestRunAloneIsolatedFailureReuse(t *testing.T) {
+	parallelRun(t)
+	world := infWorld()
+	world["example.com/inf"][1].survive = []string{"Pos >→>="} // TestB
+	world["example.com/inf"] = append(world["example.com/inf"], &fakeTest{name: "TestD", covers: []string{"Pos"}})
+	module := maps.Clone(infModule)
+	module["inf_test.go"] += "\nfunc TestD(t *testing.T) {}\n"
+	c := newFakeEnv(t, module, world)
+	if _, got := c.run(); byName(got)["Pos >→<"].KilledBy != "TestB" || byName(got)["Pos >→>="].KilledBy != "TestD" {
+		t.Fatalf("first run: Pos >→< killed by %q and Pos >→>= by %q, want TestB and TestD", byName(got)["Pos >→<"].KilledBy, byName(got)["Pos >→>="].KilledBy)
+	}
+	c.f.test("example.com/inf", "TestD").alone = true
+	c.edit("inf_test.go", "func TestA(t *testing.T) {}", "func TestA(t *testing.T) { _ = 1 }") // keeps stage 1 from reusing everything
+	c.f.takeRuns()
+	_, got := c.run()
+	if r := byName(got)["Pos >→<"]; !r.Reused || r.Status != Killed || r.together {
+		t.Errorf("Pos >→<: %s(%s), reused %v, together %v; want Killed(TestB), true, false", r.Status, r.KilledBy, r.Reused, r.together)
+	}
+	if r := byName(got)["Pos >→>="]; r.Reused || r.Status != Killed || r.KilledBy != "TestD" || !r.together {
+		t.Errorf("Pos >→>=: %s(%s), reused %v, together %v; want Killed(TestD), false, true", r.Status, r.KilledBy, r.Reused, r.together)
+	}
+	// The verdict of the run of all tests is reused as long as TestD fails alone.
+	c.edit("inf_test.go", "{ _ = 1 }", "{ _ = 2 }")
+	if _, got := c.run(); !byName(got)["Pos >→>="].Reused {
+		t.Errorf("third run: Pos >→>= was run again, want it reused")
 	}
 }
 

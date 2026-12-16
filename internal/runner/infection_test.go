@@ -150,10 +150,10 @@ func TestRunInfectionSelect(t *testing.T) {
 }
 
 // TestRunInfectionUnnarrowed checks the cases where uninfected tests are not dropped: a unit with a
-// test whose recording passes disagree, a test whose recording failed, and a test source with a
-// test that fails alone. A unit with a disagreeing test runs all of its tests, a test whose
-// recording failed but whose alone check passed is run alone, and a test source with a test that
-// fails alone runs all of its tests together. TestA and TestB are recorded as not infected by Pos
+// test whose recording passes disagree, a test whose recording failed, and a unit with a test that
+// fails alone. A unit with a disagreeing test runs all of its tests, a test whose recording failed
+// but whose alone check passed is run alone, and a unit with a test that fails alone runs all tests
+// of the test source together in the end. TestA and TestB are recorded as not infected by Pos
 // >→>= (TestB would detect it if it ran), and TestA detects nothing.
 func TestRunInfectionUnnarrowed(t *testing.T) {
 	parallelRun(t)
@@ -194,7 +194,7 @@ func TestRunInfectionUnnarrowed(t *testing.T) {
 		// passes alone).
 		{"only ascending recording fails", func(a, b *fakeTest) { b.recordFailPass = 3 }, "TestB", Killed, true, true, 0},
 		{"only descending recording fails", func(a, b *fakeTest) { b.recordFailPass = 4 }, "TestB", Killed, true, true, 0},
-		{"a test fails alone", func(a, b *fakeTest) { a.alone = true }, "*", Killed, false, false, -1},
+		{"a test fails alone", func(a, b *fakeTest) { a.alone = true }, "*", Killed, false, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			world := infWorld()
@@ -275,8 +275,8 @@ func TestRunInfectionCache(t *testing.T) {
 		if err := json.Unmarshal(b, &s); err != nil {
 			t.Fatal(err)
 		}
-		if s.Format != 9 {
-			t.Errorf("%s: format version %d, want 9", step, s.Format)
+		if s.Format != 10 {
+			t.Errorf("%s: format version %d, want 10", step, s.Format)
 		}
 		for _, e := range s.Packages["example.com/inf"].Mutants {
 			if e.Uninfected {

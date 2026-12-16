@@ -301,7 +301,9 @@ func TestName(t *testing.T) {
 				// Survived result, which is not reused when the tests to run change (Killed is
 				// reused if the test that killed the mutant is the same).
 				{name: "TestCount", covers: []string{"Count", "count"}, survive: []string{"Count ==→<="}},
-				{name: "TestName", covers: []string{"Name"}},
+				// TestName covers Count too, so that a run in which it fails alone has to evaluate
+				// that result again.
+				{name: "TestName", covers: []string{"Name", "Count"}, weak: true},
 			}})
 			c.run()
 			c.edit("a.go", edit.old, edit.new)
@@ -991,7 +993,7 @@ func TestRunSinceAfterFull(t *testing.T) {
 }
 
 // TestRunIsolatedFailure checks that, when a test fails when run alone, Run emits a warning instead
-// of stopping and evaluates every mutant of that package with all tests.
+// of stopping and evaluates the mutants that this test covers by running all tests together.
 func TestRunIsolatedFailure(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -1002,7 +1004,7 @@ var state int
 
 func Less(a, b int) bool { return a < b }
 
-// Unused is not called by any test. With coverage, it would become NoCoverage.
+// Unused is not called by any test.
 func Unused(a, b int) bool { return a > b }
 `,
 		"a_test.go": `package dep
@@ -1027,7 +1029,7 @@ func TestNeedsSet(t *testing.T) {
 	}})
 	c.cacheDir = ""
 	rep, _ := c.run()
-	want := "example.com/dep: tests that fail when run alone: TestNeedsSet. Tests may depend on each other, so every mutant of this package is evaluated by running all tests together in one process (unlike other packages, tests are not run one at a time, so Killed means that they fail when all run together)"
+	want := "example.com/dep: tests that fail when run alone: TestNeedsSet. They may depend on other tests, so a mutant they cover that survives the other tests is also evaluated by running all tests of this package together once in one process (Killed can then mean that a test fails only when all of them run)"
 	if len(rep.Warnings) != 1 || rep.Warnings[0] != want {
 		t.Errorf("warnings = %q, want [%q]", rep.Warnings, want)
 	}
@@ -1035,12 +1037,12 @@ func TestNeedsSet(t *testing.T) {
 		t.Fatalf("got %d mutants, want 10", len(rep.Results))
 	}
 	for _, r := range rep.Results {
-		if !r.AllTests || r.Status == NoCoverage {
-			t.Errorf("%s: %s (AllTests=%v), want it evaluated with all tests", key(r), r.Status, r.AllTests)
+		if covered := r.Pos.Line == 5; r.AllTests != covered || (r.Status == NoCoverage) == covered {
+			t.Errorf("%s: %s (AllTests=%v), want Less evaluated with all tests and Unused as NoCoverage", key(r), r.Status, r.AllTests)
 		}
 	}
-	if rep.TestRuns != 10 {
-		t.Errorf("mutant runs = %d, want 10", rep.TestRuns)
+	if rep.TestRuns != 5 {
+		t.Errorf("mutant runs = %d, want 5", rep.TestRuns)
 	}
 	for _, r := range c.f.runs {
 		if r.tests != "*" {
@@ -1054,8 +1056,8 @@ func TestNeedsSet(t *testing.T) {
 	if got["5:<→>="] != Killed {
 		t.Errorf("5:<→>=: %s, want Killed", got["5:<→>="])
 	}
-	if got["8:>→<"] != Survived {
-		t.Errorf("8:>→<: %s, want Survived", got["8:>→<"])
+	if got["5:<→<="] != Survived {
+		t.Errorf("5:<→<=: %s, want Survived", got["5:<→<="])
 	}
 }
 

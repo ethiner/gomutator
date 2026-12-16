@@ -64,22 +64,22 @@ func TestRunCoverRetryAlone(t *testing.T) {
 }
 
 // TestRunCoverRetryWithFailed checks that if a test source has both a test that passed the retry
-// and a test that failed it too, all tests run together as before, and both warnings are given.
+// (TestB) and a test that failed it too, TestB is still run alone, and both warnings are given.
 func TestRunCoverRetryWithFailed(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
 	world["example.com/inf"][1].coverFlaky = true
-	world["example.com/inf"] = append(world["example.com/inf"], &fakeTest{name: "TestAlone", alone: true})
+	world["example.com/inf"] = append(world["example.com/inf"], &fakeTest{name: "TestAlone", covers: []string{"Pos"}, alone: true})
 	c := newFakeEnv(t, infModule, world)
 	c.cacheDir = ""
 	rep, got := c.run()
-	if r := byName(got)["Pos >→<"]; r.Status != Killed || !r.together {
-		t.Errorf("Pos >→<: %s, together %v; want Killed, true", r.Status, r.together)
+	if r := byName(got)["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" || r.together {
+		t.Errorf("Pos >→<: %s(%s), together %v; want Killed(TestB), false", r.Status, r.KilledBy, r.together)
 	}
-	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"*"}) {
-		t.Errorf("Pos >→< launches %v, want [*] (all tests together)", l)
+	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"TestA", "TestB"}) {
+		t.Errorf("Pos >→< launches %v, want [TestA TestB]", l)
 	}
-	want := []string{isolatedFailureWarning("example.com/inf", []string{"TestAlone"}, false), coverRetryWarning("example.com/inf", "TestB")}
+	want := []string{isolatedFailureWarning("example.com/inf", []string{"TestAlone"}), coverRetryWarning("example.com/inf", "TestB")}
 	if !sameStrings(rep.Warnings, want) {
 		t.Errorf("Warnings = %q, want %q", rep.Warnings, want)
 	}
@@ -186,7 +186,8 @@ func TestRunCoverRetryVerdict(t *testing.T) {
 	if want := []string{coverRetryWarning("example.com/st", "TestE")}; !slices.Equal(rep.Warnings, want) {
 		t.Errorf("Warnings = %q, want %q", rep.Warnings, want)
 	}
-	// If it fails the retry too, all tests run together as before: Killed(TestV).
+	// If it fails the retry too, all tests run together after the others have passed alone:
+	// Killed(TestV).
 	c = newFakeEnv(t, stateModule, world(false, true))
 	c.cacheDir = ""
 	_, got = c.run()

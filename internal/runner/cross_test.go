@@ -405,7 +405,7 @@ func TestRunCrossPackageBrokenSource(t *testing.T) {
 	checkCross(t, "e2e fails", rep, withoutE2E())
 	// e2e also fails when run alone (its coverage is not trusted), so that warning is emitted too.
 	wantWarn := baselineFailureWarning("example.com/cross/e2e", "TestZero")
-	if !slices.Contains(rep.Warnings, wantWarn) || !slices.Contains(rep.Warnings, isolatedFailureWarning("example.com/cross/e2e", []string{"TestZero"}, true)) {
+	if !slices.Contains(rep.Warnings, wantWarn) || !slices.Contains(rep.Warnings, isolatedFailureWarning("example.com/cross/e2e", []string{"TestZero"})) {
 		t.Errorf("warnings = %q", rep.Warnings)
 	}
 	// The tests of a dropped test source do not remain in the tests used for the verdict.
@@ -420,7 +420,8 @@ func TestRunCrossPackageBrokenSource(t *testing.T) {
 	// differs from the entry. e2e fails again, so it is dropped and the warning is emitted again.
 	rep, _ = c.runConfig(cfg)
 	checkCross(t, "second run", rep, withoutE2E())
-	expectRuns(t, "second run", rep, 2, 2, 1)
+	// The third coverage build of e2e counts what TestZero, which fails alone, covers.
+	expectRuns(t, "second run", rep, 2, 3, 1)
 	if !slices.Contains(rep.Warnings, wantWarn) {
 		t.Errorf("second run: warnings = %q", rep.Warnings)
 	}
@@ -764,22 +765,15 @@ func TestRunCrossPackagePartialBaseline(t *testing.T) {
 	}
 }
 
-// TestDefaultLimitPartialBaseline checks the default per-launch limits.
+// TestDefaultLimit checks the default per-launch limits.
 //
 //   - A launch that runs one test alone (testLimit) gets 3 times the measured time of that test (or
 //     the time in which it passed in the switch binary with no mutant active, if longer) plus 5
 //     seconds. The run of all tests never lowers the measured time. In the own test source, its
 //     time T only caps the time in the switch binary.
-//   - A launch that runs all tests together in another test source (not the test source of the
-//     package of the mutants being evaluated) (togetherLimit) gets 3 × max(S, T) + 5 seconds, from
-//     the longer of S, the sum of the measured times of all tests, and T, the time of the baseline
-//     run of all tests. It does not depend on the parallelism. The run of all tests has always
-//     passed before a launch that runs them together, so T is always available (without T, only S
-//     is used). The formula for the own test source (P × T) is not applied, so that the limit is
-//     not shorter than the current 3 × S + 5 seconds.
-//   - A launch that runs all tests together in the own test source gets 3 × min(P × T, max(T, S)) +
-//     5 seconds (T is the time of the baseline run of all tests).
-func TestDefaultLimitPartialBaseline(t *testing.T) {
+//   - A launch that runs all tests together (togetherLimit) gets 3 × T + 5 seconds, where T is the
+//     time of the baseline run of all tests. Both run while nothing else does.
+func TestDefaultLimit(t *testing.T) {
 	s := &testSource{cov: &coverage.Map{Tests: []string{"TestA", "TestB", "TestC"},
 		Durations: map[string]time.Duration{"TestA": time.Second, "TestB": 2 * time.Second, "TestC": 4 * time.Second}}}
 	for _, own := range []bool{false, true} {
@@ -787,47 +781,17 @@ func TestDefaultLimitPartialBaseline(t *testing.T) {
 			t.Errorf("launch of one test alone (own %v): limit = %v, want %v (3 times the 2s of TestB plus 5s)", own, got, want)
 		}
 	}
-	if got, want := togetherLimit(s, false, 2), 3*7*time.Second+5*time.Second; got != want {
-		t.Errorf("without a run of all tests: limit = %v, want %v (3 times the total of 7s plus 5s)", got, want)
-	}
-	s.took, s.baselined = 3*time.Second, true
-	for _, p := range []int{1, 2, 6} {
-		if got, want := togetherLimit(s, false, p), 3*7*time.Second+5*time.Second; got != want {
-			t.Errorf("other test source, T < S, parallelism %d: limit = %v, want %v (S regardless of the parallelism, not shortened with P × T)", p, got, want)
+	for _, took := range []time.Duration{3 * time.Second, 10 * time.Second} {
+		s.took, s.baselined = took, true
+		for _, own := range []bool{false, true} {
+			// T does not lower the measured time of 2 seconds (it caps only the time in the switch
+			// binary).
+			if got, want := testLimit(s, "TestB", own), 3*2*time.Second+5*time.Second; got != want {
+				t.Errorf("launch of one test alone, with a run of all tests (own %v): limit = %v, want %v", own, got, want)
+			}
 		}
-	}
-	for _, own := range []bool{false, true} {
-		// Even if T (3 seconds) is available in the own test source, the measured time of 2 seconds
-		// is not lowered (T caps only the time in the switch binary).
-		if got, want := testLimit(s, "TestB", own), 3*2*time.Second+5*time.Second; got != want {
-			t.Errorf("launch of one test alone, with a run of all tests (own %v): limit = %v, want %v", own, got, want)
-		}
-	}
-	for _, tc := range []struct {
-		parallel int
-		want     time.Duration
-	}{
-		{0, 3*3*time.Second + 5*time.Second}, // no parallelism counts as 1 (T)
-		{1, 3*3*time.Second + 5*time.Second}, // P × T = 3 seconds
-		{2, 3*6*time.Second + 5*time.Second}, // P × T = 6 seconds
-		{6, 3*7*time.Second + 5*time.Second}, // P × T = 18 seconds is capped at max(T, S) = 7 seconds
-	} {
-		if got := togetherLimit(s, true, tc.parallel); got != tc.want {
-			t.Errorf("own test source, parallelism %d: limit = %v, want %v", tc.parallel, got, tc.want)
-		}
-	}
-	// When T is longer than S, P × T is reduced no further than to T (the limit is not shorter than
-	// 3T+5).
-	s.took = 10 * time.Second
-	if got, want := togetherLimit(s, true, 2), 3*10*time.Second+5*time.Second; got != want {
-		t.Errorf("own test source, T > S: limit = %v, want %v (3 times T plus 5s)", got, want)
-	}
-	// For another test source too, T is used if it is longer than S (so that the launch that runs
-	// all tests together with no mutant active does not time out even if they take more than 3
-	// times S in the switch binary).
-	for _, p := range []int{1, 2, 6} {
-		if got, want := togetherLimit(s, false, p), 3*10*time.Second+5*time.Second; got != want {
-			t.Errorf("other test source, T > S, parallelism %d: limit = %v, want %v (3 times T plus 5s)", p, got, want)
+		if got, want := togetherLimit(s), 3*took+5*time.Second; got != want {
+			t.Errorf("launch of all tests, T = %v: limit = %v, want %v", took, got, want)
 		}
 	}
 }

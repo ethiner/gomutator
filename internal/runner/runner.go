@@ -65,9 +65,10 @@ type MutantResult struct {
 	Status Status
 	// Tests holds the tests used for the verdict. Tests of this package are given by name only and
 	// tests of other packages (Config.CrossPackage) as "package path.test name", in the order of
-	// the test sources (this package first) (TestID). If AllTests is true, every test source ran
-	// all its tests (because the position of the mutant is not measured by the coverage, so the
-	// covering tests are unknown, or because a test source had a test that fails when run alone).
+	// the test sources (this package first) (TestID). If AllTests is true, they are all tests of
+	// every test source (because the position of the mutant is not measured by the coverage, so the
+	// covering tests are unknown, or because one of the covering tests fails when run alone, so that
+	// all tests are run together too).
 	Tests    []string
 	AllTests bool
 	// Reason is, for CompileError, why the mutant was excluded (such as the message of the
@@ -94,8 +95,10 @@ type MutantResult struct {
 	// noInfection means that the mutant was evaluated in a run that does not select by infection
 	// (Config.NoInfection) (saved to the cache for Survived).
 	noInfection bool
-	// together means that, for some test source, the verdict came from running all its tests
-	// together in one process (cache.Entry.Together).
+	// together means, for Killed, that the test failed when all tests of its test source were run
+	// together in one process, and not when it was run alone. For any other verdict, it means that
+	// for some test source, running all its tests together is part of the evaluation
+	// (runUnit.together; saved to the cache, cache.Entry.Together).
 	together bool
 
 	units      []runUnit         // tests for each test source when running (in the same order as Tests)
@@ -215,17 +218,14 @@ type Report struct {
 	Warnings []string
 }
 
+// togetherNote says in warnings what is done for a test that fails when run alone.
+const togetherNote = "may depend on other tests, so a mutant they cover that survives the other tests is also evaluated by running all tests of this package together once in one process (Killed can then mean that a test fails only when all of them run)"
+
 // isolatedFailureWarning is the warning for when the test source pkgPath has tests that failed when
 // run alone in the coverage measurement and failed again in the retry after it
-// (coverage.Map.Failed). If cross (Config.CrossPackage) is set, its tests are also used to evaluate
-// other packages, so the wording differs.
-func isolatedFailureWarning(pkgPath string, tests []string, cross bool) string {
-	if cross {
-		return fmt.Sprintf("%s: tests that fail when run alone: %s. Tests may depend on each other, so every mutant that uses this package's tests is evaluated by running all tests of this package together in one process (unlike the tests of other packages, they are not run one at a time, so Killed means that they fail when all run together)",
-			pkgPath, strings.Join(tests, ", "))
-	}
-	return fmt.Sprintf("%s: tests that fail when run alone: %s. Tests may depend on each other, so every mutant of this package is evaluated by running all tests together in one process (unlike other packages, tests are not run one at a time, so Killed means that they fail when all run together)",
-		pkgPath, strings.Join(tests, ", "))
+// (coverage.Map.Failed).
+func isolatedFailureWarning(pkgPath string, tests []string) string {
+	return fmt.Sprintf("%s: tests that fail when run alone: %s. They %s", pkgPath, strings.Join(tests, ", "), togetherNote)
 }
 
 // coverRetryWarning is the notice for when the test test of the test source pkgPath failed when run
@@ -244,17 +244,16 @@ func coverRetryWarning(pkgPath, test string) string {
 
 // aloneFailureWarning is the warning for when the test test of the test source pkgPath failed both
 // while recording infection and in the alone check with no mutant active (it passed alone in the
-// coverage measurement but is unstable when run alone). Mutants that use it are evaluated by
-// running all tests of the test source together in one process. With noInf (--no-infection) nothing
-// is recorded, so only the alone check is mentioned. There is one warning per test so that the
-// warning about a test appears only once across the batches of different packages.
+// coverage measurement but is unstable when run alone). It is handled like a test that fails alone.
+// With noInf (--no-infection) nothing is recorded, so only the alone check is mentioned. There is
+// one warning per test so that the warning about a test appears only once across the batches of
+// different packages.
 func aloneFailureWarning(pkgPath, test string, noInf bool) string {
 	how := "both while recording infection and when run alone with no mutant active"
 	if noInf {
 		how = "when run alone with no mutant active"
 	}
-	return fmt.Sprintf("%s: test %s failed %s. Every mutant that uses this test is evaluated by running all tests of this package together in one process (Killed then means that they fail when all run together)",
-		pkgPath, test, how)
+	return fmt.Sprintf("%s: test %s failed %s. Such tests %s", pkgPath, test, how, togetherNote)
 }
 
 // recheckWarning is the notice for when the test test of the test source pkgPath failed in the
@@ -267,16 +266,16 @@ func recheckWarning(pkgPath, test string) string {
 }
 
 // baselineFailureWarning is the warning for when the baseline run of all tests of the test source
-// pkgPath failed, so that it is not used to evaluate other packages. failed is the name of the
-// first top-level test that failed, or empty if unknown. It contains nothing that changes from run
-// to run (output or times), because it is kept in the cache and the same warning must appear only
-// once.
+// pkgPath failed, so that its tests that fail when run alone are not used to evaluate other
+// packages. failed is the name of the first top-level test that failed, or empty if unknown. It
+// contains nothing that changes from run to run (output or times), because it is kept in the cache
+// and the same warning must appear only once.
 func baselineFailureWarning(pkgPath, failed string) string {
 	detail := ""
 	if failed != "" {
 		detail = " (first failing test: " + failed + ")"
 	}
-	return fmt.Sprintf("%s: the tests fail with no mutant active%s. They are not used to evaluate mutants of other packages that need the failing set of tests",
+	return fmt.Sprintf("%s: the tests fail with no mutant active%s. Those that fail when run alone are not used to evaluate mutants of other packages",
 		pkgPath, detail)
 }
 
@@ -856,9 +855,8 @@ func coverPkgs(links, patterns []string, limit int) []string {
 //   - If no test source has a block containing the position of m in its map, all tests of all test
 //     sources are run (for example, for the initializer of a package variable, it is unknown which
 //     tests cover it).
-//   - The coverage of a test source with a test that fails alone cannot be trusted, so all its
-//     tests are run, and the verdict is not NoCoverage.
-//   - For any other test source, only the tests that cover the position of m are run.
+//   - Otherwise, only the tests that cover the position of m are run. If one of them fails alone
+//     (coverage.Map.Failed), all tests of its test source are run together too.
 //   - If there are no tests to run at all, the verdict is NoCoverage (the same goes for test
 //     sources without tests).
 func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
@@ -871,11 +869,15 @@ func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
 	}
 	var units []runUnit
 	for i, s := range sources {
-		u := runUnit{src: s, tests: covered[i]}
-		if !known || len(s.cov.Failed) > 0 {
-			u.tests, u.all = s.cov.Tests, true
+		u := runUnit{src: s, cands: covered[i]}
+		if !known {
+			u.cands, u.all = s.cov.Tests, true
 		}
-		if len(u.tests) > 0 {
+		u.tests = u.cands
+		if slices.ContainsFunc(u.cands, s.failsAlone) {
+			u.runTogether()
+		}
+		if len(u.cands) > 0 {
 			units = append(units, u)
 		}
 	}
@@ -884,83 +886,98 @@ func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
 	return r
 }
 
-// runMutants runs the elements of results whose indexes are in toRun in parallel with the binary of
-// the test source s, fills in Status and KilledBy, and returns the number of test binary launches
-// with a mutant active. The unit of results[i] for s must have been decided beforehand (by
-// selectTests, with plan deciding the tests to run). own means that s is the test source of the
-// package of the mutants being evaluated. timeout is --timeout (0 means the default limit for each
-// launch).
+// runMutants runs the elements of results whose indexes are in toRun with the binary of the test
+// source s, fills in Status and KilledBy (and together, for Killed), and returns the number of test
+// binary launches with a mutant active. The unit of results[i] for s must have been decided
+// beforehand (by selectTests, with plan deciding the tests to run). own means that s is the test
+// source of the package of the mutants being evaluated. timeout is --timeout (0 means the default
+// limit for each launch).
 //
-// A normal unit runs the tests in pick alone, one at a time (-test.run=^(TestX)$), in the order of
-// pick (shortest measured time first), and stops at the first failure or timeout. The default limit
-// of a launch is decided from the time of its test (testLimit). A together unit runs all tests of
-// the test source together in one process with -test.failfast (the same as before tests were run
-// alone; the limit is togetherLimit). A mutant that gets through everything (Survived) gets the
-// Status Survived, and its KilledBy stays empty. On a timeout, the limit and the default limit of
-// that launch are stored in limit and defaultLimit (Entry.Limit and DefaultLimit in the cache).
+// For each mutant, the tests in pick are run alone, one at a time (-test.run=^(TestX)$), in the
+// order of pick (shortest measured time first), and the first failure or timeout is the verdict.
+// Up to parallel mutants run at once. The default limit of a launch is decided from the time of its
+// test (testLimit).
+//
+// After that, for each mutant that survived and whose unit is together, all tests of the test
+// source are run together in one process with -test.failfast (the default limit is togetherLimit).
+// Nothing else runs at the same time, because such a launch contains every test and would collide
+// with any other.
+//
+// A mutant that gets through everything gets the Status Survived, and its KilledBy stays empty. On
+// a timeout, the limit and the default limit of that launch are stored in limit and defaultLimit
+// (Entry.Limit and DefaultLimit in the cache).
 //
 // The size of the batch and each finished mutant are recorded in pg (only for display; nothing is
 // recorded if it is nil).
 func runMutants(ctx context.Context, tc toolchain, s *testSource, results []MutantResult, toRun []int, parallel int, own bool, timeout time.Duration, pg *Progress) (int, error) {
 	pg.batchStart(len(toRun))
-	errs := make([]error, len(toRun))
 	var launches atomic.Int64
+	// launch runs the test binary once for r and stores the verdict in it. test is the test to run
+	// alone, or empty to run all tests together.
+	launch := func(r *MutantResult, test string) error {
+		launches.Add(1)
+		args, def := []string{"-test.failfast"}, togetherLimit(s)
+		if test != "" {
+			args, def = []string{"-test.run=" + coverage.RunPattern([]string{test})}, testLimit(s, test, own)
+		}
+		limit := cmp.Or(timeout, def)
+		res, err := tc.runMutant(ctx, s.bin, s.dir, r.Mutant, args, limit)
+		if err != nil {
+			return err
+		}
+		r.Status = res.status
+		switch res.status {
+		case Timeout:
+			r.limit, r.defaultLimit, r.took, r.cpu = limit, def, res.took, res.cpu
+		case Killed:
+			r.together = test == ""
+			// If the test was run alone, it is this one that failed (the "--- FAIL:" line in the
+			// output is not used, because it can have a different name if the output of a child
+			// process started by the test is mixed in).
+			if name := cmp.Or(test, res.failed); name != "" {
+				r.KilledBy = s.testName(r.PkgPath, name)
+			}
+		}
+		return nil
+	}
+	errs := make([]error, len(toRun))
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
-	type launch struct {
-		args []string
-		def  time.Duration // default limit
-	}
 	for j, i := range toRun {
 		r := &results[i]
 		u := r.unit(s)
-		var runs []launch
-		if u.together {
-			// Run all tests together (backed by the baseline run of all tests).
-			runs = append(runs, launch{[]string{"-test.failfast"}, togetherLimit(s, own, parallel)})
-		} else {
-			for _, t := range u.pick {
-				runs = append(runs, launch{[]string{"-test.run=" + coverage.RunPattern([]string{t})}, testLimit(s, t, own)})
-			}
-		}
+		r.Status, r.KilledBy = Survived, ""
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			defer pg.mutantDone()
-			r.Status, r.KilledBy = Survived, ""
-			for k, l := range runs {
-				launches.Add(1)
-				limit := cmp.Or(timeout, l.def)
-				res, err := tc.runMutant(ctx, s.bin, s.dir, r.Mutant, l.args, limit)
-				if err != nil {
-					errs[j] = err
+			for _, t := range u.pick {
+				if errs[j] = launch(r, t); errs[j] != nil {
 					return
 				}
-				if res.status == Survived {
-					continue
+				if r.Status != Survived {
+					break
 				}
-				r.Status = res.status
-				if res.status == Timeout {
-					r.limit, r.defaultLimit, r.took, r.cpu = limit, l.def, res.took, res.cpu
-				}
-				name := res.failed
-				if res.status == Killed && !u.together {
-					// The test was run alone, so it is this one that failed (the "--- FAIL:" line
-					// in the output is not used, because it can have a different name if the output
-					// of a child process started by the test is mixed in).
-					name = u.pick[k]
-				}
-				if name != "" {
-					r.KilledBy = s.testName(r.PkgPath, name)
-				}
-				return
+			}
+			if r.Status != Survived || !u.together {
+				pg.mutantDone()
 			}
 		}()
 	}
 	wg.Wait()
-	return int(launches.Load()), errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return 0, err
+	}
+	for _, i := range toRun {
+		if r := &results[i]; r.Status == Survived && r.unit(s).together {
+			if err := launch(r, ""); err != nil {
+				return 0, err
+			}
+			pg.mutantDone()
+		}
+	}
+	return int(launches.Load()), nil
 }
 
 // launchResult is the result of one launch of a test binary with a mutant active.

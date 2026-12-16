@@ -311,9 +311,9 @@ func TestUnwrapMapRangesFlaky(t *testing.T) {
 
 // TestUnwrapMapRangesBuildFails checks that, when the unwrapped build fails (not with a compile
 // error), this is not remembered as a test failure (s.baselineErr is not kept), the wrapping and
-// the binary are restored, and an error is returned. If it were remembered, baselineTests for other
-// test sources would mistake a build failure or a cancellation for tests that fail with no mutant
-// active, and produce results with the test source dropped.
+// the binary are restored, and an error is returned. If it were remembered, Run would mistake a
+// build failure or a cancellation for tests that fail with no mutant active, and produce results
+// without the tests that fail alone.
 func TestUnwrapMapRangesBuildFails(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs go list")
@@ -322,9 +322,9 @@ func TestUnwrapMapRangesBuildFails(t *testing.T) {
 	tc := &unwrapTC{failBuild: true, wrapped: map[string]bool{"orig": true}}
 	e, in, dir := newUnwrapEnv(t, unwrapModule, tc)
 	s := &testSource{path: "example.com/unwrap", dir: dir, bin: "orig"}
-	bad, err := e.baselineTests(context.Background(), s, []int{0})
-	if err == nil || bad != nil || s.baselineErr != nil || s.baselineWarning != "" || s.bin != "orig" || in.MapRanges() != 1 {
-		t.Errorf("build failure: bad %v, err %v, remembered error %v, bin %s, remaining wrapped ranges %d", bad, err, s.baselineErr, s.bin, in.MapRanges())
+	err := e.baseline(context.Background(), s)
+	if err == nil || s.baselineErr != nil || s.baselineWarning != "" || s.bin != "orig" || in.MapRanges() != 1 {
+		t.Errorf("build failure: err %v, remembered error %v, bin %s, remaining wrapped ranges %d", err, s.baselineErr, s.bin, in.MapRanges())
 	}
 }
 
@@ -443,8 +443,8 @@ func TestUnwrapMapRangesUndoFails(t *testing.T) {
 		}
 	}
 	s := &testSource{path: "example.com/unwrap", dir: dir, bin: "orig"}
-	bad, err := e.baselineTests(context.Background(), s, []int{0})
-	if err == nil || bad != nil || s.baselineErr != nil || s.baselineWarning != "" || s.bin != "orig" {
-		t.Errorf("failure while restoring: bad %v, err %v, remembered error %v, bin %s", bad, err, s.baselineErr, s.bin)
+	err := e.baseline(context.Background(), s)
+	if err == nil || s.baselineErr != nil || s.baselineWarning != "" || s.bin != "orig" {
+		t.Errorf("failure while restoring: err %v, remembered error %v, bin %s", err, s.baselineErr, s.bin)
 	}
 }

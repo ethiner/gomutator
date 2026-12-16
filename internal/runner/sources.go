@@ -172,28 +172,51 @@ func (set *sourceSet) linking(pkg string) []*testSource {
 
 // runUnit is the unit of running one mutant with one test source.
 type runUnit struct {
-	src   *testSource
-	tests []string // names of the tests to run (without package paths)
-	all   bool     // run all tests of src (the position does not tell which tests cover it, or a test fails alone)
+	src *testSource
+	// cands holds the tests that may detect the mutant (names without package paths): those that
+	// cover its position, or all tests of src if the position does not tell which tests cover it.
+	cands []string
+	// tests holds the tests that the verdict depends on (Tests and the test hashes): cands, or all
+	// tests of src if together is set. all means that it holds all tests of src.
+	tests []string
+	all   bool
 	// pick holds the tests to run alone, in the order in which to run them (shortest measured time
 	// first) (plan). It does not include tests that did not infect the mutant in the recordings.
 	// picked means that some covering tests were left out because they did not infect the mutant
 	// (the Narrowed mark). If pick is empty and together is not set, nothing is run for this test
-	// source. Tests and the test hashes are determined by tests, before any are left out. The limit
-	// is decided for each launch from the tests it runs (runMutants).
+	// source. The limit is decided for each launch from the tests it runs (runMutants).
 	pick   []string
 	picked bool
 	// uninfected means that no test of the unit infected this mutant in the recordings (plan; also
 	// set when fast tests were run because they are never left out; the Uninfected mark).
 	uninfected bool
-	// together means running all tests of the test source together in one process instead of
-	// running tests alone (the same as before tests were run alone, for test sources with a test
-	// that fails alone). It is used for test sources with a test that fails alone, and for units
-	// that use a test that could not be recorded and then failed the alone check. It is backed by
-	// the baseline run of all tests (with a subset, a set containing only tests that fail alone
-	// would fail regardless of the mutation).
+	// together means that cands includes a test that is not known to pass alone (passesAlone). Such
+	// a test may depend on others, so it is not in pick. If the tests in pick all pass, all tests of
+	// the test source are run together once in one process. This is backed by the baseline run of
+	// all tests (with a subset, a set containing only tests that fail alone would fail regardless
+	// of the mutation).
 	together bool
 }
+
+// runTogether sets together, and tests to all tests of the test source, which then all affect the
+// verdict.
+func (u *runUnit) runTogether() {
+	u.tests, u.all, u.together = u.src.cov.Tests, true, true
+}
+
+// anyTogether reports whether one of units runs all tests of its test source together.
+func anyTogether(units []runUnit) bool {
+	return slices.ContainsFunc(units, func(u runUnit) bool { return u.together })
+}
+
+// failsAlone reports whether the test t failed alone in the coverage measurement, both at first and
+// in the retry (coverage.Map.Failed).
+func (s *testSource) failsAlone(t string) bool { return slices.Contains(s.cov.Failed, t) }
+
+// passesAlone reports whether there is evidence that the test t passes when run alone with the
+// switch binary and no mutant active: both natural-order recording runs, or else the alone check
+// (neither is made for a test that fails alone).
+func (s *testSource) passesAlone(t string) bool { return s.recordedAlone(t) || s.alone[t] }
 
 // unit returns the unit of running the mutant r with the test source s.
 func (r *MutantResult) unit(s *testSource) *runUnit {

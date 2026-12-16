@@ -96,7 +96,7 @@ type fakePkg struct {
 type fakeTest struct {
 	name   string
 	covers []string // names of the covered functions (methods without the receiver)
-	alone  bool     // fails when run alone (passes when all tests run in order)
+	alone  bool     // fails when run alone, in the coverage measurement too (passes when all tests run in order)
 	broken bool     // fails even with no mutant active (both alone and in the baseline run)
 	// baselineBroken makes the test fail in every launch of the switch binary with no mutant active
 	// (the baseline run, recording, and the alone check). It passes in the coverage measurement.
@@ -282,7 +282,7 @@ func (f *fakeToolchain) listDeps(ctx context.Context, dir string, patterns []str
 	return nil, nil
 }
 
-func (f *fakeToolchain) buildCover(ctx context.Context, _, pkgPath string, coverPkgs []string, out string) error {
+func (f *fakeToolchain) buildCover(ctx context.Context, _, pkgPath string, coverPkgs []string, _, out string) error {
 	if f.onCover != nil {
 		f.onCover(ctx, pkgPath)
 	}
@@ -363,7 +363,17 @@ func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out 
 	return "# " + pkgPath + "\n" + strings.Join(errs, "\n") + "\n", fmt.Errorf("%s: %w", pkgPath, errBuildFailed)
 }
 
-func (f *fakeToolchain) measure(_ context.Context, bin, pkgDir, _ string, parallel int) (*coverage.Map, error) {
+func (f *fakeToolchain) measure(ctx context.Context, bin, pkgDir, _ string, parallel int, counting func(context.Context) (string, error)) (*coverage.Map, error) {
+	m, err := f.measured(bin, pkgDir, parallel)
+	if err == nil && len(m.Failed) > 0 {
+		// Like the real one, build the binary that tells what these tests cover. The coverage of
+		// the fake is always that of a run of all tests.
+		_, err = counting(ctx)
+	}
+	return m, err
+}
+
+func (f *fakeToolchain) measured(bin, pkgDir string, parallel int) (*coverage.Map, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.measureParallel = append(f.measureParallel, parallel)
@@ -420,9 +430,7 @@ func (f *fakeToolchain) measure(_ context.Context, bin, pkgDir, _ string, parall
 		durations[t.name] = t.took
 		if t.alone || t.broken {
 			failed = append(failed, t.name)
-			continue
-		}
-		if t.coverFlaky {
+		} else if t.coverFlaky {
 			retried = append(retried, t.name)
 			first[t.name] = t.coverFlakyTook
 		}
@@ -544,7 +552,7 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 			took = max(took, sum)
 		}
 		for _, t := range selected {
-			if t.broken || t.baselineBroken || t.soloBroken && len(selected) == 1 || t.after != "" && ran[t.after] || t.failsIfDirty && dirty ||
+			if t.broken || t.baselineBroken || (t.soloBroken || t.alone) && len(selected) == 1 || t.after != "" && ran[t.after] || t.failsIfDirty && dirty ||
 				t.wrapBroken && f.wrapped[bin] {
 				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)%w", errBaselineFailed, t.name, fakeExit{})
 			}
@@ -648,7 +656,7 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 		if t.name != test {
 			continue
 		}
-		if t.recordFail || t.broken || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == pass || t.wrapBroken && f.wrapped[bin] {
+		if t.recordFail || t.broken || t.alone || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == pass || t.wrapBroken && f.wrapped[bin] {
 			return nil, t.recordTime(), nil
 		}
 		return fakeInfections{t: t, src: src, pass: pass}, t.recordTime(), nil
@@ -737,7 +745,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 	}
 	for _, t := range selected {
 		v := t.verdict(src, m)
-		if t.after != "" && ran[t.after] || t.failsIfDirty && dirty || t.soloBroken && len(selected) == 1 || t.wrapBroken && f.wrapped[bin] {
+		if t.after != "" && ran[t.after] || t.failsIfDirty && dirty || (t.soloBroken || t.alone) && len(selected) == 1 || t.wrapBroken && f.wrapped[bin] {
 			v = fakeFail // fails regardless of the mutation: order dependency, dirty state, flaky when alone, or wrapping
 		}
 		ran[t.name] = true

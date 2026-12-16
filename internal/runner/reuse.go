@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
+	"github.com/ethiner/gomutator/internal/coverage"
 	"github.com/ethiner/gomutator/internal/identity"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
@@ -345,13 +346,18 @@ func (e *runEnv) measure(ctx context.Context, s *testSource) error {
 		}
 		return err
 	}
-	covBin := s.binPath(e.tmp, "cover.")
-	e.rep.CoverBuilds++
-	limit := cmp.Or(e.cfg.coverPkgLimit, maxCoverPkg)
-	if err := e.tc.buildCover(ctx, e.dir, s.path, coverPkgs(s.links, e.patterns, limit), covBin); err != nil {
+	build := func(ctx context.Context, kind, mode string) (string, error) {
+		bin := s.binPath(e.tmp, kind)
+		e.rep.CoverBuilds++
+		limit := cmp.Or(e.cfg.coverPkgLimit, maxCoverPkg)
+		return bin, e.tc.buildCover(ctx, e.dir, s.path, coverPkgs(s.links, e.patterns, limit), mode, bin)
+	}
+	covBin, err := build(ctx, "cover.", coverage.ModeSet)
+	if err != nil {
 		return failed(err, "building for coverage")
 	}
-	cov, err := e.tc.measure(ctx, covBin, s.dir, filepath.Join(e.tmp, "cover", strconv.Itoa(s.index)), e.cfg.Parallel)
+	cov, err := e.tc.measure(ctx, covBin, s.dir, filepath.Join(e.tmp, "cover", strconv.Itoa(s.index)), e.cfg.Parallel,
+		func(ctx context.Context) (string, error) { return build(ctx, "count.", coverage.ModeAtomic) })
 	if err != nil {
 		// Tests that fail when run one at a time go into Failed and are not an error. The only
 		// error with a nonzero exit code is a failure to list the tests (-test.list).
@@ -359,7 +365,7 @@ func (e *runEnv) measure(ctx context.Context, s *testSource) error {
 	}
 	s.cov = cov
 	if len(cov.Failed) > 0 {
-		s.warnings = append(s.warnings, isolatedFailureWarning(s.path, cov.Failed, e.cfg.CrossPackage))
+		s.warnings = append(s.warnings, isolatedFailureWarning(s.path, cov.Failed))
 	}
 	for _, t := range cov.Retried {
 		s.warnings = append(s.warnings, coverRetryWarning(s.path, t))
@@ -413,8 +419,8 @@ func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 //
 // On cancellation, on failure to launch the test binary, and on failure to write the overlay or to
 // build, it restores the wrappers and the binary, clears s.baselineErr and s.baselineWarning, and
-// returns the error (if this were remembered as a test failure, baselineTests would report results
-// without the test source). The wrappers can affect tests that count allocations, as with
+// returns the error (if this were remembered as a test failure, run would report results without the
+// tests of s that fail alone). The wrappers can affect tests that count allocations, as with
 // AllocsPerRun, and tests that look at the name of the calling function (the body of a wrapped
 // range becomes a function).
 func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed error) (time.Duration, error) {
@@ -506,34 +512,6 @@ func mapRangeBaselineWarning(source, pkg string) string {
 		" (infection recording runs that vary the map order are then the same as the natural order there)", source, what)
 }
 
-// baselineTests runs all tests of s, a test source used to evaluate other packages, together with
-// no mutant active (baseline; once per Run) for the sake of a batch batch (indexes into results)
-// that uses units that run all tests together (a test source with a test that fails alone, or units
-// that use a test that also failed the alone check). If the run fails, it returns all of batch as
-// mutants that cannot use s. It does nothing if all tests have already been run.
-//
-// Units that run tests alone are backed by the recordings and the alone checks, which show that the
-// tests pass alone, so they are not handled here (running all tests together with no mutant active
-// backs only the units that are evaluated by running tests together). This function used to run the
-// union of the tests used by the batch, and subsets per mutant, but since evaluation also runs
-// tests alone, it is called only for units of all tests. The path for subsets was no longer reached
-// and has been removed.
-//
-// The first test that failed goes into s.baselineWarning (the warning). Cancellation and failure to
-// launch are returned as errors.
-func (e *runEnv) baselineTests(ctx context.Context, s *testSource, batch []int) ([]int, error) {
-	if s.baselined || len(batch) == 0 {
-		return nil, nil
-	}
-	if err := e.baseline(ctx, s); err != nil {
-		if s.baselineErr == nil {
-			return nil, err // canceled or failed to launch
-		}
-		return slices.Clone(batch), nil
-	}
-	return nil, nil
-}
-
 // runBaseline performs one baseline run. If a test fails, it remembers this in s.baselineErr and
 // s.baselineWarning (cancellation and failure to launch are not remembered; see baseline).
 func (e *runEnv) runBaseline(ctx context.Context, s *testSource, args []string) (time.Duration, error) {
@@ -581,17 +559,16 @@ type pkgRun struct {
 // cannot be used concurrently, so builds happen only between test sources.
 //
 // All tests are run with no mutant active only for the package's own test source (s is this
-// package) and for other test sources that have units that run all tests together (test sources
-// with a test that fails alone, and units that use a test that also failed the alone check). For
-// tests that are run alone, the recordings and the alone checks show that they pass alone. If that
-// run of all tests fails for a test source s of another package, it does not stop but adds a
-// warning, and s is not used to evaluate the mutants whose units run tests together. The tests of s
-// are removed from the Tests and test hashes of the collected mutants (otherwise, after s is fixed,
-// entries evaluated with tests that were never run would be reused), and a mutant with no other
-// test source to run becomes NoCoverage. If the coverage build or the measurement of s fails, it
-// also adds a warning and does not use s at all. If s is this package, both cases stop with an
-// error. When a test source was dropped, the entries do not get the hash of this package
-// (pr.dropped; saveSnapshot).
+// package) and for other test sources that have units that run all tests together (those with a
+// candidate that is not known to pass alone; runUnit.together). For tests that are run alone, the
+// recordings and the alone checks show that they pass alone. If that run of all tests fails for a
+// test source s of another package, it does not stop but adds a warning, and the tests of s that
+// are not known to pass alone are not used. They are removed from the Tests and test hashes of the
+// collected mutants (otherwise, after s is fixed, entries evaluated with tests that were never run
+// would be reused), and a mutant with no other test to run becomes NoCoverage. If the coverage
+// build or the measurement of s fails, it also adds a warning and does not use s at all. If s is
+// this package, both cases stop with an error. When tests were dropped, the entries do not get the
+// hash of this package (pr.dropped; saveSnapshot).
 func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	p, e := pr.p, pr.env
 	results := make([]MutantResult, len(pr.mutants))
@@ -688,22 +665,12 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			continue
 		}
 		r.testHashes = subset(pr.testHashes, r.Tests)
-		// together means that one of the selected test sources has a test that fails alone (all
-		// tests of that test source are run together) or, as added later, that tests were run
-		// together because of a test that also failed the alone check (for Killed, only what
-		// applies to the test source that detected it is kept). It also covers test sources that
-		// were dropped because they failed with no mutant active (the next run selects the same
-		// test sources, so this makes it possible to compare, at selection time, whether the entry
-		// and this run have the same form).
-		r.together = isolatedFailures(r.units)
 		if pr.prev != nil {
-			// A verdict from running tests together (Together) is used only if this run also
-			// evaluates with a test source that has a test that fails alone, and a verdict from
-			// running tests alone only if it does not (because Killed means something different). A
-			// verdict from running tests together because of a test that also failed the alone
-			// check may be evaluated again instead of being used, because that is not known at this
-			// point (this only runs more than necessary).
-			if ent, ok := pr.prev.Mutants[m.Key]; ok && ent.ReusableIn(e.cfg.NoInfection) && ent.Together == togetherFor(&r, ent) &&
+			// Use the entry only if it was evaluated in the same way as it would be this time
+			// (sameWay). A unit that becomes together only because of a test that fails its alone
+			// check is not known at this point, so such an entry may be evaluated again instead of
+			// being used (this only runs more than necessary).
+			if ent, ok := pr.prev.Mutants[m.Key]; ok && ent.ReusableIn(e.cfg.NoInfection) && sameWay(&r, ent) &&
 				ent.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, e.cfg.Timeout) {
 				if st, ok := statusFromString(ent.Status); ok {
 					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
@@ -736,11 +703,9 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	for _, i := range pending {
 		results[i].Status = Survived
 	}
-	// ran holds the mutants that were run with some test source, and narrowed those for which some
-	// test source left out tests based on the recordings (the marks are decided at the end).
-	// ranTogether holds the mutants that were run in a unit that runs all tests together with some
-	// test source (the together mark).
-	ran, narrowed, ranTogether := map[int]bool{}, map[int]bool{}, map[int]bool{}
+	// narrowed holds the mutants for which some test source left out tests based on the recordings
+	// (the marks are decided at the end).
+	narrowed := map[int]bool{}
 	// planned holds the mutants for which the tests to run were decided with some test source, and
 	// infected those among them for which some unit had a test that infected the mutant in the
 	// recordings (or a test that the recordings could not decide) (the Uninfected mark).
@@ -766,48 +731,16 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			s.bin, s.mapDrops = bin, e.b.mapDrops
 		}
 		batch = slices.DeleteFunc(batch, excluded)
-		// drop removes the units of another test source s from the mutants whose set of tests to
-		// run together fails with no mutant active.
-		drop := func(bad []int) {
-			if len(bad) == 0 {
-				return
-			}
-			warnings = append(warnings, s.baselineWarning)
-			pr.dropped = true
-			for _, i := range bad {
-				r := &results[i]
-				r.useUnits(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src == s }))
-				r.testHashes = subset(pr.testHashes, r.Tests)
-				// The dropped test source does not run tests together, so decide again from the
-				// remaining units and from how they were run (so that no mark remains on a verdict
-				// that did not run tests together, on account of a dropped test source).
-				r.together = isolatedFailures(r.units) || ranTogether[i]
-			}
-			batch = slices.DeleteFunc(batch, func(i int) bool { return slices.Contains(bad, i) })
-		}
 		// Baseline run. The package's own test source runs all its tests, and a failure stops the
-		// run. Another test source that has a test that fails alone (and runs all its tests
-		// together) runs the tests it uses together, and s is dropped from the mutants that use a
-		// set that fails. For a test source that runs tests alone, the recordings and the alone
-		// checks (below) show that the tests pass alone.
+		// run. For another test source, see below.
 		if s == own {
 			if err := e.baseline(ctx, s); err != nil {
 				return nil, nil, err
 			}
-		} else if len(s.cov.Failed) > 0 {
-			bad, err := e.baselineTests(ctx, s, batch)
-			if err != nil {
-				return nil, nil, err
-			}
-			drop(bad)
-		}
-		if len(batch) == 0 {
-			pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
-			continue
 		}
 		// Select by infection: record, check the tests that could not be recorded (with
 		// --no-infection, all of them) alone with no mutant active, and decide the tests to run for
-		// each mutant. The limits are decided below from the units before any tests are left out.
+		// each mutant.
 		for {
 			if !e.cfg.NoInfection {
 				if err := e.record(ctx, s, results, batch); err != nil {
@@ -817,14 +750,13 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			if err := e.checkAlone(ctx, s, results, batch); err != nil {
 				return nil, nil, err
 			}
-			// If another test source has a test for which there is no evidence that it passes
-			// alone, the units that use it run all tests together, so run all tests with no mutant
-			// active before deciding which tests to run (the same single run as baselineTests
-			// below). If that run fails because of the wrappers of map ranges and the binary is
-			// rebuilt without them (unwrapMapRanges discards s.rec and s.alone), do the recordings
-			// and alone checks again with the new binary. Deciding from the results of the wrapped
-			// binary would wrongly conclude that the tests fail alone and run them together.
-			if s == own || len(s.cov.Failed) > 0 || s.baselined || s.baselineErr != nil || !failsAlone(s, results, batch) {
+			// If a candidate of another test source is not known to pass alone, the units that use
+			// it run all tests together, so run all tests with no mutant active (once per Run). If
+			// that run fails because of the wrappers of map ranges and the binary is rebuilt
+			// without them (unwrapMapRanges discards s.rec and s.alone), do the recordings and
+			// alone checks again with the new binary. Deciding from the results of the wrapped
+			// binary would wrongly conclude that the tests fail alone.
+			if s == own || s.baselined || s.baselineErr != nil || !unitsTogether(s, results, batch) {
 				break
 			}
 			bin := s.bin
@@ -835,54 +767,40 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 				break
 			}
 		}
-		var together []int
-		// inf holds, for the mutants whose tests to run were decided, whether there was a test that
-		// infected the mutant or a test that the recordings could not decide (it is added to
-		// planned and infected only after test sources have been dropped, so that a dropped test
-		// source does not affect the marks).
-		inf := map[int]bool{}
+		if s.baselineErr != nil {
+			// All tests of this other test source fail together, so nothing backs a launch that
+			// runs them together. Evaluate only with the tests that pass alone.
+			dropped := false
+			batch = slices.DeleteFunc(batch, func(i int) bool {
+				r := &results[i]
+				if r.dropTogether(s) {
+					r.testHashes = subset(pr.testHashes, r.Tests)
+					dropped = true
+				}
+				return r.unit(s) == nil
+			})
+			if dropped {
+				warnings = append(warnings, s.baselineWarning)
+				pr.dropped = true
+			}
+		}
 		batch = slices.DeleteFunc(batch, func(i int) bool {
 			r := &results[i]
 			plan(s, r, e.cfg.NoInfection, cmp.Or(e.cfg.keepFast, fastTestLimit))
 			u := r.unit(s)
-			inf[i] = u.together || !u.uninfected
+			planned[i] = true
+			infected[i] = infected[i] || !u.uninfected
 			if u.together {
-				together = append(together, i)
-				if len(s.cov.Failed) == 0 {
-					// The unit uses a test that also failed the alone check, so run all tests of
-					// the test source together. Set Tests, AllTests, and the test hashes to all
-					// tests too, which is what is actually run (so that the number shown and
-					// coveredBy in the JSON include KilledBy, and the cache checks against the set
-					// that was run).
-					u.tests, u.all = s.cov.Tests, true
-					r.useUnits(r.units)
-					r.testHashes = subset(pr.testHashes, r.Tests)
-				}
+				// All tests of the test source affect the verdict, so Tests and the test hashes
+				// hold all of them (so that the number shown and coveredBy in the JSON include
+				// KilledBy, and the cache checks against the set that was run).
+				r.useUnits(r.units)
+				r.testHashes = subset(pr.testHashes, r.Tests)
 				return false
 			}
-			if len(u.pick) == 0 {
-				narrowed[i] = true
-				return true
-			}
-			return false
+			narrowed[i] = narrowed[i] || u.picked
+			return len(u.pick) == 0
 		})
-		// Units of another test source that use a test that also failed the alone check run all
-		// tests together, so check that all tests pass with no mutant active (test sources with a
-		// test that fails alone have already been checked above, and all tests of the package's own
-		// test source have passed).
-		if s != own && len(s.cov.Failed) == 0 && len(together) > 0 {
-			bad, err := e.baselineTests(ctx, s, together)
-			if err != nil {
-				return nil, nil, err
-			}
-			drop(bad)
-		}
-		for i, v := range inf {
-			if results[i].unit(s) != nil {
-				planned[i] = true
-				infected[i] = infected[i] || v
-			}
-		}
 		warnings = appendNew(warnings, aloneWarnings(s, results, batch, e.cfg.NoInfection)...)
 		// Limits are decided for each launch from the tests it runs (runMutants; testLimit and
 		// togetherLimit).
@@ -892,14 +810,10 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 		e.rep.TestRuns += n
 		for _, i := range batch {
-			if r := &results[i]; r.Status == Killed {
-				r.together = r.unit(s).together // how the test source that detected it ran its tests
-			} else {
-				r.together = r.together || r.unit(s).together
+			// If all tests were run together in the end, none was left out after all.
+			if r, u := &results[i], results[i].unit(s); u.together && u.picked && r.Status != Survived && !r.together {
+				narrowed[i] = true
 			}
-			ranTogether[i] = ranTogether[i] || results[i].unit(s).together
-			ran[i] = true
-			narrowed[i] = narrowed[i] || results[i].unit(s).picked
 		}
 		pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
 	}
@@ -910,6 +824,9 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	for _, i := range toRun {
 		if r := &results[i]; !excluded(i) && r.Status != NoCoverage {
 			r.noInfection = e.cfg.NoInfection
+			if r.Status != Killed { // for Killed, set by runMutants
+				r.together = anyTogether(r.units)
+			}
 			r.Narrowed = narrowed[i]
 			r.Uninfected = r.Status == Survived && planned[i] && !infected[i]
 		}
@@ -917,46 +834,44 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	return results, warnings, nil
 }
 
-// failsAlone reports whether the units of batch (indexes into results) with the test source s
-// include a test for which neither the recordings nor the alone check showed that it passes alone
-// (plan makes such a unit run all tests together).
-func failsAlone(s *testSource, results []MutantResult, batch []int) bool {
-	for _, i := range batch {
-		for _, t := range results[i].unit(s).candidates() {
-			if !s.recordedAlone(t) && !s.alone[t] {
-				return true
-			}
-		}
+// unitsTogether reports whether a unit of batch (indexes into results) with the test source s has a
+// candidate that is not known to pass alone (plan makes such a unit run all tests together too).
+func unitsTogether(s *testSource, results []MutantResult, batch []int) bool {
+	return slices.ContainsFunc(batch, func(i int) bool {
+		return slices.ContainsFunc(results[i].unit(s).cands, func(t string) bool { return !s.passesAlone(t) })
+	})
+}
+
+// dropTogether removes the candidates that are not known to pass alone from the unit of r with the
+// test source s, and the unit if none is left. It reports whether there were any.
+func (r *MutantResult) dropTogether(s *testSource) bool {
+	u := r.unit(s)
+	rest := slices.DeleteFunc(slices.Clone(u.cands), func(t string) bool { return !s.passesAlone(t) })
+	if len(rest) == len(u.cands) {
+		return false
 	}
-	return false
+	*u = runUnit{src: s, cands: rest, tests: rest}
+	r.useUnits(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return len(u.cands) == 0 }))
+	return true
 }
 
 // aloneWarnings returns, one per test and in name order, the warnings about the tests of the test
 // source s that are used to evaluate batch (indexes into results after dropping) and for which the
 // recordings did not show that they pass alone.
 //
-//   - A test that also failed the alone check (used in a unit that runs tests together):
-//     aloneFailureWarning. Not given for a dropped test source (it would contradict the warning
-//     about dropping it).
+//   - A test that also failed the alone check: aloneFailureWarning. Not given for a test that was
+//     dropped (it would contradict the warning about dropping it), and not for one that failed
+//     alone in the coverage measurement already (isolatedFailureWarning names it).
 //   - A test that failed in the record mode but passed the alone check and is therefore run alone:
 //     recheckWarning. Not given with --no-infection, which does not record.
 func aloneWarnings(s *testSource, results []MutantResult, batch []int, noInf bool) []string {
-	if len(s.cov.Failed) > 0 {
-		return nil
-	}
 	failed, rechecked := map[string]bool{}, map[string]bool{}
 	for _, i := range batch {
 		u := results[i].unit(s)
-		if u == nil {
-			continue
-		}
-		if u.together {
-			for _, t := range u.candidates() {
-				if ok, done := s.alone[t]; done && !ok {
-					failed[t] = true
-				}
+		for _, t := range u.cands {
+			if ok, done := s.alone[t]; done && !ok {
+				failed[t] = true
 			}
-			continue
 		}
 		for _, t := range u.pick {
 			if !noInf && !s.recordedAlone(t) && s.alone[t] {
@@ -1002,25 +917,28 @@ func retryWarnings(prev []string, units []runUnit) []string {
 	return out
 }
 
-// isolatedFailures reports whether a test source of units has a test that fails alone (and is
-// therefore evaluated by running all its tests together).
-func isolatedFailures(units []runUnit) bool {
-	return slices.ContainsFunc(units, func(u runUnit) bool { return len(u.src.cov.Failed) > 0 })
-}
-
-// togetherFor returns the value for this run that Together of the previous entry ent must match for
-// the entry to be reused. For Killed with a known test, it is whether the test source of that test
-// has a test that fails alone (what the detection means depends only on how that test source ran
-// its tests). Otherwise, it is whether any of the selected test sources has one (r.together).
-func togetherFor(r *MutantResult, ent cache.Entry) bool {
+// sameWay reports whether r, whose tests have just been selected, will be evaluated in the same way
+// as the previous entry ent was, as far as running tests alone or together is concerned (Killed
+// means something different in the two cases).
+//
+// For Killed with a known test, only the test source of that test matters. If the test failed when
+// all tests were run together, they must run together for this mutant again. If it failed when run
+// alone, it must still be a test that can be run alone. For anything else, the tests run together
+// for some test source either both times or neither time.
+func sameWay(r *MutantResult, ent cache.Entry) bool {
 	if ent.Status != Killed.String() || ent.KilledBy == "" {
-		return r.together
+		return ent.Together == anyTogether(r.units)
 	}
-	path := r.PkgPath
-	if i := strings.LastIndex(ent.KilledBy, "."); i >= 0 {
-		path = ent.KilledBy[:i] // a test of another test source is "package path.test name" (test names contain no dots)
+	path, test := r.PkgPath, ent.KilledBy
+	if i := strings.LastIndex(test, "."); i >= 0 {
+		path, test = test[:i], test[i+1:] // a test of another test source is "package path.test name" (test names contain no dots)
 	}
-	return isolatedFailures(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src.path != path }))
+	for _, u := range r.units {
+		if u.src.path == path {
+			return ent.Together && u.together || !ent.Together && !u.src.failsAlone(test)
+		}
+	}
+	return false
 }
 
 // testLimit returns the default limit of one launch that runs only the test t of the test source s
@@ -1067,39 +985,12 @@ func testLimit(s *testSource, t string, own bool) time.Duration {
 }
 
 // togetherLimit returns the default limit of one launch that runs all tests of the test source s
-// together in one process. S is the sum of the measured times of all tests (the sum of
-// LimitDuration).
-//
-// For the test source of the package of the mutants being evaluated (own; its baseline run of all
-// tests always happens before limits are decided), it is 3 × min(P × T, max(T, S)) + 5 seconds. T
-// (s.took) is the time of running all tests once with no mutant active and nothing else running. It
-// is a value without load, so it is multiplied by the parallelism P (parallel) to allow for load
-// (with P processes running at once, each is assumed to get at least 1/P of the machine, the same
-// idea as in LimitDuration for retried tests). With T alone, all tests of the runner took more than
-// 3 times T at a parallelism of 6, which caused false Timeouts. The min keeps it from exceeding the
-// previous limit, 3 × max(T, S) + 5 seconds (S includes the fixed cost per launch once for every
-// test, so it comes out large).
-//
-// For other test sources, it is 3 × max(S, T) + 5 seconds. S is measured with the coverage binary,
-// so if there are tests with heavy instrumentation, running all tests with the switch binary and no
-// mutant active can take more than 3S+5, and every mutant that uses such a launch would turn into
-// Timeout (the same problem as with d for launches with a single test; see testLimit). Before a
-// launch that runs tests together, the baseline run of all tests of that test source has always
-// passed (baselineTests in pkgRun.run; if it fails, s is dropped), so T always exists, and whether
-// it does is independent of how Run is put together (the reason for not using T until 2026-12-12
-// dates from when one limit was decided per mutant). The formula for the package's own test source
-// (P × T) is not applied, because S is a sum of times measured under parallel load, and the limit
-// must not become shorter than the previous 3 × S + 5 seconds when P × T < S. If there is no T
-// (s.took is 0), it is 3 × S + 5 seconds as before.
-func togetherLimit(s *testSource, own bool, parallel int) time.Duration {
-	var sum time.Duration
-	for _, t := range s.cov.Tests {
-		sum += s.cov.LimitDuration(t)
-	}
-	if !own {
-		return 3*max(sum, s.took) + 5*time.Second
-	}
-	return 3*min(time.Duration(max(parallel, 1))*s.took, max(s.took, sum)) + 5*time.Second
+// together in one process: 3 × T + 5 seconds. T (s.took) is the time of running all tests once with
+// the same binary, no mutant active, and nothing else running. Nothing else runs during such a
+// launch either (runMutants), so T needs no allowance for load. The baseline run that measures it has
+// always passed before such a launch (pkgRun.run).
+func togetherLimit(s *testSource) time.Duration {
+	return 3*s.took + 5*time.Second
 }
 
 // keptRetryWarnings returns the retry warnings (coverRetryWarning) about tests used by those

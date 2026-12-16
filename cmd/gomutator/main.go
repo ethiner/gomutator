@@ -84,9 +84,9 @@ Flags for run:
                        that change the value at the mutation site (infect it) and the fast tests are run, each one alone.
                        A mutant that no test infects is Survived if the fast tests pass
                        (reported as "value unchanged while recording"). Either way, Killed means that one of the
-                       covering tests fails when run alone (in a package with a test that fails when run alone,
-                       all tests are run together. A test that fails during coverage measurement but passes when
-                       run alone once more does not count as failing alone).
+                       covering tests fails when run alone (a mutant covered by a test that fails alone even without
+                       the mutation, and not detected by the other tests, is also evaluated by running all tests of
+                       the package together).
                        Verdicts that were selected by infection are not reused in a run with this flag, and Survived
                        from a run with this flag is redone without it. A run with this flag never reports
                        "value unchanged while recording"
@@ -110,10 +110,7 @@ Flags for run:
                        measured for that test during coverage measurement and the time it took to run alone in the
                        instrumented binary with no mutant active (for the package's own tests, capped at the time T of
                        all tests with no mutant active), plus 5 seconds.
-                       A launch that runs all tests together gets 3 × min(P × T, max(T, S)) + 5 seconds, where T is the
-                       time of a single run of all tests with no mutant active, S is the sum of the measured test times,
-                       and P is the parallelism.
-                       For the tests of other packages under --cross-package it is 3 × max(S, T) + 5 seconds).
+                       A launch that runs all tests of a package together gets 3 × T + 5 seconds).
                        A mutant that timed out last time is redone if this run's limit is longer
   --parallel <n>       number of test binaries to run at once, both for mutants and for coverage measurement
                        (default: half the number of CPUs, up to %d; %d on this machine). Packages are processed one by one.

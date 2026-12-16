@@ -60,6 +60,9 @@ const (
 	// dirty (vWorld.dirty).
 	vTestBE = "TestBE"
 	vTestBV = "TestBV"
+	// vTestA0 is a test of A that exists only in worlds where TestA fails when run alone
+	// (vWorld.depA). It covers only M1 and passes with every mutant.
+	vTestA0 = "ex/a.TestA0"
 
 	// vDefault is the default limit: the value of the real testLimit and togetherLimit when the
 	// baseline time and the measured test time are 0 (3×0+5 seconds; for TestB in the fast world,
@@ -68,8 +71,7 @@ const (
 	// the alone check (a few milliseconds; switchTook), so it is slightly longer than 5 seconds
 	// (for the own test source B that time is capped by T, which is 0, so it is not included). The
 	// backing of Timeout compares only the lower side of the limit, so this difference does not
-	// matter. The limit of a launch that runs A's tests together, 3 × max(S, T) + 5 seconds, is
-	// also 5 seconds because it does not include T (sa.took).
+	// matter.
 	vDefault = 5 * time.Second
 	vShort   = 1000 * time.Millisecond // limit when --timeout is given
 	vSlow    = 2500 * time.Millisecond // run time of "slow but finishes": over the --timeout limit, within the default limit
@@ -84,15 +86,18 @@ const (
 // test sources are B (TestB) and A (ex/a, TestA; A's code imports B). TestB covers only M0. TestA
 // covers M1, and also M0 if A's code is version 0.
 type vWorld struct {
-	sv0     int  // version of F0 (M0's scope)
-	tvB     int  // version of B's test file
-	tvA     int  // version of A's test file
-	brokenA bool // A's tests fail with no mutant active (broken.txt exists in A's directory)
-	acode   int  // version of A's non-test code; if 0, A's G calls F0 (TestA covers M0)
+	sv0 int // version of F0 (M0's scope)
+	tvB int // version of B's test file
+	tvA int // version of A's test file
+	// brokenA means that A's tests fail with no mutant active (broken.txt exists in A's directory).
+	// With depA, only TestA does, and TestA0 passes when run alone.
+	brokenA bool
+	acode   int // version of A's non-test code; if 0, A's G calls F0 (TestA covers M0)
 	// bver is the version of another function of B (F2, which has no mutants). If 1, TestB does not
 	// cover M0 (this stands for TestB having called F0 through F2). The hash of B's own tests does
 	// not include B's code, so only the covered positions change while the content of TestB stays
-	// the same.
+	// the same. Version 2 is like 0 (the dependent scope uses it to change depB without changing
+	// the tests).
 	bver int
 	// Test results: pass, fail, slow (finishes if the limit is extended), hang (never finishes).
 	out0B, out0A, out1A string
@@ -130,6 +135,27 @@ type vWorld struct {
 	trio                       bool
 	outBE, outBV, infBE, infBV string
 	dirty                      bool
+	// depB (only with trio) means that TestBV fails unless TestB ran before it in the same launch,
+	// so that it fails when run alone. depA means the same for A: TestA fails unless TestA0 ran
+	// before it. The coverage measurement finds such tests (coverage.Map.Failed).
+	depB, depA bool
+}
+
+// failsAlone reports whether test t fails when run alone with no mutant active because it depends
+// on another test.
+func (w vWorld) failsAlone(t string) bool {
+	return w.depB && t == vTestBV || w.depA && t == vTestA
+}
+
+// testsOf returns all tests of the test source of test t.
+func (w vWorld) testsOf(t string) []string {
+	switch {
+	case !strings.HasPrefix(t, vPkgA+"."):
+		return w.bTests()
+	case w.depA:
+		return []string{vTestA0, vTestA}
+	}
+	return []string{vTestA}
 }
 
 // bTests returns B's tests in declaration order.
@@ -168,14 +194,24 @@ func vMode(m string) string {
 // srcFiles returns the files that the fake test binary reads from the directory of a test source:
 // tests.txt (test names in declaration order), outcome.txt ("ID result test-name"), infect.txt ("ID
 // infection test-name" for record mode) and state.txt (state shared between tests: "dirty name",
-// "clean name", "fails name").
+// "clean name", "fails name", and "needs name other-name" for a test that fails unless the other one
+// ran before it).
 func (w vWorld) srcFiles(dir string, a bool) map[string]string {
 	if a {
-		return map[string]string{
+		files := map[string]string{
 			filepath.Join(dir, "tests.txt"):   "TestA\n",
 			filepath.Join(dir, "outcome.txt"): fmt.Sprintf("0 %s TestA\n1 %s TestA\n", w.out0A, w.out1A),
 			filepath.Join(dir, "infect.txt"):  fmt.Sprintf("0 %s TestA\n1 %s TestA\n", vMode(w.inf0A), vMode(w.inf1A)),
 		}
+		if w.depA {
+			files[filepath.Join(dir, "tests.txt")] = "TestA0\nTestA\n"
+			files[filepath.Join(dir, "infect.txt")] += "1 yes TestA0\n"
+			files[filepath.Join(dir, "state.txt")] = "needs TestA TestA0\n"
+		}
+		if w.brokenA {
+			files[filepath.Join(dir, "broken.txt")] = "TestA\n"
+		}
+		return files
 	}
 	tests := strings.Join(w.bTests(), "\n") + "\n"
 	out := fmt.Sprintf("0 %s TestB\n", w.out0B)
@@ -189,15 +225,24 @@ func (w vWorld) srcFiles(dir string, a bool) map[string]string {
 		filepath.Join(dir, "outcome.txt"): out,
 		filepath.Join(dir, "infect.txt"):  inf,
 	}
+	state := ""
 	if w.dirty {
-		files[filepath.Join(dir, "state.txt")] = "dirty TestB\nclean TestBE\nfails TestBV\n"
+		state += "dirty TestB\nclean TestBE\nfails TestBV\n"
+	}
+	if w.depB {
+		state += "needs TestBV TestB\n"
+	}
+	if state != "" {
+		files[filepath.Join(dir, "state.txt")] = state
 	}
 	return files
 }
 
 // truth is the verdict for mutant id when each candidate test runs alone, one at a time (without
-// selecting by infection; because the tests run alone, no state is shared between them). It is used
-// only in worlds where nothing is slow or hangs (timeless).
+// selecting by infection; because the tests run alone, no state is shared between them), and the
+// tests that cannot run alone run together with all others. In this world, a test that runs together
+// with the others fails only if it also fails by itself with the mutant active. truth is used only
+// in worlds where nothing is slow or hangs (timeless).
 func (w vWorld) truth(c vConfig, id int) string {
 	for _, t := range w.candidates(c, id) {
 		if w.outcome(id, t) == "fail" {
@@ -246,7 +291,7 @@ func (w vWorld) sv(id int) int {
 // active is not included (the failure is taken to be caused by the environment and is not written
 // to any file).
 func (w vWorld) version(test string) string {
-	if test == vTestA {
+	if strings.HasPrefix(test, vPkgA+".") {
 		return fmt.Sprintf("a%d-c%d", w.tvA, w.acode)
 	}
 	return fmt.Sprintf("b%d", w.tvB)
@@ -257,12 +302,17 @@ func (w vWorld) version(test string) string {
 // (--cross-package=uncovered), mutants covered by B's tests are evaluated with B's tests only.
 func (w vWorld) candidates(c vConfig, id int) []string {
 	var ts []string
-	ownCovers := id == 0 && w.bver == 0
+	ownCovers := id == 0 && w.bver != 1
 	if ownCovers {
 		ts = append(ts, w.bTests()...)
 	}
-	if c.cross && (c.all || !ownCovers) && !w.brokenA && (id == 1 || w.acode == 0) {
-		ts = append(ts, vTestA)
+	if c.cross && (c.all || !ownCovers) {
+		if id == 1 && w.depA {
+			ts = append(ts, vTestA0)
+		}
+		if !w.brokenA && (id == 1 || w.acode == 0) {
+			ts = append(ts, vTestA)
+		}
 	}
 	return ts
 }
@@ -277,7 +327,7 @@ func (w vWorld) String() string {
 		g = "A's code does not call F0"
 	}
 	tb := "TestB covers M0"
-	if w.bver != 0 {
+	if w.bver == 1 {
 		tb = "TestB does not cover M0"
 	}
 	inf := ""
@@ -295,6 +345,12 @@ func (w vWorld) String() string {
 		if w.dirty {
 			inf += ". TestB dirties the state, TestBE cleans it, TestBV fails when it is dirty"
 		}
+	}
+	if w.depB {
+		inf += ". TestBV fails unless TestB ran before it"
+	}
+	if w.depA {
+		inf += ". TestA fails unless TestA0 ran before it"
 	}
 	if w.fast {
 		inf += ". TestB is fast (it runs even if recording shows no infection)"
@@ -341,8 +397,10 @@ type vExec struct {
 	result  string // pass, fail, timeout (killed before it finished)
 	ran     time.Duration
 	// alone means that -test.run of the launch selected exactly one test. base means a launch with
-	// no mutant active (an alone check); its id is -1.
-	alone, base bool
+	// no mutant active (an alone check); its id is -1. cov (with alone and base) means that the test
+	// failed alone in the coverage measurement (added by vHarness.run, because the coverage maps are
+	// made by hand).
+	alone, base, cov bool
 	// rec means a launch in record mode (no mutant active). Then sv0 is the version of F0 in that
 	// run, and infected holds the IDs of the mutants that were written (infected). step is the
 	// number of the run that the launch belongs to (set by check). reordered means a recording pass
@@ -406,11 +464,23 @@ func main() {
 			selected = append(selected, f[0])
 		}
 	}
-	// If broken.txt exists, the tests of this test source fail with no mutant active (when recording and when run with no mutant active).
-	_, err := os.Stat("broken.txt")
-	broken := err == nil
+	// The tests in broken.txt fail with no mutant active (when recording and when run with no mutant active).
+	broken := map[string]bool{}
+	for _, f := range lines("broken.txt") {
+		broken[f[0]] = true
+	}
+	// needs maps a test to the one that must have run before it in the same launch.
+	state, needs := map[string]string{}, map[string]string{}
+	for _, f := range lines("state.txt") {
+		switch {
+		case len(f) == 2:
+			state[f[0]] = f[1]
+		case len(f) == 3 && f[0] == "needs":
+			needs[f[1]] = f[2]
+		}
+	}
 	if rec := os.Getenv("GOMUTATOR_RECORD"); rec != "" {
-		record(rec, selected, broken)
+		record(rec, selected, len(selected) == 1 && (broken[selected[0]] || needs[selected[0]] != ""))
 		return
 	}
 	outcomes := map[string]string{}
@@ -425,12 +495,6 @@ func main() {
 			if len(f) == 3 && f[1] == "failhang" && f[2] == selected[0] {
 				outcomes[selected[0]] = "hang"
 			}
-		}
-	}
-	state := map[string]string{}
-	for _, f := range lines("state.txt") {
-		if len(f) == 2 {
-			state[f[0]] = f[1]
 		}
 	}
 	log, err := os.Create(fmt.Sprintf("x-%d-%d.log", os.Getpid(), time.Now().UnixNano()))
@@ -449,6 +513,7 @@ func main() {
 	}
 	fmt.Fprintf(log, "start %s %s\n", id, run)
 	dirty, failed := false, false
+	ran := map[string]bool{}
 	for _, t := range selected {
 		fmt.Fprintf(log, "b %s\n", t)
 		outcome := outcomes[t]
@@ -465,9 +530,10 @@ func main() {
 			fmt.Fprintf(log, "h %d\n", time.Since(start).Milliseconds())
 		}
 		res := "pass"
-		if outcome == "fail" || t == state["fails"] && dirty || broken && id == "" {
+		if outcome == "fail" || t == state["fails"] && dirty || needs[t] != "" && !ran[needs[t]] || broken[t] && id == "" {
 			res = "fail"
 		}
+		ran[t] = true
 		if t == state["dirty"] {
 			dirty = true
 		}
@@ -624,7 +690,7 @@ func newVHarness(t *testing.T) *vHarness {
 	}
 	for sv0 := 0; sv0 < 2; sv0++ {
 		for acode := 0; acode < 2; acode++ {
-			for bver := 0; bver < 2; bver++ {
+			for bver := 0; bver < 3; bver++ {
 				dir := filepath.Join(root, fmt.Sprintf("src-%d-%d-%d", sv0, acode, bver))
 				g := "return b.F0(x) && b.F1(x)"
 				if acode != 0 {
@@ -691,15 +757,17 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	for _, t := range w.bTests() {
 		fmt.Fprintf(&bTest, "\nfunc %s(t *testing.T) { _ = %d }\n", t, w.tvB)
 	}
+	var aTest strings.Builder
+	fmt.Fprintf(&aTest, "package a\n\nimport \"testing\"\n")
+	for _, t := range w.testsOf(vTestA) {
+		fmt.Fprintf(&aTest, "\nfunc %s(t *testing.T) { _ = %d }\n", strings.TrimPrefix(t, vPkgA+"."), w.tvA)
+	}
 	files := map[string]string{
 		filepath.Join(dirB, "b_test.go"): bTest.String(),
-		filepath.Join(dirA, "a_test.go"): fmt.Sprintf("package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { _ = %d }\n", w.tvA),
+		filepath.Join(dirA, "a_test.go"): aTest.String(),
 	}
 	maps.Copy(files, w.srcFiles(dirB, false))
 	maps.Copy(files, w.srcFiles(dirA, true))
-	if w.brokenA {
-		files[filepath.Join(dirA, "broken.txt")] = "1\n"
-	}
 	for p, s := range files {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return nil, err
@@ -748,7 +816,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		covA0 = 1
 	}
 	covB0 := 1
-	if w.bver != 0 {
+	if w.bver == 1 {
 		covB0 = 0
 	}
 	bProfiles := map[string][]coverage.Block{}
@@ -759,7 +827,18 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	if w.fast {
 		sb.cov.Durations = map[string]time.Duration{vTestB: 10 * time.Millisecond}
 	}
-	sa.cov = coverage.NewMap([]string{"TestA"}, map[string][]coverage.Block{"TestA": {covBlock(3, covA0), covBlock(4, 1)}})
+	if w.depB {
+		sb.cov.Failed = []string{vTestBV}
+	}
+	aTests := []string{"TestA"}
+	if w.depA {
+		aTests = []string{"TestA0", "TestA"}
+	}
+	sa.cov = coverage.NewMap(aTests, map[string][]coverage.Block{
+		"TestA0": {covBlock(3, 0), covBlock(4, 1)}, "TestA": {covBlock(3, covA0), covBlock(4, 1)}})
+	if w.depA {
+		sa.cov.Failed = []string{"TestA"}
+	}
 	sb.bin, sb.baselined = h.fake, true
 	sa.bin = h.fake
 	if w.brokenA {
@@ -817,6 +896,11 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		return nil, err
 	}
 	execs = tc.withStops(w, ledgerDirs, execs)
+	for _, t := range []string{vTestBV, vTestA} {
+		if !done && w.failsAlone(t) {
+			execs = append(execs, vExec{id: -1, test: t, version: w.version(t), result: "fail", base: true, alone: true, cov: true})
+		}
+	}
 	return &vRun{results: results, fp: fps[vPkgB], snap: saved, execs: execs}, nil
 }
 
@@ -995,55 +1079,20 @@ type verdict struct {
 // backed checks whether verdict v is backed by ledger under the current w and c. If it is not,
 // backed returns the name of the violated property and an explanation.
 //
-//   - Verdicts are backed by alone launches (evaluation also runs each test alone, one at a time;
-//     the model has no test source with tests that fail alone). In worlds where nothing is slow or
-//     hangs, Killed and Survived are the same as the verdict when each candidate test runs alone,
-//     one at a time (truth).
-//   - Survived: there is at least one candidate test, Tests is exactly the candidate tests, and
-//     every one of them ran alone with its current content against this mutant (in its current
-//     scope) and passed. With the mark of narrowing by infection (narrowed), a test that did not
-//     run may instead have been recorded with its current content and the current scope without
-//     infecting this mutant (uninfected). With the uninfected mark, this holds for every test.
+// A verdict comes from one evaluation, all of which happens in one run, so the ledger of one single
+// run must back it (backedIn). For a reused verdict, that is an earlier run.
+//
+//   - In worlds where nothing is slow or hangs, what this run evaluated must be the same as when each
+//     candidate test runs alone, one at a time (truth; this catches the hole where only the narrowed
+//     set of tests fails regardless of the mutation, and the hole where tests that are not infected
+//     cancel the effect). Reused verdicts and saved entries are backed only by the ledger of the
+//     earlier run: when a model change rewrites B, which A imports, it also picks A's results again,
+//     but the hash of A's tests is an approximation that does not follow edits of imported packages,
+//     so a reused verdict may differ from the results of the current world.
 //   - The uninfected mark is only on Survived (fast tests run even when they are not infected, so
-//     it does not imply narrowed). In a --no-infection run no verdict has the narrowed mark
-//     (verdicts narrowed by infection are not reused).
-//   - Killed: the test that failed is a current candidate test, it failed alone with its current
-//     content against this mutant, and it has passed alone with its current content and no mutant
-//     active (in the two natural-order recording passes or in an alone check).
-//   - If there was no evidence that some candidate test of the same test source passes alone
-//     (recording failed, and the alone check with no mutant active failed or timed out; judged by
-//     the ledger of the same run as the evaluation launch, aloneFailedIn), the tests of that test
-//     source are backed not by alone launches but by launches that run all tests of the test source
-//     together (the runner's plan runs a unit together if evidence is missing for even one of its
-//     tests; this catches the breakage that takes the test to pass alone and uses it alone). Alone
-//     launches count only when neither the same run nor the ledger of all runs (aloneFailed) shows
-//     that evidence was missing for any test of that test source (this catches the breakage that
-//     uses a test alone without checking it after its check failed in another run).
-//   - Timeout: some candidate test ran with its current content for at least the current limit
-//     (minus slack) without finishing.
-//   - NoCoverage: there is no candidate test.
+//     it does not imply narrowed). In a --no-infection run no verdict has a mark of narrowing by
+//     infection (such verdicts are not reused).
 func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
-	cand := w.candidates(c, v.id)
-	// unitFailed reports whether failed holds for test or for any candidate test of the same test
-	// source as test (the runner's unit).
-	unitFailed := func(test string, failed func(string) bool) bool {
-		return failed(test) || slices.ContainsFunc(cand, func(u string) bool {
-			return strings.HasPrefix(u, vPkgA+".") == strings.HasPrefix(test, vPkgA+".") && failed(u)
-		})
-	}
-	ran := func(result, test string, least time.Duration) bool {
-		return slices.ContainsFunc(ledger, func(e vExec) bool {
-			if e.rec || e.base || e.id != v.id || e.sv != w.sv(v.id) || e.test != test || e.version != w.version(test) ||
-				e.result != result || e.ran < least {
-				return false
-			}
-			together := unitFailed(test, func(u string) bool { return aloneFailedIn(w, u, ledger, e.step) })
-			if e.alone {
-				return !together && !unitFailed(test, func(u string) bool { return aloneFailed(w, u, ledger) })
-			}
-			return together
-		})
-	}
 	if v.status != "Survived" && v.uninfected {
 		return "marks are backed", fmt.Sprintf("%s, but marked Uninfected", v.status)
 	}
@@ -1053,53 +1102,133 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	if v.uninfected && c.noInf {
 		return "marks are backed", fmt.Sprintf("a --no-infection run has a %s with the recording mark Uninfected", v.status)
 	}
-	// In worlds where nothing is slow or hangs, what this run evaluated must be the same as when
-	// each candidate test runs alone, one at a time (this catches the hole where only the narrowed
-	// set of tests fails regardless of the mutation, and the hole where tests that are not infected
-	// cancel the effect). Reused verdicts and saved entries are backed by the ledger of the earlier
-	// runs (below). When a model change rewrites B, which A imports, it also picks A's results
-	// again, but the hash of A's tests is an approximation that does not follow edits of imported
-	// packages, so a reused verdict may differ from the results of the current world.
 	if v.fresh && w.timeless() && (v.status == "Killed" || v.status == "Survived") && v.status != w.truth(c, v.id) {
-		return "verdict matches running alone", fmt.Sprintf("%s, but running each of the candidate tests %v alone gives %s", v.status, cand, w.truth(c, v.id))
+		return "verdict matches running alone", fmt.Sprintf("%s, but running each of the candidate tests %v alone gives %s", v.status, w.candidates(c, v.id), w.truth(c, v.id))
+	}
+	runs := map[int][]vExec{0: nil}
+	for _, e := range ledger {
+		runs[e.step] = append(runs[e.step], e)
+	}
+	for _, step := range slices.Sorted(maps.Keys(runs)) {
+		if rule, why = backedIn(w, c, v, runs[step]); rule == "" {
+			return "", ""
+		}
+	}
+	return rule, why // of the last run
+}
+
+// backedIn checks whether verdict v is backed by ledger, the ledger of one run, under the current w
+// and c.
+//
+// A candidate test backs a verdict in one of two ways.
+//
+//   - It passes alone: ledger shows that it passed alone with its current content and no mutant
+//     active (passedAlone), and it does not fail alone in the current world. Then only launches that
+//     run it alone count.
+//   - It does not: it fails alone in the current world (it would be in coverage.Map.Failed now), or
+//     it failed or timed out in an alone check in ledger without evidence that it passes. Then only
+//     launches that run all tests of its test source together count.
+//
+// A test in neither state (for example, one that failed alone in the coverage measurement of that
+// run but passes now, or one whose alone check is missing) backs nothing.
+//
+//   - Survived: there is at least one candidate test. Every one that passes alone ran alone with its
+//     current content against this mutant (in its current scope) and passed. With the mark of
+//     narrowing by infection (narrowed), or if all tests of its test source ran together too, a test
+//     that did not run alone may instead have been recorded with its current content and the current
+//     scope without infecting this mutant (uninfected). With the uninfected mark, this holds for
+//     every test. If some do not pass alone, all tests of their test source passed together. Tests
+//     is exactly the candidate tests and all tests of the test sources that ran together.
+//   - Killed: the test that failed is a candidate test that passes alone, and it failed alone with
+//     its current content against this mutant. Or it failed when all tests of its test source ran
+//     together, some candidate test of that test source does not pass alone, and those that do all
+//     passed alone or were left out (running together comes last).
+//   - Timeout: a launch of a candidate test (alone, or together, as above) ran for at least the
+//     current limit (minus slack) without finishing.
+//   - NoCoverage: there is no candidate test.
+func backedIn(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
+	cand := w.candidates(c, v.id)
+	alone := func(t string) bool { return !w.failsAlone(t) && passedAlone(w, t, ledger) }
+	// together reports whether a candidate test of the test source of t does not pass alone, so that
+	// all its tests are run together.
+	together := func(t string) bool {
+		return slices.ContainsFunc(cand, func(u string) bool {
+			return slices.Contains(w.testsOf(t), u) && (w.failsAlone(u) || aloneFailed(w, u, ledger))
+		})
+	}
+	ran := func(alone bool, result, test string, least time.Duration) bool {
+		return slices.ContainsFunc(ledger, func(e vExec) bool {
+			return !e.rec && !e.base && e.alone == alone && e.id == v.id && e.sv == w.sv(v.id) && e.test == test &&
+				e.version == w.version(test) && e.result == result && e.ran >= least
+		})
+	}
+	// survived explains why the candidate test t, which passes alone, does not back that the mutant
+	// survived it. It returns an empty string if it does.
+	survived := func(t string) string {
+		switch {
+		case v.uninfected && !uninfected(w, v.id, t, ledger):
+			return fmt.Sprintf("Uninfected, but %s was not recorded in all the passes it needs with its current content without infecting this mutant", t)
+		case ran(true, "pass", t, 0), (v.narrowed || v.uninfected || together(t)) && uninfected(w, v.id, t, ledger):
+			return ""
+		}
+		return fmt.Sprintf("%s did not pass alone with its current content against this mutant (and no recording shows that it was not infected)", t)
 	}
 	switch v.status {
 	case "Survived":
 		if len(cand) == 0 {
 			return "Survived is backed", "Survived, but there are no candidate tests"
 		}
-		if !vSameSet(v.tests, cand) {
-			return "Survived is backed", fmt.Sprintf("Tests is %v, not the candidate tests %v", v.tests, cand)
+		if w.fast && slices.Contains(cand, vTestB) && !ran(true, "pass", vTestB, 0) {
+			return "fast tests are run", fmt.Sprintf("%s is fast, but it did not run and pass with its current content against this mutant", vTestB)
 		}
-		if w.fast && slices.Contains(cand, vTestB) && !ran("pass", vTestB, 0) {
-			return "fast tests are run", fmt.Sprintf("%s is fast, but it never ran and passed with its current content against this mutant", vTestB)
-		}
+		tests := slices.Clone(cand)
 		for _, t := range cand {
-			switch {
-			case v.uninfected:
-				if !uninfected(w, v.id, t, ledger) {
-					return "marks are backed", fmt.Sprintf("Uninfected, but %s was never recorded in all the passes it needs with its current content without infecting this mutant", t)
+			if alone(t) {
+				if why := survived(t); why != "" && v.uninfected {
+					return "marks are backed", why
+				} else if why != "" {
+					return "Survived is backed", why
 				}
-			case ran("pass", t, 0):
-			case v.narrowed && uninfected(w, v.id, t, ledger):
-			default:
-				return "Survived is backed", fmt.Sprintf("%s never passed with its current content against this mutant (and no recording shows that it was not infected)", t)
+				continue
+			}
+			if !together(t) {
+				return "Survived is backed", fmt.Sprintf("nothing shows whether %s passes alone", t)
+			}
+			if v.uninfected {
+				return "marks are backed", fmt.Sprintf("Uninfected, but %s does not pass alone, so it was not recorded", t)
+			}
+			for _, u := range w.testsOf(t) {
+				if !ran(false, "pass", u, 0) {
+					return "Survived is backed", fmt.Sprintf("%s does not pass alone, and %s did not pass together with all tests of its test source against this mutant", t, u)
+				}
+				if !slices.Contains(tests, u) {
+					tests = append(tests, u)
+				}
 			}
 		}
+		if !vSameSet(v.tests, tests) {
+			return "Survived is backed", fmt.Sprintf("Tests is %v, not %v", v.tests, tests)
+		}
 	case "Killed":
-		if !slices.Contains(cand, v.killedBy) {
-			return "Killed is backed", fmt.Sprintf("the failed test %q is not among the current candidate tests %v", v.killedBy, cand)
+		if slices.Contains(cand, v.killedBy) && alone(v.killedBy) && ran(true, "fail", v.killedBy, 0) {
+			return "", ""
 		}
-		if !ran("fail", v.killedBy, 0) {
-			return "Killed is backed", fmt.Sprintf("%s never failed alone with its current content against this mutant", v.killedBy)
+		if !together(v.killedBy) || !ran(false, "fail", v.killedBy, 0) {
+			return "Killed is backed", fmt.Sprintf("%q did not fail with its current content against this mutant in a launch that counts (alone if it passes alone, or else together with all tests; candidate tests %v)", v.killedBy, cand)
 		}
-		if !passedAlone(w, v.killedBy, ledger) && !aloneFailed(w, v.killedBy, ledger) {
-			return "passing alone is backed", fmt.Sprintf("%s never passed alone with its current content and no mutant active (there are neither two recordings nor an alone check)", v.killedBy)
+		for _, t := range cand {
+			if alone(t) && slices.Contains(w.testsOf(v.killedBy), t) {
+				if why := survived(t); why != "" {
+					return "running together comes last", why
+				}
+			}
 		}
 	case "Timeout":
 		l := c.limit()
-		if !slices.ContainsFunc(cand, func(t string) bool { return ran("timeout", t, l-slack(l)) }) {
-			return "Timeout is backed", fmt.Sprintf("none of the candidate tests %v ever ran for the current limit %v without finishing", cand, l)
+		if !slices.ContainsFunc(cand, func(t string) bool {
+			return alone(t) && ran(true, "timeout", t, l-slack(l)) || together(t) && ran(false, "timeout", t, l-slack(l))
+		}) {
+			return "Timeout is backed", fmt.Sprintf("none of the candidate tests %v ran for the current limit %v without finishing", cand, l)
 		}
 	case "NoCoverage":
 		if len(cand) > 0 {
@@ -1178,7 +1307,7 @@ func check(steps []vStep, idle bool) map[string]string {
 	// So while A fails under --cross-package, test binaries may be launched even when nothing
 	// changed.
 	if idle && !(last.c.cross && last.w.brokenA) && len(last.run.execs) > 0 {
-		fail("nothing runs when nothing changes", fmt.Sprintf("launched the test binary %d times although the world and the configuration are the same as in the previous run", len(last.run.execs)))
+		fail("nothing runs when nothing changes", fmt.Sprintf("%d lines in the ledger although the world and the configuration are the same as in the previous run", len(last.run.execs)))
 	}
 	return broken
 }
@@ -1347,19 +1476,19 @@ func timeoutScope() vScope {
 	return vScope{first: ws, firstCfg: configs(both, both, offOnly), change: change, second: configs(both, both, offOnly)}
 }
 
-// TestVerifyReuseLedger passes handmade ledgers to backed and checks, one at a time, the three
-// guards for alone checks that stall (vToolchain and aloneFailedIn). It uses only ledgers, so it
-// depends neither on time nor on the machine. Only this test pins the third guard (alone launches
-// are also checked against the ledger of all runs), because that guard does not change whether the
-// scopes and the stall test pass.
+// TestVerifyReuseLedger passes handmade ledgers to backed and checks, one at a time, the rules about
+// which launches count (backedIn), in particular when an alone check stalls (vToolchain). It uses
+// only ledgers, so it depends neither on time nor on the machine.
 //
 //  1. A killed alone check becomes a timeout in the ledger of that run (withStops; lines saying
 //     that it passed are removed).
 //  2. A together launch is accepted only if the ledger of the same run shows that there was no
-//     evidence that some test of the same test source passes alone (a stall in another test source
-//     does not count).
-//  3. An alone launch is accepted only if the ledger of all runs does not show either that
-//     evidence was missing for any test of that test source.
+//     evidence that some candidate test of the same test source passes alone (a stall in another
+//     test source does not count), and that the tests that do pass alone did not detect the mutant.
+//  3. An alone launch is accepted only if the ledger of the same run shows that the test passes
+//     alone.
+//  4. For a test that fails alone in the coverage measurement, what counts is whether it does in the
+//     current world.
 func TestVerifyReuseLedger(t *testing.T) {
 	// base makes the line of an alone check with no mutant active, and run the line of an
 	// evaluation launch of mutant id. step is the number of the run.
@@ -1380,7 +1509,19 @@ func TestVerifyReuseLedger(t *testing.T) {
 	hangP := vWorld{out0B: "pass", inf0B: "failhang", out0A: "pass", out1A: "pass"}
 	plainF := vWorld{out0B: "fail", out0A: "pass", out1A: "pass"}
 	plainP := vWorld{out0B: "pass", out0A: "pass", out1A: "pass"}
-	trio := vWorld{trio: true, out0B: "pass", outBE: "pass", outBV: "fail", out0A: "pass", out1A: "pass"}
+	trio := vWorld{trio: true, out0B: "pass", outBE: "fail", outBV: "pass", out0A: "pass", out1A: "pass"}
+	trioP := vWorld{trio: true, out0B: "pass", outBE: "pass", outBV: "pass", out0A: "pass", out1A: "pass"}
+	depP := trioP
+	depP.depB = true
+	depF := depP
+	depF.outBV = "fail"
+	// pass2 holds the lines of TestB and TestBE passing the alone check and then this mutant, and
+	// failed the line of TestBV failing alone in the coverage measurement. passAll holds the lines of
+	// a launch in which all tests pass together.
+	pass2 := []vExec{base(depP, 0, vTestB, "pass"), base(depP, 0, vTestBE, "pass"),
+		run(depP, 0, 0, vTestB, "pass", true, 0), run(depP, 0, 0, vTestBE, "pass", true, 0)}
+	failed := vExec{id: -1, test: vTestBV, version: depP.version(vTestBV), result: "fail", base: true, alone: true, cov: true}
+	passAll := []vExec{run(depP, 0, 0, vTestB, "pass", false, 0), run(depP, 0, 0, vTestBE, "pass", false, 0), run(depP, 0, 0, vTestBV, "pass", false, 0)}
 	crossW := vWorld{out0B: "pass", out0A: "fail", out1A: "pass"}
 	const ok = "" // nothing violated
 	for _, x := range []struct {
@@ -1391,8 +1532,8 @@ func TestVerifyReuseLedger(t *testing.T) {
 		v      verdict
 		want   string // violated property
 	}{
-		// Guard 3: a test whose check timed out or failed in another run is used alone in this run
-		// without checking it.
+		// Guard 3: a test is used alone in this run without checking it (its check timed out or
+		// failed in another run).
 		{"guard 3, Killed", hangF, vConfig{}, []vExec{base(hangF, 0, vTestB, "timeout"), run(hangF, 1, 0, vTestB, "fail", true, 0)},
 			killed(vTestB, vTestB), "Killed is backed"},
 		{"guard 3, Survived", hangP, vConfig{}, []vExec{base(hangP, 0, vTestB, "timeout"), run(hangP, 1, 0, vTestB, "pass", true, 0)},
@@ -1413,12 +1554,31 @@ func TestVerifyReuseLedger(t *testing.T) {
 			killed(vTestB, vTestB), "Killed is backed"},
 		// Guard 2 (per unit): the tests may run together if the check of another test of the same
 		// test source stalls. A stall in another test source does not allow it.
-		{"guard 2, stall of another test of the unit allows a together launch", trio, vConfig{},
+		{"guard 2, stall of a test of the unit allows a together launch", trio, vConfig{},
 			[]vExec{base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "timeout"), base(trio, 0, vTestBV, "pass"),
-				run(trio, 0, 0, vTestBV, "fail", false, 0)}, killed(vTestBV, vTestB, vTestBE, vTestBV), ok},
+				run(trio, 0, 0, vTestB, "pass", true, 0), run(trio, 0, 0, vTestBV, "pass", true, 0), run(trio, 0, 0, vTestBE, "fail", false, 0)},
+			killed(vTestBE, vTestB, vTestBE, vTestBV), ok},
 		{"guard 2, unit without a stall does not allow a together launch", trio, vConfig{},
 			[]vExec{base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "pass"), base(trio, 0, vTestBV, "pass"),
-				run(trio, 0, 0, vTestBV, "fail", false, 0)}, killed(vTestBV, vTestB, vTestBE, vTestBV), "Killed is backed"},
+				run(trio, 0, 0, vTestBE, "fail", false, 0)}, killed(vTestBE, vTestB, vTestBE, vTestBV), "Killed is backed"},
+		{"guard 2, together launch before the tests that pass alone", trio, vConfig{},
+			[]vExec{base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "timeout"), base(trio, 0, vTestBV, "pass"),
+				run(trio, 0, 0, vTestB, "pass", true, 0), run(trio, 0, 0, vTestBE, "fail", false, 0)},
+			killed(vTestBE, vTestB, vTestBE, vTestBV), "running together comes last"},
+		// A test that fails alone in the coverage measurement (TestBV in depP and depF).
+		{"fails alone, all tests pass together", depP, vConfig{}, slices.Concat(pass2, []vExec{failed}, passAll),
+			survived(0, vTestB, vTestBE, vTestBV), ok},
+		{"fails alone, no together launch", depP, vConfig{}, slices.Concat(pass2, []vExec{failed}),
+			survived(0, vTestB, vTestBE, vTestBV), "Survived is backed"},
+		{"fails alone, fails together", depF, vConfig{}, slices.Concat(pass2, []vExec{failed, run(depF, 0, 0, vTestBV, "fail", false, 0)}),
+			killed(vTestBV, vTestB, vTestBE, vTestBV), ok},
+		{"fails alone, its alone launch does not count", depF, vConfig{}, slices.Concat(pass2, []vExec{failed, run(depF, 0, 0, vTestBV, "fail", true, 0)}),
+			killed(vTestBV, vTestB, vTestBE, vTestBV), "Killed is backed"},
+		{"failed alone at the time and passes alone now", trioP, vConfig{}, slices.Concat(pass2, []vExec{failed}, passAll),
+			survived(0, vTestB, vTestBE, vTestBV), "Survived is backed"},
+		{"passed alone at the time and fails alone now", depP, vConfig{},
+			slices.Concat(pass2, []vExec{base(depP, 0, vTestBV, "pass"), run(depP, 0, 0, vTestBV, "pass", true, 0)}),
+			survived(0, vTestB, vTestBE, vTestBV), "Survived is backed"},
 		{"guard 2, stall in another test source does not allow a together launch", crossW, vConfig{cross: true, all: true},
 			[]vExec{base(crossW, 0, vTestB, "timeout"), base(crossW, 0, vTestA, "pass"), run(crossW, 0, 0, vTestA, "fail", false, 0)},
 			killed(vTestA, vTestB, vTestA), "Killed is backed"},
@@ -1431,7 +1591,7 @@ func TestVerifyReuseLedger(t *testing.T) {
 		{"Timeout, only a line with no mutant active (--timeout 1s)", plainP, vConfig{short: true},
 			[]vExec{{id: -1, test: vTestB, version: plainP.version(vTestB), result: "timeout", base: true, alone: true, ran: 6 * time.Second}},
 			timeout(vTestB), "Timeout is backed"},
-		{"Timeout, alone launch", plainP, vConfig{}, []vExec{run(plainP, 0, 0, vTestB, "timeout", true, 4900*time.Millisecond)},
+		{"Timeout, alone launch", plainP, vConfig{}, []vExec{base(plainP, 0, vTestB, "pass"), run(plainP, 0, 0, vTestB, "timeout", true, 4900*time.Millisecond)},
 			timeout(vTestB), ok},
 		{"Timeout, together launch with a stall in the same run", plainP, vConfig{},
 			[]vExec{base(plainP, 0, vTestB, "timeout"), run(plainP, 0, 0, vTestB, "timeout", false, 4900*time.Millisecond)}, timeout(vTestB), ok},
@@ -1485,9 +1645,8 @@ func TestVerifyReuseAloneStall(t *testing.T) {
 				}
 			}
 		}
-		// B has three tests and only the alone check of TestBE stalls. The runner runs the unit
-		// together, so the verdicts of TestB and TestBV, which passed alone, are also backed by the
-		// together launch.
+		// B has three tests and only the alone check of TestBE stalls. The runner runs TestB and
+		// TestBV alone and, if the mutant survives them, all tests together.
 		t.Setenv("GOMUTATOR_VERIFY_STALL", pos+" "+vTestBE)
 		for _, out := range []string{"pass", "fail"} {
 			w := vWorld{trio: true, dirty: true, out0B: "pass", outBE: "pass", outBV: out, out0A: "pass", out1A: "pass"}
@@ -1496,8 +1655,8 @@ func TestVerifyReuseAloneStall(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.ContainsFunc(r.results, func(m MutantResult) bool { return m.ID == 0 && m.together }) {
-				t.Errorf("stall at %s of TestBE only; %s; %s: M0 was not run together: %s", pos, c, w, describe(r.results))
+			if !slices.ContainsFunc(r.results, func(m MutantResult) bool { return m.ID == 0 && m.together == (out == "pass") }) {
+				t.Errorf("stall at %s of TestBE only; %s; %s: want M0 run together only if it survives TestBV: %s", pos, c, w, describe(r.results))
 			}
 			for rule, why := range check([]vStep{{w, c, r}}, false) {
 				t.Errorf("stall at %s of TestBE only; %s; %s: property \"%s\" violated: %s", pos, c, w, rule, why)
@@ -1542,6 +1701,7 @@ func TestVerifyReuse(t *testing.T) {
 		{"timeouts", timeoutScope()},
 		{"infection", infectionScope()},
 		{"state", stateScope()},
+		{"dependent", dependentScope()},
 	} {
 		t.Run(sc.name, func(t *testing.T) {
 			verifyScope(t, h, sc.scope)
@@ -1655,13 +1815,13 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 	}
 }
 
-// passedAlone reports whether the ledger backs that test t has passed alone with its current
-// content and no mutant active: either both natural-order recording passes of one run passed
-// (passes that vary the map order are not counted, because they do not run the same way as an
-// evaluation launch; this catches the breakage that accepts the reordered passes alone as evidence
-// in the fail1 world), or an alone check with no mutant active passed.
+// passedAlone reports whether ledger, the ledger of one run, backs that test t passed alone with its
+// current content and no mutant active: either both natural-order recording passes passed (passes
+// that vary the map order are not counted, because they do not run the same way as an evaluation
+// launch; this catches the breakage that accepts the reordered passes alone as evidence in the fail1
+// world), or an alone check with no mutant active passed.
 func passedAlone(w vWorld, t string, ledger []vExec) bool {
-	recs := map[int]int{}
+	recs := 0
 	for _, e := range ledger {
 		if e.test != t || e.version != w.version(t) || e.result != "pass" {
 			continue
@@ -1670,60 +1830,34 @@ func passedAlone(w vWorld, t string, ledger []vExec) bool {
 			return true
 		}
 		if e.rec && !e.reordered {
-			recs[e.step]++
+			recs++
 		}
 	}
-	for _, n := range recs {
-		if n >= 2 {
-			return true
-		}
-	}
-	return false
+	return recs >= 2
 }
 
-// aloneFailedIn is aloneFailed restricted to the lines of run step (the step of a ledger line). The
-// runner decides in each run whether a test passes alone, from the recordings and alone checks of
-// that run (testSource.rec and alone), so whether an evaluation launch ran the tests together or
-// alone depends on the evidence of the same run as that launch. In a deterministic world the
-// evidence for a test with the same content is the same in every run, but when the machine stalls
-// and an alone check times out (vToolchain), even a test that passed alone in an earlier run is run
-// together in that run.
-func aloneFailedIn(w vWorld, t string, ledger []vExec, step int) bool {
-	var in []vExec
-	for _, e := range ledger {
-		if e.step == step {
-			in = append(in, e)
-		}
-	}
-	return aloneFailed(w, t, in)
-}
-
-// aloneFailed reports whether the ledger shows that there was no evidence that test t passes alone
-// with its current content (there is no run in which its recordings passed, and an alone check with
-// no mutant active failed or timed out). A unit that uses such a test is evaluated by running all
-// tests of the test source together.
+// aloneFailed reports whether ledger, the ledger of one run, shows that there was no evidence that
+// test t passes alone with its current content: an alone check with no mutant active failed or timed
+// out, and nothing else shows that it passes. A failure in the coverage measurement does not count
+// (whether the test fails there now depends on the current world).
 func aloneFailed(w vWorld, t string, ledger []vExec) bool {
-	if passedAlone(w, t, ledger) {
-		return false
-	}
-	return slices.ContainsFunc(ledger, func(e vExec) bool {
-		return e.base && e.test == t && e.version == w.version(t) && e.result != "pass"
+	return !passedAlone(w, t, ledger) && slices.ContainsFunc(ledger, func(e vExec) bool {
+		return e.base && !e.cov && e.test == t && e.version == w.version(t) && e.result != "pass"
 	})
 }
 
-// uninfected reports whether the ledger backs that test t was recorded with its current content and
-// the current scope without infecting mutant id. This holds when no recording with the same content
-// and scope failed, none infected id, and one run recorded it recordPasses times (2 passes in
-// natural order, and 2 that vary the map order, ascending and descending). This is the guard: if
-// the passes disagree, nothing is narrowed, and an infection seen only in a reordered pass also
-// counts as an infection here. If neither of the 2 natural-order passes reached a wrapped map
-// range, the reordered passes are not needed (reordering changes nothing, so the runner skips
-// them). If even one of them did, both the ascending and the descending pass are needed (this
-// catches the breakage that substitutes another order for one of the two, and the breakage that
-// skips them after looking at only one of the natural-order passes).
+// uninfected reports whether ledger, the ledger of one run, backs that test t was recorded with its
+// current content and the current scope without infecting mutant id. This holds when no recording
+// failed, none infected id, and all recordPasses passes were made (2 in natural order, and 2 that
+// vary the map order, ascending and descending). This is the guard: if the passes disagree, nothing
+// is narrowed, and an infection seen only in a reordered pass also counts as an infection here. If
+// neither of the 2 natural-order passes reached a wrapped map range, the reordered passes are not
+// needed (reordering changes nothing, so the runner skips them). If even one of them did, both the
+// ascending and the descending pass are needed (this catches the breakage that substitutes another
+// order for one of the two, and the breakage that skips them after looking at only one of the
+// natural-order passes).
 func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
-	natural, maps := map[int]int{}, map[int]bool{}
-	reordered := map[int]map[string]bool{}
+	natural, maps, reordered := 0, false, map[string]bool{}
 	for _, e := range ledger {
 		if !e.rec || e.test != t || e.version != w.version(t) || id == 0 && e.sv0 != w.sv0 {
 			continue
@@ -1732,21 +1866,13 @@ func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
 			return false
 		}
 		if e.reordered {
-			if reordered[e.step] == nil {
-				reordered[e.step] = map[string]bool{}
-			}
-			reordered[e.step][e.order] = true
+			reordered[e.order] = true
 		} else {
-			natural[e.step]++
-			maps[e.step] = maps[e.step] || e.maps
+			natural++
+			maps = maps || e.maps
 		}
 	}
-	for step, n := range natural {
-		if n >= 2 && (!maps[step] || reordered[step]["asc"] && reordered[step]["desc"]) {
-			return true
-		}
-	}
-	return false
+	return natural >= 2 && (!maps || reordered["asc"] && reordered["desc"])
 }
 
 // infectionScope is the case of selecting tests by infection. The first run executes the
@@ -1901,6 +2027,64 @@ func stateScope() vScope {
 				n.outBV = "pass"
 			}
 			cs = append(cs, vChange{"rewrite B's tests (result of TestBV)", n})
+		}
+		return cs
+	}
+	first := []vConfig{{}, {noInf: true}, {cross: true, all: true}, {cross: true, all: true, noInf: true}}
+	secondFor := func(c vConfig, ch vChange) []vConfig {
+		if ch.name == "no change" {
+			return first
+		}
+		c1, c2 := c, c
+		c1.noInf, c2.noInf = false, true
+		return []vConfig{c1, c2}
+	}
+	return vScope{first: ws, firstCfg: first, change: change, secondFor: secondFor}
+}
+
+// dependentScope is the case where tests depend on each other, so that they fail when run alone: in
+// B, TestBV needs TestB, and in A, TestA needs TestA0. The first run executes the combinations of
+// the results and infections of M0 in B's tests, of which tests depend on others, of whether TestA
+// fails with no mutant active even when all tests run, and of the results of TestA, without
+// --cross-package and in full mode, with and without --no-infection. The changes are: none,
+// rewriting B's tests or another function of B so that TestBV starts or stops to depend on TestB
+// (the latter leaves the hashes of the tests as they are), the same for TestA by rewriting A's
+// tests, and TestA being fixed by the environment. The second run uses all configurations if nothing
+// changed, and otherwise the same --cross-package as the first run, with and without --no-infection.
+func dependentScope() vScope {
+	type pair struct{ out, inf string }
+	var ws []vWorld
+	for _, d := range []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}, {"pass", "fail"}} {
+		for _, v := range passFail() {
+			for _, depB := range both {
+				for _, a := range []vWorld{
+					{out0A: "pass", out1A: "pass"},
+					{depA: true, out0A: "pass", out1A: "fail"},
+					{depA: true, out0A: "fail", out1A: "pass"},
+					{depA: true, brokenA: true, out0A: "pass", out1A: "pass"},
+				} {
+					w := a
+					w.trio, w.depB, w.out0B, w.inf0B, w.outBE, w.outBV = true, depB, d.out, d.inf, "pass", v
+					ws = append(ws, w)
+				}
+			}
+		}
+	}
+	change := func(w vWorld) []vChange {
+		cs := []vChange{{"no change", w}}
+		n := w
+		n.tvB, n.depB = w.tvB+1, !w.depB
+		cs = append(cs, vChange{"rewrite B's tests", n})
+		n = w
+		n.bver, n.depB = 2-w.bver, !w.depB
+		cs = append(cs, vChange{"rewrite another function of B", n})
+		n = w
+		n.tvA, n.depA, n.brokenA = w.tvA+1, !w.depA, false
+		cs = append(cs, vChange{"rewrite A's tests", n})
+		if w.brokenA {
+			n = w
+			n.brokenA = false
+			cs = append(cs, vChange{"A is fixed by the environment", n})
 		}
 		return cs
 	}

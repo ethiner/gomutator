@@ -30,8 +30,10 @@ import (
 // started to run each test alone, which changed the meaning of Killed. On 2026-12-12, Limit and
 // DefaultLimit of Timeout changed from the limit of a whole mutant to the limit of the launch that
 // timed out, but the version was not bumped because the format and the comparison in WithinLimit
-// are the same (older entries are discarded by ToolID).
-const FormatVersion = 9
+// are the same (older entries are discarded by ToolID). Version 10 is when a test that fails alone
+// stopped making every mutant of its package run all tests together, which changed the meaning of
+// Together.
+const FormatVersion = 10
 
 // FileName is the name of the snapshot file.
 const FileName = "snapshot.json"
@@ -71,10 +73,11 @@ type Entry struct {
 	// (--no-infection). A run that selects by infection does not use such an entry, because reusing
 	// it would leave the result without the "value unchanged while recording" mark.
 	NoInfection bool `json:",omitempty"`
-	// Together means that, for at least one test source, the verdict came from running all its
-	// tests together in one process instead of each test alone (for example, because the test
-	// source has a test that fails alone). Killed then means something different, so stage 2 uses
-	// the entry only if the mutant is evaluated in the same way this time (the runner decides).
+	// Together means, for Killed, that the test failed when all tests of its test source were run
+	// together in one process, and not when it was run alone. For any other verdict, it means that
+	// the evaluation included such a run for at least one test source (because a test that covers the
+	// mutant fails alone). Stage 2 uses the entry only if the mutant is evaluated in the same way
+	// this time (the runner decides).
 	Together bool `json:",omitempty"`
 }
 

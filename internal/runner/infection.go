@@ -195,35 +195,33 @@ func recordTimeout(took time.Duration) time.Duration {
 	return 20*took + 60*time.Second
 }
 
-// candidates returns the tests of the unit u of the test source u.src before any are left out (all
-// tests if the unit runs all tests).
-func (u *runUnit) candidates() []string {
-	if u.all {
-		return u.src.cov.Tests
-	}
-	return u.tests
-}
-
-// record narrows the tests for the mutants in batch (indexes into results) with the test source s.
-// It takes the union of the tests of their units and runs each test that has not been recorded yet
-// recordPasses times in the record mode (once per test per Run; the first natural-order run of all
-// tests finishes before the remaining runs start; for a test that passed both natural-order runs
-// without reaching a wrapped map range, the two runs that vary the order are skipped; skipOrder).
-// If s has a test that fails alone, nothing will be narrowed, so it records nothing.
-func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
-	if len(s.cov.Failed) > 0 {
-		return nil
-	}
+// candidates returns the union of the candidates (runUnit.cands) of the units of batch (indexes
+// into results) with the test source s that satisfy want, without those that fail alone
+// (failsAlone; they are neither recorded nor run alone to evaluate mutants).
+func (s *testSource) candidates(results []MutantResult, batch []int, want func(t string) bool) []string {
 	var tests []string
 	seen := map[string]bool{}
 	for _, i := range batch {
-		for _, t := range results[i].unit(s).candidates() {
-			if _, done := s.rec[t]; !done && !seen[t] {
+		for _, t := range results[i].unit(s).cands {
+			if !seen[t] {
 				seen[t] = true
-				tests = append(tests, t)
+				if want(t) && !s.failsAlone(t) {
+					tests = append(tests, t)
+				}
 			}
 		}
 	}
+	return tests
+}
+
+// record narrows the tests for the mutants in batch (indexes into results) with the test source s.
+// It takes the candidates of their units (candidates) and runs each test that has not been recorded
+// yet recordPasses times in the record mode (once per test per Run; the first natural-order run of
+// all tests finishes before the remaining runs start; for a test that passed both natural-order
+// runs without reaching a wrapped map range, the two runs that vary the order are skipped;
+// skipOrder).
+func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
+	tests := s.candidates(results, batch, func(t string) bool { return s.rec[t] == nil })
 	if len(tests) == 0 {
 		return nil
 	}
@@ -307,29 +305,18 @@ func (s *testSource) recordedAlone(t string) bool {
 	return rec != nil && rec.runs[0] != nil && rec.runs[1] != nil
 }
 
-// checkAlone checks the tests, among those in the units of batch (indexes into results) with the
-// test source s, for which there is no evidence yet that they pass alone (tests whose recording
-// failed, timed out, or could not be read; with --no-infection, which does not record, all tests).
-// It runs each of them alone with the switch binary and no mutant active and remembers the result
-// in s.alone (once per test per Run). It does nothing for a test source with a test that fails
-// alone, because that one runs all its tests together. The limit is the same as for recording
+// checkAlone checks the tests, among the candidates of the units of batch (indexes into results)
+// with the test source s, for which there is no evidence yet that they pass alone (tests whose
+// recording failed, timed out, or could not be read; with --no-infection, which does not record,
+// all tests). It runs each of them alone with the switch binary and no mutant active and remembers
+// the result in s.alone (once per test per Run). The limit is the same as for recording
 // (recordTimeout), and exceeding it counts as a failure. Cancellation and failure to launch are
 // errors.
 func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
-	if len(s.cov.Failed) > 0 {
-		return nil
-	}
-	var tests []string
-	seen := map[string]bool{}
-	for _, i := range batch {
-		for _, t := range results[i].unit(s).candidates() {
-			if _, done := s.alone[t]; done || seen[t] || s.recordedAlone(t) {
-				continue
-			}
-			seen[t] = true
-			tests = append(tests, t)
-		}
-	}
+	tests := s.candidates(results, batch, func(t string) bool {
+		_, done := s.alone[t]
+		return !done && !s.recordedAlone(t)
+	})
 	if len(tests) == 0 {
 		return nil
 	}
@@ -415,11 +402,10 @@ func (s *testSource) switchTook(t string) time.Duration {
 // plan decides which tests to run in the unit of the mutant r with the test source s (u.pick,
 // u.picked, and u.together).
 //
-//   - The unit becomes together (all tests of the test source run together in one process, the same
-//     as before tests were run alone) if the test source has a test that fails alone, or if the
-//     unit uses a test for which there is no evidence that it passes alone (both its recording and
-//     its alone check failed).
-//   - Otherwise, the covering tests whose 4 recordings are all present and never infected r are
+//   - Candidates for which there is no evidence that they pass alone (passesAlone: they fail alone,
+//     or both their recording and their alone check failed) are never run alone. They make the unit
+//     together: all tests of the test source are run together once if the others do not detect r.
+//   - Of the other candidates, those whose 4 recordings are all present and never infected r are
 //     left out (not with noInf; fast tests are not left out but moved to the end), and the rest go
 //     into pick in order of their time in the coverage measurement, shortest first (by name if
 //     equal). picked is set if any were left out.
@@ -434,18 +420,13 @@ func (s *testSource) switchTook(t string) time.Duration {
 // that the verdict of a mutant does not depend on which other mutants are evaluated with it).
 func plan(s *testSource, r *MutantResult, noInf bool, keepFast time.Duration) {
 	u := r.unit(s)
-	u.pick, u.picked, u.together = nil, false, false
-	if len(s.cov.Failed) > 0 {
-		u.together = true
-		return
-	}
-	cands := u.candidates()
 	mixed := false
-	for _, t := range cands {
-		recorded := s.recordedAlone(t)
-		if !recorded && !s.alone[t] {
-			u.together = true
-			return
+	var cands []string // the candidates that pass alone
+	for _, t := range u.cands {
+		if s.passesAlone(t) {
+			cands = append(cands, t)
+		} else {
+			u.runTogether()
 		}
 		if rec := s.rec[t]; rec != nil && rec.mixed(r.Mutant) {
 			mixed = true
@@ -469,8 +450,9 @@ func plan(s *testSource, r *MutantResult, noInf bool, keepFast time.Duration) {
 	slices.SortStableFunc(pick, byTime)
 	slices.SortStableFunc(kept, byTime)
 	// uninfected if no test infected it in the recordings (and neither noInf nor the guard is the
-	// reason why nothing was left out).
-	u.uninfected = !noInf && len(pick) == 0
+	// reason why nothing was left out). With a test that is not known to pass alone, this is not
+	// known.
+	u.uninfected = !noInf && len(pick) == 0 && !u.together
 	pick = append(pick, kept...)
 	u.pick, u.picked = pick, len(pick) < len(cands)
 }

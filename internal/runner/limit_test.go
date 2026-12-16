@@ -3,7 +3,6 @@ package runner
 import (
 	"fmt"
 	"maps"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -138,31 +137,25 @@ func TestRunLimitPerLaunchCache(t *testing.T) {
 	})
 }
 
-// TestRunLimitTogether checks that the default limit of a launch that runs all tests together in
-// the mutant's own test source is 3 × min(P × T, max(T, S)) + 5 seconds. T is the time of one
-// baseline run with nothing else running (in the fake world 0.1s, fakeBaselineTime), S is the sum
-// of the measured times of all tests, and P is --parallel. T is measured without load, so it is
-// multiplied by P to allow for load (with P launches running at once, each gets at least 1/P), and
-// the result is kept from exceeding the previous limit, 3 × max(T, S) + 5 seconds.
+// TestRunLimitTogether checks that the default limit of a launch that runs all tests together is 3
+// × T + 5 seconds, where T is the time of one baseline run (in the fake world 0.1s,
+// fakeBaselineTime). It depends neither on the parallelism, because nothing else runs during such a
+// launch, nor on the measured times of the tests.
 func TestRunLimitTogether(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
-	world["example.com/inf"][0].took = 2 * time.Second // TestA
-	world["example.com/inf"][1].took = 3 * time.Second // TestB
-	world["example.com/inf"] = append(world["example.com/inf"], &fakeTest{name: "TestAlone", alone: true})
+	world["example.com/inf"][0].alone = true            // TestA
+	world["example.com/inf"][1].alone = true            // TestB
+	world["example.com/inf"][2].took = 10 * time.Second // TestC
+	world["example.com/inf"][2].runTook = time.Millisecond
 	for _, tc := range []struct {
 		parallel int
 		timeout  time.Duration
 		want     time.Duration
 	}{
-		{2, 0, 3*200*time.Millisecond + 5*time.Second}, // P × T = 0.2s
-		{100, 0, 3*5*time.Second + 5*time.Second},      // P × T = 10s exceeds S = 5s, so the limit stays as before
-		{2, 7 * time.Second, 7 * time.Second},          // --timeout takes precedence
-		// When the parallelism is not given, T is multiplied by the default parallelism that Run
-		// chose (passing the 0 through would give 3T+5). On a machine with 3 CPUs or fewer the
-		// default parallelism is 1, which cannot be told apart from passing the 0 through
-		// (max(parallel, 1) is 1); with 4 or more CPUs it can.
-		{0, 0, 3*min(time.Duration(DefaultParallel(runtime.NumCPU()))*100*time.Millisecond, 5*time.Second) + 5*time.Second},
+		{1, 0, 3*fakeBaselineTime + 5*time.Second},
+		{6, 0, 3*fakeBaselineTime + 5*time.Second},
+		{2, 7 * time.Second, 7 * time.Second}, // --timeout takes precedence
 	} {
 		c := newFakeEnv(t, infModule, world)
 		c.cacheDir = ""
@@ -267,10 +260,10 @@ func TestRunLimitSwitchBinaryCross(t *testing.T) {
 // of e2e (a package with only test files, never a mutant's own test source) fails alone
 // (soloBroken), so the units of e2e run all tests together. TestZero takes 1s during measurement
 // and 10s in the switch binary. b.Pos >→>= survives every test, so the true verdict is Survived.
-// With only S, the sum of the measured times of all tests (1.01s), the limit would be 8.03s, and
+// With S, the sum of the measured times of all tests (1.01s), the limit would be 8.03s, and
 // the launch that runs all tests together, which takes 10s even with no mutant active, would turn
-// into Timeout. A baseline run has always passed before such a launch, so the limit is 3 × max(S,
-// T) + 5 = 35s.
+// into Timeout. A baseline run has always passed before such a launch, so the limit is 3 × T + 5 =
+// 35s.
 func TestRunLimitCrossTogether(t *testing.T) {
 	parallelRun(t)
 	world := crossWorld()

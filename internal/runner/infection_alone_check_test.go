@@ -16,8 +16,8 @@ import (
 // and number of warnings, recordings that fail, and the Together mark.
 
 // TestRunAloneTogetherTests checks that for a verdict of a unit that uses a test that fails its
-// alone check (all tests run together), Tests, AllTests and the test hashes are those of all the
-// tests that really ran, so that the output and coveredBy in the JSON include KilledBy.
+// alone check (all tests run together in the end), Tests, AllTests and the test hashes are those of
+// all tests, so that the output and coveredBy in the JSON include KilledBy.
 func TestRunAloneTogetherTests(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -82,8 +82,8 @@ func TestRunAloneRecheckWarning(t *testing.T) {
 }
 
 // TestRunAloneCheckTimeout checks that a test whose alone check with no mutant active timed out is
-// not considered to have passed (a test that hangs is not used to evaluate mutants; its units run
-// all tests together, with a warning).
+// not considered to have passed (a test that hangs is not run alone to evaluate mutants; its units
+// run all tests together in the end, with a warning).
 func TestRunAloneCheckTimeout(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -94,8 +94,8 @@ func TestRunAloneCheckTimeout(t *testing.T) {
 	cfg := c.config()
 	cfg.aloneTimeout = 300 * time.Millisecond
 	rep, _ := c.runConfig(cfg)
-	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"*"}) {
-		t.Errorf("Pos >→< launches %v, want [*] (all tests together, since there is no evidence that TestB passes alone)", l)
+	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"TestA", "*"}) {
+		t.Errorf("Pos >→< launches %v, want [TestA *] (all tests together instead of TestB alone, since there is no evidence that it passes alone)", l)
 	}
 	if want := aloneFailureWarning("example.com/inf", "TestB", false); !slices.Equal(rep.Warnings, []string{want}) {
 		t.Errorf("Warnings = %q, want [%q]", rep.Warnings, want)
