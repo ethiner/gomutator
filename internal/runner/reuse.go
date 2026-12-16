@@ -794,7 +794,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		warnings = appendNew(warnings, aloneWarnings(s, results, batch, e.cfg.NoInfection)...)
 		// Limits are decided for each launch from the tests it runs (runMutants; testLimit and
 		// togetherLimit).
-		n, err := runMutants(ctx, e.tc, s, results, batch, e.cfg.Parallel, s == own, e.cfg.Timeout, e.cfg.Progress)
+		n, err := e.runMutants(ctx, s, results, batch, s == own)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1019,6 +1019,9 @@ func subset(m map[string]string, keys []string) map[string]string {
 // stage 2, once the test source is fixed, the set of covering tests changes, so the mutants are run
 // again.
 //
+// A mutant that survived tests that may have passed only because of others (MutantResult.unchecked)
+// gets no entry. The next run evaluates it again.
+//
 // The entries of packages in partial (only some of the mutants were evaluated, because of --since)
 // are merged into the previous entries by key. The entries of mutants that were not evaluated keep
 // their old package hash, so the next run that includes them does not qualify for stage 1 and
@@ -1029,10 +1032,14 @@ func subset(m map[string]string, keys []string) map[string]string {
 // change would print them in stage 1, and its warnings would differ from those of this run, so they
 // are kept separately.
 func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, partial, unstamped map[string]bool) {
-	byPkg := map[string]map[string]cache.Entry{}
+	byPkg, unchecked := map[string]map[string]cache.Entry{}, map[string][]string{}
 	for _, r := range results {
 		if byPkg[r.PkgPath] == nil {
 			byPkg[r.PkgPath] = map[string]cache.Entry{}
+		}
+		if r.Status == Survived && r.unchecked {
+			unchecked[r.PkgPath] = append(unchecked[r.PkgPath], r.Key)
+			continue
 		}
 		e := cache.Entry{
 			// Both the results evaluated this time and the results revalidated and reused this time
@@ -1076,6 +1083,9 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 			}
 			for k, e := range entries {
 				merged[k] = e
+			}
+			for _, k := range unchecked[pkg] {
+				delete(merged, k)
 			}
 			snap.Packages[pkg] = &cache.Package{Mutants: merged, Warnings: warnings[pkg], Kept: kept}
 			continue

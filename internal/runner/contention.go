@@ -66,7 +66,7 @@ func (s *testSource) contentionWarnings() []string {
 			s.path, strings.Join(discarded, ", ")))
 	}
 	if len(unchecked) > 0 {
-		out = append(out, fmt.Sprintf("%s: some of these tests may also have passed only because of other tests that were running, but running them again for the mutants that survived them would have taken too long: %s. Mutants that they detect may be reported as Survived. Run again with --parallel 1 to avoid this",
+		out = append(out, fmt.Sprintf("%s: some of these tests may also have passed only because of other tests that were running, but running them again for the mutants that survived them would have taken too long: %s. Mutants that they detect may be reported as Survived. These results are not reused, so run again with --parallel 1 to settle them",
 			s.path, strings.Join(unchecked, ", ")))
 	}
 	return out

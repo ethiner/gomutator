@@ -39,10 +39,9 @@ const (
 
 // evaluator evaluates a batch of mutants with the tests of the test source s (runMutants).
 type evaluator struct {
-	tc       toolchain
+	env      *runEnv
 	s        *testSource
-	own      bool          // s is the test source of the package of the mutants
-	timeout  time.Duration // --timeout (0 means the default limit of each launch)
+	own      bool // s is the test source of the package of the mutants
 	launches atomic.Int64
 }
 
@@ -90,15 +89,14 @@ func (l *launch) loops() bool { return l.status == Timeout && l.cpu >= l.limit/2
 // source s, fills in Status and KilledBy (and together, for Killed), and returns the number of test
 // binary launches with a mutant active. The unit of results[i] for s must have been decided
 // beforehand (by selectTests, with plan deciding the tests to run). own means that s is the test
-// source of the package of the mutants being evaluated. timeout is --timeout (0 means the default
-// limit for each launch).
+// source of the package of the mutants being evaluated.
 //
 // For each mutant, the tests in pick are run alone, one at a time (-test.run=^(TestX)$), in the
 // order of pick (shortest measured time first), and the first failure or timeout is the verdict.
 // The default limit of a launch is decided from the time of its test (testLimit). This happens in
 // rounds:
 //
-//  1. Up to parallel mutants run at once, each until its tests have passed or one has not.
+//  1. Up to Config.Parallel mutants run at once, each until its tests have passed or one has not.
 //  2. Each test that did not pass is then run again with nothing else running (decide), unless it
 //     looped until its limit, which counts by itself (launch.loops). If it does not detect the
 //     mutant after all, the rest of the tests of the mutant go into the next round.
@@ -115,12 +113,12 @@ func (l *launch) loops() bool { return l.status == Timeout && l.cpu >= l.limit/2
 // a timeout, the limit and the default limit of that launch are stored in limit and defaultLimit
 // (Entry.Limit and DefaultLimit in the cache).
 //
-// The size of the batch and each finished mutant are recorded in pg (only for display; nothing is
-// recorded if it is nil).
-func runMutants(ctx context.Context, tc toolchain, s *testSource, results []MutantResult, toRun []int, parallel int, own bool, timeout time.Duration, pg *Progress) (int, error) {
+// The size of the batch and each finished mutant are recorded in Config.Progress (only for display).
+func (env *runEnv) runMutants(ctx context.Context, s *testSource, results []MutantResult, toRun []int, own bool) (int, error) {
+	parallel, pg := env.cfg.Parallel, env.cfg.Progress
 	pg.batchStart(len(toRun))
 	start := time.Now()
-	v := &evaluator{tc: tc, s: s, own: own, timeout: timeout}
+	v := &evaluator{env: env, s: s, own: own}
 	all := make([]*evaluation, len(toRun))
 	for j, i := range toRun {
 		r := &results[i]
@@ -172,7 +170,7 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 		}
 		todo = next
 	}
-	if err := v.recheck(ctx, all, recheckFloor+time.Since(start)/recheckShare); err != nil {
+	if err := v.recheck(ctx, all, cmp.Or(env.cfg.recheckFloor, recheckFloor)+time.Since(start)/recheckShare); err != nil {
 		return 0, err
 	}
 	for _, e := range all {
@@ -258,7 +256,8 @@ func (v *evaluator) decide(ctx context.Context, e *evaluation, test string, odd 
 // This runs one test binary at a time, so it stops being worth it for slow tests that cover many
 // mutants. The tests are taken from the shortest to the longest total time of these passes, as long
 // as the total fits into budget. For the rest, a warning says that mutants may have been missed
-// (behavior.unchecked), and these mutants are marked (MutantResult.unchecked).
+// (behavior.unchecked), and these mutants are marked (MutantResult.unchecked), so that their verdicts
+// are not reused.
 func (v *evaluator) recheck(ctx context.Context, all []*evaluation, budget time.Duration) error {
 	type loudPass struct {
 		e *evaluation
@@ -308,9 +307,9 @@ func (v *evaluator) launch(ctx context.Context, e *evaluation, test string) (lau
 	if test != "" {
 		args, def = []string{"-test.run=" + coverage.RunPattern([]string{test})}, testLimit(v.s, test, v.own)
 	}
-	l := launch{test: test, limit: cmp.Or(v.timeout, def), def: def}
+	l := launch{test: test, limit: cmp.Or(v.env.cfg.Timeout, def), def: def}
 	var err error
-	l.launchResult, err = v.tc.runMutant(ctx, v.s.bin, v.s.dir, e.r.Mutant, args, l.limit)
+	l.launchResult, err = v.env.tc.runMutant(ctx, v.s.bin, v.s.dir, e.r.Mutant, args, l.limit)
 	return l, err
 }
 

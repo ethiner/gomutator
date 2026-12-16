@@ -94,7 +94,7 @@ type MutantResult struct {
 	noInfection bool
 	// unchecked means, for Survived, that the verdict rests on passes of contended tests that other
 	// tests may have caused, because making them again would have taken too long
-	// (evaluator.recheck).
+	// (evaluator.recheck). Such a verdict is not saved to the cache.
 	unchecked bool
 	// together holds the paths of the test sources for which running all their tests together in one
 	// process is part of the evaluation (runUnit.together). It is empty if the mutant was Killed by a
@@ -187,6 +187,10 @@ type Config struct {
 	// in the recordings (plan). 0 means fastTestLimit. A negative value means that no test is kept
 	// for this reason (tests with the real go use this to check the path that leaves tests out).
 	keepFast time.Duration
+	// recheckFloor is the part of the time for running contended tests again that does not depend on
+	// the time spent so far (evaluator.recheck). 0 means the constant of the same name. With a
+	// negative value, nothing is run again (tests use this).
+	recheckFloor time.Duration
 }
 
 // Report is the result of Run.

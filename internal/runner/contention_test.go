@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ethiner/gomutator/internal/cache"
+	"github.com/ethiner/gomutator/internal/instrument"
 )
 
 // These tests check that launches that run at the same time do not change a verdict, even if tests
@@ -380,8 +383,71 @@ func TestRunRecheckLimit(t *testing.T) {
 	if l := strings.Join(c.f.allLaunches("Pos >→>="), " "); strings.Count(l, "TestA") != 4 {
 		t.Errorf("Pos >→>=: launches %s, want TestA 4 times (it has already passed with nothing else running)", l)
 	}
-	want := contendedPkg + ": some of these tests may also have passed only because of other tests that were running, but running them again for the mutants that survived them would have taken too long: TestB. Mutants that they detect may be reported as Survived. Run again with --parallel 1 to avoid this"
+	want := contendedPkg + ": some of these tests may also have passed only because of other tests that were running, but running them again for the mutants that survived them would have taken too long: TestB. Mutants that they detect may be reported as Survived. These results are not reused, so run again with --parallel 1 to settle them"
 	if len(rep.Warnings) != 2 || rep.Warnings[1] != want {
 		t.Errorf("warnings %q, want the second one to be %q", rep.Warnings, want)
+	}
+}
+
+// TestRunUncheckedReuse checks that a mutant that survived a test that may have passed only because
+// of another one, and that was not run again because it would have taken too long, is evaluated again
+// by the next run, as the warning says. Only TestB covers Pos. While another test is running, it can
+// fail for no reason or pass although it would detect the mutant. The results that do not depend on
+// it, or that it has settled, are reused.
+func TestRunUncheckedReuse(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, contendedModule, map[string][]*fakeTest{contendedPkg: {
+		{name: "TestB", covers: []string{"Pos"}, crowdFails: true, crowdPasses: true, survive: []string{"Pos >→>="}},
+		{name: "TestC", covers: []string{"Neg"}, weak: true},
+	}})
+	c.f.crowd = true
+	cfg := c.config()
+	cfg.Parallel, cfg.recheckFloor = 6, -time.Hour
+	rep, got := c.runConfig(cfg)
+	missed := 0
+	for name, r := range byName(got) {
+		if strings.HasPrefix(name, "Pos ") && name != "Pos >→>=" && r.Status == Survived {
+			missed++
+		}
+	}
+	if missed == 0 || len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[len(rep.Warnings)-1], "would have taken too long: TestB") {
+		t.Fatalf("first run: missed %d mutants, warnings %q; want at least 1, and a warning about TestB", missed, rep.Warnings)
+	}
+	cfg.Parallel = 1
+	rep, got = c.runConfig(cfg)
+	for name, r := range byName(got) {
+		want := Survived
+		if strings.HasPrefix(name, "Pos ") && name != "Pos >→>=" {
+			want = Killed
+		}
+		if r.Status != want {
+			t.Errorf("second run, one at a time: %s: %s (reused %v), want %s", name, r.Status, r.Reused, want)
+		}
+	}
+	if rep.Reused < 5 || rep.Reused > 10-missed {
+		t.Errorf("second run, one at a time: %d results reused, want at least those of Neg (5) and at most %d", rep.Reused, 10-missed)
+	}
+}
+
+// TestSaveSnapshotUnchecked checks that a mutant that survived tests that may have passed only
+// because of others gets no entry, also if only some of the mutants of the package were evaluated and
+// there is an entry from an earlier run. If another test source then detected the mutant, the verdict
+// is saved as usual.
+func TestSaveSnapshotUnchecked(t *testing.T) {
+	result := func(key string, st Status, unchecked bool) MutantResult {
+		return MutantResult{Mutant: instrument.Mutant{Key: key, PkgPath: "p"}, Status: st, unchecked: unchecked}
+	}
+	results := []MutantResult{result("checked", Survived, false), result("unchecked", Survived, true), result("killed", Killed, true)}
+	for _, partial := range []bool{false, true} {
+		snap := cache.New("")
+		snap.Packages["p"] = &cache.Package{Mutants: map[string]cache.Entry{"unchecked": {Fingerprint: "old"}, "other": {Fingerprint: "old"}}}
+		saveSnapshot(snap, results, nil, map[string]string{"p": "new"}, map[string]bool{"p": partial}, nil)
+		want := []string{"checked", "killed"}
+		if partial {
+			want = append(want, "other")
+		}
+		if got := slices.Sorted(maps.Keys(snap.Packages["p"].Mutants)); !slices.Equal(got, want) {
+			t.Errorf("only some mutants evaluated %v: entries %q, want %q", partial, got, want)
+		}
 	}
 }
