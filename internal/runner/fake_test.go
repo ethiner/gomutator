@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ethiner/gomutator/internal/coverage"
@@ -63,7 +64,9 @@ type fakeToolchain struct {
 	// onRetry, if not nil, is called when a coverage measurement runs tests that failed again, and
 	// onBuild at the start of each switch build.
 	onRetry, onBuild func()
-	onRecord         func(pkg string)
+	// recordErr, if not nil, is the error of each run in record mode (the test binary cannot be run).
+	recordErr error
+	onRecord  func(pkg string)
 	// coverFail gives the packages whose coverage build ("build") or test listing ("list") fails
 	// because go or the test binary exits with a nonzero code. "build-start" and "list-start" fail
 	// with an error that is not an exit code (go or the test binary cannot be started).
@@ -88,6 +91,7 @@ type fakeToolchain struct {
 	runs                      []fakeRun
 	measureParallel           []int // parallelism passed to each coverage measurement
 	baselines                 []fakeBaseline
+	recordStarts              atomic.Int64   // number of runs in record mode, whatever came of them
 	records                   []string       // runs in record mode ("package test")
 	recordCalls               map[string]int // "package test" → number of recording passes (counted across Runs)
 	mutantCalls               map[string]int // "package test mutant" → number of launches that selected the test with the mutant active
@@ -702,8 +706,12 @@ func (r fakeInfections) infects(m instrument.Mutant) bool {
 }
 
 func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order string, _ time.Duration) (infections, time.Duration, error) {
+	f.recordStarts.Add(1)
 	if f.onRecord != nil {
 		f.onRecord(f.binPkg(bin))
+	}
+	if f.recordErr != nil {
+		return nil, 0, f.recordErr
 	}
 	crowded := f.overlaps()
 	f.mu.Lock()

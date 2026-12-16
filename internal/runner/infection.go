@@ -62,16 +62,13 @@ func recordTest(ctx context.Context, bin, dir, test, file, order string, timeout
 	}
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	start := time.Now()
-	err := proctree.Run(cmd)
+	st, err := outcome(ctx, proctree.Run(cmd))
 	took := time.Since(start)
-	var exitErr *exec.ExitError
-	switch {
-	case ctx.Err() != nil:
-		return nil, 0, ctx.Err()
-	case errors.As(err, &exitErr), errors.Is(err, context.DeadlineExceeded):
-		return nil, took, nil // failed or timed out (if it was killed, the error is an exit error too)
-	case err != nil:
-		return nil, 0, fmt.Errorf("could not run the test binary: %w", err)
+	if err != nil {
+		return nil, 0, err
+	}
+	if st != Survived {
+		return nil, took, nil
 	}
 	return readRecord(file), took, nil
 }
@@ -235,8 +232,7 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 	recs := make([]testRecord, len(tests))
 	// wave records pairs of a test index and a run in parallel.
 	type job struct{ i, pass int }
-	var errs []error
-	wave := func(jobs []job) {
+	wave := func(jobs []job) error {
 		one := func(n int) error {
 			j := jobs[n]
 			t, rec := tests[j.i], &recs[j.i]
@@ -245,22 +241,27 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 			rec.runs[j.pass], rec.took[j.pass], err = e.tc.record(ctx, s.bin, s.dir, t, file, passOrders[j.pass], recordTimeout(s.cov.Durations[t]))
 			return err
 		}
-		errs = append(errs, forEach(e.cfg.Parallel, len(jobs), one))
+		if err := forEach(e.cfg.Parallel, len(jobs), one); err != nil {
+			return fmt.Errorf("%s: infection recording: %w", s.path, err)
+		}
 		e.rep.RecordRuns += len(jobs)
 		if isQuiet(e.cfg.Parallel, len(jobs)) {
-			return
+			return nil
 		}
 		for n, j := range jobs {
 			t, rec := tests[j.i], &recs[j.i]
 			if rec.runs[j.pass] != nil || rec.took[j.pass] >= recordTimeout(s.cov.Durations[t]) {
 				continue
 			}
-			errs = append(errs, one(n))
+			if err := one(n); err != nil {
+				return fmt.Errorf("%s: infection recording: %w", s.path, err)
+			}
 			e.rep.RecordRuns++
 			if rec.runs[j.pass] != nil {
 				s.behavior(t).discarded++
 			}
 		}
+		return nil
 	}
 	// Finish the first natural-order run of all tests before starting the remaining runs. If the
 	// two natural-order runs of a test ran at the same time, a test that branches on time would
@@ -273,7 +274,9 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 	for i := range tests {
 		first = append(first, job{i, 0})
 	}
-	wave(first)
+	if err := wave(first); err != nil {
+		return err
+	}
 	early := make([]bool, len(tests))
 	for i := range tests {
 		second = append(second, job{i, 1})
@@ -282,7 +285,9 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 			second = append(second, job{i, 2}, job{i, 3})
 		}
 	}
-	wave(second)
+	if err := wave(second); err != nil {
+		return err
+	}
 	for i := range tests {
 		switch {
 		case early[i]:
@@ -293,9 +298,8 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 			third = append(third, job{i, 2}, job{i, 3})
 		}
 	}
-	wave(third)
-	if err := errors.Join(errs...); err != nil {
-		return fmt.Errorf("%s: infection recording: %w", s.path, err)
+	if err := wave(third); err != nil {
+		return err
 	}
 	if s.rec == nil {
 		s.rec = map[string]*testRecord{}

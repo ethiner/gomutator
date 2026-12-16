@@ -292,6 +292,9 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 		}()
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err // the same as each of errs
+	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}

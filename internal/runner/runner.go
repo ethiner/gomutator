@@ -927,24 +927,36 @@ func execTest(ctx context.Context, bin, dir string, args, env []string, timeout 
 	start := time.Now()
 	err := proctree.Run(cmd)
 	res := launchResult{took: time.Since(start)}
+	if res.status, err = outcome(ctx, err); err != nil {
+		return launchResult{}, err
+	}
 	if s := cmd.ProcessState; s != nil {
 		res.cpu = s.UserTime() + s.SystemTime()
 	}
+	if res.status == Killed {
+		res.failed = fw.name()
+	}
+	return res, nil
+}
+
+// outcome returns what a launch of a test binary did: Survived (it passed), Killed (it failed), or
+// Timeout (it was stopped at its limit). err is the error of proctree.Run, and ctx the context
+// without the limit of the launch. It returns an error if ctx is done or if the test binary could not
+// be run.
+func outcome(ctx context.Context, err error) (Status, error) {
 	var exitErr *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
-		return launchResult{}, ctx.Err()
+		return 0, ctx.Err()
 	case err == nil:
-		res.status = Survived
+		return Survived, nil
 	case errors.Is(err, proctree.ErrKilled), errors.Is(err, context.DeadlineExceeded):
 		// The latter is the error if the limit passed before the process was started.
-		res.status = Timeout
+		return Timeout, nil
 	case errors.As(err, &exitErr):
-		res.status, res.failed = Killed, fw.name()
-	default:
-		return launchResult{}, fmt.Errorf("could not run the test binary: %w", err)
+		return Killed, nil
 	}
-	return res, nil
+	return 0, fmt.Errorf("could not run the test binary: %w", err)
 }
 
 // failWatcher looks for "--- FAIL: name (time)" at the start of a line in the test output and

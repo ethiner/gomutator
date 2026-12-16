@@ -15,6 +15,7 @@ import (
 
 	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/instrument"
+	"github.com/ethiner/gomutator/internal/proctree"
 )
 
 // This file tests selecting tests by infection, using what the fake toolchain records.
@@ -222,6 +223,65 @@ func TestRunInfectionUnnarrowed(t *testing.T) {
 				t.Errorf("got %d alone checks, want %d", rep.AloneChecks, tc.checks)
 			}
 		})
+	}
+}
+
+// TestRunInfectionStop checks that recording stops at the first error, whether the run is canceled or
+// a test binary cannot be run: the recordings that have not been started yet are not, nothing is
+// run again, and the error is reported once.
+func TestRunInfectionStop(t *testing.T) {
+	parallelRun(t)
+	for _, canceled := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		c := newFakeEnv(t, contendedModule, map[string][]*fakeTest{contendedPkg: {
+			{name: "TestA", covers: []string{"Pos"}}, {name: "TestB", covers: []string{"Pos"}},
+			{name: "TestC", covers: []string{"Pos"}}, {name: "TestD", covers: []string{"Pos"}},
+		}})
+		want := "gone"
+		if canceled {
+			want = context.Canceled.Error()
+			c.f.onRecord = func(string) { cancel() }
+		} else {
+			c.f.recordErr = errors.New(want)
+		}
+		cfg := c.config()
+		cfg.Parallel = 2
+		_, err := Run(ctx, cfg)
+		if want := contendedPkg + ": infection recording: " + want; err == nil || err.Error() != want {
+			t.Errorf("canceled %v: error %q, want %q", canceled, err, want)
+		}
+		if n := c.f.recordStarts.Load(); n > 2 {
+			t.Errorf("canceled %v: %d recordings started, want at most the 2 that run at the same time", canceled, n)
+		}
+	}
+}
+
+// TestOutcome checks how the error of a launch is read, also in the cases that depend on when
+// exactly the limit passes: the error then says that the process was killed, or that it was not
+// started, but not how it exited.
+func TestOutcome(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	exit, other := &exec.ExitError{}, errors.New("no such file")
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want Status
+		fail error
+	}{
+		{"passed", t.Context(), nil, Survived, nil},
+		{"failed", t.Context(), exit, Killed, nil},
+		{"stopped at the limit", t.Context(), fmt.Errorf("%w: %w", proctree.ErrKilled, exit), Timeout, nil},
+		{"stopped while it was being started", t.Context(), proctree.ErrKilled, Timeout, nil},
+		{"limit passed before the start", t.Context(), context.DeadlineExceeded, Timeout, nil},
+		{"not started", t.Context(), other, 0, other},
+		{"canceled", canceled, fmt.Errorf("%w: %w", proctree.ErrKilled, exit), 0, context.Canceled},
+	} {
+		if st, err := outcome(tc.ctx, tc.err); st != tc.want || !errors.Is(err, tc.fail) {
+			t.Errorf("%s: %v, %v; want %v, %v", tc.name, st, err, tc.want, tc.fail)
+		}
 	}
 }
 
