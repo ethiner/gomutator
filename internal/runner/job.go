@@ -2,7 +2,8 @@ package runner
 
 import "context"
 
-// job は、別のゴルーチンで動かす仕事 1 つです。始めた関数から戻る前に、必ず stop を呼びます。
+// job is one piece of work that runs in another goroutine. The function that started it must call
+// stop before it returns.
 type job[T any] struct {
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -20,13 +21,13 @@ func start[T any](ctx context.Context, f func(context.Context) (T, error)) *job[
 	return j
 }
 
-// wait は、仕事が終わるのを待って結果を返します。
+// wait waits for the work to finish and returns its result.
 func (j *job[T]) wait() (T, error) {
 	<-j.done
 	return j.v, j.err
 }
 
-// stop は、仕事を取り消して終わるのを待ちます。終わったあとに呼んでもかまいません。
+// stop cancels the work and waits for it to finish. It may be called after the work has finished.
 func (j *job[T]) stop() {
 	j.cancel()
 	<-j.done

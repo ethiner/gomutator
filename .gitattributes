@@ -1,4 +1,4 @@
-# 改行を LF に固定する。core.autocrlf が有効な Windows でも、gofmt が CRLF のファイルを挙げないようにする。
+# Always use LF line endings, so that gofmt does not list CRLF files even on Windows with core.autocrlf enabled.
 * text=auto eol=lf
 
 *.exe binary

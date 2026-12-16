@@ -12,47 +12,54 @@ import (
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
-// maxBuilds は 1 回の Run で切り替え用のバイナリをビルドする回数の上限です。
-// 原因の変異の場所を探すのが終わらないときに、いつまでも続けないためのものです。
+// maxBuilds is the maximum number of times the switch binary is built in one Run. It keeps the
+// search for the offending mutation sites from going on forever.
 const maxBuilds = 200
 
-// reasonBisect は、二分探索で見つけた変異の場所を外すときの理由です。
+// reasonBisect is the reason given when a mutation site found by bisection is excluded.
 const reasonBisect = "エラーの位置から特定できなかったので、二分探索で、ビルドを失敗させる変異の場所と特定しました"
 
-// builder は、切り替え用のテストバイナリをビルドし、失敗したら原因の変異の場所(Site)を外してやり直します。
+// builder builds the switch test binary. If the build fails, it excludes the offending mutation
+// sites (Site) and tries again.
 //
-//  1. エラーの位置(変換後のファイルの行と列)を含む変異の場所を外す
-//  2. 位置で特定できなければ、変異の場所を半分ずつ埋め込んでビルドし、原因を絞り込む(二分探索)
+//  1. Exclude the mutation sites that contain the positions of the errors (line and column in the
+//     transformed files)
+//  2. If the positions do not identify a site, narrow down the cause by building with half of the
+//     mutation sites at a time (bisection)
 //
-// どの変異の場所も埋め込まず、ランタイムファイルだけを足したビルドも失敗するなら、ミュータントのせいではないので、
-// 探さずにエラーで止めます。ただし、map の range の包み(記録で map の順を変えるためのもの)が残っていれば、包みを
-// 全部外してやり直します(包みはミュータントでないので、場所としては外せない)。そのとき、この呼び出しでエラーの位置から
-// 外した変異の場所は戻します(包みが原因のエラーの位置を含む場所を、CompileError のまま残さないため)。
+// If the build fails even with no mutation sites embedded and only the runtime file added, the
+// mutants are not the cause, so it stops with an error without searching. However, if map ranges
+// are still wrapped (to vary the map order while recording), it removes all the wrappers and tries
+// again (they are not mutants, so they cannot be excluded as sites). In that case, the mutation
+// sites that this call excluded based on error positions are restored (so that sites containing the
+// position of an error caused by a wrapper are not left as CompileError).
 type builder struct {
-	dir      string // go コマンドを実行するディレクトリ
+	dir      string // directory in which to run the go command
 	tmp      string
 	in       *instrument.Instrumenter
-	excluded map[int]string // 外した変異の場所の Site.ID → 理由
+	excluded map[int]string // Site.ID of each excluded mutation site → reason
 	tc       toolchain
 
-	out     *instrument.Output // いまの overlay の中身
-	overlay string             // いまの overlay.json のパス
-	gen     int                // 書き出した回数(書き出し先のディレクトリを毎回分ける)
+	out     *instrument.Output // contents of the current overlay
+	overlay string             // path of the current overlay.json
+	gen     int                // number of writes (each goes to a new directory)
 	builds  int
-	// mapWarnings は、map の range の包みを外したときの警告です(runner が報告に入れる)。
+	// mapWarnings holds the warnings about removing the wrappers of map ranges (the runner adds
+	// them to the report).
 	mapWarnings []string
-	// mapDrops は、map の range の包みを外したままにした回数です(それより前にビルドしたバイナリには、外した包みが
-	// 残る。testSource.mapDrops)。
+	// mapDrops is the number of times the wrappers of map ranges were removed for good (binaries
+	// built before that still contain the removed wrappers; testSource.mapDrops).
 	mapDrops int
 }
 
-// mapRangeBuildWarning は、map の range の包みのせいでビルドが失敗したので、包みを全部外したときの警告です。
+// mapRangeBuildWarning is the warning for when the build failed because of the wrappers of map
+// ranges and all of them were removed.
 func mapRangeBuildWarning(pkgPath string) string {
 	return fmt.Sprintf("%s のテストバイナリは、map の range を包むとビルドできなかったので、どのパッケージの map の range も包まずにビルドしました"+
 		"(感染の記録で map の順を変える回は、自然の順と同じになります)", pkgPath)
 }
 
-// regenerate は、外していない変異の場所をすべて埋め込んだ overlay を作り直します。
+// regenerate creates a new overlay in which all mutation sites that are not excluded are embedded.
 func (b *builder) regenerate() error {
 	out, path, err := b.write(func(s *instrument.Site) bool {
 		_, ex := b.excluded[s.ID]
@@ -65,7 +72,8 @@ func (b *builder) regenerate() error {
 	return nil
 }
 
-// write は include が選んだ変異の場所だけを埋め込んだ overlay を、新しいディレクトリに書き出します。
+// write writes an overlay in which only the mutation sites selected by include are embedded to a
+// new directory.
 func (b *builder) write(include func(*instrument.Site) bool) (*instrument.Output, string, error) {
 	b.gen++
 	out, err := b.in.Write(filepath.Join(b.tmp, "src", strconv.Itoa(b.gen)), include)
@@ -79,7 +87,7 @@ func (b *builder) write(include func(*instrument.Site) bool) (*instrument.Output
 	return out, path, nil
 }
 
-// tryBuild は 1 回ビルドします。コンパイルエラーなら ok が false で、err は nil です。
+// tryBuild builds once. On a compile error, ok is false and err is nil.
 func (b *builder) tryBuild(ctx context.Context, pkgPath, overlay, bin string) (ok bool, output string, err error) {
 	if b.builds >= maxBuilds {
 		return false, "", fmt.Errorf("ビルドの回数が上限(%d 回)に達したので止めます", maxBuilds)
@@ -92,10 +100,10 @@ func (b *builder) tryBuild(ctx context.Context, pkgPath, overlay, bin string) (o
 	return err == nil, output, err
 }
 
-// build はパッケージ pkgPath の切り替え用のテストバイナリを bin に作ります。
-// ビルドが失敗したら原因の変異の場所を外し、通るまでやり直します。
+// build builds the switch test binary of package pkgPath into bin. If the build fails, it excludes
+// the offending mutation sites and tries again until it succeeds.
 func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
-	var added []int // この呼び出しで外した変異の場所
+	var added []int // mutation sites excluded by this call
 	for {
 		ok, output, err := b.tryBuild(ctx, pkgPath, b.overlay, bin)
 		if err != nil {
@@ -115,7 +123,8 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 			continue
 		}
 
-		// 位置で特定できなかった。まず、ミュータントのせいかどうかを確かめる。
+		// The positions did not identify a site. First check whether the mutants are the cause at
+		// all.
 		trial := bin + ".trial" + filepath.Ext(bin)
 		test := func(sites []*instrument.Site) (bool, error) {
 			set := map[*instrument.Site]bool{}
@@ -161,7 +170,7 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 			return err
 		}
 		if len(bad) == 0 {
-			// 全部を埋め込むと失敗したのに、もう一度試すと通った。
+			// The build failed with everything embedded, but succeeded when tried again.
 			return fmt.Errorf("%s のテストバイナリのビルドが失敗しましたが、原因の変異の場所を特定できませんでした\n%s", pkgPath, output)
 		}
 		for _, s := range bad {
@@ -174,12 +183,12 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 	}
 }
 
-// errorLineRE はコンパイラのエラーの行(「パス:行:列: メッセージ」)です。
-// Windows の絶対パスにはコロンが含まれるので、.go: までをパスとみなします。
+// errorLineRE matches an error line of the compiler ("path:line:column: message"). Absolute paths
+// on Windows contain a colon, so everything up to .go: is taken as the path.
 var errorLineRE = regexp.MustCompile(`^(.+?\.go):(\d+):(\d+): (.+)$`)
 
-// attribute はビルドの出力からエラーの位置を読み、その位置を含む変異の場所(まだ外していないもの)と、
-// 最初のエラーメッセージを返します。
+// attribute reads the positions of the errors from the build output and returns the mutation sites
+// that contain them (those not excluded yet) and the first error message.
 func (b *builder) attribute(output string) map[int]string {
 	found := map[int]string{}
 	for _, line := range strings.Split(output, "\n") {
@@ -207,11 +216,11 @@ func (b *builder) attribute(output string) map[int]string {
 	return found
 }
 
-// bisect は、ok(items) が false になる原因の要素を、半分ずつ試して絞り込みます。
-// ok(空) は true である(要素のせいでしか失敗しない)ことを前提にします。
-// ok(items) が true なら nil を返します。
+// bisect narrows down the items that make ok(items) false by trying half of them at a time. It
+// assumes that ok(empty) is true (only the items can cause a failure). It returns nil if ok(items)
+// is true.
 //
-// 半分ずつではどちらも通るのに、合わせると失敗するときは、その範囲をまとめて原因とみなします。
+// If both halves succeed on their own but fail together, the whole range is taken as the cause.
 func bisect[T any](items []T, ok func([]T) (bool, error)) ([]T, error) {
 	good, err := ok(items)
 	if err != nil || good {
@@ -220,7 +229,7 @@ func bisect[T any](items []T, ok func([]T) (bool, error)) ([]T, error) {
 	return findBad(items, ok)
 }
 
-// findBad は、ok(items) が false だとわかっているときに原因を探します。
+// findBad looks for the cause when ok(items) is known to be false.
 func findBad[T any](items []T, ok func([]T) (bool, error)) ([]T, error) {
 	if len(items) <= 1 {
 		return items, nil

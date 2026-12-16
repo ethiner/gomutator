@@ -1,4 +1,4 @@
-# ビルド成果物
+# Build output
 /gomutator
 /gomutator.exe
 /bin/
@@ -6,15 +6,15 @@
 *.test
 *.test.exe
 
-# カバレッジ
+# Coverage
 *.out
 *.cov
 coverage.html
 
-# gomutator のキャッシュとレポート
+# Cache and reports of gomutator
 .gomutator/
 
-# エディタと OS
+# Editors and OS
 .idea/
 .vscode/
 *.swp

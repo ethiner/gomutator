@@ -14,17 +14,19 @@ import (
 	"strings"
 )
 
-// Range は新しい側(作業ツリー)の行の範囲 [Start, End] です。行は 1 から数えます。
+// Range is a range of lines [Start, End] on the new side (the working tree). Lines are counted from
+// 1.
 type Range struct{ Start, End int }
 
-// Changes はファイルごとの変更範囲です。
+// Changes holds the changed ranges of each file.
 type Changes struct {
-	Base  string             // 比べた基準のコミット(ref と HEAD の共通の祖先)
-	files map[string][]Range // キーは正規化した絶対パス
-	whole map[string]bool    // 未追跡のファイル(全行を変更とみなす)
+	Base  string             // commit used as the base (the common ancestor of ref and HEAD)
+	files map[string][]Range // keys are normalized absolute paths
+	whole map[string]bool    // untracked files (every line counts as changed)
 }
 
-// Intersects は、ファイル file(絶対パス)の start 行から end 行までが、変更範囲と交差するかを返します。
+// Intersects reports whether lines start to end of the file (an absolute path) overlap a changed
+// range.
 func (c *Changes) Intersects(file string, start, end int) bool {
 	key := normPath(file)
 	if c.whole[key] {
@@ -38,11 +40,12 @@ func (c *Changes) Intersects(file string, start, end int) bool {
 	return false
 }
 
-// Changed は、ref と HEAD の共通の祖先から作業ツリーまでの変更範囲を、dir の下について返します。
-// 作業ツリーと比べるので、コミットしていない変更も含みます。git の管理外のファイル(未追跡で、
-// 無視されていないもの)は、全行を変更とみなします。
+// Changed returns the ranges under dir that changed between the common ancestor of ref and HEAD and
+// the working tree. Because it compares with the working tree, uncommitted changes are included.
+// Every line of a file that git does not track (untracked and not ignored) counts as changed.
 //
-// 利用者の git の設定に左右されないよう、色、外部の diff、名前変更の検出、パスの引用を切ります。
+// Colors, external diffs, rename detection, and path quoting are turned off so that the result does
+// not depend on the user's git configuration.
 func Changed(ctx context.Context, dir, ref string) (*Changes, error) {
 	if ref == "" || strings.HasPrefix(ref, "-") {
 		return nil, fmt.Errorf("--since の値が正しくありません: %q", ref)
@@ -86,7 +89,8 @@ func Changed(ctx context.Context, dir, ref string) (*Changes, error) {
 	return c, nil
 }
 
-// git は dir で git を実行し、標準出力を返します。標準エラー(改行の警告など)は読みません。
+// git runs git in dir and returns its stdout. stderr (warnings about line endings and so on) is not
+// read.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.quotepath=off"}, args...)...)
 	cmd.Dir = dir
@@ -105,16 +109,18 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 
 var hunkRE = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
 
-// ParseDiff は git diff -U0 の出力から、ファイル(「+++ b/」のあとのパス)ごとの新しい側の
-// 変更範囲を取り出します。
+// ParseDiff extracts the changed ranges on the new side for each file (the path after "+++ b/")
+// from the output of git diff -U0.
 //
-// 削除だけの hunk(+c,0)は新しい側に行がないので、前後の行(c と c+1)に触れたものとして扱います。
-// 少なく選ぶと、変えたコードを試さないことになるためです。削除したファイルは含めません。
+// A deletion-only hunk (+c,0) has no lines on the new side, so it is treated as touching the lines
+// before and after it (c and c+1). Selecting too little would leave changed code untested. Deleted
+// files are not included.
 func ParseDiff(out string) (map[string][]Range, error) {
 	files := map[string][]Range{}
 	cur := ""
-	// inHeader は、ファイルの見出し(diff --git から最初の @@ まで)の中にいることを表します。
-	// 追加した行の中身が「++ 」で始まると「+++ 」の行になるので、見出しの中でだけパスとして読む。
+	// inHeader is true inside the header of a file (from diff --git to the first @@). An added line
+	// whose content starts with "++ " becomes a line starting with "+++ ", so paths are only read
+	// inside the header.
 	inHeader := false
 	sc := bufio.NewScanner(strings.NewReader(out))
 	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)

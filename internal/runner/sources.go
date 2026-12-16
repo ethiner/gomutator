@@ -13,38 +13,43 @@ import (
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
-// testSource は、テストを使うパッケージ(テスト元)1 つです。カバレッジと切り替え用のバイナリと変異なしの実行は、
-// 必要になってから、1 回の Run で 1 回だけです(--cross-package では、ほかのパッケージの判定でも使い回す)。
+// testSource is one package whose tests are used (a test source). The coverage, the switch binary,
+// and the baseline run are obtained only when needed, and only once per Run (with --cross-package,
+// they are reused when evaluating other packages).
 type testSource struct {
 	path, dir string
-	index     int      // 一時ファイルの名前に使う
-	links     []string // テストバイナリがリンクする、変異の対象として読み込んだパッケージ(-coverpkg。インポートパスの順)
-	goVersion string   // 読み込んでいないテスト元のモジュールの言語の版(go list の Module.GoVersion)
-	code      string   // 自分のテストでないコードのハッシュ(import 先を含めない。--cross-package で、キャッシュを使うとき。fingerprints が入れる)
+	index     int      // used in the names of temporary files
+	links     []string // packages loaded for mutation that the test binary links (-coverpkg; in import path order)
+	goVersion string   // language version of the module, for a test source that was not loaded (Module.GoVersion of go list)
+	code      string   // hash of its own non-test code (without imported packages; with --cross-package and the cache; set by fingerprints)
 
-	cov *coverage.Map // カバレッジ。測っていなければ nil
-	// warnings は、カバレッジの測定で単独で実行すると失敗したテスト(確かめ直しでも失敗したもの)と、確かめ直しで
-	// 通ったテストの警告です(runEnv.measure)。
+	cov *coverage.Map // coverage; nil if not measured
+	// warnings holds the warnings about tests that failed when run alone in the coverage
+	// measurement (and failed the retry too) and about tests that passed the retry
+	// (runEnv.measure).
 	warnings []string
-	// covErr は、カバレッジ用のビルドか、テストの一覧の取得が失敗したときのエラーで(1 回の Run で 1 回だけ試す)、
-	// covWarning はそのときにほかのパッケージの判定で出す警告です。
+	// covErr is the error from the coverage build or from listing the tests (tried only once per
+	// Run), and covWarning is the warning printed in that case when evaluating other packages.
 	covErr     error
 	covWarning string
-	// rec は、テストごとの感染の記録です(runEnv.record。記録したテストだけ。1 回の Run で 1 回)。
+	// rec holds the infection recordings of each test (runEnv.record; only for tests that were
+	// recorded; once per Run).
 	rec map[string]*testRecord
-	// alone は、テストを切り替え用のバイナリで変異なしに単独で実行して通ったかです(runEnv.checkAlone。記録が取れ
-	// なかったテストと、--no-infection で使うテストだけ。テストごとに 1 回の Run で 1 回)。aloneTook は、通ったテストの
-	// その実行の時間です(switchTook)。
+	// alone holds whether each test passed when run alone with the switch binary and no mutant
+	// active (runEnv.checkAlone; only for tests that could not be recorded and for tests used with
+	// --no-infection; once per test per Run). aloneTook holds the times of those runs for the tests
+	// that passed (switchTook).
 	alone     map[string]bool
 	aloneTook map[string]time.Duration
-	bin       string // 切り替え用のバイナリ。ビルドしていなければ空
-	// mapDrops は、bin をビルドしたときの builder.mapDrops です(小さければ、bin には、あとで外した map の range の包みが
-	// 残る。unwrapMapRanges)。
+	bin       string // switch binary; empty if not built
+	// mapDrops is the value of builder.mapDrops when bin was built (if it is smaller than the
+	// current value, bin still contains map range wrappers that were removed later;
+	// unwrapMapRanges).
 	mapDrops int
-	took     time.Duration // 変異なしで全テストを 1 本だけ実行した時間(baselined が true のとき)
-	// baselined は、変異なしの全テストの実行が通ったことを表します。baselineErr は、変異なしの全テストの実行が
-	// 失敗したときのエラーで(1 回の Run で 1 回だけ。そのあとは試さない)、baselineWarning は
-	// そのときにほかのパッケージの判定で出す警告です。
+	took     time.Duration // time of running all tests once with no mutant active and nothing else running (if baselined is true)
+	// baselined means that the baseline run of all tests passed. baselineErr is the error if it
+	// failed (tried only once per Run and not again after that), and baselineWarning is the warning
+	// printed in that case when evaluating other packages.
 	baselined       bool
 	baselineErr     error
 	baselineWarning string
@@ -58,8 +63,9 @@ func (s *testSource) binPath(tmp, kind string) string {
 	return bin
 }
 
-// testName は、テスト元 s のテスト name を、パッケージ pkg のミュータントの Tests と KilledBy に入れる形にします。
-// pkg 自身のテストは名前だけ、ほかのパッケージのテストは「パッケージパス.テスト名」です(TestID)。
+// testName returns the test name of the test source s in the form used in Tests and KilledBy of the
+// mutants of package pkg: just the name for tests of pkg itself, and "package path.test name" for
+// tests of other packages (TestID).
 func (s *testSource) testName(pkg, name string) string {
 	if s.path == pkg {
 		return name
@@ -67,10 +73,10 @@ func (s *testSource) testName(pkg, name string) string {
 	return s.path + "." + name
 }
 
-// TestID は、パッケージ pkgPath のミュータントの MutantResult.Tests と KilledBy の 1 つを、
-// 「パッケージパス.テスト名」の形にして返します。Tests には、そのパッケージのテストは名前だけで、
-// ほかのパッケージのテスト(--cross-package)は「パッケージパス.テスト名」で入っています。
-// テスト名(Test、Example、Fuzz で始まる名前)にドットは入らないので、ドットのあるなしで分けられます。
+// TestID returns an element of MutantResult.Tests, or KilledBy, of a mutant in package pkgPath in
+// the form "package path.test name". In Tests, tests of the package itself appear by name only and
+// tests of other packages (--cross-package) as "package path.test name". Test names (which start
+// with Test, Example, or Fuzz) never contain a dot, so the presence of a dot tells them apart.
 func TestID(pkgPath, test string) string {
 	if strings.Contains(test, ".") {
 		return test
@@ -78,20 +84,21 @@ func TestID(pkgPath, test string) string {
 	return pkgPath + "." + test
 }
 
-// sourceSet は、1 回の Run のテスト元です。
+// sourceSet holds the test sources of one Run.
 type sourceSet struct {
 	cross  bool // Config.CrossPackage
-	all    bool // 全部の範囲(Config.CrossUncovered でない。cross のときだけ意味がある)
+	all    bool // full mode (not Config.CrossUncovered; meaningful only if cross is set)
 	byPath map[string]*testSource
-	sorted []*testSource // インポートパスの順
+	sorted []*testSource // in import path order
 }
 
-// sourcesFor は、今回のテスト元を決めます。
+// sourcesFor determines the test sources of this run.
 //
-// 読み込んだパッケージは、今のビルドの設定で使うテストファイルがあればテスト元です(hasTests)。リンク先は自分自身です。
-// cross なら、go list の deps から、テストバイナリ(X.test)がリンクする読み込んだパッケージをリンク先に足し、
-// パターンに一致した(Match が空でない)ローカルのパッケージのうち、読み込んでいないもの(テストファイルだけの
-// パッケージなど)も、テストファイルがあって読み込んだパッケージを 1 つ以上リンクすれば、テスト元にします。
+// A loaded package is a test source if it has test files used under the current build settings
+// (hasTests). It links itself. If cross is set, the loaded packages that its test binary (X.test)
+// links are added according to deps of go list. Local packages that match the patterns (Match is
+// not empty) but were not loaded (such as packages that contain only test files) also become test
+// sources if they have test files and link at least one loaded package.
 func sourcesFor(pkgs []*instrument.Package, deps depSums, cross bool) *sourceSet {
 	set := &sourceSet{cross: cross, byPath: map[string]*testSource{}}
 	loaded := map[string]bool{}
@@ -124,7 +131,7 @@ func sourcesFor(pkgs []*instrument.Package, deps depSums, cross bool) *sourceSet
 			}
 			links := linksOf(path)
 			if len(links) == 0 {
-				continue // -coverpkg を空にしない。どのミュータントの判定にも使わない
+				continue // keeps -coverpkg from being empty; not used to evaluate any mutant
 			}
 			s := &testSource{path: path, dir: lp.Dir, links: links}
 			if lp.Module != nil {
@@ -145,8 +152,8 @@ func sourcesFor(pkgs []*instrument.Package, deps depSums, cross bool) *sourceSet
 	return set
 }
 
-// linking は、パッケージ pkg のミュータントの判定に使うテスト元を返します。pkg 自身を先にし、残りは
-// インポートパスの順です。cross でなければ pkg 自身だけです。
+// linking returns the test sources used to evaluate the mutants of package pkg: pkg itself first
+// and the rest in import path order. If cross is not set, only pkg itself.
 func (set *sourceSet) linking(pkg string) []*testSource {
 	var out []*testSource
 	if s, ok := set.byPath[pkg]; ok {
@@ -163,28 +170,32 @@ func (set *sourceSet) linking(pkg string) []*testSource {
 	return out
 }
 
-// runUnit は、ミュータント 1 個をテスト元 1 つで実行する単位です。
+// runUnit is the unit of running one mutant with one test source.
 type runUnit struct {
 	src   *testSource
-	tests []string // 実行するテストの名前(パッケージパスを付けない)
-	all   bool     // src の全テストを実行する(位置からテストがわからないか、単独で失敗するテストがある)
-	// pick は、1 本ずつ単独で実行するテストを、実行する順(測った時間の短い順)に並べたものです(plan)。記録で
-	// 感染しなかったテストは入りません。picked は、通るテストのどれかを感染しなかったので外したことです(Narrowed の印)。
-	// pick が空で together でなければ、このテスト元では実行しません。Tests とテストのハッシュは、外す前の tests で
-	// 決めます。上限は起動ごとに、その起動で実行するテストで決めます(runMutants)。
+	tests []string // names of the tests to run (without package paths)
+	all   bool     // run all tests of src (the position does not tell which tests cover it, or a test fails alone)
+	// pick holds the tests to run alone, in the order in which to run them (shortest measured time
+	// first) (plan). It does not include tests that did not infect the mutant in the recordings.
+	// picked means that some covering tests were left out because they did not infect the mutant
+	// (the Narrowed mark). If pick is empty and together is not set, nothing is run for this test
+	// source. Tests and the test hashes are determined by tests, before any are left out. The limit
+	// is decided for each launch from the tests it runs (runMutants).
 	pick   []string
 	picked bool
-	// uninfected は、記録で、単位のどのテストもこのミュータントに感染しなかったことです(plan。速いテストを外さずに
-	// 実行したときも付く。Uninfected の印)。
+	// uninfected means that no test of the unit infected this mutant in the recordings (plan; also
+	// set when fast tests were run because they are never left out; the Uninfected mark).
 	uninfected bool
-	// together は、単独でなく、テスト元の全テストを 1 つのプロセスで一緒に実行することです(単独で落ちるテストの
-	// あるテスト元の、テストを単独で実行する前と同じ実行)。単独で落ちるテストのあるテスト元と、記録が取れず単独の確かめでも落ちた
-	// テストを使う単位です。全テストの
-	// 変異なしの実行で裏付けます(一部の組にすると、単独で落ちるテストだけの組が変異と関係なく落ちる)。
+	// together means running all tests of the test source together in one process instead of
+	// running tests alone (the same as before tests were run alone, for test sources with a test
+	// that fails alone). It is used for test sources with a test that fails alone, and for units
+	// that use a test that could not be recorded and then failed the alone check. It is backed by
+	// the baseline run of all tests (with a subset, a set containing only tests that fail alone
+	// would fail regardless of the mutation).
 	together bool
 }
 
-// unit は、ミュータント r のテスト元 s での実行の単位を返します。
+// unit returns the unit of running the mutant r with the test source s.
 func (r *MutantResult) unit(s *testSource) *runUnit {
 	for i := range r.units {
 		if r.units[i].src == s {
@@ -194,7 +205,8 @@ func (r *MutantResult) unit(s *testSource) *runUnit {
 	return nil
 }
 
-// useUnits は、r の実行の単位を units にし、Tests と AllTests をそれから決めます。units が空なら NoCoverage です。
+// useUnits sets the units of r to units and determines Tests and AllTests from them. If units is
+// empty, the verdict is NoCoverage.
 func (r *MutantResult) useUnits(units []runUnit) {
 	r.units, r.Tests, r.AllTests = units, nil, len(units) > 0
 	for _, u := range units {

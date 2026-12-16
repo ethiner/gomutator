@@ -2,18 +2,27 @@
 
 package runner
 
-// このファイルは、判定と前回の結果の使い回しを、決めた範囲のすべての場合で確かめる検査です。
-// 次のように使います。
+// This file checks verdicts and the reuse of previous results in every case of a fixed scope. Run
+// it before committing a change to how verdicts are decided, how previous results are reused, or
+// how they are saved. It is excluded from go test ./... by the build tag verify because the whole
+// check takes about 20 minutes on a machine with 20 logical CPUs.
 //
 //	go test -tags verify -run TestVerifyReuse -count=1 -timeout 60m ./internal/runner
 //
-// 本物の fingerprints、sourceSet.linking、testHashesFor、reuseAll、pkgRun.run(selectTests、useUnits、runMutants、
-// testLimit、togetherLimit、execTest)、cache.Entry.Reusable と WithinLimit、saveSnapshot、cache.Load と Save を使います。
-// テストバイナリは、外から与えた結果(合格、不合格、遅いが終わる、止まらない)を返す小さな偽物で、
-// 起動のたびに、実行されたミュータントとテストと、どこまで動いたかを記録に残します(台帳)。記録のモード
-// (感染で選ぶ)では、外から与えた感染(する、しない、1 回目だけ、2 回目以降だけ、map の順を変えた回だけ、記録が
-// 落ちる)を書き、それも台帳に残します。
-// 判定の結果と、保存した記録が、台帳で裏付けられるかを確かめます。
+// It uses the real fingerprints, sourceSet.linking, testHashesFor, reuseAll, pkgRun.run
+// (selectTests, useUnits, runMutants, testLimit, togetherLimit, execTest), cache.Entry.Reusable and
+// WithinLimit, saveSnapshot, cache.Load and Save. The test binary is a small fake that returns
+// results given from outside (pass, fail, slow but finishes, never finishes). On every launch it
+// records the mutant and the tests that ran and how far it got (the ledger). In record mode
+// (selecting tests by infection) it writes infections given from outside (infects, does not infect,
+// only in the first pass, only in the second and later passes, only in the passes that vary the map
+// order, recording fails), and records those in the ledger too. The test checks that the verdicts
+// and the saved entries are backed by the ledger.
+//
+// It does not cover a third or later run (the saved entries are checked after every run instead),
+// the coverage measurement and the retry after it (the coverage maps are made by hand), how Run
+// decides that an entry is partial, and CompileError. To see whether it catches a deliberate
+// breakage, set GOMUTATOR_VERIFY_FAST=1, which stops at the first violation.
 
 import (
 	"context"
@@ -42,66 +51,88 @@ import (
 const (
 	vPkgA = "ex/a"
 	vPkgB = "ex/b"
-	// テストは、MutantResult.Tests と同じ形で持つ。B のミュータントの判定に使う B のテストは名前だけ、
-	// A のテストは「パッケージパス.テスト名」。
+	// Tests are kept in the same form as MutantResult.Tests: B's tests, used to evaluate B's
+	// mutants, by name only, and A's tests as "package path.test name".
 	vTestA = "ex/a.TestA"
 	vTestB = "TestB"
-	// vTestBE と vTestBV は、state の範囲だけで B にあるテストです(どちらも M0 を通る)。TestB が状態を汚し、TestBE が
-	// 戻し、TestBV は汚れていると落ちる、という形にできます(vWorld.dirty)。
+	// vTestBE and vTestBV are tests of B that exist only in the state scope (both cover M0). They
+	// allow the form where TestB dirties the state, TestBE cleans it, and TestBV fails when it is
+	// dirty (vWorld.dirty).
 	vTestBE = "TestBE"
 	vTestBV = "TestBV"
 
-	// vDefault は既定の上限です。本物の testLimit と togetherLimit で、変異なしの時間と測ったテストの時間を 0 にした値
-	// (3×0+5 秒)です(fast の世界の TestB は 10 ミリ秒で 5.03 秒)。ほかのテスト元(A)のテスト 1 本の起動の上限には、
-	// 偽のテストバイナリの記録と単独の確かめの起動の時間(数ミリ秒。switchTook)の 3 倍も入るので、5 秒より少し長く
-	// なります(自分のテスト元 B では、その時間を T の 0 で抑えるので入らない)。Timeout の裏付けは上限の下側だけを
-	// 比べるので、この差は効きません。A の一緒の起動の上限 3 × max(S, T) + 5 秒も、T(sa.took)を入れないので
-	// 5 秒です。
+	// vDefault is the default limit: the value of the real testLimit and togetherLimit when the
+	// baseline time and the measured test time are 0 (3×0+5 seconds; for TestB in the fast world,
+	// 10 milliseconds, it is 5.03 seconds). The limit of a launch of one test of the other test
+	// source (A) also includes 3 times the launch time of the fake test binary in recording and in
+	// the alone check (a few milliseconds; switchTook), so it is slightly longer than 5 seconds
+	// (for the own test source B that time is capped by T, which is 0, so it is not included). The
+	// backing of Timeout compares only the lower side of the limit, so this difference does not
+	// matter. The limit of a launch that runs A's tests together, 3 × max(S, T) + 5 seconds, is
+	// also 5 seconds because it does not include T (sa.took).
 	vDefault = 5 * time.Second
-	vShort   = 1000 * time.Millisecond // --timeout を付けたときの上限
-	vSlow    = 2500 * time.Millisecond // 「遅いが終わる」の実行時間。--timeout の上限を超え、既定の上限には収まる
-	// vAloneTimeout は、変異なしの単独の確かめ 1 回の上限です(止まらないテスト failhang を早く止める)。
+	vShort   = 1000 * time.Millisecond // limit when --timeout is given
+	vSlow    = 2500 * time.Millisecond // run time of "slow but finishes": over the --timeout limit, within the default limit
+	// vAloneTimeout is the limit of one alone check with no mutant active (to stop failhang, a test
+	// that never finishes, early).
 	vAloneTimeout = 800 * time.Millisecond
 )
 
-// vWorld は、1 回の実行のときの対象のソースとテストと、テストの結果です。
+// vWorld is the target's source and tests, and the test results, at the time of one run.
 //
-// パッケージ B(ex/b)に M0(F0 の比較、ID 0)と M1(F1 の比較、ID 1)があり、テスト元は B(TestB)と
-// A(ex/a、TestA。A のコードは B を import する)です。TestB は M0 だけを通ります。TestA は M1 を通り、
-// A のコードが版 0 なら M0 も通ります。
+// Package B (ex/b) has M0 (the comparison in F0, ID 0) and M1 (the comparison in F1, ID 1). The
+// test sources are B (TestB) and A (ex/a, TestA; A's code imports B). TestB covers only M0. TestA
+// covers M1, and also M0 if A's code is version 0.
 type vWorld struct {
-	sv0     int  // F0(M0 のスコープ)の版
-	tvB     int  // B のテストファイルの版
-	tvA     int  // A のテストファイルの版
-	brokenA bool // A のテストが変異なしで落ちる(A のテストファイルに書かれている)
-	acode   int  // A のテストでないコードの版。0 なら A の G が F0 を呼ぶ(TestA が M0 を通る)
-	// bver は B の別の関数(F2。ミュータントは使わない)の版です。1 なら TestB は M0 を通らない(TestB が F2 を
-	// 通って F0 を呼んでいた、という形の代わり)。B の自分のテストのハッシュには B のコードが入らないので、
-	// TestB の内容は変わらずに、通る位置だけが変わる。
+	sv0     int  // version of F0 (M0's scope)
+	tvB     int  // version of B's test file
+	tvA     int  // version of A's test file
+	brokenA bool // A's tests fail with no mutant active (written in A's test file)
+	acode   int  // version of A's non-test code; if 0, A's G calls F0 (TestA covers M0)
+	// bver is the version of another function of B (F2, which has no mutants). If 1, TestB does not
+	// cover M0 (this stands for TestB having called F0 through F2). The hash of B's own tests does
+	// not include B's code, so only the covered positions change while the content of TestB stays
+	// the same.
 	bver int
-	// テストの結果: pass、fail、slow(上限を延ばせば終わる)、hang(止まらない)
+	// Test results: pass, fail, slow (finishes if the limit is extended), hang (never finishes).
 	out0B, out0A, out1A string
-	// 記録のモードでの感染(感染で選ぶ): ""(感染する)、no(感染しない)、first(記録の 1 回目だけ感染する)、
-	// second(2 回目以降だけ)、order(map の順を変えた回(GOMUTATOR_MAPORDER がある)だけ感染する)、fail(そのテストの
-	// 記録の実行が落ちる)、fail1(記録の 1 回目だけが落ち、ほかの回は感染しない)、failhang(記録が落ち、変異なしで
-	// 単独に実行すると止まらない。単独の確かめが時間切れになる)、asc と desc(map の順を変えた回のうち、昇順か降順の
-	// 回だけ感染する)、map2(自然の順の 1 回目は包んだ map の range に来ず、2 回目と順を変えた回でだけ来て、順を変えた
-	// 回だけ感染する。runner は 2 回目を見てから順を変えた回を記録する)、fail2(自然の順の 2 回目の記録だけが落ち、
-	// ほかの回は感染しない)。no なら、そのテストの結果は pass です(決定的なテストでは、感染しないならミュータントでも
-	// 通る)。first、second、order、fail1 ほかは決定的でないテストの代わりで、結果は何でもよい。
+	// Infection in record mode (selecting tests by infection):
+	//
+	//   - "": infects.
+	//   - no: does not infect.
+	//   - first: infects only in the first recording pass.
+	//   - second: infects only in the second and later passes.
+	//   - order: infects only in the passes that vary the map order (GOMUTATOR_MAPORDER is set).
+	//   - fail: the recording launch of the test fails.
+	//   - fail1: only the first recording pass fails, and the other passes do not infect.
+	//   - failhang: recording fails, and the test never finishes when run alone with no mutant
+	//     active (the alone check times out).
+	//   - asc and desc: of the passes that vary the map order, infects only in the ascending or the
+	//     descending one.
+	//   - map2: the first natural-order pass does not reach a wrapped map range, only the second
+	//     one and the reordered passes do, and it infects only in the reordered passes (the runner
+	//     looks at the second pass before it records the reordered ones).
+	//   - fail2: only the second natural-order recording pass fails, and the other passes do not
+	//     infect.
+	//
+	// With no, the result of the test is pass (a deterministic test that is not infected also
+	// passes with the mutant active). first, second, order, fail1 and the rest stand for
+	// nondeterministic tests, so any result is possible.
 	inf0B, inf0A, inf1A string
-	// fast は、TestB をカバレッジの測定で速い(fastTestLimit より短い)と測ったことです。記録で感染しなくても、外さずに
-	// 実行します(速いテストは外さない、の 1 段目)。
+	// fast means that coverage measurement found TestB fast (shorter than fastTestLimit). It runs
+	// and is not left out even if recording shows no infection.
 	fast bool
-	// trio は、B に TestB のほかに TestBE と TestBV がある世界です(state の範囲)。3 本とも M0 を通り、M0 の結果と
-	// 感染は outBE、infBE と outBV、infBV です。dirty なら、TestB が状態を汚し、TestBE が戻し、TestBV は汚れていると
-	// 変異と関係なく落ちます(同じ実行の中で。単独と、宣言の順の全部では通る)。
+	// trio is a world where B has TestBE and TestBV besides TestB (the state scope). All three
+	// cover M0, and their results and infections for M0 are outBE, infBE, outBV and infBV. If dirty
+	// is set, TestB dirties the state, TestBE cleans it, and TestBV fails when it is dirty,
+	// regardless of the mutation (within one launch; it passes alone and when all tests run in
+	// declaration order; so only a narrowed set that leaves out TestBE fails).
 	trio                       bool
 	outBE, outBV, infBE, infBV string
 	dirty                      bool
 }
 
-// bTests は、B のテストを宣言の順に返します。
+// bTests returns B's tests in declaration order.
 func (w vWorld) bTests() []string {
 	if w.trio {
 		return []string{vTestB, vTestBE, vTestBV}
@@ -109,7 +140,8 @@ func (w vWorld) bTests() []string {
 	return []string{vTestB}
 }
 
-// outcome は、ミュータント id を有効にして、テスト t を単独で実行したときの結果です(状態の影響を入れない)。
+// outcome is the result of running test t alone with mutant id active (without the effect of shared
+// state).
 func (w vWorld) outcome(id int, t string) string {
 	switch {
 	case id == 0 && t == vTestB:
@@ -133,9 +165,10 @@ func vMode(m string) string {
 	return m
 }
 
-// srcFiles は、テスト元のディレクトリに置く、偽のテストバイナリが読むファイルです。tests.txt(テストの名前を宣言の
-// 順に)、outcome.txt(「ID 結果 テスト名」)、infect.txt(記録のモードでの「ID 感染 テスト名」)、state.txt(テストどうしの
-// 状態。「dirty 名前」「clean 名前」「fails 名前」)。
+// srcFiles returns the files that the fake test binary reads from the directory of a test source:
+// tests.txt (test names in declaration order), outcome.txt ("ID result test-name"), infect.txt ("ID
+// infection test-name" for record mode) and state.txt (state shared between tests: "dirty name",
+// "clean name", "fails name").
 func (w vWorld) srcFiles(dir string, a bool) map[string]string {
 	if a {
 		return map[string]string{
@@ -162,9 +195,9 @@ func (w vWorld) srcFiles(dir string, a bool) map[string]string {
 	return files
 }
 
-// truth は、ミュータント id を、判定に使うべきテストを 1 本ずつ単独で実行したときの判定です(感染で選ばない形。
-// 単独の実行なので、テストどうしの状態は入らない)。遅いものと
-// 止まらないもののない世界(timeless)でだけ使います。
+// truth is the verdict for mutant id when each candidate test runs alone, one at a time (without
+// selecting by infection; because the tests run alone, no state is shared between them). It is used
+// only in worlds where nothing is slow or hangs (timeless).
 func (w vWorld) truth(c vConfig, id int) string {
 	for _, t := range w.candidates(c, id) {
 		if w.outcome(id, t) == "fail" {
@@ -174,7 +207,7 @@ func (w vWorld) truth(c vConfig, id int) string {
 	return "Survived"
 }
 
-// timeless は、遅いものと止まらないもののない世界かを返します。
+// timeless reports whether nothing in the world is slow or hangs.
 func (w vWorld) timeless() bool {
 	for _, o := range []string{w.out0B, w.out0A, w.out1A, w.outBE, w.outBV} {
 		if o == "slow" || o == "hang" {
@@ -184,13 +217,13 @@ func (w vWorld) timeless() bool {
 	return true
 }
 
-// vConfig は 1 回の実行の設定です。
+// vConfig is the configuration of one run.
 type vConfig struct {
 	cross bool // --cross-package
-	all   bool // --cross-package=all(cross のときだけ)
-	short bool // --timeout 1s(false なら既定の上限)
-	only0 bool // --since などで M0 だけを判定する
-	noInf bool // --no-infection(感染で選ばない)
+	all   bool // --cross-package=all (only with cross)
+	short bool // --timeout 1s (false means the default limit)
+	only0 bool // evaluate only M0, as with --since
+	noInf bool // --no-infection (do not select tests by infection)
 }
 
 func (w vWorld) scopeHash(id int) string {
@@ -207,10 +240,11 @@ func (w vWorld) sv(id int) int {
 	return 0
 }
 
-// version はテストの内容の版です。A のテストには、A のテストでないコードの版も入れます(B の判定に使う A のテストの
-// ハッシュには A 自身のコードが入る。import 先の B のコードは入らないので、
-// F0 と F2 の版は入れない)。
-// A が変異なしで落ちるかどうかは入れません(環境のせいで落ちるとみなし、ファイルには書かない)。
+// version is the version of a test's content. For A's tests it also includes the version of A's
+// non-test code (the hash of A's tests used to evaluate B includes A's own code but not the code of
+// the imported B, so the versions of F0 and F2 are not included). Whether A fails with no mutant
+// active is not included (the failure is taken to be caused by the environment and is not written
+// to any file).
 func (w vWorld) version(test string) string {
 	if test == vTestA {
 		return fmt.Sprintf("a%d-c%d", w.tvA, w.acode)
@@ -218,8 +252,9 @@ func (w vWorld) version(test string) string {
 	return fmt.Sprintf("b%d", w.tvB)
 }
 
-// candidates は、ミュータント id の判定に使うべきテストです。変異なしで落ちるテスト元のテストは入りません。
-// 速い範囲(--cross-package)では、B のテストが通るミュータントは B のテストだけで判定します。
+// candidates returns the candidate tests of mutant id: the tests that must be used to evaluate it.
+// Tests of a test source that fails with no mutant active are not included. In fast mode
+// (--cross-package=uncovered), mutants covered by B's tests are evaluated with B's tests only.
 func (w vWorld) candidates(c vConfig, id int) []string {
 	var ts []string
 	ownCovers := id == 0 && w.bver == 0
@@ -297,20 +332,22 @@ func (c vConfig) limit() time.Duration {
 	return vDefault
 }
 
-// vExec は台帳の 1 行で、偽のテストバイナリの起動 1 回です。
+// vExec is one line of the ledger: one launch of the fake test binary.
 type vExec struct {
 	id, sv  int
-	test    string // テスト ID
+	test    string // test ID
 	version string
-	result  string // pass、fail、timeout(終わる前に止められた)
+	result  string // pass, fail, timeout (killed before it finished)
 	ran     time.Duration
-	// alone は、その起動の -test.run がテスト 1 本だけだったことです。base は、ミュータントを有効にしない、変異なしの
-	// 起動(単独の確かめ)です(id は -1)。
+	// alone means that -test.run of the launch selected exactly one test. base means a launch with
+	// no mutant active (an alone check); its id is -1.
 	alone, base bool
-	// rec は、記録のモードの起動(ミュータントを有効にしない)を表します。そのとき sv0 はその実行の F0 の版、
-	// infected は書いた(感染した)ミュータントの ID です。step は、何回目の実行の起動かです(check が入れる)。
-	// reordered は、map の順を変えた記録の回(GOMUTATOR_MAPORDER がある)で、order はその順(asc か desc)です。
-	// maps は、その記録の回で包んだ map の range に来たか(偽のバイナリの map の行)です。
+	// rec means a launch in record mode (no mutant active). Then sv0 is the version of F0 in that
+	// run, and infected holds the IDs of the mutants that were written (infected). step is the
+	// number of the run that the launch belongs to (set by check). reordered means a recording pass
+	// that varies the map order (GOMUTATOR_MAPORDER is set), and order is that order (asc or desc).
+	// maps means that the recording pass reached a wrapped map range (the map line of the fake
+	// binary).
 	rec, reordered, maps bool
 	order                string
 	sv0                  int
@@ -318,13 +355,17 @@ type vExec struct {
 	step                 int
 }
 
-// vFake は偽のテストバイナリです。作業ディレクトリの tests.txt のテストのうち -test.run に合うものを宣言の順に実行し、
-// outcome.txt(「ID 結果 テスト名」の行)で結果を、state.txt でテストどうしの状態を決めます。作業ディレクトリに起動ごとの
-// ログ(開始、テストごとの始まりと 20ms ごとの経過と結果、終わり)を書きます。記録のモードでは、infect.txt(「ID 感染
-// テスト名」の行)の感染を書きます。GOMUTATOR_VERIFY_STALL が start なら、単独の確かめ(変異なしでテスト 1 本だけを
-// 実行する起動)では、ログを作ったあと、最初の行を書く前に 1 秒止まります。end なら、通った単独の確かめが、ログの
-// 最後の行を書いたあと、終わる前に 1 秒止まります(どちらも機械のファイルの操作が止まった形。TestVerifyReuseAloneStall)。
-// 「start TestBE」のようにテストの名前を続けると、そのテストの単独の確かめだけが止まります。
+// vFake is the fake test binary. It runs the tests of tests.txt in the working directory that match
+// -test.run, in declaration order. outcome.txt (lines of "ID result test-name") decides the results
+// and state.txt the state shared between tests. It writes one log per launch to the working
+// directory (the start, for each test its start, its progress every 20ms and its result, and the
+// end). In record mode it writes the infections of infect.txt (lines of "ID infection test-name").
+// If GOMUTATOR_VERIFY_STALL is start, an alone check (a launch that runs exactly one test with no
+// mutant active) stalls for 1 second after it creates the log and before it writes the first line.
+// If it is end, an alone check that passes stalls for 1 second after it writes the last line of the
+// log and before it exits (both stand for a stall of the machine's file operations;
+// TestVerifyReuseAloneStall). Appending a test name, as in "start TestBE", stalls only the alone
+// check of that test.
 const vFake = `package main
 
 import (
@@ -553,12 +594,12 @@ func record(rec string, selected []string, broken bool) {
 }
 `
 
-// vHarness は、読み込んだパッケージと偽のテストバイナリを持ちます。
+// vHarness holds the loaded packages and the fake test binary.
 type vHarness struct {
 	root string
 	fake string
 	mu   sync.Mutex
-	pkgs map[[3]int][]*instrument.Package // (F0 の版, A のコードの版, F2 の版) → 読み込んだパッケージ
+	pkgs map[[3]int][]*instrument.Package // (version of F0, version of A's code, version of F2) -> loaded packages
 	dirs map[[3]int]string
 	n    int
 }
@@ -590,7 +631,7 @@ func newVHarness(t *testing.T) *vHarness {
 				}
 				writeModule(t, dir, map[string]string{
 					"go.mod": "module ex\n\ngo 1.22\n",
-					// 3 行目が F0(M0)、4 行目が F1(M1)。
+					// Line 3 is F0 (M0) and line 4 is F1 (M1).
 					"b/b.go": fmt.Sprintf("package b\n\nfunc F0(x int) bool { return x > %d }\nfunc F1(x int) bool { return x < 9 }\nfunc F2() int { return %d }\n", sv0, bver),
 					"a/a.go": fmt.Sprintf("package a\n\nimport \"ex/b\"\n\nfunc G(x int) bool { %s }\n", g),
 				})
@@ -629,7 +670,7 @@ func covBlock(line, count int) coverage.Block {
 	return coverage.Block{File: "ex/b/b.go", StartLine: line, StartCol: 1, EndLine: line, EndCol: 80, NumStmt: 1, Count: count}
 }
 
-// vRun は 1 回の実行の結果です。
+// vRun is the result of one run.
 type vRun struct {
 	results []MutantResult
 	fp      string
@@ -637,8 +678,10 @@ type vRun struct {
 	execs   []vExec
 }
 
-// run は、runner.go の Run の 1 段目と 2 段目と保存(パッケージ 1 つの分)を
-// なぞって、w と c で 1 回実行します。prevSnap は前回のスナップショット(なければ nil)です。
+// run performs one run with w and c, following stage 1, stage 2 and the saving of Run in runner.go
+// (the part for one package, copied by hand: the loop over packages with reuseAll and pkgRun, the
+// call to saveSnapshot, and clearing Uninfected for --no-infection; when that part of Run changes,
+// change this too). prevSnap is the previous snapshot, or nil if there is none.
 func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	dir := h.newDir()
 	dirB, dirA := filepath.Join(dir, "b"), filepath.Join(dir, "a")
@@ -671,8 +714,8 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		}
 	}
 
-	// 読み込んだパッケージは実行をまたいで使い回すので、写しのディレクトリを、この実行のテストファイルの
-	// ディレクトリにする(fingerprints はテストのハッシュをパッケージのディレクトリから読む)。
+	// The loaded packages are shared between runs, so point the directory of a copy at this run's
+	// test files (fingerprints reads the test hashes from the package directory).
 	var pkgs []*instrument.Package
 	var pkgB *instrument.Package
 	for _, p := range h.pkgs[[3]int{w.sv0, w.acode, w.bver}] {
@@ -689,16 +732,16 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	sb := &testSource{path: vPkgB, dir: dirB, index: 0, links: []string{vPkgB}}
 	sa := &testSource{path: vPkgA, dir: dirA, index: 1, links: []string{vPkgA}}
 	if c.cross {
-		sa.links = []string{vPkgA, vPkgB} // A のテストバイナリは B をリンクする
+		sa.links = []string{vPkgA, vPkgB} // A's test binary links B
 	}
-	// sourcesFor の代わり(go list を使わない)。
+	// This stands in for sourcesFor (go list is not used).
 	sources := &sourceSet{cross: c.cross, all: c.all, byPath: map[string]*testSource{vPkgA: sa, vPkgB: sb}, sorted: []*testSource{sa, sb}}
 	fps, testHashes, err := fingerprints(depSums{}, pkgs, "env", sources)
 	if err != nil {
 		return nil, err
 	}
-	// カバレッジ(runEnv.measure の代わり)と、切り替え用のバイナリと変異なしの実行(builder.build と
-	// runEnv.baseline の代わり)を先に入れておく。
+	// Set the coverage (in place of runEnv.measure), the switch binary and the baseline run (in
+	// place of builder.build and runEnv.baseline) beforehand.
 	covA0 := 0
 	if w.acode == 0 {
 		covA0 = 1
@@ -776,9 +819,10 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	return &vRun{results: results, fp: fps[vPkgB], snap: saved, execs: execs}, nil
 }
 
-// readLedger は、偽のテストバイナリが dirs(ディレクトリ → そのテスト元のテストの ID の接頭辞)に書いたログを読み、
-// ミュータントを有効にした実行のテスト 1 つずつと、記録のモードの起動 1 つずつと、変異なしでテスト 1 本だけを
-// 実行した起動(単独の確かめ)1 つずつを台帳の行にします。
+// readLedger reads the logs that the fake test binary wrote to dirs (directory -> prefix of the
+// test IDs of that test source). It turns each test of a launch with a mutant active, each launch
+// in record mode, and each launch that ran exactly one test with no mutant active (an alone check)
+// into one line of the ledger.
 func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 	var execs []vExec
 	for dir, prefix := range dirs {
@@ -819,7 +863,7 @@ func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 					}
 					alone = strings.HasPrefix(f[2], "^(") && !strings.Contains(f[2], "|")
 				case len(f) == 2 && f[0] == "start":
-					id = -1 // 変異なしの起動
+					id = -1 // launch with no mutant active
 					alone = strings.HasPrefix(f[1], "^(") && !strings.Contains(f[1], "|")
 				case len(f) == 2 && f[0] == "b":
 					if cur != nil {
@@ -838,14 +882,15 @@ func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 				}
 			}
 			if cur != nil {
-				got = append(got, *cur) // 止められた(timeout のまま)
+				got = append(got, *cur) // killed (still timeout)
 			}
 			if rec != nil {
 				execs = append(execs, *rec)
 				continue
 			}
 			if id < 0 {
-				// 変異なしの起動。テスト 1 本だけのもの(単独の確かめ)を台帳に入れる。
+				// A launch with no mutant active. Put it in the ledger only if it ran exactly one
+				// test (an alone check).
 				if alone && len(got) == 1 {
 					e := got[0]
 					e.base, e.alone = true, true
@@ -862,24 +907,31 @@ func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 	return execs, nil
 }
 
-// vToolchain は本物の toolchain で、単独の確かめ(変異なしでテスト 1 本だけを実行する baseline)が上限で
-// 止められたことを覚えます。偽のテストバイナリは起動のたびにログを書きますが、ログを作る前か、最初の行を書く前に
-// 止められると、台帳に何も残りません。2026-12-15 に Windows の PC で、ファイルの操作が約 1 秒止まり、上限 0.8 秒
-// (vAloneTimeout)の単独の確かめが空のログだけを残しました。runner は設計どおり、そのテストを単独で通ることを
-// 裏付けられないとみなして全テストを一緒に実行しますが、台帳からは時間切れが見えず、一緒に実行した判定を
-// 裏付けられずに「Killed の裏付け」と「Survived の裏付け」が破れていました。ログの最後の行を書いたあと、終わる前に
-// 止められたときは、逆に、runner が時間切れとみなした確かめが、台帳では通ったことになります。
+// vToolchain is the real toolchain, except that it remembers which alone checks (a baseline that
+// runs exactly one test with no mutant active) were killed at the limit. The fake test binary
+// writes a log on every launch, but if it is killed before it creates the log or before it writes
+// the first line, nothing is left in the ledger. On 2026-12-15, file operations stalled for about 1
+// second on a Windows PC, and an alone check with a limit of 0.8 seconds (vAloneTimeout) left only
+// an empty log. As designed, the runner found no evidence that the test passes alone and ran all
+// tests together, but the timeout was not visible in the ledger, so the verdicts of the tests run
+// together could not be backed, and "Killed is backed" and "Survived is backed" were violated.
+// Conversely, if a check is killed after it writes the last line of the log and before it exits,
+// the runner treats it as a timeout, but the ledger says that it passed.
 //
-// そこで、上限の下側(vAloneTimeout から slack を引いた時間)以上動いてから上限で止められた単独の確かめを、
-// 台帳の変異なしの単独の起動の「時間切れ」にします(withStops)。その実行の台帳にそのテストの単独の確かめが
-// 通った行があれば、止められた確かめのログなので外し、時間切れの行を足します(runner は単独の確かめの結果を
-// testSource.alone に覚え、同じ実行で同じテストを 2 度は確かめない。包みを外してやり直す道は、検査の世界にない)。
-// 止められなかった起動は、これまでどおり偽のバイナリのログだけで裏付けます。単独の確かめをせずに一緒に実行する壊し方は、変える行がないので、これまでどおり捕まえます。
-// 時間切れを通ったとみなす壊し方は、時間切れの行が増えるだけなので、これまでどおり捕まえます。
+// So an alone check that was killed at the limit after running for at least the lower side of the
+// limit (vAloneTimeout minus slack) becomes a "timeout" of an alone launch with no mutant active in
+// the ledger (withStops). If the ledger of that run has a line saying that the alone check of the
+// test passed, it comes from the log of the killed check, so it is removed and the timeout line is
+// added (the runner remembers the result of an alone check in testSource.alone and never checks the
+// same test twice in one run; the path that unwraps and starts over does not exist in the world of
+// this check). Launches that were not killed are backed only by the log of the fake binary, as
+// before. A breakage that runs tests together without an alone check is still caught, because there
+// is no line to change. A breakage that treats a timeout as a pass is still caught, because this
+// only adds timeout lines.
 type vToolchain struct {
 	realToolchain
 	mu    sync.Mutex
-	stops [][2]string // (作業ディレクトリ, テスト名)
+	stops [][2]string // (working directory, test name)
 }
 
 func (tc *vToolchain) baseline(ctx context.Context, bin, pkgDir string, args []string) (time.Duration, error) {
@@ -897,9 +949,10 @@ func (tc *vToolchain) baseline(ctx context.Context, bin, pkgDir string, args []s
 	return took, err
 }
 
-// withStops は、1 つの実行の台帳 execs に、上限で止められた単独の確かめを、変異なしの単独の起動(時間切れ)として
-// 入れたものを返します。止められたテストの、単独の確かめが通った行は外します。dirs は readLedger と同じ
-// (ディレクトリ → そのテスト元のテストの ID の接頭辞)です。
+// withStops returns execs, the ledger of one run, with the alone checks that were killed at the
+// limit added as alone launches with no mutant active (timeouts). Lines saying that the alone check
+// of a killed test passed are removed. dirs is the same as in readLedger (directory -> prefix of
+// the test IDs of that test source).
 func (tc *vToolchain) withStops(w vWorld, dirs map[string]string, execs []vExec) []vExec {
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
@@ -917,51 +970,61 @@ func (tc *vToolchain) withStops(w vWorld, dirs map[string]string, execs []vExec)
 	return execs
 }
 
-// slack は、上限 l で止められた起動が、台帳に l よりどれだけ短く残りうるかです(起動にかかる時間と、
-// 20ms ごとの記録の分)。いまの上限で止められた起動と、その半分以下の上限で止められた起動を取り違えない
-// 大きさです(400ms → 200ms、1s → 250ms、2s → 500ms)。
+// slack is how much shorter than l a launch killed at limit l may appear in the ledger (the time to
+// launch, and the recording interval of 20ms). It is small enough not to confuse a launch killed at
+// the current limit with one killed at half that limit or less (400ms -> 200ms, 1s -> 250ms, 2s ->
+// 500ms).
 func slack(l time.Duration) time.Duration {
 	return max(200*time.Millisecond, l/4)
 }
 
-// verdict は、ミュータント id の判定(結果の 1 つか、保存した記録の 1 つ)です。
+// verdict is the verdict on mutant id (one of the results, or one of the saved entries).
 type verdict struct {
 	id       int
 	status   string
 	tests    []string
 	killedBy string
-	// narrowed と uninfected は、感染で絞った印(MutantResult.Narrowed と Uninfected)です。
+	// narrowed and uninfected are the marks of narrowing by infection (MutantResult.Narrowed and
+	// Uninfected).
 	narrowed, uninfected bool
-	// fresh は、この実行で判定した(使い回していない)報告の判定です。
+	// fresh means a reported verdict that was evaluated in this run (not reused).
 	fresh bool
 }
 
-// backed は、判定 v が、いまの w と c で、台帳 ledger に裏付けられるかを確かめます。裏付けられなければ、
-// 破れた性質の名前と説明を返します。
+// backed checks whether verdict v is backed by ledger under the current w and c. If it is not,
+// backed returns the name of the violated property and an explanation.
 //
-//   - 判定は、単独の起動で裏付けます(判定もテストを 1 本ずつ単独で実行する。モデルには、単独で落ちるテストの
-//     あるテスト元はない)。遅いものと止まらないもののない世界では、Killed と Survived は、判定に使うべきテストを
-//     1 本ずつ単独で実行したときの判定(truth)と同じ。
-//   - Survived: 判定に使うべきテストが 1 つ以上あり、Tests がちょうどそれで、どのテストもいまの内容で
-//     このミュータント(いまのスコープ)に対して単独で実行されて通った。ただし、感染で絞った印(narrowed)があれば、
-//     実行しなかったテストは、いまの内容といまのスコープで記録して、このミュータントに感染しなかったこと(uninfected)で
-//     代えてよい。uninfected の印があれば、どのテストもそうである。
-//   - uninfected の印は Survived にだけ付く(速いテストは感染しなくても実行するので、narrowed とは限らない)。
-//     --no-infection の回は、どの判定にも narrowed の印がない(感染で絞って出した判定を使い回さない)。
-//   - Killed: 失敗したテストが、いま判定に使うべきテストで、いまの内容で、このミュータントに対して単独で失敗し、
-//     いまの内容で変異なしに単独で通ったことがある(自然の順の 2 回の記録か、単独の確かめ)。
-//   - 同じテスト元の判定に使うべきテストのどれかが、単独で通ることを裏付けられなかった(記録が落ち、変異なしの単独の
-//     確かめも落ちたか時間切れ。判定の起動と同じ実行の台帳で見る。aloneFailedIn)なら、そのテスト元のテストは、
-//     単独の起動でなく、テスト元の全テストを一緒に実行した起動で裏付ける(runner の plan は単位の
-//     どれか 1 本でも裏付けられなければ単位を一緒に実行する。そのテストを単独で通ったとみなして単独で使う壊し方を
-//     捕まえる)。単独の起動で裏付けるのは、同じ実行でも、すべての実行の台帳(aloneFailed)
-//     でも、そのテスト元のどのテストも裏付けられなかったとわからないときだけ(ほかの実行で確かめが落ちたテストを、
-//     確かめずに単独で使う壊し方を捕まえる)。
-//   - Timeout: 判定に使うべきテストのどれかが、いまの内容で、いまの上限以上の時間、終わらなかった。
-//   - NoCoverage: 判定に使うべきテストがない。
+//   - Verdicts are backed by alone launches (evaluation also runs each test alone, one at a time;
+//     the model has no test source with tests that fail alone). In worlds where nothing is slow or
+//     hangs, Killed and Survived are the same as the verdict when each candidate test runs alone,
+//     one at a time (truth).
+//   - Survived: there is at least one candidate test, Tests is exactly the candidate tests, and
+//     every one of them ran alone with its current content against this mutant (in its current
+//     scope) and passed. With the mark of narrowing by infection (narrowed), a test that did not
+//     run may instead have been recorded with its current content and the current scope without
+//     infecting this mutant (uninfected). With the uninfected mark, this holds for every test.
+//   - The uninfected mark is only on Survived (fast tests run even when they are not infected, so
+//     it does not imply narrowed). In a --no-infection run no verdict has the narrowed mark
+//     (verdicts narrowed by infection are not reused).
+//   - Killed: the test that failed is a current candidate test, it failed alone with its current
+//     content against this mutant, and it has passed alone with its current content and no mutant
+//     active (in the two natural-order recording passes or in an alone check).
+//   - If there was no evidence that some candidate test of the same test source passes alone
+//     (recording failed, and the alone check with no mutant active failed or timed out; judged by
+//     the ledger of the same run as the evaluation launch, aloneFailedIn), the tests of that test
+//     source are backed not by alone launches but by launches that run all tests of the test source
+//     together (the runner's plan runs a unit together if evidence is missing for even one of its
+//     tests; this catches the breakage that takes the test to pass alone and uses it alone). Alone
+//     launches count only when neither the same run nor the ledger of all runs (aloneFailed) shows
+//     that evidence was missing for any test of that test source (this catches the breakage that
+//     uses a test alone without checking it after its check failed in another run).
+//   - Timeout: some candidate test ran with its current content for at least the current limit
+//     without finishing.
+//   - NoCoverage: there is no candidate test.
 func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	cand := w.candidates(c, v.id)
-	// unitFailed は、test か、test と同じテスト元の判定に使うべきテストのどれかが、failed かです(runner の単位)。
+	// unitFailed reports whether failed holds for test or for any candidate test of the same test
+	// source as test (the runner's unit).
 	unitFailed := func(test string, failed func(string) bool) bool {
 		return failed(test) || slices.ContainsFunc(cand, func(u string) bool {
 			return strings.HasPrefix(u, vPkgA+".") == strings.HasPrefix(test, vPkgA+".") && failed(u)
@@ -989,11 +1052,13 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	if v.uninfected && c.noInf {
 		return "印の裏付け", fmt.Sprintf("--no-infection の回に、記録の印 Uninfected のある %s がある", v.status)
 	}
-	// 遅いものと止まらないものがない世界では、この実行で判定したものは、判定に使うべきテストを 1 本ずつ単独で
-	// 実行したときと同じでなければならない(絞った組だけが変異と関係なく落ちる穴と、感染しないテストが効き目を
-	// 打ち消す穴を捕まえる)。使い回したものと保存した記録は、前の実行の台帳で裏付ける(下)。モデルの変更は、import
-	// 先の B を書き換えたときに A の結果も選び直すが、A のテストのハッシュは import 先の編集を追わない近似なので、
-	// 使い回した判定は今の世界の結果と違ってよい。
+	// In worlds where nothing is slow or hangs, what this run evaluated must be the same as when
+	// each candidate test runs alone, one at a time (this catches the hole where only the narrowed
+	// set of tests fails regardless of the mutation, and the hole where tests that are not infected
+	// cancel the effect). Reused verdicts and saved entries are backed by the ledger of the earlier
+	// runs (below). When a model change rewrites B, which A imports, it also picks A's results
+	// again, but the hash of A's tests is an approximation that does not follow edits of imported
+	// packages, so a reused verdict may differ from the results of the current world.
 	if v.fresh && w.timeless() && (v.status == "Killed" || v.status == "Survived") && v.status != w.truth(c, v.id) {
 		return "単独の実行との一致", fmt.Sprintf("%s だが、判定に使うべきテスト %v を 1 本ずつ単独で実行すると %s", v.status, cand, w.truth(c, v.id))
 	}
@@ -1045,14 +1110,15 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	return "", ""
 }
 
-// vStep は、1 回の実行の世界と設定と、その結果です。
+// vStep is the world, the configuration and the result of one run.
 type vStep struct {
 	w   vWorld
 	c   vConfig
 	run *vRun
 }
 
-// check は、steps の最後の実行の結果と、保存した記録を確かめます。破れた性質を返します。
+// check checks the results of the last run in steps and the entries it saved. It returns the
+// violated properties.
 func check(steps []vStep, idle bool) map[string]string {
 	last := steps[len(steps)-1]
 	var ledger []vExec
@@ -1081,8 +1147,9 @@ func check(steps []vStep, idle bool) map[string]string {
 			fail(rule, fmt.Sprintf("報告した M%d の %s: %s", r.ID, v.status, why))
 		}
 	}
-	// 1 段目は、記録のパッケージのハッシュが今回と同じなら、何も確かめずに使う。だから、今回のハッシュの付いた
-	// 記録(スコープが今回と同じもの)は、どれも今回の世界で裏付けられていなければならない。
+	// Stage 1 uses an entry without any check if the package hash of the entry is the same as this
+	// run's. So every entry that carries this run's hash (and whose scope is the same as this
+	// run's) must be backed in this run's world.
 	snap := &cache.Snapshot{}
 	if err := json.Unmarshal(last.run.snap, snap); err != nil {
 		fail("保存", err.Error())
@@ -1095,8 +1162,9 @@ func check(steps []vStep, idle bool) map[string]string {
 				continue
 			}
 			v := verdict{id: id, status: e.Status, tests: e.Tests, killedBy: e.KilledBy, narrowed: e.Narrowed, uninfected: e.Uninfected}
-			// 保存した記録は、--no-infection の回でも Narrowed のものが残ってよい(--since の併合で、判定しなかった
-			// 記録をそのまま残す。--no-infection の回は、それを使わない)。
+			// Saved entries may still be Narrowed even in a --no-infection run (the --since merge
+			// keeps the entries of mutants that were not evaluated as they are, and the
+			// --no-infection run does not use them).
 			c := last.c
 			c.noInf = false
 			if rule, why := backed(last.w, c, v, ledger); rule != "" {
@@ -1104,15 +1172,17 @@ func check(steps []vStep, idle bool) map[string]string {
 			}
 		}
 	}
-	// 変異なしで落ちるテスト元 A を外した記録は、1 段目で使わず 2 段目で確かめ直すので(環境のせいなら直っているかも
-	// しれない)、--cross-package で A が落ちているあいだは、何も変えなくてもテストバイナリを起動することがある。
+	// Entries that dropped test source A because it fails with no mutant active are not used in
+	// stage 1 but rechecked in stage 2 (if the environment was the cause, it may have been fixed).
+	// So while A fails under --cross-package, test binaries may be launched even when nothing
+	// changed.
 	if idle && !(last.c.cross && last.w.brokenA) && len(last.run.execs) > 0 {
 		fail("何も変えなければ何も実行しない", fmt.Sprintf("前回と同じ世界と設定なのに、テストバイナリを %d 回起動した", len(last.run.execs)))
 	}
 	return broken
 }
 
-// vChange は、2 回の実行のあいだの変更です。
+// vChange is a change between two runs.
 type vChange struct {
 	name string
 	w    vWorld
@@ -1120,8 +1190,8 @@ type vChange struct {
 
 func passFail() []string { return []string{"pass", "fail"} }
 
-// changes は、w からの変更をすべて返します。変更で結果が変わりうるテストの結果は、合格か不合格に選び直します
-// (2 回目の実行では、新しく止まらない結果は作らない)。
+// changes returns every change from w. The results of tests that the change may affect are picked
+// again as pass or fail (the second run introduces no new result that never finishes).
 func changes(w vWorld) []vChange {
 	cs := []vChange{{"変更なし", w}}
 	for _, o0B := range passFail() {
@@ -1152,15 +1222,17 @@ func changes(w vWorld) []vChange {
 			cs = append(cs, vChange{"A のコードを書き換える", n})
 		}
 	}
-	// B の別の関数(F2)を書き換えて、TestB が M0 を通るかどうかを変える(TestB の内容は同じ)。
+	// Rewrite another function of B (F2) to change whether TestB covers M0 (the content of TestB
+	// stays the same).
 	for _, o0A := range passFail() {
 		n := w
 		n.bver, n.out0A = 1-w.bver, o0A
 		cs = append(cs, vChange{"B の別の関数を書き換える", n})
 	}
-	// ファイルを変えずに、変異なしで落ちていた A が直る(環境のせいで落ちていた)。逆の向き(ファイルを変えずに
-	// A が落ちるようになる)は、環境を追わない近似の範囲なので
-	// 作らない。前の結果は、そのときの環境で実際に実行したテストで裏付けられている。
+	// A, which failed with no mutant active, is fixed without changing any file (the environment
+	// was the cause). The opposite direction (A starts to fail without any file changing) is not
+	// generated, because it falls under the approximation that does not track the environment. The
+	// previous results are backed by tests that really ran in the environment of that time.
 	if w.brokenA {
 		for _, o0A := range passFail() {
 			for _, o1A := range passFail() {
@@ -1173,13 +1245,13 @@ func changes(w vWorld) []vChange {
 	return cs
 }
 
-// configs は、--cross-package のなし、速い範囲、全部の範囲(crosses が true のときの 2 つ)と、上限と、判定する
-// ミュータントの組み合わせです。
+// configs returns the combinations of no --cross-package, fast mode and full mode (the latter two
+// when crosses has true), the limits, and the mutants to evaluate.
 func configs(crosses, shorts, only0s []bool) []vConfig {
 	return configsInf(crosses, shorts, only0s, offOnly)
 }
 
-// configsInf は configs に、--no-infection のあるなし(noInfs)を足したものです。
+// configsInf is configs combined with and without --no-infection (noInfs).
 func configsInf(crosses, shorts, only0s, noInfs []bool) []vConfig {
 	var cs []vConfig
 	for _, cr := range crosses {
@@ -1205,18 +1277,21 @@ var (
 	offOnly = []bool{false}
 )
 
-// vScope は、確かめる範囲です。1 回目の世界と設定、2 回目の変更と設定のすべての組み合わせを実行します。
+// vScope is a scope to check. Every combination of the world and configuration of the first run
+// with the change and configuration of the second run is executed.
 type vScope struct {
 	first    []vWorld
 	firstCfg []vConfig
 	change   func(vWorld) []vChange
 	second   []vConfig
-	// secondFor が nil でなければ、1 回目の設定 c と変更 ch での 2 回目の設定を、second の代わりに返します。
+	// If secondFor is not nil, it returns the configurations of the second run for configuration c
+	// of the first run and change ch, in place of second.
 	secondFor func(c vConfig, ch vChange) []vConfig
 }
 
-// timelessScope は、テストがすぐ終わる場合です。1 回目は M0 の B での結果、A のテストが変異なしで落ちるか、
-// A のコードの版、A での結果のすべて、2 回目は上の変更のすべてです。
+// timelessScope is the case where tests finish immediately. The first run covers every combination
+// of the result of M0 in B, whether A's tests fail with no mutant active, the version of A's code,
+// and the results in A. The second run covers all the changes above.
 func timelessScope() vScope {
 	var ws []vWorld
 	for _, o0B := range passFail() {
@@ -1233,9 +1308,10 @@ func timelessScope() vScope {
 	return vScope{first: ws, firstCfg: configs(both, offOnly, both), change: changes, second: configs(both, offOnly, both)}
 }
 
-// timeoutScope は、M0 が B のテストで遅いか止まらない場合と、M0 か M1 が A のテストで遅いか止まらない場合です。
-// 上限(既定か --timeout)と --cross-package を、1 回目と 2 回目で組み合わせます。遅いものは、--timeout では
-// Timeout になり、既定の上限では終わります。
+// timeoutScope is the case where M0 is slow or hangs in B's tests, and the case where M0 or M1 is
+// slow or hangs in A's tests. It combines the limits (default or --timeout) and --cross-package in
+// the first and the second run. Something slow becomes Timeout with --timeout, and finishes within
+// the default limit.
 func timeoutScope() vScope {
 	var ws []vWorld
 	for _, slow := range []string{"slow", "hang"} {
@@ -1247,7 +1323,8 @@ func timeoutScope() vScope {
 			a.out0B = slow
 			ws = append(ws, a)
 		}
-		// A のテスト元(ほかのパッケージのテスト元)で遅いか止まらない。M0 は B を通り抜けて A に来る。
+		// Slow or hanging in A's test source (the test source of another package). M0 gets through
+		// B and reaches A.
 		ws = append(ws, vWorld{out0B: "pass", out0A: slow, out1A: "pass"}, vWorld{out0B: "pass", out0A: "pass", out1A: slow})
 	}
 	change := func(w vWorld) []vChange {
@@ -1269,17 +1346,22 @@ func timeoutScope() vScope {
 	return vScope{first: ws, firstCfg: configs(both, both, offOnly), change: change, second: configs(both, both, offOnly)}
 }
 
-// TestVerifyReuseLedger は、手で作った台帳を backed に渡して、単独の確かめの止まりの直し(vToolchain と
-// aloneFailedIn。2026-12-15)の 3 つの守りを 1 つずつ確かめます。台帳だけを使うので、時間にも機械にも左右されません。
-// 3 つ目の守り(単独の起動を、すべての実行の台帳でも見る)は、範囲と止まりのテストの合否を変えないので、ここだけが
-// 押さえます。
+// TestVerifyReuseLedger passes handmade ledgers to backed and checks, one at a time, the three
+// guards for alone checks that stall (vToolchain and aloneFailedIn). It uses only ledgers, so it
+// depends neither on time nor on the machine. Only this test pins the third guard (alone launches
+// are also checked against the ledger of all runs), because that guard does not change whether the
+// scopes and the stall test pass.
 //
-//  1. 止められた単独の確かめは、その実行の台帳で時間切れにする(withStops。通った行は外す)。
-//  2. 一緒の起動は、その起動と同じ実行の台帳で、同じテスト元のテストのどれかが単独で通ることを裏付けられなかった
-//     ときだけ認める(ほかのテスト元の止まりでは認めない)。
-//  3. 単独の起動は、すべての実行の台帳でも、そのテスト元のどのテストも裏付けられなかったとわからないときだけ認める。
+//  1. A killed alone check becomes a timeout in the ledger of that run (withStops; lines saying
+//     that it passed are removed).
+//  2. A together launch is accepted only if the ledger of the same run shows that there was no
+//     evidence that some test of the same test source passes alone (a stall in another test source
+//     does not count).
+//  3. An alone launch is accepted only if the ledger of all runs does not show either that
+//     evidence was missing for any test of that test source.
 func TestVerifyReuseLedger(t *testing.T) {
-	// base は変異なしの単独の確かめの行、run はミュータント id の判定の起動の行です。step は何回目の実行かです。
+	// base makes the line of an alone check with no mutant active, and run the line of an
+	// evaluation launch of mutant id. step is the number of the run.
 	base := func(w vWorld, step int, test, result string) vExec {
 		return vExec{id: -1, test: test, version: w.version(test), result: result, base: true, alone: true, step: step}
 	}
@@ -1299,16 +1381,17 @@ func TestVerifyReuseLedger(t *testing.T) {
 	plainP := vWorld{out0B: "pass", out0A: "pass", out1A: "pass"}
 	trio := vWorld{trio: true, out0B: "pass", outBE: "pass", outBV: "fail", out0A: "pass", out1A: "pass"}
 	crossW := vWorld{out0B: "pass", out0A: "fail", out1A: "pass"}
-	const ok = "" // 破れない
+	const ok = "" // nothing violated
 	for _, x := range []struct {
 		name   string
 		w      vWorld
 		c      vConfig
 		ledger []vExec
 		v      verdict
-		want   string // 破れる性質
+		want   string // violated property
 	}{
-		// 守り 3: ほかの実行で確かめが時間切れになったか落ちたテストを、この実行で確かめずに単独で使う。
+		// Guard 3: a test whose check timed out or failed in another run is used alone in this run
+		// without checking it.
 		{"守り 3、Killed", hangF, vConfig{}, []vExec{base(hangF, 0, vTestB, "timeout"), run(hangF, 1, 0, vTestB, "fail", true, 0)},
 			killed(vTestB, vTestB), "Killed の裏付け"},
 		{"守り 3、Survived", hangP, vConfig{}, []vExec{base(hangP, 0, vTestB, "timeout"), run(hangP, 1, 0, vTestB, "pass", true, 0)},
@@ -1317,7 +1400,8 @@ func TestVerifyReuseLedger(t *testing.T) {
 			[]vExec{base(plainP, 0, vTestA, "fail"), run(plainP, 1, 1, vTestA, "pass", true, 0)}, survived(1, vTestA), "Survived の裏付け"},
 		{"守り 3 の対照、同じ実行の時間切れと一緒の起動", hangF, vConfig{},
 			[]vExec{base(hangF, 1, vTestB, "timeout"), run(hangF, 1, 0, vTestB, "fail", false, 0)}, killed(vTestB, vTestB), ok},
-		// 守り 2(同じ実行): 前の実行で単独で通っても、この実行の確かめが止まれば一緒に実行してよい。
+		// Guard 2 (same run): even if the test passed alone in an earlier run, the tests may run
+		// together if the check of this run stalls.
 		{"守り 2、同じ実行の止まりで一緒の起動を認める", plainF, vConfig{},
 			[]vExec{base(plainF, 0, vTestB, "pass"), base(plainF, 1, vTestB, "timeout"), run(plainF, 1, 0, vTestB, "fail", false, 0)},
 			killed(vTestB, vTestB), ok},
@@ -1326,7 +1410,8 @@ func TestVerifyReuseLedger(t *testing.T) {
 		{"守り 2、止まった実行の単独の起動は認めない", plainF, vConfig{},
 			[]vExec{base(plainF, 0, vTestB, "pass"), base(plainF, 1, vTestB, "timeout"), run(plainF, 1, 0, vTestB, "fail", true, 0)},
 			killed(vTestB, vTestB), "Killed の裏付け"},
-		// 守り 2(単位ごと): 同じテスト元のほかのテストの確かめが止まれば一緒に実行してよい。ほかのテスト元では認めない。
+		// Guard 2 (per unit): the tests may run together if the check of another test of the same
+		// test source stalls. A stall in another test source does not allow it.
 		{"守り 2、単位のほかのテストの止まりで一緒の起動を認める", trio, vConfig{},
 			[]vExec{base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "timeout"), base(trio, 0, vTestBV, "pass"),
 				run(trio, 0, 0, vTestBV, "fail", false, 0)}, killed(vTestBV, vTestB, vTestBE, vTestBV), ok},
@@ -1336,8 +1421,9 @@ func TestVerifyReuseLedger(t *testing.T) {
 		{"守り 2、ほかのテスト元の止まりでは一緒の起動を認めない", crossW, vConfig{cross: true, all: true},
 			[]vExec{base(crossW, 0, vTestB, "timeout"), base(crossW, 0, vTestA, "pass"), run(crossW, 0, 0, vTestA, "fail", false, 0)},
 			killed(vTestA, vTestB, vTestA), "Killed の裏付け"},
-		// Timeout: 変異なしの単独の時間切れの行(止まりから足す行も)は、Timeout を裏付けない。一緒の起動の時間切れは、
-		// 同じ実行に止まりがあるときだけ認める。
+		// Timeout: the line of an alone timeout with no mutant active (including the lines added
+		// for stalls) does not back Timeout. The timeout of a together launch is accepted only if
+		// the same run has a stall.
 		{"Timeout、変異なしの行だけ(既定の上限)", plainP, vConfig{},
 			[]vExec{{id: -1, test: vTestB, version: plainP.version(vTestB), result: "timeout", base: true, alone: true, ran: 6 * time.Second}},
 			timeout(vTestB), "Timeout の裏付け"},
@@ -1358,7 +1444,8 @@ func TestVerifyReuseLedger(t *testing.T) {
 			t.Errorf("%s: 破れた性質が「%s」(%s)で、期待は「%s」", x.name, rule, why, x.want)
 		}
 	}
-	// 守り 1: 止められた確かめの通った行を外して時間切れの行を足し、ほかのテストの行は残す。
+	// Guard 1: the line saying that the killed check passed is removed, a timeout line is added,
+	// and the lines of other tests are kept.
 	tc := &vToolchain{stops: [][2]string{{"dirB", vTestB}}}
 	got := tc.withStops(trio, map[string]string{"dirB": "", "dirA": vPkgA + "."},
 		[]vExec{base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "pass")})
@@ -1369,10 +1456,13 @@ func TestVerifyReuseLedger(t *testing.T) {
 	}
 }
 
-// TestVerifyReuseAloneStall は、単独の確かめが上限で止められても(機械のファイルの操作が止まった形)、一緒に実行した
-// 判定を台帳で裏付けられることを確かめます(vToolchain)。偽のバイナリは、GOMUTATOR_VERIFY_STALL があると、単独の
-// 確かめで 1 秒止まります(上限は 0.8 秒)。start はログの最初の行を書く前(台帳に何も残らない)、end は最後の行を
-// 書いたあと(台帳には通ったと残る)です。B に 3 本あり、1 本だけが止まる形(state の範囲の世界)も確かめます。
+// TestVerifyReuseAloneStall checks that the ledger backs the verdicts of tests run together even
+// when an alone check is killed at the limit (standing for a stall of the machine's file
+// operations; vToolchain). With GOMUTATOR_VERIFY_STALL set, the fake binary stalls for 1 second in
+// the alone check (the limit is 0.8 seconds). start stalls before the first line of the log is
+// written (nothing is left in the ledger), and end after the last line is written (the ledger says
+// that it passed). It also checks the form where B has three tests and only one of them stalls (the
+// world of the state scope).
 func TestVerifyReuseAloneStall(t *testing.T) {
 	h := newVHarness(t)
 	for _, pos := range []string{"start", "end"} {
@@ -1384,8 +1474,8 @@ func TestVerifyReuseAloneStall(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// 止まりが効いて、単独の確かめが時間切れになり、M0 を一緒に実行したこと(効いていなければ、この検査は
-				// 何も確かめない)。
+				// The stall must take effect: the alone check times out and M0 is evaluated by
+				// running the tests together (otherwise this test checks nothing).
 				if !slices.ContainsFunc(r.results, func(m MutantResult) bool { return m.ID == 0 && m.together }) {
 					t.Errorf("%s で止まる。%s。%s: M0 を一緒に実行していない(単独の確かめが止まっていない): %s", pos, c, w, describe(r.results))
 				}
@@ -1394,8 +1484,9 @@ func TestVerifyReuseAloneStall(t *testing.T) {
 				}
 			}
 		}
-		// B に 3 本あり、TestBE の単独の確かめだけが止まる形。runner は単位を一緒に実行するので、単独で通った TestB と
-		// TestBV の判定も、一緒に実行した起動で裏付ける。
+		// B has three tests and only the alone check of TestBE stalls. The runner runs the unit
+		// together, so the verdicts of TestB and TestBV, which passed alone, are also backed by the
+		// together launch.
 		t.Setenv("GOMUTATOR_VERIFY_STALL", pos+" "+vTestBE)
 		for _, out := range []string{"pass", "fail"} {
 			w := vWorld{trio: true, dirty: true, out0B: "pass", outBE: "pass", outBV: out, out0A: "pass", out1A: "pass"}
@@ -1411,8 +1502,10 @@ func TestVerifyReuseAloneStall(t *testing.T) {
 				t.Errorf("%s で TestBE だけ止まる。%s。%s: 性質「%s」が破れました: %s", pos, c, w, rule, why)
 			}
 		}
-		// 1 回目は止まらずに記録で単独で通り、F0 を書き換えた 2 回目(--no-infection。単独の確かめをする)だけ単独の
-		// 確かめが止まる形。2 回目は一緒に実行するので、2 回目の台帳で裏付ける(前の実行で単独で通ったことは使わない)。
+		// The first run does not stall, and the test passes alone in its recordings. Only the
+		// second run stalls, in the alone check: F0 was rewritten, and with --no-infection the run
+		// does alone checks. The second run runs the tests together, so its own ledger must back it
+		// (the fact that the test passed alone in the earlier run is not used).
 		for _, out := range []string{"pass", "fail"} {
 			w1 := vWorld{out0B: out, out0A: "pass", out1A: "pass"}
 			c1, c2 := vConfig{}, vConfig{noInf: true}
@@ -1462,9 +1555,10 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var errs []error
-	found := map[string]string{} // 破れた性質 → 最初の反例
+	found := map[string]string{} // violated property -> first counterexample
 	transitions := 0
-	// GOMUTATOR_VERIFY_FAST があれば、最初に性質が破れたところで、残りの実行をやめる(壊し方を確かめるとき用)。
+	// With GOMUTATOR_VERIFY_FAST set, stop the remaining runs at the first violated property (for
+	// trying out breakages).
 	fast := os.Getenv("GOMUTATOR_VERIFY_FAST") != ""
 	var stopped atomic.Bool
 	for range workers {
@@ -1498,7 +1592,7 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 			found[rule] = fmt.Sprintf("%s\n  破れたところ: %s", b.String(), why)
 		}
 	}
-	// 1 回目を並べて実行し、終わったものから 2 回目を並べる。
+	// Queue the first runs, and queue the second runs as each first run finishes.
 	var firstWG sync.WaitGroup
 	for _, w := range sc.first {
 		for _, c := range sc.firstCfg {
@@ -1560,9 +1654,11 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 	}
 }
 
-// passedAlone は、テスト t が、いまの内容で、変異なしに単独で通ったことが台帳で裏付けられるかを返します。同じ実行の
-// 中で自然の順の 2 回の記録が通ったか(map の順を変えた回は、判定の起動と同じ実行ではないので数えない。fail1 の
-// 世界で、順を変えた回だけで裏付けたとみなす壊し方を捕まえる)、変異なしの単独の確かめが通ったときです。
+// passedAlone reports whether the ledger backs that test t has passed alone with its current
+// content and no mutant active: either both natural-order recording passes of one run passed
+// (passes that vary the map order are not counted, because they do not run the same way as an
+// evaluation launch; this catches the breakage that accepts the reordered passes alone as evidence
+// in the fail1 world), or an alone check with no mutant active passed.
 func passedAlone(w vWorld, t string, ledger []vExec) bool {
 	recs := map[int]int{}
 	for _, e := range ledger {
@@ -1584,11 +1680,13 @@ func passedAlone(w vWorld, t string, ledger []vExec) bool {
 	return false
 }
 
-// aloneFailedIn は aloneFailed を、実行 step(台帳の行の step)の行だけで見たものです。runner は、単独で通るかを
-// 実行ごとに、その実行の記録と単独の確かめで決めるので(testSource.rec と alone)、判定の起動がテストを一緒に
-// 実行したか単独で実行したかは、その起動と同じ実行の裏付けで決まります。決定的な世界では、同じ内容のテストの
-// 裏付けはどの実行でも同じですが、機械が止まって単独の確かめが時間切れになると(vToolchain)、前の実行で単独で
-// 通ったテストでも、その実行では一緒に実行します。
+// aloneFailedIn is aloneFailed restricted to the lines of run step (the step of a ledger line). The
+// runner decides in each run whether a test passes alone, from the recordings and alone checks of
+// that run (testSource.rec and alone), so whether an evaluation launch ran the tests together or
+// alone depends on the evidence of the same run as that launch. In a deterministic world the
+// evidence for a test with the same content is the same in every run, but when the machine stalls
+// and an alone check times out (vToolchain), even a test that passed alone in an earlier run is run
+// together in that run.
 func aloneFailedIn(w vWorld, t string, ledger []vExec, step int) bool {
 	var in []vExec
 	for _, e := range ledger {
@@ -1599,9 +1697,10 @@ func aloneFailedIn(w vWorld, t string, ledger []vExec, step int) bool {
 	return aloneFailed(w, t, in)
 }
 
-// aloneFailed は、テスト t が、いまの内容で、単独で通ることを裏付けられなかった(記録がどれも落ちず通ったことがなく、
-// 変異なしの単独の確かめが落ちたか時間切れになった)ことが台帳でわかるかを返します。そのテストを使う単位は、テスト元の
-// 全テストを一緒に実行して判定します。
+// aloneFailed reports whether the ledger shows that there was no evidence that test t passes alone
+// with its current content (there is no run in which its recordings passed, and an alone check with
+// no mutant active failed or timed out). A unit that uses such a test is evaluated by running all
+// tests of the test source together.
 func aloneFailed(w vWorld, t string, ledger []vExec) bool {
 	if passedAlone(w, t, ledger) {
 		return false
@@ -1611,13 +1710,16 @@ func aloneFailed(w vWorld, t string, ledger []vExec) bool {
 	})
 }
 
-// uninfected は、テスト t を、いまの内容といまのスコープで記録して、ミュータント id に感染しなかったことが、台帳で
-// 裏付けられるかを返します。同じ内容とスコープの記録がどれも落ちておらず、どれも id に感染しておらず、同じ実行の中で
-// recordPasses 回(自然の順の 2 回と、map の順を変えた昇順と降順の 2 回)記録しているときです(守り: 回どうしで
-// 食い違ったら絞らない。順を変えた回だけの感染も、ここで感染に数える)。自然の順の 2 回がどちらも包んだ map の range に
-// 来なかったなら、順を変えた回はなくてよい(順を変えても同じなので、runner は省く)。どちらか 1 回でも来たなら、昇順と
-// 降順の両方が要る(片方の順を別の順で代える壊し方と、片方の自然の回だけを見て省く
-// 壊し方を捕まえる)。
+// uninfected reports whether the ledger backs that test t was recorded with its current content and
+// the current scope without infecting mutant id. This holds when no recording with the same content
+// and scope failed, none infected id, and one run recorded it recordPasses times (2 passes in
+// natural order, and 2 that vary the map order, ascending and descending). This is the guard: if
+// the passes disagree, nothing is narrowed, and an infection seen only in a reordered pass also
+// counts as an infection here. If neither of the 2 natural-order passes reached a wrapped map
+// range, the reordered passes are not needed (reordering changes nothing, so the runner skips
+// them). If even one of them did, both the ascending and the descending pass are needed (this
+// catches the breakage that substitutes another order for one of the two, and the breakage that
+// skips them after looking at only one of the natural-order passes).
 func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
 	natural, maps := map[int]int{}, map[int]bool{}
 	reordered := map[int]map[string]bool{}
@@ -1646,19 +1748,27 @@ func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
 	return false
 }
 
-// infectionScope は、感染で選ぶ場合です。M0 の TestB と TestA での、M1 の TestA での結果と感染(する、しない、
-// 1 回目だけ、2 回目以降だけ、map の順を変えた回だけ、記録が落ちる)の組み合わせと、A が変異なしで落ちる世界を、--cross-package の 3 つと
-// --no-infection のあるなしで 1 回目に実行します。変更は、なし、B のテストの書き換え、A のテストの書き換え、F0 の
-// 書き換え(感染も選び直す)、A が環境で直る、で、2 回目は、変更なしなら設定のすべて、それ以外は 1 回目と同じ
-// --cross-package で --no-infection のあるなしです(感染しない組は、結果が pass のものだけを作る)。
+// infectionScope is the case of selecting tests by infection. The first run executes the
+// combinations of result and infection (infects, does not infect, only in the first pass, only in
+// the second and later passes, only in the passes that vary the map order, recording fails) of M0
+// in TestB and TestA and of M1 in TestA, and the worlds where A fails with no mutant active, under
+// the three forms of --cross-package, with and without --no-infection. The changes are: none,
+// rewriting B's tests, rewriting A's tests, rewriting F0 (which also picks the infections again),
+// and A being fixed by the environment. The second run uses all configurations if nothing changed,
+// and otherwise the same --cross-package as the first run, with and without --no-infection (pairs
+// that do not infect are generated only with the result pass).
 func infectionScope() vScope {
 	type pair struct{ out, inf string }
-	// {"fail", "fail"} は、記録が落ち、変異なしの単独の確かめで通り、ミュータントで落ちるテスト(単独で通ることの裏付けを通る)。
-	// fail1 は、記録の 1 回目だけが落ち、2 回目は感染しないテスト(片方の記録だけで単独で通る・感染しないとみなすと、
-	// 守りと単独の確かめを素通りする)。failhang は、記録が落ち、変異なしの単独の確かめが
-	// 時間切れになるテスト(時間切れを通ったとみなすと、止まらないテストを単独で使う)。{"fail", "order"} は、
-	// 自然の順の記録では感染せず、map の順を変えた回だけで感染し、判定の起動では落ちるテスト(FirstBig の形。順を変えた
-	// 回を見ないと、感染しなかったとみなして外す)。
+	// {"fail", "fail"} is a test whose recording fails, that passes the alone check with no mutant
+	// active, and that fails with the mutant active (it exercises the evidence that a test passes
+	// alone). fail1 is a test where only the first recording pass fails and the second does not
+	// infect (if one recording is enough to conclude that it passes alone or is not infected, it
+	// slips past the guard and the alone check). failhang is a test whose recording fails and whose
+	// alone check with no mutant active times out (if a timeout counts as a pass, a test that never
+	// finishes is used alone). {"fail", "order"} is a test that is not infected in the
+	// natural-order recordings, is infected only in the passes that vary the map order, and fails
+	// in the evaluation launch (the FirstBig form; without looking at the reordered passes it is
+	// taken as not infected and left out).
 	bPairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}, {"fail", "first"}, {"fail", "second"}, {"fail", "order"}, {"pass", "fail"},
 		{"fail", "fail"}, {"pass", "fail1"}, {"fail", "fail1"}, {"pass", "failhang"}, {"fail", "failhang"}}
 	a0Pairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}, {"fail", "first"}}
@@ -1675,12 +1785,16 @@ func infectionScope() vScope {
 			ws = append(ws, vWorld{brokenA: true, out0B: b.out, inf0B: b.inf, out0A: a0.out, inf0A: a0.inf, out1A: "pass"})
 		}
 	}
-	// 限った組(時間のため、A は感染しない合格だけで、変更は「変更なし」だけ)。どれも、ほかの世界では捕まえられない
-	// 壊し方と対にしてある。asc と desc は、片方の
-	// 順を別の順で代える壊し方、map2 は、順を変えた回を自然の順の 1 回目だけで決めて省く壊し方と、3 つ目の波を記録しない
-	// 壊し方、fail2 は、単独で通ることを自然の順の 1 回目の記録だけで裏付ける壊し方、fast は、速いテストを外す壊し方と、
-	// --no-infection の回に Uninfected の印を出す壊し方(速いテストだけで決めた Survived は Narrowed でないので使い回す)。
-	// 先に並べる(GOMUTATOR_VERIFY_FAST で壊し方を確かめるとき、早く当たるように)。
+	// Limited pairs (to save time, A only passes without infection, and the only change is "no
+	// change"). Each is paired with a breakage that no other world catches. asc and desc are for
+	// the breakage that substitutes another order for one of the two. map2 is for the breakage that
+	// decides to skip the reordered passes from the first natural-order pass alone, and the
+	// breakage that does not record the third wave. fail2 is for the breakage that accepts the
+	// first natural-order recording alone as evidence that a test passes alone. fast is for the
+	// breakage that leaves out fast tests, and the breakage that reports the Uninfected mark in a
+	// --no-infection run (a Survived decided only by fast tests is not Narrowed, so it is reused).
+	// They come first so that they are hit early when trying out breakages with
+	// GOMUTATOR_VERIFY_FAST.
 	limited := []pair{{"fail", "asc"}, {"fail", "desc"}, {"fail", "map2"}, {"fail", "fail2"}}
 	var lws []vWorld
 	for _, b := range limited {
@@ -1691,13 +1805,13 @@ func infectionScope() vScope {
 	change := func(w vWorld) []vChange {
 		cs := []vChange{{"変更なし", w}}
 		if w.inf0B == "failhang" || w.fast || slices.ContainsFunc(limited, func(b pair) bool { return b.inf == w.inf0B }) {
-			// 止まらないテストのある世界は、単独の確かめのたびに上限まで待つので、変更なしだけにする(時間のため)。
-			// 限った組も同じ。
+			// Worlds with a test that never finishes wait for the limit at every alone check, so
+			// use only "no change" for them (to save time). The same goes for the limited pairs.
 			return cs
 		}
 		for _, b := range bPairs {
 			if b.inf == "failhang" {
-				continue // 変更の先には入れない(同じ理由)
+				continue // not used as the target of a change (same reason)
 			}
 			n := w
 			n.tvB, n.out0B, n.inf0B = w.tvB+1, b.out, b.inf
@@ -1740,12 +1854,16 @@ func infectionScope() vScope {
 	return vScope{first: ws, firstCfg: first, change: change, secondFor: secondFor}
 }
 
-// stateScope は、B のテストが 3 本(TestB、TestBE、TestBV。どれも M0 を通る)の場合です。1 回目は、3 本それぞれの
-// M0 の結果と感染(感染して合格、感染して不合格、感染せずに合格)のすべてと、テストどうしの状態(TestB が汚し、TestBE が
-// 戻し、TestBV は汚れていると落ちる)のあるなしを、--cross-package のなしと全部の範囲、--no-infection のあるなしで
-// 実行します。絞った組が空でなく単位より小さい道と、絞った組だけが変異と関係なく落ちる道を通ります。
-// 変更は、なし、B のテストの書き換え(状態のあるなし、TestBE の感染、TestBV の結果を入れ替える)で、2 回目は、変更なしなら
-// 設定のすべて、それ以外は 1 回目と同じ --cross-package で --no-infection のあるなしです。
+// stateScope is the case where B has three tests (TestB, TestBE and TestBV, all covering M0). The
+// first run executes every combination of the result and infection of M0 in each of the three
+// (infected and passes, infected and fails, not infected and passes), with and without state shared
+// between the tests (TestB dirties it, TestBE cleans it, TestBV fails when it is dirty), without
+// --cross-package and in full mode, with and without --no-infection. It goes through the path where
+// the narrowed set of tests is not empty but smaller than the unit, and the path where only the
+// narrowed set fails regardless of the mutation. The changes are: none, and rewriting B's tests
+// (toggling the state, the infection of TestBE, or the result of TestBV). The second run uses all
+// configurations if nothing changed, and otherwise the same --cross-package as the first run, with
+// and without --no-infection.
 func stateScope() vScope {
 	type pair struct{ out, inf string }
 	pairs := []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}}

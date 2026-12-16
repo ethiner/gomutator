@@ -1,176 +1,343 @@
 # gomutator
 
-Go 向けの差分駆動ミューテーションテストツールです。変更したコードだけを回し、前回の結果を使い回して、再実行を速くすることを目指します。
+gomutator is a diff-driven mutation testing tool for Go. It makes small changes (mutations) to your code, runs your tests against each changed version (mutant), and reports the mutants that no test detects. It is designed to make repeated runs fast: it can evaluate only the code you changed, and it reuses previous results.
 
-> **状態:** プロトタイプです(マイルストーン 7 まで)。比較演算子(ポインターやインターフェースなどの `==` と `!=` は入れ替えだけ)、算術演算子、代入演算子(`+=` など)の置き換え、`if` と `for` の条件の true/false 化、文の削除、戻り値のゼロ値化を扱い(`--mutators` で種類を選べます)、全ミュータントを 1 回のビルドで判定します。各ミュータントは、それを通るテストのうち、変異の場所で値が元と変わる(感染する)テストだけを、1 本ずつ単独で実行して判定し(どれかが落ちれば Killed)、通るテストがなければ NoCoverage にします。埋め込むとビルドできない場所(結果の型の名前が関数の中の変数に隠される return のゼロ値など)は外して CompileError として報告し、スコアには含めません。`// Code generated ... DO NOT EDIT.` のある生成ファイルには変異を作りません。前回の結果を `.gomutator/` に保存し、何も変えずに再実行したら、ビルドもテストも実行せずに終わります(`--no-cache` で全部やり直せます)。`--since <ref>` で、ref からの変更(コミットしていない変更と未追跡のファイルを含む)と交差するミュータントだけを判定できます。
+> **Status:** prototype (up to milestone 7 of the [roadmap](#roadmap)).
 
-```bash
-go build -o gomutator.exe ./cmd/gomutator
-cd testdata/sample
-../../gomutator.exe run ./...
-```
+- **One build for all mutants.** All mutants are embedded in the sources, the test binary is built once, and the active mutant is selected at run time (mutant switching, also known as mutant schemata).
+- **Only the tests that matter.** Each mutant is evaluated only with the covering tests that change the value at the mutation site (weak mutation), and each test runs alone.
+- **Only the code you changed.** `--since <ref>` evaluates only the mutants that overlap the changes since a Git ref, including uncommitted changes and untracked files.
+- **Previous results are reused.** Results are saved in `.gomutator/`. If nothing has changed, running again finishes without building or testing anything.
+- **Your files are never modified.** Mutants are passed to the Go toolchain through a build overlay.
 
-結果は 1 行に 1 ミュータントずつ(判定、位置、mutator、置換、通るテストの数)出て、最後にスコアが出ます。`testdata/sample` では 34 個のうち 4 個が Survived になります(期待は `testdata/sample/README.md`)。
+## Installation
 
-ミュータントは、通るテストを全部実行するのではなく、変異の場所で値が元と変わる(感染する)テストだけで判定します。先に通るテストを 1 つずつ記録のモードで実行し(2 回か 4 回。map の range を自然の順で 2 回と、キーの昇順と降順で 1 回ずつ。自然の順の 2 回がどちらも通り、包んだ map の range に来なかったテストは、昇順と降順の回を省く)、`a <= b` を `a < b` にする変異なら a = b になるテストだけ、のように、値が変わるテストを調べます。値が変わらないテストでは、ミュータントは元と同じに動くので、実行しなくても検出しないとわかるためです(weak mutation)。どのテストでも値が変わらないミュータントは、遅いテストを実行せずに Survived にして(測った時間が 0.5 秒より短いテストは、記録で値が変わらなくても実行します)、行の末尾に「記録では値が変わらない」と出し、理由の見込みとして「値を変える入力がテストにないか、その式が評価されていないかもしれません」と添えます(テストの入力が境界を通っていない、という手がかりです。JSON では `statusReason`、GitHub のアノテーションではメッセージに出ます)。一部のテストだけを実行した Survived には「値が変わるものと速いものだけ実行」と出します。テストが時間や map の順などで決定的でないと、検出を落とすことがあるので、記録の回どうしで値の変わり方が食い違ったテストがあれば、そのミュータントでは、同じパッケージのテストを何も外しません。map の順を変えた回は、2 要素の map の順で決まる場所を拾うためのもので、判定の実行は自然の順のままです(記録しなかった実行で値が変わることもあるので、印は「記録した実行では値が変わらなかった」という意味です)。map の range を包むと変異なしのテストが落ちるパッケージ(割り当てを数えるテストや、呼び出し元の関数の名前を見るテスト)では、包みを外してビルドし直し、警告を出します。本体が `recover` や `runtime.Caller` などを直接呼ぶ range は、包むと意味が変わるので初めから包みません。
-
-**Killed の意味:** 判定もテストを 1 本ずつ単独で実行します(`go test -run '^TestX$'` と同じく、そのテストだけを 1 つのプロセスで)。Killed は「通るテストのどれかを、ミュータントを有効にして単独で実行すると落ちる」で、`KilledBy` のテストを単独で実行すれば検出を再現できます。感染したテストを、測った時間の短い順に実行し、最初に落ちたところで止めます。カバレッジも感染もテストを単独で取っているので、記録と判定で「テストを実行する」の意味がそろい、感染しないテストを外しても判定が変わりません(テストが決定的なら)。そのため、選んだテストを 1 つのプロセスで一緒に実行する前の版(と、ほかの多くのツール)とは、判定が両方の向きで変わることがあります。あるテストが変異で壊した状態で別のテストが落ちる、という検出はしません。逆に、単独なら落ちるが、前に動いたテストが用意した状態で落ちなくなる、という場合は検出します。記録が落ちたテストは、変異なしで単独に実行して通ることを確かめてから使い、名前を警告に出します。カバレッジの測定(並列に流す)で落ちたテストは、測定のあとで単独にもう一度だけ実行し、通れば単独で失敗するテストとみなさずに、ほかのテストと同じく使い、名前を警告に出します(負荷で 1 回揺れただけのテストで、下の遅い実行に入らないため)。単独で失敗するテスト(もう一度実行しても失敗するもの)があるパッケージ(と、記録も単独の確かめも落ちたテストを使うミュータント)は例外で、前と同じく、テストを 1 つのプロセスで一緒に実行して判定します(このときの Killed は「一緒に実行して落ちる」で、判定に使ったテストは全テストです。警告を出します)。`--no-infection` を付けると、感染で選ばずに、通るテストを全部 1 本ずつ単独で実行します(比べるときと、問題を切り分けるとき用。前回に感染で選んで出した判定(Killed、Survived、Timeout)は使い回さずにやり直します。逆に、`--no-infection` で出した Survived は、付けない回では使い回さずにやり直して、印を出します。付けた回は、記録しないので「記録では値が変わらない」を出しません)。
-
-**起動ごとの固定費:** テストを 1 本ずつ起動するので、起動ごとにかかる時間(TestMain やパッケージの初期化)を、起動の回数だけ払います(記録でテストごとに 2〜4 回、判定でミュータントごとに感染したテストの本数と速いテストの本数まで。前の版はミュータントごとに 1 回)。gomutator 自身は TestMain が軽いので速くなりましたが、TestMain が重いパッケージでは前の版より遅くなります(TestMain で 0.7 秒眠る、テスト 13 本、ミュータント 28 個のパッケージで、前の版 17.5 秒、この版 36.3 秒、`--no-infection` 43.0 秒)。
-
-`--format` で結果の形式を変えられます。`--output` を付けると、標準出力ではなくファイルに UTF-8 で書きます(PowerShell 5.1 の `>` は UTF-16 になるため)。
+Go 1.27 or later is required.
 
 ```bash
-# mutation-testing-elements の JSON。HTML のビューアで読めます
-../../gomutator.exe run --format json --output ~/mutation.json ./...
-# GitHub Actions のアノテーション。検出できなかったミュータントの行に警告が付きます
-../../gomutator.exe run --format github ./...
+go install github.com/ethiner/gomutator/cmd/gomutator@latest
 ```
 
-### 変異を止める注釈
+Or build it from a checkout (use `-o gomutator.exe` on Windows):
 
-直す気のない Survived(等価な変異、防御のためのコード、ログなど)は、ソースの注釈で止められます。止めたミュータントは判定せず、`Ignored` として理由と一緒に結果に出し、スコアには入れません。`--min-score` を高めにしたまま、CI で回し続けるためのものです。
+```bash
+go build -o gomutator ./cmd/gomutator
+```
+
+## Usage
+
+Run it in the directory of your module:
+
+```bash
+gomutator run ./...                # evaluate all mutants
+gomutator run --since main ./...   # only the mutants that overlap the changes since main
+gomutator run --dry-run ./...      # only list the mutants, without building or testing
+gomutator help                     # show all flags
+```
+
+There is a small target module in `testdata/sample`. Running gomutator there prints one mutant per line (verdict, position, mutator, replacement, and number of covering tests), with the score at the end:
+
+```text
+Killed       sample.go:19:13 ROR >= → < (tests: 1)
+Killed       sample.go:19:13 ROR >= → <= (tests: 1)
+Survived     sample.go:19:13 ROR >= → > (tests: 1; value unchanged while recording)
+...
+
+Mutants: 34 (Killed 30, Survived 4, Timeout 0, NoCoverage 0, CompileError 0). Score: 88.2% of 34 (excluding CompileError)
+```
+
+4 of the 34 mutants survive. `testdata/sample/README.md` lists the expected results.
+
+### Verdicts
+
+| Verdict | Meaning | Score |
+|---|---|---|
+| `Killed` | One of the covering tests fails when it is run alone with the mutant active | detected |
+| `Timeout` | A test binary did not finish within its [limit](#timeouts-and-parallelism) | detected |
+| `Survived` | No test detected the mutant | not detected |
+| `NoCoverage` | No test covers the mutant | not detected |
+| `CompileError` | The code does not build with the mutant embedded (for example, a zero value for a `return` whose result type name is shadowed by a variable in the function). The site is excluded from the build | not counted |
+| `Ignored` | Ignored by a [directive](#ignoring-mutants-with-directives) or by [`--skip-calls`](#excluding-files-and-calls) | not counted |
+| `Pending` | Listed by `--dry-run` and not evaluated | not counted |
+
+### Mutators
+
+| Mutator | Mutations |
+|---|---|
+| `ROR` | Replaces comparison operators. For pointers, interfaces, and other types that are not ordered, `==` and `!=` are only swapped |
+| `AOR` | Replaces arithmetic operators and assignment operators such as `+=` |
+| `COND` | Makes the condition of an `if` or `for` true or false |
+| `STMT` | Deletes a statement |
+| `ZERO` | Makes return values zero values |
+
+All of them are used by default. Select some of them with `--mutators` (for example, `--mutators ROR,COND`). No mutants are created in generated files (those with `// Code generated ... DO NOT EDIT.`).
+
+### Output formats
+
+`--format` selects the output format. `--output` writes to a file in UTF-8 instead of stdout (`>` in PowerShell 5.1 writes UTF-16).
+
+```bash
+# mutation-testing-elements JSON, readable by its HTML viewer
+gomutator run --format json --output ~/mutation.json ./...
+# GitHub Actions annotations: a warning on the line of each undetected mutant
+gomutator run --format github ./...
+```
+
+### Failing in CI
+
+Without further flags, the exit code is 0 even if mutants survive. To fail in CI, use `--min-score <n>` (0 to 100). If the score is below this value, gomutator exits with code 1 after writing the results.
+
+```bash
+gomutator run --min-score 80 ./...
+```
+
+### Listing mutants without evaluating them
+
+`--dry-run` only prints the mutants to evaluate (with the status `Pending`) and their counts per mutator and per package. It builds and tests nothing, and it does not read or write `.gomutator/`. It does load and type-check the packages, so `go list` runs, and the C compiler may run for cgo packages.
+
+Filters such as `--since` and `--mutators` still apply, so you can see how many mutants there are and where before deciding what to exclude, or estimate how heavy a run will be. Because previous results are not read, the number is an upper bound that includes mutants whose previous results can be reused (from the second run on, fewer mutants are normally evaluated). It works with `--format json` but not with `--format github`.
+
+### Progress
+
+During a long run, progress is printed to stderr, so the results on stdout (such as those of `--format json`) are not affected.
+
+- If stderr is a terminal, one line such as `[3/12] example.com/foo evaluating 37/120 2m31s` is rewritten every second.
+  - It shows the number of the package among those to evaluate, the phase of the work (building, measuring coverage, recording infection, evaluating, and so on), the number of finished mutants in the current batch, and the elapsed time.
+  - It is cleared before results and warnings are printed.
+- Otherwise (CI logs, pipes, mintty of Git Bash), nothing is printed for the first 30 seconds. After that, the following lines are printed.
+  - One line when work on a package starts (including the package being worked on when the 30 seconds are over).
+  - One line every 30 seconds with the number of finished mutants in the batch and the number of launches.
+  - Nothing for packages whose previous results are reused as is.
+  - The lines start with `gomutator progress: `. Error lines start with `gomutator: `, so searching a log for `^gomutator: ` does not match progress lines.
+- If the environment variable `CI` is not empty, or if `TERM=dumb`, the non-terminal style is used even on a terminal (so that rewritten lines do not pile up in the log of a CI that allocates a PTY).
+- `--no-progress` turns it off, and `--dry-run` never prints it. Use `--no-progress` in scripts that expect nothing on stderr from runs longer than 30 seconds.
+
+## Excluding mutants
+
+### Ignoring mutants with directives
+
+Surviving mutants that you do not intend to fix (equivalent mutants, defensive code, logging, and so on) can be ignored with directives in the source. Ignored mutants are not evaluated. They appear in the results as `Ignored` with the reason and do not count toward the score, so you can keep a high `--min-score` in CI.
 
 ```go
 func Clamp(x, lo, hi int) int {
-	if x < lo { //gomutator:ignore ROR:<= x == lo のときは lo と x が同じ値で、どちらを返しても同じ
+	if x < lo { //gomutator:ignore ROR:<= if x == lo, both values are the same, so it does not matter which is returned
 		return lo
 	}
-	//gomutator:ignore STMT 記録だけで、結果は変わらない
+	//gomutator:ignore STMT only records a metric; the result does not change
 	metrics.Inc("clamp")
 	...
 }
 
-//gomutator:ignore all 起動時にだけ呼ぶ防御のためのコード
+//gomutator:ignore all defensive code that is only called at startup
 func mustConfig() Config { ... }
 ```
 
-- 形は `//gomutator:ignore <mutator,…|all> <理由>` です(`//` と `gomutator` のあいだに空白を入れません。gofmt が崩さず、godoc の本文にも出ない形です)。区切りの空白は、全角の空白でもかまいません。mutator は `ROR,STMT` のようにカンマで区切り(大文字と小文字は区別しません)、`all` ですべてです。理由は省けません。
-- `ROR:<=` のように `名前:置換` と書くと、その置換のミュータントだけを止めます。等価な変異はふつう置換の 1 つだけなので(上の例では `<` を `<=` にしたものだけ)、`ROR` と書くと、見分けられるはずのほかの 4 つの置換まで止めてしまいます。置換を選べるのは ROR(`<` `<=` `>` `>=` `==` `!=`)、COND(`true` `false`)、AOR(`+` `-` `*` `/` `+=` `-=` `*=` `/=`。1 行に複数の演算子があるとき)です。
-  - 置換は、結果の行の `→` の右側です。`AOR:-` は `+ → -` を止め、`- → +` は止めません。元の演算子でも選ぶときは `AOR:-→+` のように `名前:元→置換` と書きます(`→` の代わりに `->` も書けます。ROR と AOR だけ)。AOR は `/` と `%` のどちらも `*` にするので、`%` だけを止めるには `AOR:%→*` と書きます。ROR は元 1 つに置換が 5 つあるので、`ROR:==→*` と書くと、元が `==` のもののすべての置換を止めます(AOR の `*` は掛け算なので、この形は ROR だけです)。
-  - `AOR:-` のように置換だけで選んだ注釈の範囲に、元がその置換と同じミュータント(`- → +`)が、どの注釈でも止まらずに残るときは、取り違えかもしれないので警告を出します。置換の意味で正しいなら、`AOR:+→-` のように元も書くと、警告は消えます。関数とファイルの範囲の注釈は、置換で当たったものがあれば警告を出しません(広い範囲には、注釈と関係のない元の演算子がふつうにあるため)。
-- 置き場所で効く範囲が決まります。
-  - 行の末尾なら、その行と、その行で始まるか終わる文を消す STMT です(`use(a,⏎b) //gomutator:ignore STMT …` のように、gofmt の流儀で閉じかっこのあとに書いても、文の先頭の STMT に効きます)。複数行の文のほかの行の演算子は止めません(書いた行と違う行のものを黙って止めないため)。
-  - 独立した行なら、次の行(コメントが続くなら、そのまとまりの次の行)と、その行で始まる文の全体です。次の行がラベルだけなら、ラベルの次の文です。
-  - 文が複数の行にわたるときは、その全体です。ただし `if`、`for`、`switch`、`select`、`case` は本体の前(条件や式)まで、関数リテラルの本体は除きます。本体の中の文には、それぞれ注釈を書きます。
-  - 関数(トップレベルの宣言)の doc コメントの中なら、その全体です。トップレベルの `var ( ... )` の中の 1 つの宣言の上なら、その宣言の全体です(`f = func(…) {…}` の本体も含む。同じ組のほかの宣言には効きません。関数の中の `var` は文として扱い、関数リテラルの本体は含めません)。
-  - 行と文の範囲は、結果に出るミュータントの位置で比べます。
-- ファイル全体は `//gomutator:file-ignore <mutator,…|all> <理由>` です(ファイルのどこに書いても同じです)。
-- 書き方の誤り(知らない mutator や置換、理由がない、知らない注釈)と、何も止めていない注釈は、警告を出して効かせません(`--mutators` で絞ったときは、何も止めていない注釈の警告は出しません)。
-- 注釈はコメントなので、足しても外しても前回の結果は捨てません。ほかのミュータントは前回の結果をそのまま使い、外したミュータントも、前に判定した結果があればそれを使います。
+- The form is `//gomutator:ignore <mutator,…|all> <reason>`, with no space between `//` and `gomutator` (gofmt leaves this form alone, and it does not appear in godoc). Full-width spaces are accepted as separators too. Separate mutators with commas, as in `ROR,STMT` (not case-sensitive); `all` means all of them. The reason is required.
+- `name:replacement`, as in `ROR:<=`, ignores only the mutant with that replacement. Usually only one of the replacements is equivalent (in the example above, only changing `<` to `<=`), and writing just `ROR` would also ignore the other four, which tests can detect. Replacements can be selected for ROR (`<` `<=` `>` `>=` `==` `!=`), COND (`true` `false`), and AOR (`+` `-` `*` `/` `+=` `-=` `*=` `/=`, for lines with several operators).
+  - The replacement is the right-hand side of `→` in the results. `AOR:-` ignores `+ → -`, not `- → +`. To select the original operator as well, write `name:original→replacement`, as in `AOR:-→+` (`->` can be used instead of `→`; only for ROR and AOR). AOR changes both `/` and `%` to `*`, so to ignore only `%`, write `AOR:%→*`. ROR has five replacements for each original, so `ROR:==→*` ignores all replacements of `==` (only for ROR, because `*` in AOR is multiplication).
+  - If a directive selects by replacement only, as in `AOR:-`, and its range contains a mutant whose original is that operator (`- → +`) and that no directive ignores, a warning is printed, because the two may have been mixed up. If you do mean the replacement, write the original too, as in `AOR:+→-`, to silence the warning. For directives that apply to a function or a file, there is no warning if some mutant matched the replacement (a wide range normally contains unrelated uses of the operator).
+- Where the directive is placed decides its range.
+  - At the end of a line: the mutants of that line, and the STMT mutants that delete a statement starting or ending on that line (so a directive after the closing parenthesis in the style of gofmt, as in `use(a,⏎b) //gomutator:ignore STMT …`, applies to the STMT mutant at the start of the statement). Operators on the other lines of the statement are not ignored, so that nothing is silently ignored on a line other than the one with the directive.
+  - On a line of its own: the next line (or, if more comments follow, the line after the comment group) and the whole statement that starts there. If the next line has only a label, the statement after the label.
+  - A statement that spans several lines is covered as a whole. However, `if`, `for`, `switch`, `select`, and `case` are covered only up to their body (the condition or the expressions), and the bodies of function literals are excluded. Put a directive on each statement in the body instead.
+  - In the doc comment of a function (a top-level declaration): the whole declaration. Above one declaration in a top-level `var ( ... )`: that whole declaration (including the body in `f = func(…) {…}`, but not the other declarations in the group). A `var` inside a function is treated as a statement, so the bodies of function literals are excluded.
+  - Lines and statement ranges are compared with the positions of the mutants in the results.
+- For a whole file, use `//gomutator:file-ignore <mutator,…|all> <reason>` (anywhere in the file).
+- Mistakes (an unknown mutator, replacement, or directive, or a missing reason) and directives that ignore nothing produce a warning and have no effect (when the mutators are restricted with `--mutators`, there is no warning about directives that ignore nothing).
+- Directives are comments, so adding or removing them does not discard previous results. The other mutants keep their previous results, and a mutant that is no longer ignored uses its earlier result if there is one.
 
-### ファイルと呼び出しを外す
+### Excluding files and calls
 
-注釈を書くまでもなく、まとめて対象から外したいものは、フラグで外します。どちらもスコアには入りません。
+To exclude things in bulk without writing directives, use flags. Neither kind counts toward the score.
 
-- `--exclude-files` で外したファイルのミュータントは作らないので、結果にも出ません(注釈と違って `Ignored` にもなりません)。外したファイルとミュータントの数は、text と github の最後に `--exclude-files で外したファイル 2 個(ミュータント 37 個。…)` の 1 行で出します(`--since` のときは変更範囲の分だけ。json には出ません)。広すぎるパターンが残っていないかは、この行で確かめてください。
-- `--skip-calls` で外した文は、既定で外すので、外したことが見えるように、`Ignored`(text では `(--skip-calls: log.Println)`)として結果に出します。
+- Files excluded with `--exclude-files` get no mutants, so nothing appears in the results (unlike with directives, not even as `Ignored`). The number of excluded files and mutants is printed in one line at the end of the text and github output, such as `Files excluded by --exclude-files: 2 (mutants: 37; …)` (with `--since`, only for the changed ranges; json does not include it). Use this line to check that no pattern is too broad.
+- Statements left out by `--skip-calls` are left out by default, so they appear in the results as `Ignored` (in text, `(--skip-calls: log.Println)`) to make this visible.
 
 ```bash
-# 生成したファイルとモック、古いパッケージを外す
-../../gomutator.exe run --exclude-files '*_gen.go,mock_*.go,internal/legacy/' ./...
-# 既定の呼び出しに加えて、メトリクスの記録も STMT で消さない
-../../gomutator.exe run --skip-calls default,example.com/metrics.Inc ./...
+# exclude generated files, mocks, and an old package
+gomutator run --exclude-files '*_gen.go,mock_*.go,internal/legacy/' ./...
+# in addition to the default calls, do not delete calls that record metrics
+gomutator run --skip-calls default,example.com/metrics.Inc ./...
 ```
 
-- `--exclude-files <パターン,…>` は、合うファイルにミュータントを作りません。何度でも書けます。
-  - `/` を含まないパターンはファイル名で(`*_gen.go`)、含むパターンはカレントディレクトリからの相対パスで(`internal/legacy/*.go`)比べます。カレントディレクトリの `main.go` だけを外すときは `./main.go` と書きます(`main.go` はどのディレクトリの `main.go` にも合います)。
-  - `**` は 0 個以上のディレクトリに合い(`cmd/**/main.go`)、`/` で終わるパターンはその下のすべてです(`internal/legacy/`)。
-  - 大文字と小文字は区別します。Windows では `\` も区切りとして読みます。
-  - `// Code generated ... DO NOT EDIT.` のある生成ファイルは、指定しなくても外れています。
-  - どのファイルにも当たらないパターンは、書き誤りかもしれないので警告を出します。
-- `--skip-calls <パターン,…>` は、その関数を呼ぶだけの文を STMT で消しません。何度でも書けます。
-  - パッケージパス(`log/slog`)か、`パッケージパス.名前`(`fmt.Print*`)で書きます。メソッドは `型.名前`(`log.Logger.Print*`)です。名前には `*` などのパターンを使えます。`*` は `.` を越えないので、`example.com/metrics.Inc*` は関数の `Inc` や `IncBy` に合い、型 `IncomeReport` のメソッドには合いません。
-  - パッケージは、コードでの呼び方(`slog.Info`)ではなくパス(`log/slog.Info`)で書きます。どの呼び出しの文にも合わないパターンは、書き誤りかもしれないので警告を出します(既定のリストのものは出しません)。
-  - 省略したときは、次の既定のリスト(`log` と `log/slog` のログ)を使います。診断のためのログは、引数に副作用がなければ、消してもテストで見分けにくく、見分けたい振る舞いでもないので、Survived の雑音になるためです。
-    - `log.Print*`、`log.Logger.Print*`
-    - `log/slog.Debug*`、`log/slog.Info*`、`log/slog.Warn*`、`log/slog.Error*`、`log/slog.Log*`
-    - `log/slog.Logger.Debug*`、`log/slog.Logger.Info*`、`log/slog.Logger.Warn*`、`log/slog.Logger.Error*`、`log/slog.Logger.Log*`(`With` や `Enabled` などのログを書かないメソッドは入れません)
-  - 既定のリストに入れていないものがあります。
-    - `fmt.Print*` は、CLI の出力や、Example の `// Output:` で確かめる出力そのもののことがあります。標準出力への表示を外したいときは、`--skip-calls default,fmt.Print*` と書きます。
-    - `log.Fatal*` と `log.Panic*` は、プログラムを止めるので、消すと制御の流れが変わります。
-    - `fmt.Fprint*` は、HTTP の応答やファイルへの書き込みのような本当の出力のことが多いです。
-    - `log.SetOutput` などの設定は、出力そのものではありません。
-  - `default` は既定のリスト、`none` は何も外さないことです。`--skip-calls example.com/metrics.Inc` だけを書くと既定のリストは使わないので、足すときは `default,…` と書きます。
-  - 外した文は、呼び出し先と一緒に `Ignored` として出します(json の `statusReason` は「--skip-calls で外した、log.Println を呼ぶだけの文」)。text と github の最後には、その数の行を出します。
-  - 外すのは、受け手と引数の式に副作用を持ち得るものがない文だけです。副作用を持ち得るのは、関数の呼び出し(型の変換と、`len` などの副作用のない組み込みを除く)と、チャネルの受信と、関数リテラルです。`log.Println("drop", q.Pop())`、`slog.Info("n", "v", c.Add(1))`、`getLogger().Info("x")` は、消すと `q.Pop()` などの副作用も消えてテストで見分けられるので、これまでどおり STMT を作ります。
-  - 次のものは見ていないので、副作用があっても外れます(どちらもまれです): panic し得る式(型アサーション `x.(int)`、割り算、範囲外の添字、nil の参照)と、ロガーが中で呼ぶメソッド(引数の型の `String`、`Error`、`LogValue`)。
-  - 逆に、副作用のない標準の関数でも、呼び出しなので外れません。`slog.Info("x", slog.String("k", v))`、`slog.Info("x", "d", time.Since(t))`、`log.Default().Printf(...)` は STMT を作ります(検出を減らさないほうに倒しています)。
-  - 外すのは文の削除(STMT)だけです。呼び出しの引数の中の変異(`log.Printf("%d", a+b)` の `+`)は、そのまま作ります。
-- どちらも、前回の結果のキーには入れません。外すのをやめた回は、外していたミュータントだけを判定し、ほかのミュータントは前回の結果を使います(パッケージのすべてのファイルを外していたときは、そのパッケージの前回の結果をそのまま使います)。
+`--exclude-files <pattern,…>` creates no mutants in matching files. It can be given more than once.
 
-`--dry-run` を付けると、判定せずに、判定するミュータントの一覧(状態は `Pending`)と、mutator ごととパッケージごとの数だけを出します。ビルドもテストもせず、`.gomutator/` も読み書きしません(パッケージの読み込みと型検査はするので、go list は動きます。cgo のパッケージでは C コンパイラも動くことがあります)。`--since` や `--mutators` などの絞り込みはそのまま効くので、どこにいくつ変異が出るかを見てから除外を決めたり、実行の重さを見込んだりするのに使えます。前回の結果を見ないので、数は、前回の結果をそのまま使えるものも含んだ、判定する数の上限です(2 回目からの実行は、ふつうこれより少なく判定します)。`--format json` でも出せます(`--format github` とは一緒に使えません)。
+- A pattern without `/` is compared with the file name (`*_gen.go`), and one with `/` with the path relative to the current directory (`internal/legacy/*.go`). To exclude only the `main.go` of the current directory, write `./main.go` (`main.go` matches the `main.go` of any directory).
+- `**` matches zero or more directories (`cmd/**/main.go`), and a pattern that ends with `/` matches everything below (`internal/legacy/`).
+- Patterns are case-sensitive. On Windows, `\` is accepted as a separator too.
+- Generated files with `// Code generated ... DO NOT EDIT.` are excluded without being specified.
+- A pattern that matches no file produces a warning, because it may be a typo.
+
+`--skip-calls <pattern,…>` keeps STMT from deleting statements that only call one of these functions. It can be given more than once.
+
+- Write a package path (`log/slog`) or `package path.name` (`fmt.Print*`). For a method, the name is `Type.Method` (`log.Logger.Print*`). Names can contain wildcards such as `*`. `*` does not match `.`, so `example.com/metrics.Inc*` matches the functions `Inc` and `IncBy` but not the methods of the type `IncomeReport`.
+- Write the path of the package (`log/slog.Info`), not the name used in the code (`slog.Info`). A pattern that matches no call statement produces a warning, because it may be a typo (except for those in the default list).
+- If the flag is omitted, the following default list is used (logging with `log` and `log/slog`). Deleting a diagnostic log call whose arguments have no side effects is hard to detect with tests and is not a behavior worth detecting, so it would only add noise as Survived.
+  - `log.Print*`, `log.Logger.Print*`
+  - `log/slog.Debug*`, `log/slog.Info*`, `log/slog.Warn*`, `log/slog.Error*`, `log/slog.Log*`
+  - `log/slog.Logger.Debug*`, `log/slog.Logger.Info*`, `log/slog.Logger.Warn*`, `log/slog.Logger.Error*`, `log/slog.Logger.Log*` (methods that do not write logs, such as `With` and `Enabled`, are not included)
+- The following are not in the default list.
+  - `fmt.Print*`, because it may be the actual output of a CLI or the output that the `// Output:` of an Example checks. To leave out printing to stdout, write `--skip-calls default,fmt.Print*`.
+  - `log.Fatal*` and `log.Panic*`, because they stop the program, so deleting them changes the control flow.
+  - `fmt.Fprint*`, because it is often real output, such as an HTTP response or a write to a file.
+  - Configuration such as `log.SetOutput`, because it is not output itself.
+- `default` is the default list, and `none` leaves nothing out. `--skip-calls example.com/metrics.Inc` alone does not use the default list. To add to it, write `default,…`.
+- Statements left out are reported as `Ignored` with the function they call (in json, `statusReason` says `statement that only calls log.Println, skipped by --skip-calls (STMT was not evaluated)`). The text and github output ends with a line that gives their number.
+- A statement is left out only if its receiver and arguments contain nothing that may have side effects: function calls (other than type conversions and builtins without side effects such as `len`), channel receives, and function literals. Deleting `log.Println("drop", q.Pop())`, `slog.Info("n", "v", c.Add(1))`, or `getLogger().Info("x")` would also remove side effects such as that of `q.Pop()`, which tests can detect, so their STMT mutants are still created.
+- The following are not checked, so a statement is left out even if they have side effects (both are rare): expressions that may panic (a type assertion `x.(int)`, division, an index out of range, a nil dereference) and methods that the logger calls internally (`String`, `Error`, and `LogValue` of the argument types).
+- Conversely, calls to standard functions without side effects still count as calls, so the statement is not left out. STMT mutants are created for `slog.Info("x", slog.String("k", v))`, `slog.Info("x", "d", time.Since(t))`, and `log.Default().Printf(...)` (this errs toward not losing detections).
+- Only statement deletion (STMT) is left out. Mutations inside the arguments (the `+` in `log.Printf("%d", a+b)`) are still created.
+
+Neither flag is part of the key of the previous results. When you stop excluding something, only the mutants that had been excluded are evaluated, and the others use their previous results (if all files of a package had been excluded, the previous results of that package are used as they are).
+
+## How mutants are evaluated
+
+### Overview
+
+1. **Embed.** The target packages are loaded and type-checked, and the mutants are embedded in copies of the sources, which the go command reads through an overlay. With `--since`, only the mutants that overlap the changes are evaluated.
+2. **Reuse.** If the package and everything its tests depend on are unchanged, all its previous results are used, and the remaining steps are skipped.
+3. **Measure coverage.** A coverage binary is built from the original sources, and each test of the package is run alone to find the tests that cover each mutant. Previous results are then reused for the mutants whose function and covering tests have not changed (for a Killed mutant, the test that detected it is enough).
+4. **Build.** One test binary that contains all mutants of the package is built. If the build fails, the site that causes the error is excluded (its mutants become CompileError), and the build is tried again.
+5. **Record.** The covering tests are run alone with no mutant active to find the mutants whose value each test changes.
+6. **Evaluate.** For each mutant, those tests and the fast ones are run alone, one at a time, with the mutant selected by an environment variable. The first failure or timeout ends the evaluation of that mutant.
+
+Steps 2 to 6 are done for one package at a time. The results are then saved in `.gomutator/`.
+
+### Selecting tests
+
+A mutant is not evaluated with all the tests that cover it but only with those that change the value at the mutation site (that infect the mutant). To find them, gomutator first runs each covering test alone in a record mode. For a mutation of `a <= b` to `a < b`, for example, only tests with a = b change the value. If a test does not change the value, the mutant behaves the same as the original, so the test cannot detect it, and there is no need to run it (weak mutation).
+
+- Each test is recorded 2 or 4 times: twice with map ranges in the natural order, and once each in ascending and descending key order. The latter two are skipped for a test that passed both natural-order runs without reaching a wrapped map range.
+- If no test changes the value, the mutant is marked Survived without running the slow tests. Tests that took less than 0.5 seconds when measured are run even if they did not change the value while recording.
+  - The line ends with `value unchanged while recording`, and the likely reason is given: the tests may lack an input that changes the value, or the expression may never be evaluated. This is a hint that no test input reaches the boundary. In JSON it appears in `statusReason`, and in GitHub annotations in the message.
+  - The mark means "the value did not change in the recording runs". The value may still change in a run that was not recorded.
+- A Survived mutant for which only some of the covering tests were run is marked `only infected and fast tests were run`.
+- If tests are not deterministic, for example because they depend on time or map order, detections can be missed. If the recordings of a test disagree about whether the value changed for a mutant, none of the tests in the same package is left out for that mutant.
+- The runs with varied map order are there to catch sites that depend on the order of a map with 2 elements. Runs that evaluate mutants keep the natural order.
+- In some packages, wrapping map ranges makes tests fail with no mutant active (tests that count allocations or look at the name of the calling function). In that case, gomutator removes the wrappers, builds again, and prints a warning. Ranges whose body directly calls `recover`, `runtime.Caller`, and the like are never wrapped, because that would change their meaning.
+
+### What Killed means
+
+Evaluation also runs each test alone, in its own process, as `go test -run '^TestX$'` does. Killed means that one of the covering tests fails when run alone with the mutant active, so you can reproduce the detection by running the `KilledBy` test alone. The tests that change the value are run from the shortest to the longest measured time, stopping at the first failure.
+
+Coverage and infection are also determined by running each test alone, so "running a test" means the same while recording and while evaluating. Leaving out tests that do not infect the mutant therefore does not change the verdict, as long as the tests are deterministic.
+
+Verdicts can differ in both directions from those of tools that run the selected tests together in one process (many other tools, and earlier versions of gomutator):
+
+- A failure of one test caused by state that the mutation broke in another test is not detected.
+- Conversely, a test that fails alone but would pass with the state prepared by an earlier test does detect the mutant.
+
+Tests that do not pass reliably are handled as follows.
+
+- A test whose recording failed is run alone with no mutant active to check that it passes before it is used, and a warning names it.
+- A test that failed during the coverage measurement (which runs in parallel) is run alone once more after the measurement. If it passes, it does not count as a test that fails alone and is used like any other test, and a warning names it. This keeps a single flake under load from triggering the slow path below.
+- The exception is a package that has a test that fails alone (and fails again when retried), and mutants that use a test that failed both the recording and the check alone. These are evaluated by running tests together in one process. Killed then means "fails when run together", all tests are used for the verdict, and a warning is printed.
+
+`--no-infection` turns off the selection and runs every covering test, each one alone (for comparison and troubleshooting). Previous verdicts that were selected by infection (Killed, Survived, Timeout) are not reused in such a run. Conversely, Survived from a run with `--no-infection` is evaluated again without it so that the mark can be shown. A run with the flag does not record, so it never reports `value unchanged while recording`.
+
+### Fixed cost per launch
+
+Each launch of a test binary costs time (TestMain and package initialization), and tests are launched one at a time: 2 to 4 launches per test for recording, and, for each mutant, up to as many launches as there are tests that infect it and fast tests. Earlier versions launched once per mutant.
+
+gomutator itself became faster, because its TestMain is light, but packages with a heavy TestMain are slower than before. For a package with 13 tests, 28 mutants, and a TestMain that sleeps for 0.7 seconds, the earlier version took 17.5 seconds, this one takes 36.3 seconds, and `--no-infection` takes 43.0 seconds.
+
+### Timeouts and parallelism
+
+The limit applies to one launch of a test binary and is decided from the tests that the launch runs. Because tests are launched one at a time, a single mutant can wait as many times as it has tests to run. A launch that exceeds its limit results in Timeout (counted as detected).
+
+- **A launch with a single test:** 3 times the time of that test in the coverage measurement, plus 5 seconds.
+  - The measurement runs as many tests at once as when running mutants, so the slowdown under parallel load is included. For a test that failed in the measurement and passed when run alone once more, the longer of the following is used: the time of the failed run, and the time of the retry (which ran without load) multiplied by the number of tests run at once.
+  - Mutants run in a binary that contains the instrumentation of all mutants, so a test with a lot of instrumentation in its loops can be many times slower than in the measurement. If the time it took to run only that test in the same binary with no mutant active (while recording infection, or while checking that it passes alone) is longer, 3 times that time plus 5 seconds is used instead. Recording is slower because it compares values, so for tests of the package itself, this time is capped at the time of a single run of all tests with no mutant active.
+- **A launch that runs all tests together** (because some test fails alone): 3 × min(P × T, max(T, S)) + 5 seconds, where T is the time of a single run of all tests with no mutant active, S is the sum of the times of all tests in the coverage measurement, and P is the number of tests run at once (T is measured without load, so it is multiplied by P to allow for load).
+- **A launch that runs all tests of another package together** (with `--cross-package`): 3 × max(S, T) + 5 seconds, with S and T of that package (all its tests are always run with no mutant active first).
+
+A mutation that only makes a test 5 seconds slower or more can also result in Timeout (for short tests, the slack is the 5 seconds that are added).
 
 ```bash
-../../gomutator.exe run --dry-run ./...
+gomutator run --timeout 30s --parallel 2 ./...
 ```
 
-長い実行のあいだは、進み具合を標準エラーに出します(標準出力の結果は汚さないので、`--format json` の出力はそのまま使えます)。
+- `--timeout 30s` sets the same limit for all packages, and `--parallel 2` changes the number of test binaries run at once. They are useful when many mutants never stop (such as those that make the condition of a `for` true) or when the CI machine has few CPUs.
+- By default, half the number of CPUs, up to 6, run at once (`gomutator help` shows the value for your machine). If too many run at once, tests become slower and can exceed the limit, so mutants that would finish become Timeout. The limit is based on a coverage measurement with the same parallelism, but it cannot account for a load that is heavier while running mutants than while measuring. Tests that take 1 to 10 seconds and use several CPU cores are especially prone to this: in the measurement they run next to lighter tests, but when running mutants they run next to each other.
+- A mutant that timed out last time is evaluated again if this run's limit is longer (so that a Timeout from a run with a short `--timeout` does not stay in later runs).
 
-- 標準エラーが端末なら、`[3/12] example.com/foo 判定 37/120 2m31s` のような 1 行を毎秒書き直します。
-  - 中身は、判定するパッケージの何番目か、作業の段階(ビルド、カバレッジの測定、感染の記録、判定など)、判定の組の終わった数、経過時間です。
-  - 結果や警告を出す前に、この行を消します。
-- 端末でないとき(CI のログ、パイプ、Git Bash の mintty)は、初めの 30 秒は何も出しません。30 秒を超える実行では、そこから次の行を出します。
-  - 作業をするパッケージを始めたときに 1 行(30 秒を過ぎたときに作業中のパッケージも、そこで 1 行)。
-  - 30 秒ごとに、判定の組の終わった数と起動の回数の入った 1 行。
-  - 前回の結果をそのまま使うパッケージは出しません。
-  - 行の頭は `gomutator 進み具合: ` です。エラーと警告の行(`gomutator: `)とは分けているので、ログを `^gomutator: ` で探しても混ざりません。
-- 環境変数 `CI` が空でないときと `TERM=dumb` のときは、標準エラーが端末でも、端末でないときの出し方にします(PTY を割り当てる CI で、書き直す行がログに積もらないように)。
-- `--no-progress` で止められます。`--dry-run` では出しません。30 秒を超える実行で、標準エラーに何も出ないことを見ているスクリプトでは、`--no-progress` を付けてください。
+### Child processes
 
-CI で失敗にしたいときは `--min-score <数>`(0 から 100)を付けます。スコアがその値を下回ると、結果を書き出したあとに終了コード 1 で終わります。付けなければ、Survived があっても終了コードは 0 です。
+When a test binary is stopped, all processes started by the tests are stopped with it, both after a timeout and after a normal exit. gomutator uses a Job Object on Windows and a process group on Unix. On Unix, descendants that called `setsid` or `setpgid` themselves cannot be stopped. The same goes for test binaries started by an inner gomutator when gomutator is applied to itself.
+
+## Tests in other packages
+
+By default, a mutant is evaluated only with the tests of its own package. With `--cross-package`, it is also evaluated with the tests of the other specified packages that link its package (including packages that contain only test files, such as `e2e`).
 
 ```bash
-../../gomutator.exe run --min-score 80 ./...
+gomutator run --cross-package ./...
 ```
 
-テストバイナリの起動 1 回の上限は、その起動で実行するテストから決まります(テストを 1 本ずつ起動するので、ミュータント 1 個では、実行するテストの本数だけ待つことがあります)。テスト 1 本の起動は、そのテストをカバレッジの測定で測った時間の 3 倍に 5 秒を足した値です。測定はミュータントの実行と同じ数を同時に動かすので、並列の負荷で遅くなる分も上限に入ります(測定で落ちて、そのあと単独にもう一度実行して通ったテストは、負荷のないその回の時間に同時に実行する数を掛けた値と、落ちた回の時間の長いほうを使います)。ミュータントの実行には全ミュータントの計装が入ったバイナリを使うので、ループの中に計装の多いテストでは、測定より何倍も遅くなることがあります。そのため、判定の前にそのバイナリで変異なしにそのテストだけを実行した時間(感染の記録か、単独で通ることの確かめ)のほうが長ければ、そちらの 3 倍に 5 秒を足します。感染の記録は値を比べるぶん遅いので、自分のパッケージのテストでは、この時間を、変異なしで全テストを 1 本だけ実行した時間までに抑えます。単独で失敗するテストがあって、全テストを 1 つのプロセスで一緒に実行する起動は、変異なしで全テストを 1 本だけ実行した時間 T に同時に実行する数を掛けた値と、「T とカバレッジの測定で測った全テストの時間の合計の長いほう」の、短いほうの 3 倍に 5 秒を足した値です(T は負荷のないときの時間なので、同時に実行する数を掛けて負荷を見込みます)。`--cross-package` のほかのパッケージのテストを一緒に実行する起動では、カバレッジの測定で測ったそのパッケージの全テストの時間の合計と、変異なしでそのパッケージの全テストを 1 本だけ実行した時間の、長いほうの 3 倍に 5 秒を足した値です(一緒に実行する前に、変異なしの全テストの実行を必ずします)。超えたら Timeout(検出した側)になります。変異でテストが 5 秒以上遅くなるだけのミュータントも、Timeout になることがあります(短いテストの余裕は、足す 5 秒です)。`--timeout 30s` で全パッケージに同じ上限を指定でき、`--parallel 2` で同時に実行する数を変えられます。`for` の条件を true にしたミュータントのように止まらないものが多いときや、CI の CPU が少ないときに使います。同時に実行する数の既定は CPU の数の半分で、6 までです(`gomutator help` に、その機械での値が出ます)。同時に動かす数を増やしすぎると、テストが遅くなって上限を超え、終わるはずのミュータントが Timeout になることがあります。上限は同じ数で動かしたカバレッジの測定の時間から決まりますが、測定のときよりミュータントの実行のときのほうが負荷が重いと、見込みきれません。とくに、1〜10 秒かかり、CPU を何コアも使うテストは、測定ではほかの軽いテストと並び、ミュータントの実行では同じテストどうしが並ぶので、延びやすくなります。前回 Timeout だったミュータントは、今回の上限のほうが長ければ、前回の結果を使わずにやり直します(短い `--timeout` で出た Timeout が、そのあとの実行に残らないようにするため)。
+| Flag | Mutants evaluated with the tests of other packages | Time on gomutator itself |
+|---|---|---|
+| (none) | None | 1143 seconds |
+| `--cross-package=uncovered` (fast mode) | Only those that no test of their own package covers (they would be NoCoverage without the flag) | 1274 seconds |
+| `--cross-package`, `--cross-package=all` (full mode) | Also those that survived the tests of their own package | 2253 seconds |
 
-`--cross-package` を付けると、各ミュータントを、自分のパッケージのテストに加えて、指定したパッケージのうちそれをリンクするほかのパッケージのテスト(`e2e` のようなテストファイルだけのパッケージを含む)でも判定します(全部の範囲。`--cross-package=all` と書いても同じです)。自分のパッケージのテストで生き残ったミュータントも、ほかのパッケージのテストで順に実行します。ほかのパッケージのテストが通るコードなら、そのパッケージにテストがなくても NoCoverage になりません(どのテストも通らないコードは、これまでどおり NoCoverage です)。gomutator 自身では、付けないときの 1143 秒に対して 2253 秒で、NoCoverage が 294 個から 205 個に減り、検出が 100 個余り増えます(2026-12-06 の計測。同じ日に、感染で選ぶ前の版では 9751 秒かかりました)。`--cross-package=uncovered` を付けると、ほかのパッケージのテストで判定するのを、自分のパッケージのテストが通らないミュータント(付けなければ NoCoverage になるもの)だけにします(速い範囲。gomutator 自身では 1274 秒で、全部の範囲より 46 個少なく検出)。`--since` で、変更したパッケージをリンクするほかのパッケージのカバレッジを測る時間を省きたいときに使います。範囲を付け替えると、前の範囲の結果は確かめ直してから使います。ほかのパッケージのテストも 1 本ずつ単独で実行するので、単独で通ることを記録(か単独の確かめ)で確かめます。テストどうしが順に依存していても、単独で通れば使います。一緒に実行するパッケージ(単独で失敗するテストがあるもの)と、一緒に実行するミュータント(記録も単独の確かめも落ちたテストを使うもの)だけは、そのパッケージの全テストを変異なしで一緒に実行して通ることを確かめ、落ちるときは、警告を出して、一緒に実行するミュータントの判定に、そのパッケージのテストを使いません。そのパッケージのテストのカバレッジを測れないとき(テストがコンパイルできないなど)は、警告を出して、そのパッケージのテストを判定に使いません(そのパッケージの結果は次の実行で確かめ直すので、環境のせいで落ちていたテストが直れば、また判定に使います)。ほかのパッケージのテストでないコードを変えると、そのテストで判定した結果は使い回さずに実行し直します(追うのはそのパッケージ自身のコードだけで、そのパッケージが import するパッケージの編集は、自分のパッケージのテストと同じく追いません)。既知の制限として、テストのパッケージの別のテストが変異なしで落ちるようになっても、そのパッケージのテストで出した Killed は、検出したテストが変わっていなければ使い回します(フラグなしでも同じです。テストを直したあとは `--no-cache` でやり直せます)。付けなければ、これまでどおり自分のパッケージのテストだけで判定します。
+These times were measured on 2026-12-06. On the same day, the version before tests were selected by infection took 9751 seconds in full mode.
+
+- Code that is covered by the tests of another package is not NoCoverage even if its own package has no tests (code that no test covers is still NoCoverage). On gomutator itself, full mode reduces NoCoverage from 294 to 205 mutants and detects a little over 100 more mutants. Fast mode detects 46 fewer mutants than full mode.
+- Use fast mode with `--since` to avoid measuring the coverage of the other packages that link the changed package.
+- When you switch modes, the results of the previous mode are checked again before they are used.
+- Tests of other packages are also run alone, one at a time, and the recordings (or a check with no mutant active) make sure that they pass alone. Tests that depend on each other's order are used as long as they pass alone.
+- For packages whose tests are run together (those with a test that fails alone) and mutants whose tests are run together (those that use a test that failed both the recording and the check alone), all tests of that package are first run together with no mutant active to check that they pass. If they fail, a warning is printed, and the tests of that package are not used to evaluate the mutants whose tests are run together.
+- If the coverage of the tests of another package cannot be measured (for example, because they do not compile), a warning is printed and the tests of that package are not used. The results are checked again in the next run, so once tests that failed because of the environment are fixed, they are used again.
+- If the non-test code of another package changes, the results evaluated with its tests are not reused but evaluated again. Only the code of that package itself is tracked. Edits to the packages it imports are not, just as for the tests of the mutant's own package.
+- Known limitation: if a different test of the test package starts to fail with no mutant active, a Killed verdict from the tests of that package is still reused as long as the test that detected the mutant has not changed. The same is true without the flag. After fixing the tests, you can start over with `--no-cache`.
+
+## Build tags
+
+Pass build tags in `GOFLAGS` (gomutator has no `-tags` flag). The go command reads `GOFLAGS` when loading, building, and running tests, so mutants in files with tags and tests with tags are handled like any others.
 
 ```bash
-../../gomutator.exe run --cross-package ./...
-```
-
-テストが別のプロセスを起こしていても、テストバイナリを止めるときに、その子孫もまとめて止めます。時間切れのときと、テストバイナリが普通に終わったときの両方です。Windows では Job Object を、Unix ではプロセスグループを使います。Unix では、自分で `setsid` や `setpgid` をした子孫は止められません。gomutator を gomutator 自身に当てたときの、内側の gomutator が起こしたテストバイナリも同じです。
-
-```bash
-../../gomutator.exe run --timeout 30s --parallel 2 ./...
-```
-
-フラグの一覧は `gomutator help` で見られます。
-
-ビルドタグは `GOFLAGS` で渡します(gomutator に `-tags` のフラグはありません)。読み込み、ビルド、テストの実行のどれも go コマンドが `GOFLAGS` を読むので、タグの付いたファイルのミュータントも、タグの付いたテストでの判定も、タグのないものと同じように扱います。
-
-```bash
-GOFLAGS=-tags=integration ../../gomutator.exe run ./...
+GOFLAGS=-tags=integration gomutator run ./...
 ```
 
 ```powershell
-$env:GOFLAGS = '-tags=integration'; ../../gomutator.exe run ./...; Remove-Item Env:GOFLAGS
+$env:GOFLAGS = '-tags=integration'; gomutator run ./...; Remove-Item Env:GOFLAGS
 ```
 
-- `GOFLAGS` は前回の結果のキーに入ります。タグを替えると、前回の結果は使わずに全部を判定し直します。
-- 前回の結果は 1 組しか残しません。タグを交互に替えて回すと、毎回全部を判定し直します。同じタグで回し続ければ、前回の結果を使います。
-- タグで外れるテストファイルしかないパッケージ(`//go:build integration` のテストしかないなど)は、そのタグを付けないときは、テストのないパッケージとして扱います(ミュータントは NoCoverage)。`x_linux_test.go` しかないパッケージを Windows で回すときも同じです。タグの付け忘れに気づけるよう、そのパッケージのテストファイルがすべて外れていることを警告します(`--since` のときは、変更と交差するミュータントのあるパッケージだけです)。
+- `GOFLAGS` is part of the key of the previous results. With different tags, the previous results are not used, and everything is evaluated again.
+- Only one set of previous results is kept. Alternating between tags evaluates everything each time. Previous results are used as long as you keep running with the same tags.
+- A package whose test files are all excluded by tags (for example, one that only has tests with `//go:build integration`) is treated as a package without tests when the tag is missing (its mutants are NoCoverage). The same happens on Windows for a package that only has `x_linux_test.go`. A warning says that all test files of the package are excluded, so that a missing tag is noticed (with `--since`, only for packages with mutants that overlap the changes).
 
-gomutator 自身が変わったら、前回の結果はすべて捨てます。`go install github.com/ethiner/gomutator/cmd/gomutator@版` で入れたものは版で比べるので、入れた場所やマシンが違っても `.gomutator/` を引き継げます(CI でキャッシュを引き継ぐときに使えます)。checkout からビルドしたものは実行ファイルのハッシュで比べるので、ビルドし直すたびに捨てます。別のディレクトリでビルドしたものとも比べるなら、`go build -trimpath` を付けてください。
+## Reusing previous results
 
-対象にしたパッケージが使う、対象にしなかったパッケージ(`./sub` だけを回したときの、`sub` が import するメインモジュールのパッケージなど)、`replace` でディレクトリを指すモジュール、go.work で使うほかのモジュールを変えたときも、前回の結果をそのまま使わず、カバレッジを測り直します。Go 以外のファイル(`.s`、`.c`、`.h`、`.syso` など)と cgo のファイル、テストだけが使うパッケージの `testdata` の変更も追います。`testdata` の中のシンボリックリンクと Windows のジャンクションはたどり、リンク先(ワークスペースの外も)の変更も追います。外部のモジュールは go が選んだ版で、Go の版は `go env` で追います。単一のモジュールでは、`go.mod` と `go.sum` を変えたら全部を判定し直します。`go.work` を変えたときも全部を判定し直します。ワークスペース(go.work)のモジュールと replace 先の `go.mod` は、選ばれる版と言語の版でパッケージごとに追うので、パターンを替えて回しても(`./m/...` と `./n/...` を交互に回すなど)前回の結果を使えます。標準ライブラリの中の編集、go.work.sum、go list の一覧に出ないファイル(パッケージのディレクトリの外の `#include "../x.h"`、`#cgo LDFLAGS` で渡す `.a` など)、`CC` や `CGO_CFLAGS` などの環境変数は追いません。
+Results are saved in `.gomutator/` in the current directory. `--no-cache` ignores the previous results, evaluates everything again, and saves the new results.
 
-## 目指すもの
+Mutant IDs do not contain line or column numbers, so the results of functions you did not edit can be reused even if their position changes.
 
-Go の既存ツールは、次の機能をそれぞれ一部しか持っていません。gomutator はこれを 1 つにまとめます。
+If gomutator itself has changed, all previous results are discarded:
 
-- **1 回ビルドの切り替え方式:** 全ミュータントをソースに埋め込んでテストバイナリを 1 回だけ作り、実行時に切り替える
-- **テストごとのカバレッジ:** 各ミュータントで、それを通るテストだけを実行する
-- **位置に依存しない ID と関数単位の再利用:** 行と列を ID に入れないので、編集していない関数の結果はそのまま使える
-- **差分実行:** `--since <ref>` で、`git diff` に含まれるミュータントだけを実行する
-- **weak mutation:** 通るテストのうち、変異の場所で値が元と変わるテストだけを実行し、値を一度も変えないミュータントを知らせる
+- A gomutator installed with `go install github.com/ethiner/gomutator/cmd/gomutator@version` is identified by its version, so `.gomutator/` can be carried over even if the install location or the machine differs (useful for keeping it in a CI cache).
+- A gomutator built from a checkout is identified by the hash of the executable, so every rebuild that changes it discards the results. To get the same hash when building in different directories, use `go build -trimpath`.
 
-## 開発
+Changes in the following are also tracked. The previous results are then not used as they are, and the coverage is measured again:
 
-Go 1.27 以降が必要です。
+- Packages that the target packages use but that are not targets themselves (such as the packages of the main module imported by `sub` when you run only `./sub`), modules that `replace` points to a directory, and the other modules used through go.work.
+- Non-Go files (such as `.s`, `.c`, `.h`, and `.syso`), cgo files, and the `testdata` of packages used only by tests. Symbolic links and Windows junctions in `testdata` are followed, and changes in their targets (even outside the workspace) are tracked.
+- External modules, by the version selected by go, and the Go version, by `go env`.
+
+For a single module, changing `go.mod` or `go.sum` evaluates everything again, and so does changing `go.work`. The `go.mod` files of the modules in a workspace (go.work) and of `replace` targets are tracked per package by the selected versions and the language version, so previous results can be used even if you change the patterns (for example, when alternating between `./m/...` and `./n/...`).
+
+The following are not tracked: edits inside the standard library, go.work.sum, files that do not appear in `go list` (such as `#include "../x.h"` from outside the package directory, or a `.a` passed in `#cgo LDFLAGS`), and environment variables such as `CC` and `CGO_CFLAGS`.
+
+## Why another tool?
+
+Each of the existing Go tools has only some of the following features. gomutator combines them in one tool.
+
+- **Mutant switching with a single build:** embed all mutants in the sources, build the test binary once, and switch at run time
+- **Per-test coverage:** run only the tests that cover each mutant
+- **Position-independent IDs and reuse per function:** IDs contain no line or column numbers, so the results of functions that were not edited can be used as they are
+- **Incremental runs:** `--since <ref>` runs only the mutants in the `git diff`
+- **Weak mutation:** of the covering tests, run only those that change the value at the mutation site, and report the mutants whose value never changes
+
+## Development
 
 ```bash
 go build ./...
@@ -178,41 +345,48 @@ go vet ./...
 go test ./...
 ```
 
-`go test ./...` は十数秒で終わります。`internal/runner` の判断のロジック(キャッシュ、`--since`、Timeout、ビルドの失敗の扱い)のテストは、go コマンドとテストバイナリの代わりに偽の実装を使い、本物の `go test -c` を通すテストは数本だけです(どれを残したかは `internal/runner/doc.go`)。偽の実装は、パッケージの読み込みも go コマンドを起こさずにします(本物と同じ結果になることは `TestSrcLoadMatchesLoad` で確かめます)。Windows でウイルス対策ソフトのスキャンが遅いときは、テストを走らせるときだけ `TMP` を除外の中のディレクトリに向けると速くなります。
+`go test ./...` takes a little over 10 seconds. The tests of the decision logic in `internal/runner` (the cache, `--since`, Timeout, and build failures) use a fake implementation in place of the go command and test binaries, and only a few tests go through the real `go test -c` (`internal/runner/doc.go` lists them). The fake implementation also loads packages without running the go command (`TestSrcLoadMatchesLoad` checks that the result is the same as the real one). If antivirus scanning is slow on Windows, pointing `TMP` to an excluded directory while running the tests makes them faster.
 
-gomutator を gomutator 自身に当てるときは、`GOMUTATOR_TEST_SLOTS=1` を付けます。`internal/runner` のテストを 1 つずつ動かすので、Timeout の上限(変異なしの実行時間から決まる)が、同時に動かしたときの時間に見合うようになります。付けないと、`internal/runner` のミュータントの多くが Timeout になります。
+To apply gomutator to itself, set `GOMUTATOR_TEST_SLOTS=1`. It runs the tests of `internal/runner` one at a time, so that the Timeout limit (decided from the time of the run with no mutant active) matches the time they take when run in parallel. Without it, many of the mutants in `internal/runner` become Timeout.
 
 ```bash
-GOMUTATOR_TEST_SLOTS=1 ./gomutator.exe run --since main ./...
+GOMUTATOR_TEST_SLOTS=1 ./gomutator run --since main ./...
 ```
 
-動作確認用の対象モジュールが `testdata/sample` にあります(別モジュールなので、上の `./...` には含まれません)。
+The sample module in `testdata/sample` is a separate module, so `./...` above does not include it.
 
 ```bash
 cd testdata/sample && go test ./...
 ```
 
-## 構成
+### Layout
 
-| パス | 役割 |
+| Path | Role |
 |---|---|
 | `cmd/gomutator` | CLI |
-| `internal/instrument` | 全ミュータントの埋め込みと overlay の生成 |
-| `internal/mutators` | 変異の候補を作る |
-| `internal/identity` | MutantKey と ScopeHash |
-| `internal/coverage` | テストごとのカバレッジ |
-| `internal/runner` | テストバイナリのビルドと実行 |
-| `internal/cache` | スナップショットと再利用の判定 |
-| `internal/diff` | `git diff` からの対象選択 |
-| `internal/report` | テキスト、JSON、GitHub のアノテーションの書き出し |
-| `testdata/sample` | 動作確認用の対象モジュール |
+| `internal/instrument` | Embeds all mutants and generates the overlay |
+| `internal/mutators` | Creates candidate mutations |
+| `internal/identity` | MutantKey and ScopeHash |
+| `internal/coverage` | Per-test coverage |
+| `internal/runner` | Builds and runs the test binaries |
+| `internal/proctree` | Runs processes and stops them with all their descendants |
+| `internal/cache` | The snapshot of previous results and the decision whether to reuse them |
+| `internal/diff` | Selects targets from `git diff` |
+| `internal/report` | Writes text, JSON, and GitHub annotations |
+| `testdata/sample` | Target module for checking how gomutator works |
 
-## ロードマップ
+The package comments (mostly in `doc.go`) explain the design of each package. Start with `internal/runner`.
 
-1. 切り替え方式のプロトタイプ
-2. テストごとのカバレッジ
-3. コンパイルエラーの処理
-4. ID とキャッシュ
+## Roadmap
+
+1. Prototype of mutant switching
+2. Per-test coverage
+3. Handling of compile errors
+4. IDs and the cache
 5. `--since`
-6. 変異の種類を増やす
-7. レポート
+6. More kinds of mutations
+7. Reports
+
+## Acknowledgments
+
+gomutator is modeled on [mizchi/mutator](https://github.com/mizchi/mutator), a mutation testing tool for TypeScript: its stable IDs, per-function hashes, and cache are the starting point of the design here. It also takes ideas from these Go tools: [mutest](https://github.com/fchimpan/mutest) (mutant switching with an overlay), [gorgon](https://github.com/aclfe/gorgon) (finding the mutant that breaks the build by bisection), [mutago](https://github.com/quality-gates/mutago) and [turango](https://github.com/jh125486/turango) (per-test coverage), and [gremlins](https://github.com/go-gremlins/gremlins) (stopping processes on Windows).

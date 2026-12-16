@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// buildModule は、files(パスは / 区切り)で小さなモジュールを作り、パッケージ pkgPath のカバレッジ用のバイナリを
-// ビルドして、モジュールのディレクトリとバイナリのパスを返します。
+// buildModule creates a small module from files (with / as the path separator), builds the coverage
+// binary of package pkgPath, and returns the directory of the module and the path of the binary.
 func buildModule(t *testing.T, pkgPath string, files map[string]string) (dir, bin string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -34,10 +34,12 @@ func buildModule(t *testing.T, pkgPath string, files map[string]string) (dir, bi
 	return dir, bin
 }
 
-// retryTests は、確かめ直しを確かめるテストです。TestFlaky1 と TestFlaky2 は、測定の 1 回目(印のファイルがない)だけ
-// 落ちます。1 回目は 600ms 眠ってから落ち、確かめ直しでは 300ms 眠って通ります(上限には長いほうを使う)。
-// 確かめ直しでは、同時に動いていないこと(running の印がないこと)も確かめ、同時なら落ちます(確かめ直しを
-// 1 本ずつ流すことの確かめ)。TestBroken はいつも落ち、TestOK はいつも通ります。
+// retryTests holds the tests for checking the retry. TestFlaky1 and TestFlaky2 fail only the first
+// time, during the measurement (when the mark file does not exist). The first time they sleep for
+// 600ms and fail; in the retry they sleep for 300ms and pass (the longer one is used for the
+// limit). In the retry they also check that nothing else is running at the same time (the running
+// mark does not exist) and fail if something is (this checks that retries run one at a time).
+// TestBroken always fails, and TestOK always passes.
 const retryTests = `package m
 
 import (
@@ -73,9 +75,9 @@ func TestBroken(t *testing.T) { F(2); t.Fatal("いつも落ちる") }
 func TestOK(t *testing.T) { F(3) }
 `
 
-// TestMeasureRetry は、測定で落ちたテストを、測定のあとで 1 本ずつ単独にもう一度だけ流し、通ったものは Failed に
-// 入れずに Retried に入れ、その回のカバレッジと時間を使うことと、もう一度でも落ちたものは Failed に残すことを
-// 確かめます。
+// TestMeasureRetry checks that tests that fail during measurement are run alone once more, one at a
+// time, after the measurement; that those that pass go to Retried instead of Failed, with the
+// coverage and time of the retry; and that those that fail again stay in Failed.
 func TestMeasureRetry(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go コマンドでビルドする")
@@ -98,7 +100,8 @@ func TestMeasureRetry(t *testing.T) {
 	if !slices.Equal(m.Retried, []string{"TestFlaky1", "TestFlaky2"}) {
 		t.Errorf("Retried = %v, want [TestFlaky1 TestFlaky2](テストの一覧の順)", m.Retried)
 	}
-	// 5 行目(return 1)は、確かめ直しで通った 2 本だけが通る(確かめ直しの回のカバレッジを使う)。
+	// Line 5 (return 1) is covered only by the 2 tests that passed in the retry (the coverage of
+	// the retry is used).
 	file := filepath.Join(dir, "a.go")
 	if tests, known := m.TestsFor("example.com/m", file, 5, 3); !known || !slices.Equal(tests, []string{"TestFlaky1", "TestFlaky2"}) {
 		t.Errorf("a.go:5 = %v, %v; want [TestFlaky1 TestFlaky2], true", tests, known)
@@ -116,8 +119,9 @@ func TestMeasureRetry(t *testing.T) {
 	}
 }
 
-// TestMeasureRetryTestMain は、TestMain が落とすテスト(テスト自身は通るが、m.Run のあとで TestMain が 0 でない
-// 終了コードで終わる)は、確かめ直しでも落ちるので Failed に残ることを確かめます。
+// TestMeasureRetryTestMain checks that a test that fails because of TestMain (the test itself
+// passes, but TestMain exits with a nonzero code after m.Run) also fails in the retry and stays in
+// Failed.
 func TestMeasureRetryTestMain(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go コマンドでビルドする")
@@ -156,8 +160,10 @@ func TestOK(t *testing.T) { F() }
 	}
 }
 
-// TestMeasureRetryTimeout は、確かめ直しが上限(retryTimeout)のあいだ終わらないテストを、確かめ直しでも落ちたものと
-// して Failed に入れ、Measure が止まらずに返ることを確かめます(測定の 1 回目は落ち、確かめ直しでは止まらない)。
+// TestMeasureRetryTimeout checks that a test whose retry does not finish within the limit
+// (retryTimeout) counts as failing in the retry and goes to Failed, and that Measure returns
+// without hanging (the test fails the first time, during the measurement, and never finishes in the
+// retry).
 func TestMeasureRetryTimeout(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go コマンドでビルドする")
@@ -200,10 +206,11 @@ func TestOK(t *testing.T) { F() }
 	}
 }
 
-// TestMeasureRetryStop は、確かめ直しでも落ちたテストが 1 本出たら、残りの落ちたテストは確かめ直さずに Failed に
-// 入れることを確かめます(テスト元は、どのみち全テストを一緒に実行する道に入るので、残りを確かめ直しても判定は
-// 変わらない。全部のテストが落ちるテスト元で、全部を 1 本ずつ流し直さないため)。TestBroken はいつも落ち、
-// TestFlaky は測定の 1 回目だけ落ち、起動のたびに runs.txt に 1 行足します。
+// TestMeasureRetryStop checks that once a test also fails in the retry, the remaining failed tests
+// go to Failed without a retry (the test source will run all tests together anyway, so retrying the
+// rest would not change the verdicts; this avoids rerunning every test one by one in a test source
+// where all tests fail). TestBroken always fails. TestFlaky fails only the first time, during the
+// measurement, and appends a line to runs.txt on every launch.
 func TestMeasureRetryStop(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go コマンドでビルドする")

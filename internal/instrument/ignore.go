@@ -13,30 +13,40 @@ import (
 	"github.com/ethiner/gomutator/internal/mutators"
 )
 
-// 変異を止める注釈です。staticcheck の //lint:ignore と //lint:file-ignore に
-// 倣い、空白のない指示の形(//名前:指示)にします。gofmt は崩さず、go/ast は doc の本文から外します。
+// This file handles the directives that ignore mutants. Like //lint:ignore and //lint:file-ignore
+// of staticcheck, they have the form of a directive without a space (//name:directive). gofmt
+// leaves them alone, and go/ast removes them from the text of doc comments.
 //
-//	//gomutator:ignore <対象,…|all> <理由>       行、または関数(トップレベルの宣言)に効く
-//	//gomutator:file-ignore <対象,…|all> <理由>  ファイル全体に効く
+//	//gomutator:ignore <target,...|all> <reason>       applies to a line or a function (a top-level declaration)
+//	//gomutator:file-ignore <target,...|all> <reason>  applies to the whole file
 //
-// 対象は mutator の名前(ROR など)か、置換を 1 つに絞った「名前:置換」(ROR:<=、COND:true など)か、元と置換を
-// 絞った「名前:元→置換」(AOR:-→+。→ の代わりに -> も書ける)か、元のすべての置換を選ぶ「名前:元→*」(ROR:==→*。
-// AOR の * は掛け算の置換なので ROR だけ)です。置換は、結果の行の「→」の右側です(AOR:- は
-// + → - を止め、- → + は止めない)。置換を選べるのは、1 か所に複数のミュータントを作る ROR(< <= > >= == !=)と
-// COND(true false)と、1 行に複数の場所があり得る AOR(+ - * / += -= *= /=)です。等価な変異はふつう置換の 1 つ
-// だけなので、ほかの置換を道連れにしないためです。元を選べるのは ROR と AOR です(AOR の / と % はどちらも * に
-// なるので、% だけを選ぶには AOR:%→* と書く)。
+// A target is one of: the name of a mutator (such as ROR); "name:replacement", which selects a
+// single replacement (such as ROR:<= or COND:true); "name:original→replacement", which selects the
+// original and the replacement (such as AOR:-→+; -> can be written instead of →); or
+// "name:original→*", which selects all replacements of an original (such as ROR:==→*; only for ROR,
+// because * in AOR is the replacement by multiplication). The replacement is what appears to the
+// right of → on the result line (AOR:- ignores + → -, not - → +). Replacements can be selected for
+// ROR (< <= > >= == !=) and COND (true false), which create several mutants at one site, and for
+// AOR (+ - * / += -= *= /=), which can have several sites on one line. This is because usually only
+// one of the replacements is an equivalent mutation, and the others should not be ignored along
+// with it. The original can be selected for ROR and AOR (both / and % become * in AOR, so selecting
+// only % is written AOR:%→*).
 //
-// ignore の効く範囲は、置き場所で決まります。
-//   - 行の末尾(同じ行の前にコードがある): その行と、その行で始まるか終わる文を消す STMT(文のほかの行の演算子は
-//     止めない)。
-//   - トップレベルの宣言の doc コメントの中: その宣言の全体(関数なら本体のすべて)。
-//   - それ以外の独立した行: そのコメントのまとまり(続けて書いたコメント)の次の行と、その行で始まる文(ラベルだけの
-//     行なら、ラベルの次の文)。
+// Where an ignore directive is placed decides its range.
+//   - At the end of a line (code comes before it on the same line): that line, and STMT mutants
+//     that delete a statement starting or ending on that line (operators on the other lines of the
+//     statement are not ignored).
+//   - In the doc comment of a top-level declaration: the whole declaration (for a function, its
+//     entire body).
+//   - On a line of its own anywhere else: the line after the comment group (consecutive comments)
+//     and the statement that starts on that line (if the line has only a label, the statement after
+//     the label).
 //
-// 独立した行の注釈の文は、複数の行にわたるものも全体です。ただし if、for、switch、select、case は本体の前
-// (条件や式の終わりの { か :)まで、関数リテラルの本体は除きます(本体の文には、それぞれ注釈を書く)。
-// 行と文の範囲は、//line を無視した元ファイルの位置(Mutant.Pos)で比べます。
+// For a directive on a line of its own, the statement is covered as a whole even if it spans
+// several lines. However, if, for, switch, select, and case are covered only up to their body (the
+// { or : that ends the condition or the expressions), and the bodies of function literals are
+// excluded (put a directive on each statement in the body instead). Lines and statement ranges are
+// compared using positions in the original file, ignoring //line (Mutant.Pos).
 const (
 	directivePrefix = "//gomutator:"
 	directiveIgnore = "ignore"
@@ -44,28 +54,30 @@ const (
 	allMutators     = "all"
 )
 
-// replacements は、注釈の「名前:置換」で選べる置換です。
+// replacements holds the replacements that "name:replacement" in a directive can select.
 var replacements = map[string][]string{
 	mutators.RORName:  {"<", "<=", ">", ">=", "==", "!="},
 	mutators.AORName:  {"+", "-", "*", "/", "+=", "-=", "*=", "/="},
 	mutators.CondName: {"true", "false"},
 }
 
-// IgnoredMutant は、ソースの注釈で止めたミュータントか、--skip-calls(Options.SkipCall)で外した呼び出しの文の
-// STMT です。判定しません(場所のミュータントがすべて止まったら、埋め込みもしません)。
+// IgnoredMutant is a mutant ignored by a directive in the source, or the STMT mutant of a call
+// statement left out by --skip-calls (Options.SkipCall). It is not evaluated (and if all mutants of
+// a site are ignored, the site is not instrumented either).
 type IgnoredMutant struct {
 	Mutant
-	Reason string // 注釈に書いた理由(--skip-calls で外したものは空)
-	Call   string // --skip-calls で外した呼び出しの文の呼び出し先(mutators.CallName。注釈で止めたものは空)
+	Reason string // reason given in the directive (empty if left out by --skip-calls)
+	Call   string // callee of the call statement left out by --skip-calls (mutators.CallName; empty if ignored by a directive)
 }
 
-// Notice は、注釈の書き方の誤りなど、止めずに利用者に知らせることです。
+// Notice is something to tell the user without stopping, such as a mistake in a directive.
 type Notice struct {
-	Pos token.Position // 注釈の位置(元ファイルの絶対パス)
+	Pos token.Position // position of the directive (absolute path of the original file)
 	Msg string
 }
 
-// pairs は、注釈の「名前:元→置換」で選べる組です(mutators が作る組)。
+// pairs holds the pairs that "name:original→replacement" in a directive can select (the pairs that
+// mutators creates).
 var pairs = func() map[string][][2]string {
 	out := map[string][][2]string{}
 	for _, o := range mutators.Comparisons {
@@ -86,8 +98,9 @@ var pairs = func() map[string][][2]string {
 	return out
 }()
 
-// target は、注釈の対象の 1 つです。replacement が空なら、その mutator のすべての置換です(original があれば、その元の
-// すべての置換。ROR:==→*)。original が空なら、元の演算子を選びません。
+// target is one of the targets of a directive. If replacement is empty, it means all replacements
+// of the mutator (or, if original is set, all replacements of that original; ROR:==→*). If original
+// is empty, the original operator is not restricted.
 type target struct {
 	mutator, original, replacement string
 }
@@ -102,20 +115,23 @@ func (t target) String() string {
 	return t.mutator
 }
 
-// matches は、t がミュータント m の mutator と置換(と元)に合うかを返します。
+// matches reports whether t matches the mutator and the replacement (and the original) of the
+// mutant m.
 func (t target) matches(m Mutant) bool {
 	return t.mutator == m.Mutator && (t.replacement == "" || t.replacement == m.Replacement) &&
 		(t.original == "" || t.original == m.Original)
 }
 
-// directive は、ファイルの中の 1 つの注釈です。
+// directive is one directive in a file.
 type directive struct {
 	pos     token.Position
-	name    string   // directiveIgnore か directiveFile
-	targets []target // nil ならすべて(all)
+	name    string   // directiveIgnore or directiveFile
+	targets []target // nil means all
 	reason  string
-	// 効く範囲。file なら全体、decl なら [from, to) のオフセット、どちらでもなければ line の行と、heads の文。
-	// trailing(行の末尾の注釈)なら、heads の文は、文そのものを消す STMT にだけ効く。
+	// Range of the directive: the whole file if file is set, offsets [from, to) if decl is set, and
+	// otherwise the line line and the statements in heads. If trailing is set (a directive at the
+	// end of a line), the statements in heads are covered only for STMT mutants that delete the
+	// statement itself.
 	trailing bool
 	file     bool
 	decl     bool
@@ -125,15 +141,18 @@ type directive struct {
 	used     bool
 }
 
-// head は、行の注釈を広げる文の範囲です。from と to は元ファイルのオフセット([from, to))で、if などは本体の前
-// まで、holes はその中の関数リテラルの本体([from, to))です。first と last は、//line を無視した行です。
+// head is the range of a statement to which a line directive is extended. from and to are offsets
+// in the original file ([from, to)); for if and the like, the range ends before the body, and holes
+// holds the bodies of the function literals inside it ([from, to)). first and last are lines,
+// ignoring //line.
 type head struct {
 	from, to    int
 	first, last int
 	holes       [][2]int
 }
 
-// contains は、オフセット off が、h の範囲の、関数リテラルの本体の外にあるかを返します。
+// contains reports whether the offset off is in the range of h and outside the bodies of function
+// literals.
 func (h head) contains(off int) bool {
 	if off < h.from || off >= h.to {
 		return false
@@ -146,7 +165,8 @@ func (h head) contains(off int) bool {
 	return true
 }
 
-// scope は、注釈の範囲の広さです(狭いほど小さい)。同じミュータントに複数の注釈が当たったら、狭いものの理由を使います。
+// scope returns how wide the range of the directive is (narrower is smaller). If several directives
+// apply to the same mutant, the reason of the narrowest one is used.
 func (d *directive) scope() int {
 	switch {
 	case d.file:
@@ -157,7 +177,7 @@ func (d *directive) scope() int {
 	return 0
 }
 
-// covers は、注釈 d がミュータント m に効くかを返します。
+// covers reports whether the directive d applies to the mutant m.
 func (d *directive) covers(m Mutant) bool {
 	if d.targets != nil && !slices.ContainsFunc(d.targets, func(t target) bool { return t.matches(m) }) {
 		return false
@@ -165,7 +185,8 @@ func (d *directive) covers(m Mutant) bool {
 	return d.inScope(m)
 }
 
-// inScope は、ミュータント m が注釈 d の範囲(対象の mutator によらない)にあるかを返します。
+// inScope reports whether the mutant m is in the range of the directive d (regardless of the
+// mutators it targets).
 func (d *directive) inScope(m Mutant) bool {
 	switch {
 	case d.file:
@@ -175,17 +196,20 @@ func (d *directive) inScope(m Mutant) bool {
 	}
 	return d.line == m.Pos.Line || slices.ContainsFunc(d.heads, func(h head) bool {
 		if d.trailing {
-			// 行の末尾の注釈は、ほかの行の演算子を止めない。文の STMT は文の始まりにある。
+			// A directive at the end of a line does not ignore operators on other lines. The STMT
+			// mutant of a statement is at the start of the statement.
 			return m.Mutator == mutators.StmtName && m.Pos.Offset == h.from
 		}
 		return h.contains(m.Pos.Offset)
 	})
 }
 
-// parseDirectives は、ファイル f の注釈を読みます。書き方の誤りは知らせにして、その注釈は効かせません。
+// parseDirectives reads the directives in the file f. Mistakes are reported as notices, and those
+// directives have no effect.
 func parseDirectives(f *ast.File, tf *token.File, src []byte) ([]*directive, []Notice) {
-	// docOf は、doc コメントから宣言への表です。var ( ... ) の中の宣言の doc も入れ、その宣言全体に効かせる
-	// (入れないと、独立した行の注釈として 1 行目にしか効かなかった)。
+	// docOf maps doc comments to declarations. The docs of declarations inside var ( ... ) are
+	// included too and apply to the whole declaration (without this, they were treated as
+	// directives on a line of their own and applied only to the first line).
 	docOf := map[*ast.CommentGroup]ast.Node{}
 	for _, d := range f.Decls {
 		switch d := d.(type) {
@@ -206,7 +230,7 @@ func parseDirectives(f *ast.File, tf *token.File, src []byte) ([]*directive, []N
 	}
 	var dirs []*directive
 	var notices []Notice
-	var heads []stmtHead // 行の注釈があるときだけ作る
+	var heads []stmtHead // built only if there are line directives
 	for _, g := range f.Comments {
 		for _, c := range g.List {
 			rest, ok := strings.CutPrefix(c.Text, directivePrefix)
@@ -228,7 +252,8 @@ func parseDirectives(f *ast.File, tf *token.File, src []byte) ([]*directive, []N
 				decl := docOf[g]
 				d.decl, d.from, d.to = true, tf.Offset(decl.Pos()), tf.Offset(decl.End())
 			default:
-				// 行の末尾ならその行で始まるか終わる文、独立した行なら次の行で始まる文にも効かせる。
+				// At the end of a line, also apply to the statements that start or end on that
+				// line; on a line of its own, to the statements that start on the next line.
 				d.line = tf.PositionFor(g.End(), false).Line + 1
 				if isTrailing {
 					d.line, d.trailing = pos.Line, true
@@ -248,7 +273,8 @@ func parseDirectives(f *ast.File, tf *token.File, src []byte) ([]*directive, []N
 	return dirs, notices
 }
 
-// parseDirective は、//gomutator: のあと(rest)を読みます。誤りがあれば、知らせの文を返します。
+// parseDirective reads what follows //gomutator: (rest). If there is a mistake, it returns the text
+// of a notice.
 func parseDirective(rest string) (*directive, string) {
 	name, args := cutSpace(rest)
 	if name != directiveIgnore && name != directiveFile {
@@ -276,8 +302,8 @@ func parseDirective(rest string) (*directive, string) {
 	return d, ""
 }
 
-// parseTarget は、注釈の対象の 1 つ(「名前」か「名前:置換」か「名前:元→置換」)を読みます。誤りがあれば、知らせの文の
-// 一部を返します。
+// parseTarget reads one target of a directive ("name", "name:replacement", or
+// "name:original→replacement"). If there is a mistake, it returns part of the text of a notice.
 func parseTarget(item string) (target, string) {
 	name, repl, hasRepl := strings.Cut(item, ":")
 	i := slices.IndexFunc(mutators.All, func(m string) bool { return strings.EqualFold(m, name) })
@@ -302,7 +328,8 @@ func parseTarget(item string) (target, string) {
 		if len(ps) == 0 {
 			return target{}, fmt.Sprintf(" %s は元を選べません: %s(置換だけを書いてください)", t.mutator, item)
 		}
-		// 元→*: その元のすべての置換(ROR は元 1 つに置換が 5 つある)。* が置換の演算子でもある AOR では読まない。
+		// original→*: all replacements of that original (ROR has 5 replacements for each original).
+		// Not read for AOR, where * is also a replacement operator.
 		if r == "*" && !slices.Contains(choices, "*") && slices.ContainsFunc(ps, func(p [2]string) bool { return p[0] == orig }) {
 			t.original = orig
 			return t, ""
@@ -321,7 +348,7 @@ func parseTarget(item string) (target, string) {
 		t.original, t.replacement = orig, r
 		return t, ""
 	}
-	// 置換も大文字と小文字を区別しない(COND:True)。
+	// Replacements are not case-sensitive either (COND:True).
 	j := slices.IndexFunc(choices, func(c string) bool { return strings.EqualFold(c, repl) })
 	if j < 0 {
 		msg := fmt.Sprintf(" %s の置換が正しくありません: %s(%s から選んでください", t.mutator, repl, strings.Join(choices, " "))
@@ -334,17 +361,23 @@ func parseTarget(item string) (target, string) {
 	return t, ""
 }
 
-// ambiguousTargets は、置換だけで選んだ ROR と AOR の対象(AOR:-)のうち、範囲に、元がその置換と同じミュータント
-// (- → +)を止めずに残すものを知らせます(置換は結果の → の右側なので、AOR:- は + → - を
-// 止め、- → + は止めない。元の - を止めるつもりで書きやすい)。知らせた注釈を返します(止めるミュータントがない
-// という知らせを重ねないため)。
+// ambiguousTargets reports the ROR and AOR targets selected only by replacement (such as AOR:-)
+// whose range still contains, without ignoring it, a mutant whose original is that replacement (- →
+// +) (a replacement is what is to the right of → in the results, so AOR:- ignores + → - and not - →
+// +, and it is easy to write it meaning to ignore the original -). It returns the directives it
+// reported, so that the notice about a directive that ignores no mutants is not added on top.
 //
-// 正しく書いた注釈に毎回出ないように、次のものは知らせません。
-//   - 関数と file の範囲で、置換で当たったものがあるもの(広い範囲には、注釈と関係のない元の演算子がふつうにある)。
-//   - 残ったミュータントが、ほかの注釈で止まっているもの(「止めていない」が事実と違う)。
+// To avoid a notice every time for directives that are written correctly, the following are not
+// reported.
+//   - In function and file ranges, directives that matched something by replacement (a wide range
+//     usually contains unrelated uses of that operator as an original).
+//   - Cases where the remaining mutants are ignored by other directives ("not ignored" would be
+//     untrue).
 //
-// 元で選ぶ勧めは、元 1 つに置換が 1 つの AOR では AOR:-→+、置換が 5 つの ROR では ROR:==→*(その元のすべて)です。
-// 置換で当たったものがあれば、置換の意味で正しいときに知らせを消す書き方(元も書く)を添えます。
+// The suggestion for selecting by original is AOR:-→+ for AOR, which has one replacement per
+// original, and ROR:==→* (all of that original) for ROR, which has five. If something matched by
+// replacement, the notice also shows how to write the directive (with the original) so that the
+// notice goes away when the replacement was indeed what was meant.
 func ambiguousTargets(sites []*Site, dirs []*directive, notices *[]Notice) map[*directive]bool {
 	hinted := map[*directive]bool{}
 	covered := func(m Mutant) bool {
@@ -394,7 +427,8 @@ func ambiguousTargets(sites []*Site, dirs []*directive, notices *[]Notice) map[*
 	return hinted
 }
 
-// cutSpace は、s を最初の空白(全角の空白などを含む)の前と後ろに分けます。後ろは前後の空白を除きます。
+// cutSpace splits s at the first whitespace (including full-width spaces and the like) into what
+// comes before and after it. Leading and trailing whitespace is removed from the latter.
 func cutSpace(s string) (head, tail string) {
 	if i := strings.IndexFunc(s, unicode.IsSpace); i >= 0 {
 		_, size := utf8.DecodeRuneInString(s[i:])
@@ -403,16 +437,18 @@ func cutSpace(s string) (head, tail string) {
 	return s, ""
 }
 
-// stmtHead は、文(と、トップレベルの宣言と値の宣言)の、注釈を広げる範囲です。if、for、switch、select は本体の
-// { まで、case は : までです。
+// stmtHead is the range of a statement (or of a top-level or value declaration) to which a
+// directive is extended. For if, for, switch, and select it ends at the { of the body, and for case
+// at the :.
 type stmtHead struct {
 	node        ast.Node
-	end         token.Pos // 範囲の終わり(含まない)
-	first, last int       // //line を無視した行
+	end         token.Pos // end of the range (exclusive)
+	first, last int       // lines, ignoring //line
 }
 
-// stmtHeads は、ファイル f の文の範囲を集めます。ラベルの付いた文は、ラベルの行で始まる文としても入れます(ラベル
-// だけの行の上に書いた独立した行の注釈を、ラベルの次の文に効かせるため)。
+// stmtHeads collects the ranges of the statements in the file f. A labeled statement is also added
+// as a statement that starts on the line of its label, so that a directive on a line of its own
+// above a line with only a label applies to the statement after the label.
 func stmtHeads(f *ast.File, tf *token.File) []stmtHead {
 	var out []stmtHead
 	line := func(p token.Pos) int { return tf.PositionFor(p, false).Line }
@@ -431,8 +467,10 @@ func stmtHeads(f *ast.File, tf *token.File) []stmtHead {
 	return out
 }
 
-// headEnd は、文 n の注釈を広げる範囲の終わり(含まない)を返します。if、for、switch、select は本体の { まで、case は
-// : までです。範囲にしないもの(ブロック、ラベル、空の文、文でないもの)は false です。
+// headEnd returns the end (exclusive) of the range of the statement n to which a directive is
+// extended: the { of the body for if, for, switch, and select, and the : for case. It returns false
+// for things that have no range (blocks, labels, empty statements, and anything that is not a
+// statement).
 func headEnd(n ast.Node) (token.Pos, bool) {
 	switch s := n.(type) {
 	case *ast.BlockStmt, *ast.LabeledStmt, *ast.EmptyStmt:
@@ -459,7 +497,8 @@ func headEnd(n ast.Node) (token.Pos, bool) {
 	return 0, false
 }
 
-// head は、文の範囲 s を、オフセットの範囲と、除く関数リテラルの本体にします。
+// head converts the statement range s into a range of offsets and the bodies of function literals
+// to exclude.
 func (s stmtHead) head(tf *token.File) head {
 	h := head{from: tf.Offset(s.node.Pos()), to: tf.Offset(s.end), first: s.first, last: s.last}
 	ast.Inspect(s.node, func(n ast.Node) bool {
@@ -474,18 +513,21 @@ func (s stmtHead) head(tf *token.File) head {
 	return h
 }
 
-// trailing は、pos のコメントが行の末尾にあるか(同じ行の前にコードがあるか)を返します。行は元のファイルの行です
-// (tf.Line は //line で付け替えたあとの行を返すので使わない)。
+// trailing reports whether the comment at pos is at the end of a line (code comes before it on the
+// same line). The line is the one in the original file (tf.Line is not used because it returns the
+// line after //line is applied).
 func trailing(tf *token.File, src []byte, pos token.Pos) bool {
 	off := tf.Offset(pos)
 	start := tf.Offset(tf.LineStart(tf.PositionFor(pos, false).Line))
 	return strings.TrimLeft(string(src[start:off]), " \t") != ""
 }
 
-// ignoreSites は、ファイルの変異の場所 sites のミュータントのうち、注釈 dirs が効くものを、止めた理由と一緒に返します。
-// kept は、止めていないミュータントが 1 つでも残る場所です(その場所は埋め込む。止めたミュータントは、ID を有効にしない
-// だけ)。どのミュータントにも効かない注釈は、checkUnused なら知らせにします(--mutators で絞ったときは、止める種類の
-// ミュータントを作っていないだけかもしれないので知らせない)。
+// ignoreSites returns, among the mutants of the mutation sites sites of the file, those to which
+// the directives dirs apply, with the reasons. kept holds the sites where at least one mutant is
+// not ignored (these sites are instrumented; the IDs of the ignored mutants are just never
+// activated). A directive that applies to no mutant becomes a notice if checkUnused is set (when
+// the mutators are restricted with --mutators, it is not reported, because the kind of mutant it
+// ignores may simply not have been created).
 func ignoreSites(sites []*Site, dirs []*directive, checkUnused bool) (kept []*Site, ignored []IgnoredMutant, notices []Notice) {
 	if len(dirs) == 0 {
 		return sites, nil, nil

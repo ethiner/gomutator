@@ -76,26 +76,27 @@ func TestTestHashes(t *testing.T) {
 		t.Fatalf("テストの数 = %d, want 3: %v", len(h0), h0)
 	}
 
-	// コメントと空白だけの変更では変わらない。
+	// Changing only comments and blank lines changes nothing.
 	write("// コメント\n" + base + "\n\n")
 	if h, all := hashes(); h["TestA"] != h0["TestA"] || all != all0 {
 		t.Error("コメントと空白で変わりました")
 	}
 
-	// テスト関数を変えると、そのテストだけが変わる。
+	// Changing a test function changes only that test.
 	write(base[:len(base)-len("func TestB(t *testing.T) {}\n\nfunc Example_x() {\n\tfmt.Println(1)\n\t// Output: 1\n}\n")] +
 		"func TestB(t *testing.T) { t.Log(1) }\n\nfunc Example_x() {\n\tfmt.Println(1)\n\t// Output: 1\n}\n")
 	if h, _ := hashes(); h["TestA"] != h0["TestA"] || h["TestB"] == h0["TestB"] {
 		t.Error("TestB の変更で、TestB だけが変わるはず")
 	}
 
-	// Example の // Output: を変えると、その Example が変わる。
+	// Changing the // Output: of an example changes that example.
 	write(base[:len(base)-len("1\n}\n")] + "2\n}\n")
 	if h, _ := hashes(); h["Example_x"] == h0["Example_x"] || h["TestA"] != h0["TestA"] {
 		t.Error("Output のコメントの変更で、Example_x だけが変わるはず")
 	}
 
-	// 違いが位置のフィールドのあるなしにしか出ない書き換えでも変わる(f(xs...) と f(xs))。
+	// A rewrite that shows up only in whether a position field is set still counts as a change
+	// (f(xs...) and f(xs)).
 	variadic := func(arg string) string {
 		return "package p\n\nimport \"testing\"\n\nfunc sum(xs ...any) int { return len(xs) }\n\n" +
 			"func TestV(t *testing.T) { _ = sum(" + arg + ") }\n"
@@ -117,7 +118,7 @@ func TestTestHashes(t *testing.T) {
 		t.Error("ヘルパーの中の f(xs...) を f(xs) にしても、TestW のハッシュが変わりませんでした")
 	}
 
-	// ヘルパーを変えると、全部のテストが変わる。
+	// Changing a helper changes all tests.
 	write(base)
 	writeFile(t, filepath.Join(dir, "q_test.go"), "package p\n\nfunc other() {}\n")
 	if h, _ := hashes(); h["TestA"] == h0["TestA"] || h["TestB"] == h0["TestB"] {
@@ -125,7 +126,8 @@ func TestTestHashes(t *testing.T) {
 	}
 	os.Remove(filepath.Join(dir, "q_test.go"))
 
-	// TestMain や、Fuzz で始まるヘルパーはテストではない。変えると、全部のテストが変わる。
+	// TestMain and helpers whose names start with Fuzz are not tests. Changing them changes all
+	// tests.
 	for name, src := range map[string]string{
 		"TestMain":        "package p\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { m.Run() }\n",
 		"TestMain の変更":    "package p\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { println(1); m.Run() }\n",
@@ -146,17 +148,18 @@ func TestTestHashes(t *testing.T) {
 		t.Error("q_test.go を消したら元に戻るはず")
 	}
 
-	// testdata を変えると、全部のテストが変わる。
+	// Changing testdata changes all tests.
 	writeFile(t, filepath.Join(dir, "testdata", "in.txt"), "x")
 	if h, _ := hashes(); h["TestA"] == h0["TestA"] {
 		t.Error("testdata の変更で、テストが変わるはず")
 	}
 }
 
-// TestTestHashesFiles は、読むテストファイルの一覧(go list の TestGoFiles と XTestGoFiles)を渡したら、そのファイル
-// だけを読むことを確かめます。ビルド制約で外れるファイルの同じ名前のテストに上書きされず、
-// //go:build ignore の壊れたファイルで止まりません。制約のないパッケージでは、一覧を渡してもディレクトリで見ても
-// 同じハッシュです(前回の記録をそのまま使える)。
+// TestTestHashesFiles checks that when the list of test files to read is given (TestGoFiles and
+// XTestGoFiles of go list), only those files are read. A test of the same name in a file excluded
+// by build constraints does not overwrite the hash, and a broken file with //go:build ignore does
+// not cause an error. For a package without constraints, the hashes are the same whether the list
+// is given or the directory is scanned (so the previous entries can be used as they are).
 func TestTestHashesFiles(t *testing.T) {
 	hashes := func(dir string, files []string) (map[string]string, string) {
 		t.Helper()
@@ -167,7 +170,8 @@ func TestTestHashesFiles(t *testing.T) {
 		return h, all
 	}
 
-	// 制約のないパッケージ: 一覧の順によらず、ディレクトリで見たときと同じ。
+	// A package without constraints: the same as scanning the directory, whatever the order of the
+	// list.
 	plain := t.TempDir()
 	writeFile(t, filepath.Join(plain, "p_test.go"), "package p\n\nimport \"testing\"\n\nfunc helper() {}\n\nfunc TestA(t *testing.T) { helper() }\n")
 	writeFile(t, filepath.Join(plain, "q_test.go"), "package p_test\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) {}\n")
@@ -193,13 +197,14 @@ func TestTestHashesFiles(t *testing.T) {
 	if h, _ := hashes(dir, list); h["TestPos"] == h0["TestPos"] {
 		t.Error("使う a_on_test.go の TestPos を変えても、TestPos のハッシュが変わりませんでした(b_off_test.go に上書きされる)")
 	}
-	// 空の一覧(テストファイルがすべて外れる)では何も読まない。
+	// With an empty list (every test file is excluded), nothing is read.
 	if h, _ := hashes(dir, []string{}); len(h) != 0 {
 		t.Errorf("空の一覧で %v, want テストなし", h)
 	}
 
-	// go list の結果がないとき(ディレクトリで見る): go がいつも無視する _ で始まる名前は読まず、同じ名前のテストは
-	// どちらを変えても変わる。
+	// Without a go list result (scanning the directory), names that start with _, which go always
+	// ignores, are not read, and if two tests have the same name, changing either of them counts as
+	// a change.
 	if err := os.Rename(filepath.Join(dir, "broken_test.go"), filepath.Join(dir, "_broken_test.go")); err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +243,7 @@ func TestSaveLoad(t *testing.T) {
 	}
 }
 
-// TestEnvKeyTool は、gomutator の実行ファイルが変わったらスナップショットを捨てることを確かめます。
+// TestEnvKeyTool checks that the snapshot is discarded when the gomutator executable changes.
 func TestEnvKeyTool(t *testing.T) {
 	tool, err := ToolID()
 	if err != nil || tool == "" {
@@ -254,8 +259,9 @@ func TestEnvKeyTool(t *testing.T) {
 		return k
 	}
 	path := filepath.Join(dir, ".gomutator", FileName)
-	// 環境のキーはハッシュなので、どちらが大きいかは実行ファイルで変わる。保存と読み込みの
-	// 向きを両方試し、キーの大小によらず、違えば捨てることを確かめる。
+	// The env keys are hashes, so which of them is larger depends on the executable. Saving and
+	// loading are tried in both directions, to check that a different key discards the snapshot
+	// whichever key is larger.
 	a, b := env(tool), env(tool+"x")
 	for _, c := range [][2]string{{a, b}, {b, a}} {
 		s := New(c[0])
@@ -272,9 +278,11 @@ func TestEnvKeyTool(t *testing.T) {
 	}
 }
 
-// TestToolID は、gomutator を表す値の決め方を確かめます。版と sum のわかるリリース版(go install …@版)は、
-// 実行ファイルを読まずに版と sum から決めるので、入れた場所やマシンが違っても同じ値になります。
-// sum のない開発中のビルド(手元の go build。タグがあると版は付く)は、実行ファイルのハッシュで決めます。
+// TestToolID checks how the value that identifies gomutator is determined. A release build whose
+// version and sum are known (go install …@version) is identified by them without reading the
+// executable, so the value is the same wherever it is installed and on every machine. A development
+// build without a sum (a local go build, which does get a version if there is a tag) is identified
+// by the hash of the executable.
 func TestToolID(t *testing.T) {
 	exeA := func() (string, error) { return "aaaa", nil }
 	exeB := func() (string, error) { return "bbbb", nil }
@@ -319,11 +327,11 @@ func TestToolID(t *testing.T) {
 }
 
 func TestWithinLimit(t *testing.T) {
-	// 既定の上限が 8 秒だった回の Timeout。
+	// A Timeout from a run whose default limit was 8 seconds.
 	byDefault := Entry{Status: "Timeout", Limit: 8 * time.Second, DefaultLimit: 8 * time.Second}
-	// --timeout 1s で出た Timeout(その回の既定の上限は 8 秒)。
+	// A Timeout from --timeout 1s (the default limit in that run was 8 seconds).
 	short := Entry{Status: "Timeout", Limit: time.Second, DefaultLimit: 8 * time.Second}
-	// --timeout 1m で出た Timeout。
+	// A Timeout from --timeout 1m.
 	long := Entry{Status: "Timeout", Limit: time.Minute, DefaultLimit: 8 * time.Second}
 	tests := []struct {
 		name    string

@@ -1,24 +1,28 @@
-// Package instrument は、パッケージ内の全ミュータントを 1 回の変換でソースに埋め込みます
-// (mutation switching)。
+// Package instrument embeds all mutants of a package into its sources in a single transformation
+// (mutant switching).
 //
-// 元ファイルは書き換えません。変換後のファイルとランタイムファイルを一時ディレクトリに書き出し、
-// go build の -overlay に渡す overlay.json を作ります。どのミュータントを有効にするかは、
-// テストバイナリの実行時に環境変数で切り替えます。
+// The original files are not modified. The transformed files and a runtime file are written to a
+// temporary directory, together with the overlay.json to pass to -overlay of go build. Which mutant
+// is active is selected with an environment variable when the test binary runs.
 //
-// 埋め込み方は位置の種類で変えます。
-//   - 式の位置(比較、算術、if と for の条件、return の結果): ヘルパー関数の呼び出しで包む
-//     (引数は 1 回しか評価されない)。順序のある型でない == と != だけは、元の比較を残して
-//     ((a == b) != _gomutator_on(id)) にする(両辺の型と評価の順を変えないため)。順序のある型の比較の
-//     結果が名前付きの bool 型として使われる場所は、(_gomutator_cmp(…) == true) にして、結果を型の
-//     決まっていない bool に戻す
-//   - 代入演算子(x += y): 左辺のアドレスを取るヘルパーの呼び出しにする(左辺は 1 回しか評価されない)
-//   - 文の位置(文の削除): if _gomutator_on(id) {} else { 元の文 } で包む(return、break、goto、
-//     defer の意味を変えないため、クロージャは使わない)
+// How a mutant is embedded depends on the kind of site.
+//   - Expressions (comparisons, arithmetic, conditions of if and for, return results): wrapped in a
+//     call to a helper function (the arguments are evaluated only once). Only == and != on types
+//     that are not ordered keep the original comparison and become ((a == b) != _gomutator_on(id)),
+//     so that the types of the operands and the order of evaluation do not change. Where the result
+//     of a comparison of ordered types is used as a named bool type, it becomes (_gomutator_cmp(…)
+//     == true) to turn the result back into an untyped bool
+//   - Assignment operators (x += y): a call to a helper that takes the address of the left-hand
+//     side (which is evaluated only once)
+//   - Statements (statement deletion): wrapped as if _gomutator_on(id) {} else { original statement
+//     } (no closure is used, so that return, break, goto, and defer keep their meaning)
 //
-// ランタイムファイルには記録のモード(EnvRecord)もあります。ヘルパーは元の値を返したまま、ミュータントの値が
-// 元の値と違ったとき(感染したとき)に、その ID を初めてのときだけファイルに書きます。runner は、これでテストごとに
-// 感染したミュータントを調べ、感染したテストだけでミュータントを判定します(RuntimeSource)。
+// The runtime file also has a record mode (EnvRecord). The helpers keep returning the original
+// value, and the first time the value of a mutant differs from the original value (the mutant is
+// infected), its ID is written to a file. The runner uses this to find which mutants each test
+// infects and evaluates each mutant only with the tests that infect it (RuntimeSource).
 //
-// 位置はテキストの差し替えで書き換え、go/printer で出力し直しません。
-// 元ソースの行と列がずれにくくなり、エラーやカバレッジの位置を元に戻しやすくなります。
+// The sites are rewritten by replacing text, not by printing the AST again with go/printer. This
+// keeps lines and columns close to the original source and makes it easier to map the positions of
+// errors and coverage back.
 package instrument

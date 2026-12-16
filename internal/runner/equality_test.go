@@ -6,9 +6,9 @@ import (
 	"time"
 )
 
-// equalityModule は、順序のある型でない == と != を集めたモジュールです。
-// go.mod の go を 1.18 にして、インターフェースが comparable を満たさない言語の版でも
-// ビルドできることを確かめます。
+// equalityModule is a module that collects == and != on types that are not ordered. Its go.mod sets
+// go to 1.18, to check that it also builds with a language version where interfaces do not satisfy
+// comparable.
 var equalityModule = map[string]string{
 	"go.mod": "module example.com/eq\n\ngo 1.18\n",
 	"a.go": `package eq
@@ -188,8 +188,9 @@ func TestMatchPanics(t *testing.T) {
 `,
 }
 
-// TestRunEquality は、順序のある型でない == と != の入れ替えが、全種類の mutator と一緒に埋め込んでも
-// ビルドが 1 回で通り、CompileError がなく、判定が手で導いた値になることを確かめます。
+// TestRunEquality checks that swapping == and != on types that are not ordered, embedded together
+// with every other mutator, builds at the first attempt, has no CompileError, and gets the verdicts
+// derived by hand.
 func TestRunEquality(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -222,16 +223,16 @@ func TestRunEquality(t *testing.T) {
 		n                            int
 	}{
 		{"Same", "==", "!=", Killed, 1},
-		{"Check", "==", "!=", Killed, 3}, // nil、ErrEmpty、missing のどれも 3 を返す
+		{"Check", "==", "!=", Killed, 3}, // nil, ErrEmpty and missing all return 3
 		{"Recv", "!=", "==", Killed, 1},
 		{"IsOrigin", "==", "!=", Killed, 1},
 		{"Differ", "!=", "==", Killed, 1},
 		{"Xor", "!=", "==", Killed, 1},
 		{"IsZero", "==", "!=", Killed, 1},
-		{"Size", "==", "!=", Survived, 1}, // nil と空の map では、どちらも 0
-		{"Call", "==", "!=", Killed, 1},   // Call(nil) で nil の関数を呼んで panic
+		{"Size", "==", "!=", Survived, 1}, // 0 for both nil and an empty map
+		{"Call", "==", "!=", Killed, 1},   // Call(nil) calls a nil function and panics
 		{"Index", "==", "!=", Killed, 1},
-		{"Match", "==", "!=", Survived, 1}, // 元の比較を実行するので、入れ替えても panic する
+		{"Match", "==", "!=", Survived, 1}, // runs the original comparison, so it panics even when swapped
 		{"Valid", "!=", "==", Killed, 1},
 		{"SameOrder", "==", "!=", Killed, 1},
 		{"Unused", "!=", "==", NoCoverage, 1},
@@ -248,7 +249,8 @@ func TestRunEquality(t *testing.T) {
 			}
 		}
 	}
-	// ROR は、入れ替えが上の 16 か所に 1 個ずつと、SameOrder の a < b と c < d が 5 個ずつ。
+	// ROR has one swap at each of the 16 sites above, plus 5 mutants each for a < b and c < d in
+	// SameOrder.
 	n := 0
 	for _, r := range rep.Results {
 		if r.Mutator == "ROR" {

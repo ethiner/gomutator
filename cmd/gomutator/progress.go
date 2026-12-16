@@ -13,42 +13,47 @@ import (
 	"github.com/ethiner/gomutator/internal/runner"
 )
 
-// 進み具合の表示です。標準エラーに出すので、--format json の標準出力は汚しません。
+// Progress display. It goes to stderr, so it does not pollute the stdout of --format json.
 //
-//   - 標準エラーが端末なら、1 行を毎秒書き直します(\r で行の頭に戻る。色などのエスケープは使わない)。結果や警告を
-//     出す前に消します。
-//   - 端末でなければ(CI のログ、パイプ、Git Bash の mintty)、初めの 30 秒は何も出しません(すぐ終わる実行では、標準
-//     エラーに何も出さない)。そのあとは、作業をするパッケージを始めたときに 1 行と、30 秒ごとに 1 行を出します。前回の
-//     結果を 1 段目で使い回すパッケージは出しません。行の頭は「gomutator 進み具合: 」にして、エラーや警告の行
-//     (gomutator: )と分けます(ログを ^gomutator: で探すときに混ざらない)。
-//   - 環境変数 CI が空でないときと TERM=dumb のときは、標準エラーが端末でも、端末でないときの出し方にします(PTY を
-//     割り当てる CI では、書き直す行がログに積もるため)。
+//   - If stderr is a terminal, one line is rewritten every second (\r returns to the start of the
+//     line; no escapes such as colors are used). It is cleared before results and warnings are
+//     printed.
+//   - Otherwise (CI logs, pipes, mintty of Git Bash), nothing is printed for the first 30 seconds,
+//     so a run that finishes quickly prints nothing to stderr. After that, one line is printed when
+//     work on a package starts and one every 30 seconds. Packages whose previous results are reused
+//     in stage 1 are not printed. Lines start with "gomutator progress: ", which keeps them apart
+//     from error lines ("gomutator: "), so searching a log for ^gomutator: does not match them.
+//   - If the environment variable CI is not empty, or if TERM=dumb, the non-terminal style is used
+//     even on a terminal (in a CI that allocates a PTY, the rewritten lines would pile up in the
+//     log).
 const (
 	progressTick = time.Second
 	progressBeat = 30 * time.Second
-	// progressPrefix は、端末でないときの行の頭です。
+	// progressPrefix starts each line when stderr is not a terminal.
 	progressPrefix = "gomutator 進み具合: "
-	// maxLineWidth は、端末の 1 行の幅です(80 桁の端末で折り返さないように 79。幅は調べない)。
+	// maxLineWidth is the width of the terminal line (79, so that it does not wrap on an 80-column
+	// terminal; the actual width is not checked).
 	maxLineWidth = 79
 )
 
-// progressPrinter は、runner.Progress の状態を w に出します。
+// progressPrinter prints the state of runner.Progress to w.
 type progressPrinter struct {
 	w     io.Writer
 	p     *runner.Progress
 	tty   bool
-	beat  time.Duration // 端末でないときに、同じ状態を出し直す間隔
-	quiet time.Duration // 端末でないときに、初めに何も出さない間
+	beat  time.Duration // not a terminal: interval for printing the same state again
+	quiet time.Duration // not a terminal: initial period with no output
 
 	stop, done chan struct{}
-	stopOnce   sync.Once     // Stop を 2 回呼んでも、stop を 1 度だけ閉じる
-	lastWidth  int           // 端末: 前に書いた行の幅
-	shownSeq   int           // 端末でない: 最後に始まりの行を出したパッケージ(ProgressState.Seq)
-	lastPrint  time.Duration // 端末でない: 最後に行を出した経過時間
+	stopOnce   sync.Once     // closes stop only once even if Stop is called twice
+	lastWidth  int           // terminal: width of the previous line
+	shownSeq   int           // not a terminal: last package whose start line was printed (ProgressState.Seq)
+	lastPrint  time.Duration // not a terminal: elapsed time when the last line was printed
 }
 
-// isTerminal は、w が端末(文字デバイス)かを返します。golang.org/x/term を使わないので、Windows のコンソールと Unix の
-// 端末は文字デバイスとして見分けます。Git Bash の mintty はパイプなので、端末でないとみなします。
+// isTerminal reports whether w is a terminal (a character device). golang.org/x/term is not used,
+// so Windows consoles and Unix terminals are recognized as character devices. mintty of Git Bash is
+// a pipe and counts as not a terminal.
 func isTerminal(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	if !ok {
@@ -58,12 +63,13 @@ func isTerminal(w io.Writer) bool {
 	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
-// plainEnv は、環境変数から、端末でも行を書き直さないときかを返します(CI が空でない、または TERM=dumb)。
+// plainEnv reports whether, judging by the environment variables, lines must not be rewritten even
+// on a terminal (CI is not empty, or TERM=dumb).
 func plainEnv(getenv func(string) string) bool {
 	return getenv("CI") != "" || getenv("TERM") == "dumb"
 }
 
-// startProgress は、p の状態を w に出し始めます。Stop で止めます。
+// startProgress starts printing the state of p to w. Stop ends it.
 func startProgress(w io.Writer, p *runner.Progress) *progressPrinter {
 	pp := &progressPrinter{w: w, p: p, tty: isTerminal(w) && !plainEnv(os.Getenv), beat: progressBeat, quiet: progressBeat,
 		stop: make(chan struct{}), done: make(chan struct{})}
@@ -88,7 +94,8 @@ func (pp *progressPrinter) loop() {
 	}
 }
 
-// Stop は、表示を止め、端末なら行を消します。nil なら何もしません。戻ったあとは w に書きません。2 回呼んでもかまいません。
+// Stop ends the display and, on a terminal, clears the line. It does nothing on nil. After it
+// returns, nothing is written to w. It may be called twice.
 func (pp *progressPrinter) Stop() {
 	if pp == nil {
 		return
@@ -97,7 +104,7 @@ func (pp *progressPrinter) Stop() {
 	<-pp.done
 }
 
-// render は、状態 s のときに書くものを返します(書くものがなければ空)。
+// render returns what to write for the state s, or an empty string if there is nothing to write.
 func (pp *progressPrinter) render(s runner.ProgressState) string {
 	if pp.tty {
 		line := fitLine(s)
@@ -107,12 +114,14 @@ func (pp *progressPrinter) render(s runner.ProgressState) string {
 		return "\r" + line + strings.Repeat(" ", pad)
 	}
 	if s.Elapsed < pp.quiet {
-		// 初めの間は出さない(ここで始まったパッケージは、間が過ぎたときに始まりの行として出す)。
+		// Print nothing during the initial period (a package that started during it gets its start
+		// line once the period is over).
 		return ""
 	}
 	switch {
 	case s.Seq != pp.shownSeq && s.Phase != "" && s.Index > 0:
-		// 作業をするパッケージの始まり(段階が書かれたら、1 段目で使い回していない)。
+		// Work on a package has started (once a phase is set, the package was not reused in stage
+		// 1).
 		pp.shownSeq, pp.lastPrint = s.Seq, s.Elapsed
 		return fmt.Sprintf(progressPrefix+"[%d/%d] %s のミュータント %d 個を判定します(経過 %s)\n",
 			s.Index, s.Packages, s.Package, s.Mutants, elapsedText(s.Elapsed))
@@ -127,7 +136,7 @@ func (pp *progressPrinter) render(s runner.ProgressState) string {
 	return ""
 }
 
-// clear は、端末の行を消すものを返します。端末でなければ空です。
+// clear returns the text that clears the line on a terminal, and an empty string otherwise.
 func (pp *progressPrinter) clear() string {
 	if !pp.tty || pp.lastWidth == 0 {
 		return ""
@@ -135,7 +144,8 @@ func (pp *progressPrinter) clear() string {
 	return "\r" + strings.Repeat(" ", pp.lastWidth) + "\r"
 }
 
-// fitLine は、端末の 1 行です(maxLineWidth に収まるよう、長いパッケージのパスは頭を ... にする)。
+// fitLine returns the line for a terminal (the beginning of a long package path becomes ... so that
+// the line fits in maxLineWidth).
 func fitLine(s runner.ProgressState) string {
 	tail := " " + elapsedText(s.Elapsed)
 	if p := phaseText(s, ""); p != "" {
@@ -150,8 +160,10 @@ func fitLine(s runner.ProgressState) string {
 		if room < 8 {
 			return truncate(head+pkg+tail, maxLineWidth)
 		}
-		// 頭を落とす(パスの終わりのほうが見分けやすい)。文字の途中で切らないよう、終わりから 1 文字ずつ幅を数える
-		// (バイトで切っていたので、日本語などのパスで壊れた UTF-8 を出していた)。
+		// Drop the beginning, because the end of a path is easier to recognize. The width is
+		// counted one character at a time from the end so as not to cut in the middle of a
+		// character (cutting by bytes used to produce broken UTF-8 for paths with Japanese and the
+		// like).
 		start, w := len(pkg), 0
 		for start > 0 {
 			r, size := utf8.DecodeLastRuneInString(pkg[:start])
@@ -166,7 +178,8 @@ func fitLine(s runner.ProgressState) string {
 	return head + pkg + tail
 }
 
-// phaseText は、段階の表示です(判定は、組の終わった数と組の数を付ける)。段階がなければ none です。
+// phaseText returns the text of the phase (with the number of finished mutants and the size of the
+// batch while evaluating). It returns none if there is no phase.
 func phaseText(s runner.ProgressState, none string) string {
 	switch {
 	case s.Phase == "":
@@ -177,13 +190,14 @@ func phaseText(s runner.ProgressState, none string) string {
 	return s.Phase
 }
 
-// elapsedText は、経過時間を秒に丸めた表示です(2m31s)。
+// elapsedText returns the elapsed time rounded to seconds (2m31s).
 func elapsedText(d time.Duration) string {
 	return d.Round(time.Second).String()
 }
 
-// displayWidth は、s を端末に出したときの幅の見込みです。U+1100 より前の文字を 1 桁、それ以外(かな、漢字、全角の
-// 記号など)を 2 桁と数えます(東アジアの幅の近似。多めに数えるほうに倒す)。
+// displayWidth returns the estimated width of s on a terminal. Characters below U+1100 count as 1
+// column and all others (kana, kanji, full-width symbols, and so on) as 2 (an approximation of East
+// Asian Width that errs toward overestimating).
 func displayWidth(s string) int {
 	w := 0
 	for _, r := range s {
@@ -196,7 +210,7 @@ func displayWidth(s string) int {
 	return w
 }
 
-// truncate は、s を幅 width までで切ります。
+// truncate cuts s to at most width columns.
 func truncate(s string, width int) string {
 	w := 0
 	for i, r := range s {

@@ -7,12 +7,13 @@ import (
 	"time"
 )
 
-// proc は孫のプロセスです。Unix の PID は順に振られ、すぐには使い回されないので、PID だけを持ちます。
+// proc is the grandchild process. PIDs on Unix are assigned in sequence and are not reused soon, so
+// only the PID is kept.
 type proc struct {
 	pid int
 }
 
-// open は pid のプロセスを確かめます。プロセスがもういなければ gone を true にします。
+// open checks the process pid. It sets gone to true if the process no longer exists.
 func open(pid int) (p *proc, gone bool, err error) {
 	if syscall.Kill(pid, 0) == syscall.ESRCH {
 		return nil, true, nil
@@ -20,7 +21,8 @@ func open(pid int) (p *proc, gone bool, err error) {
 	return &proc{pid: pid}, false, nil
 }
 
-// wait は、プロセスが d までに終わったかを返します。親を失った孫は init などが回収するので、少し待ちます。
+// wait reports whether the process exited within d. A grandchild that lost its parent is reaped by
+// init or the like, so it waits a little.
 func (p *proc) wait(d time.Duration) bool {
 	deadline := time.Now().Add(d)
 	for {

@@ -16,7 +16,7 @@ func parse(t *testing.T, src string) *ast.File {
 	return f
 }
 
-// scopeHash は src の最初の宣言の ScopeHash を返します。
+// scopeHash returns the ScopeHash of the first declaration in src.
 func scopeHash(t *testing.T, src string) string {
 	t.Helper()
 	return Scopes(parse(t, "package p\n\n"+src))[0].Hash
@@ -43,7 +43,8 @@ func TestScopeHashDifferent(t *testing.T) {
 		"名前":          {"func F(a int) int { return a }", "func G(a int) int { return a }"},
 		"var と const": {"var X = 1", "const X = 1"},
 		"文字列":         {`func F() string { return "a" }`, "func F() string { return `a` }"},
-		// 違いが位置のフィールド(CallExpr.Ellipsis、TypeSpec.Assign)があるかないかにしか出ないもの。
+		// Cases that differ only in whether a position field (CallExpr.Ellipsis, TypeSpec.Assign)
+		// is set.
 		"可変長の引数の展開": {"func F(xs ...any) string { return fmt.Sprint(xs...) }", "func F(xs ...any) string { return fmt.Sprint(xs) }"},
 		"定義と別名":     {"type T int", "type T = int"},
 	}
@@ -103,7 +104,7 @@ func TestPaths(t *testing.T) {
 	if len(cmps) != 2 || cmps[0] == cmps[1] || cmps[0] == "" {
 		t.Errorf("比較の AST パス = %q, 別々の空でない値のはず", cmps)
 	}
-	// 関数の前に宣言を足しても、関数の中のパスは変わらない。
+	// Adding a declaration before the function does not change the paths inside it.
 	f2 := parse(t, "package p\n\nvar X = 1\n\n// コメント\nfunc F(a, b int) bool { return a < b || b < a }\n")
 	paths2 := Paths(f2.Decls[1])
 	var cmps2 []string

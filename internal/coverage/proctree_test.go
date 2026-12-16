@@ -11,22 +11,24 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// proctreetest.Env を付けて起動されたら、孫を起こしてすぐ終わる(-test.list の代わり)。
+	// When launched with proctreetest.Env, start a grandchild and exit right away (in place of
+	// -test.list).
 	if proctreetest.Act() {
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
 
-// テストバイナリが起こした孫が出力のパイプを握ったまま止まらなくても、ListTests と measureOne はすぐ戻り、
-// 孫を残さない。
+// TestStopsGrandchild checks that ListTests and measureOne return quickly and leave no grandchild
+// behind, even if a grandchild started by the test binary holds the output pipe and never exits.
 func TestStopsGrandchild(t *testing.T) {
 	calls := map[string]func(env []string) error{
 		"ListTests": func(env []string) error {
 			_, err := ListTests(context.Background(), os.Args[0], t.TempDir(), env)
 			return err
 		},
-		// 子はプロファイルを書かずに終わるので、プロファイルを読めないエラーになる。見るのは戻る早さと孫だけ。
+		// The child exits without writing a profile, so this returns an error that the profile
+		// cannot be read. Only the time to return and the grandchild are checked.
 		"measureOne": func(env []string) error {
 			measureOne(context.Background(), os.Args[0], t.TempDir(), t.TempDir(), "TestNothing", env)
 			return nil

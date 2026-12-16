@@ -13,23 +13,26 @@ import (
 	"strings"
 )
 
-// HashNode は、ノード n を位置の値とコメントを除いて直列化したもののハッシュを返します。
-// 空白、改行、コメント、ファイル内の位置が違っても、同じ構文なら同じ値になります。
+// HashNode returns a hash of the node n serialized without position values and comments. The same
+// syntax gives the same value even if whitespace, newlines, comments, or the position in the file
+// differ.
 //
-// ast.Inspect は nil の子を飛ばすので、x[a:] と x[:a] を区別できません。そこで reflect で
-// すべてのフィールドを、nil も含めて名前つきで書き出します。
+// ast.Inspect skips nil children, so it cannot tell x[a:] from x[:a]. Instead, all fields are
+// written out by name with reflect, including nil ones.
 //
-// 位置(token.Pos)は、値ではなく、あるかないか(NoPos か)だけを書き出します。go/ast には、
-// 位置のあるなしだけで意味が変わるフィールドがあるためです(f(xs...) の CallExpr.Ellipsis、
-// type T = int の TypeSpec.Assign)。そのため、func() (int) と func() int、var (x = 1) と
-// var x = 1 のように括弧だけが違うものも、別の値になります。
+// For positions (token.Pos), only whether they are set (not NoPos) is written, not the value,
+// because go/ast has fields whose meaning depends only on whether the position is set
+// (CallExpr.Ellipsis in f(xs...), TypeSpec.Assign in type T = int). As a result, code that differs
+// only in parentheses, such as func() (int) and func() int, or var (x = 1) and var x = 1, gets
+// different values.
 func HashNode(n ast.Node) string {
 	h := sha256.New()
 	writeValue(h, reflect.ValueOf(n))
 	return sum(h)
 }
 
-// Hash は文字列の並びのハッシュを返します。区切りが混ざらないよう、長さを前に付けます。
+// Hash returns a hash of a sequence of strings. Each is prefixed with its length so that boundaries
+// cannot be confused.
 func Hash(parts ...string) string {
 	h := sha256.New()
 	for _, p := range parts {
@@ -60,7 +63,7 @@ func writeValue(w io.Writer, v reflect.Value) {
 		}
 		return
 	case commentType, commentsTyp, objectType, scopeType:
-		// コメントと、識別子の解決結果(循環する)は入れない。
+		// Leave out comments and the results of identifier resolution (which are cyclic).
 		io.WriteString(w, "_")
 		return
 	}
@@ -105,15 +108,15 @@ func writeValue(w io.Writer, v reflect.Value) {
 	}
 }
 
-// Scope は、ミュータントの ID と再利用の単位になる、トップレベルの宣言 1 つです。
+// Scope is one top-level declaration, the unit of mutant IDs and of reuse.
 type Scope struct {
-	Name string   // 例: "func F"、"func (*T) M"、"var x, y"。重なるときは "#2" などを付ける
-	Node ast.Node // *ast.FuncDecl か、GenDecl の中の 1 つの Spec
+	Name string   // for example "func F", "func (*T) M", "var x, y"; duplicates get a suffix such as "#2"
+	Node ast.Node // *ast.FuncDecl, or one Spec in a GenDecl
 	Hash string   // ScopeHash
 }
 
-// Scopes はファイル f のトップレベルの宣言を Scope に分けます。
-// 関数とメソッドは 1 つずつ、var、const、type の宣言はその中の Spec 1 つずつです。
+// Scopes splits the top-level declarations of the file f into Scopes: one per function or method,
+// and one per Spec in var, const, and type declarations.
 func Scopes(f *ast.File) []Scope {
 	var out []Scope
 	for _, d := range f.Decls {
@@ -122,7 +125,7 @@ func Scopes(f *ast.File) []Scope {
 			out = append(out, Scope{Name: funcName(d), Node: d, Hash: HashNode(d)})
 		case *ast.GenDecl:
 			for _, s := range d.Specs {
-				// GenDecl の Tok(var か const か)も ScopeHash に入れる。
+				// Include the Tok of the GenDecl (var or const) in ScopeHash too.
 				out = append(out, Scope{Name: specName(d.Tok, s), Node: s, Hash: Hash(d.Tok.String(), HashNode(s))})
 			}
 		}
@@ -130,7 +133,7 @@ func Scopes(f *ast.File) []Scope {
 	return out
 }
 
-// funcName は、メソッドならレシーバーの型を含めた関数の名前を返します。
+// funcName returns the name of a function, including the receiver type for a method.
 func funcName(d *ast.FuncDecl) string {
 	if d.Recv == nil || len(d.Recv.List) == 0 {
 		return "func " + d.Name.Name
@@ -144,7 +147,7 @@ func typeName(e ast.Expr) string {
 		return "*" + typeName(e.X)
 	case *ast.Ident:
 		return e.Name
-	case *ast.IndexExpr: // ジェネリックな型 T[P]
+	case *ast.IndexExpr: // generic type T[P]
 		return typeName(e.X)
 	case *ast.IndexListExpr:
 		return typeName(e.X)
@@ -170,8 +173,8 @@ func specName(tok token.Token, s ast.Spec) string {
 	return tok.String()
 }
 
-// Paths は root の中の各ノードについて、root からの子の番号の並び(例: "0.3.1")を返します。
-// 番号は ast.Inspect がたどる順で、nil の子とコメントは数えません。
+// Paths returns, for each node in root, the sequence of child numbers from root (for example
+// "0.3.1"). The numbers follow the order of ast.Inspect and do not count nil children and comments.
 func Paths(root ast.Node) map[ast.Node]string {
 	paths := map[ast.Node]string{}
 	var stack []string
@@ -184,7 +187,7 @@ func Paths(root ast.Node) map[ast.Node]string {
 		}
 		switch n.(type) {
 		case *ast.CommentGroup, *ast.Comment:
-			// コメントを足しても消しても、パスが変わらないようにする。
+			// Keep the paths unchanged when comments are added or removed.
 			return false
 		}
 		p := ""
@@ -205,7 +208,7 @@ func Paths(root ast.Node) map[ast.Node]string {
 	return paths
 }
 
-// MutantKey は、行と列を含まないミュータントの ID です。
+// MutantKey returns the ID of a mutant, which does not contain line and column numbers.
 func MutantKey(pkgPath, scope, astPath, mutator, original, replacement string) string {
 	return Hash(pkgPath, scope, astPath, mutator, original, replacement)
 }

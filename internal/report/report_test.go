@@ -49,7 +49,7 @@ func TestText(t *testing.T) {
 		"Killed       a.go:3:3 ROR < → <= (全テスト)\n",
 		"NoCoverage   a.go:4:3 ROR < → <=\n",
 		"CompileError a.go:5:3 ROR < → <= (cannot use x)\n",
-		// CompileError は分母に入れないので、2 / 4 = 50%。
+		// CompileError is not in the denominator, so 2 / 4 = 50%.
 		"ミュータント 5 個: Killed 2、Survived 1、Timeout 0、NoCoverage 1、CompileError 1、スコア 50.0%(CompileError を除く 4 個に対して)",
 		"ミュータントを有効にした実行 3 回、前回の結果を使ったミュータント 1 個",
 	} {
@@ -81,8 +81,10 @@ func TestTextSince(t *testing.T) {
 	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n"; got != want {
 		t.Errorf("出力 = %q, want %q", got, want)
 	}
-	// 変更が --exclude-files で外したファイルだけのときも、外した数の行を出す
-	// (0 個の行だけで返していたので、広すぎるパターンで変更が丸ごと外れても見えなかった)。
+	// If the only changes are in files excluded by --exclude-files, the line with the number of
+	// excluded files is printed too (Text used to return after the line saying that no mutant
+	// overlaps the changes, so nobody could see that a pattern that was too broad had excluded all
+	// the changes).
 	buf.Reset()
 	Text(&buf, "dir", &runner.Report{Since: "main", Total: 20, ExcludedFiles: 1, ExcludedMutants: 2})
 	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n--exclude-files で外したファイル 1 個(ミュータント 2 個。判定せず、結果にも出していません)\n"; got != want {
@@ -95,11 +97,12 @@ func TestTextSince(t *testing.T) {
 	}
 }
 
-// wideSrc は、比較の手前に日本語(1 文字 3 バイト、UTF-16 で 1 単位)と絵文字(4 バイト、UTF-16 で 2 単位)が
-// あるソースです。バイトの列と UTF-16 の列が 6 ずれます。
+// wideSrc is a source with Japanese text (3 bytes and 1 UTF-16 unit per character) and an emoji (4
+// bytes and 2 UTF-16 units) before the comparison. The byte column and the UTF-16 column differ by
+// 6.
 const wideSrc = "package p\n\nfunc F(x int) bool { return \"日本😀\" != \"\" && x < 1 }\n"
 
-// wideResults は wideSrc を dir/a.go に書き出し、x < 1 の < を指す ROR のミュータントの結果を返します。
+// wideResults writes wideSrc to dir/a.go and returns the results of ROR mutants at the < of x < 1.
 func wideResults(t *testing.T, dir string) []runner.MutantResult {
 	t.Helper()
 	path := filepath.Join(dir, "a.go")
@@ -128,15 +131,15 @@ func wideResults(t *testing.T, dir string) []runner.MutantResult {
 	return []runner.MutantResult{killed, survived, noCov, compileErr}
 }
 
-// wantCol は wideSrc の < の、UTF-16 で数えた列です。
-var wantCol = len([]rune(`func F(x int) bool { return "日本😀" != "" && x `)) + 1 + 1 // 絵文字は 2 単位
+// wantCol is the column of the < in wideSrc, counted in UTF-16 units.
+var wantCol = len([]rune(`func F(x int) bool { return "日本😀" != "" && x `)) + 1 + 1 // the emoji is 2 units
 
-// statuses は mutation-testing-report-schema の MutantStatus の値です。
+// statuses holds the values of MutantStatus in mutation-testing-report-schema.
 var statuses = []string{"Killed", "Survived", "NoCoverage", "CompileError", "RuntimeError", "Timeout", "Ignored", "Pending"}
 
-// checkSchema は、data が mutation-testing-report-schema(schemaVersion 2)の必須の項目と値の範囲を
-// 満たすことを確かめます。依存を増やさないため、JSON Schema の検証器は使わずに書き下します。
-// ミュータントの数を返します。
+// checkSchema checks that data has the required fields of mutation-testing-report-schema
+// (schemaVersion 2) and that the values are in range. To avoid another dependency, the checks are
+// written out by hand instead of using a JSON Schema validator. It returns the number of mutants.
 func checkSchema(t *testing.T, data []byte) int {
 	t.Helper()
 	var r struct {
@@ -234,12 +237,12 @@ func checkSchema(t *testing.T, data []byte) int {
 	return n
 }
 
-// TestJSONCrossPackage は、ほかのパッケージのテスト(--cross-package。Tests に「パッケージパス.テスト名」で入る)の
-// id と testFiles のキーが、テストのパッケージになることを確かめます。
+// TestJSONCrossPackage checks that for a test of another package (--cross-package; it is in Tests
+// as "<package path>.<test name>"), the id and the key of testFiles use the package of the test.
 func TestJSONCrossPackage(t *testing.T) {
 	dir := t.TempDir()
 	results := wideResults(t, dir)
-	// TestB は、p をリンクするほかのパッケージ q のテスト。
+	// TestB is a test of q, another package that links p.
 	results[0].Tests, results[0].KilledBy = []string{"TestA", "example.com/p/q.TestB"}, "example.com/p/q.TestB"
 	var buf bytes.Buffer
 	if err := JSON(&buf, dir, &runner.Report{Results: results}, "1.2.3"); err != nil {
@@ -302,17 +305,17 @@ func TestJSON(t *testing.T) {
 	}
 }
 
-// TestJSONTestFilesSorted は、testFiles のテストを名前の順に並べることを確かめます。テストの名前は map で
-// 集めるので、名前が 2 つだけだと、並べなくても偶然その順になることがあります(変異の判定が揺れた)。
-// 名前を 30 個にして、全部の順を確かめます。
+// TestJSONTestFilesSorted checks that the tests in testFiles are sorted by name. The names are
+// collected in a map, so with only two names they can come out in that order by chance even without
+// sorting (this made the verdict of a mutant flaky). It uses 30 names and checks the whole order.
 func TestJSONTestFilesSorted(t *testing.T) {
 	dir := t.TempDir()
-	results := wideResults(t, dir)[:1] // Killed の 1 個だけ
+	results := wideResults(t, dir)[:1] // only the Killed one
 	var want []string
 	for i := range 30 {
 		want = append(want, "Test"+strconv.Itoa(10+i))
 	}
-	// 渡す順は、名前の順の逆にする。
+	// Pass them in reverse order of name.
 	results[0].Tests, results[0].KilledBy = slices.Clone(want), want[0]
 	slices.Reverse(results[0].Tests)
 	var buf bytes.Buffer
@@ -334,7 +337,7 @@ func TestJSONTestFilesSorted(t *testing.T) {
 	}
 }
 
-// TestJSONEmpty は、--since で 0 個のときも、スキーマに合う JSON を出すことを確かめます。
+// TestJSONEmpty checks that the JSON matches the schema even when --since leaves no mutants.
 func TestJSONEmpty(t *testing.T) {
 	var buf bytes.Buffer
 	if err := JSON(&buf, t.TempDir(), &runner.Report{Since: "main", Total: 3}, "dev"); err != nil {
@@ -357,7 +360,7 @@ func TestGitHub(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
 	want := []string{
-		// file= はリポジトリのルートからの相対パス。列は UTF-16 で数える。
+		// file= is relative to the root of the repository. Columns are counted in UTF-16 units.
 		"::warning file=sub/a.go,line=3,col=" + strconv.Itoa(wantCol) + ",endLine=3,endColumn=" + strconv.Itoa(wantCol+1) +
 			",title=gomutator Survived::ROR < → > が生き残りました(テスト 1 個がすべて通りました)",
 		"::warning file=sub/a.go,line=3,col=" + strconv.Itoa(wantCol) + ",endLine=3,endColumn=" + strconv.Itoa(wantCol+1) +
@@ -370,7 +373,8 @@ func TestGitHub(t *testing.T) {
 	}
 }
 
-// TestStatsLineInfection は、感染の記録と単独の確かめの回数を、あるときだけ統計の行に足すことを確かめます。
+// TestStatsLineInfection checks that the numbers of infection recording runs and alone checks are
+// added to the statistics line only when there are any.
 func TestStatsLineInfection(t *testing.T) {
 	base := "ビルド 3 回(カバレッジ用 1 回)、ミュータントを有効にした実行 5 回、前回の結果を使ったミュータント 0 個"
 	for _, tc := range []struct {
@@ -389,7 +393,8 @@ func TestStatsLineInfection(t *testing.T) {
 	}
 }
 
-// TestGitHubMultiline は、複数の行にわたる範囲(文の削除など)には列を付けないことを確かめます。
+// TestGitHubMultiline checks that a range over several lines (such as a deleted statement) gets no
+// columns.
 func TestGitHubMultiline(t *testing.T) {
 	dir := t.TempDir()
 	src := "package p\n\nfunc F() {\n\tg(1,\n\t\t2)\n}\n"
@@ -416,7 +421,8 @@ func TestGitHubMultiline(t *testing.T) {
 	}
 }
 
-// TestGitHubSinceNone は、--since で 0 個のときは、その旨の 1 行だけを出すことを確かめます。
+// TestGitHubSinceNone checks that when --since leaves no mutants, only the one line saying so is
+// printed.
 func TestGitHubSinceNone(t *testing.T) {
 	var buf bytes.Buffer
 	if err := GitHub(&buf, t.TempDir(), "", &runner.Report{Since: "main", Total: 20}); err != nil {
@@ -425,7 +431,8 @@ func TestGitHubSinceNone(t *testing.T) {
 	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n"; got != want {
 		t.Errorf("出力 = %q, want %q", got, want)
 	}
-	// 変更が --exclude-files で外したファイルだけのときも、外した数の行を出す。
+	// If the only changes are in files excluded by --exclude-files, the line with the number of
+	// excluded files is printed too.
 	buf.Reset()
 	if err := GitHub(&buf, t.TempDir(), "", &runner.Report{Since: "main", Total: 20, ExcludedFiles: 1, ExcludedMutants: 2}); err != nil {
 		t.Fatal(err)
@@ -444,8 +451,9 @@ func TestEscape(t *testing.T) {
 	}
 }
 
-// TestJSONSample は、testdata/sample を全種類の mutator で判定した結果を JSON にし、スキーマの必須の
-// 項目を満たし、ミュータントの数と判定がテキストと同じであることを確かめます。
+// TestJSONSample evaluates testdata/sample with all the mutators, writes the results as JSON, and
+// checks that the JSON has the required fields of the schema and that the number of mutants and the
+// verdicts are the same as in the text output.
 func TestJSONSample(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -478,15 +486,15 @@ func TestJSONSample(t *testing.T) {
 	}
 }
 
-// uninfectedResults は、wideResults の Survived に「感染しなかった」の印を付けたものです。
+// uninfectedResults returns wideResults with its Survived result marked as uninfected.
 func uninfectedResults(t *testing.T, dir string) []runner.MutantResult {
 	rs := wideResults(t, dir)
 	rs[1].Narrowed, rs[1].Uninfected = true, true
 	return rs
 }
 
-// TestTextUninfected は、どのテストでも値が変わらなかった Survived を、行の末尾と、最後の数の行に出すことを
-// 確かめます。
+// TestTextUninfected checks that a Survived mutant whose value no test changed is reported both at
+// the end of its line and in the count line at the end.
 func TestTextUninfected(t *testing.T) {
 	dir := t.TempDir()
 	rep := &runner.Report{Results: uninfectedResults(t, dir), TestRuns: 1}
@@ -502,7 +510,7 @@ func TestTextUninfected(t *testing.T) {
 			t.Errorf("出力に %q がありません:\n%s", want, out)
 		}
 	}
-	// 印がなければ、数の行は出さない。
+	// Without the mark, the count line is not printed.
 	buf.Reset()
 	Text(&buf, dir, &runner.Report{Results: wideResults(t, dir)})
 	if strings.Contains(buf.String(), "値が変わらない") || strings.Contains(buf.String(), "値が元と変わらなかった") {
@@ -510,7 +518,8 @@ func TestTextUninfected(t *testing.T) {
 	}
 }
 
-// TestJSONUninfected は、どのテストでも値が変わらなかった Survived の理由を statusReason に入れることを確かめます。
+// TestJSONUninfected checks that statusReason holds the reason for a Survived mutant whose value no
+// test changed.
 func TestJSONUninfected(t *testing.T) {
 	dir := t.TempDir()
 	var buf bytes.Buffer
@@ -533,8 +542,8 @@ func TestJSONUninfected(t *testing.T) {
 	}
 }
 
-// TestGitHubUninfected は、どのテストでも値が変わらなかった Survived のアノテーションに、そのことを書くことを
-// 確かめます。
+// TestGitHubUninfected checks that the annotation of a Survived mutant whose value no test changed
+// says so.
 func TestGitHubUninfected(t *testing.T) {
 	dir := t.TempDir()
 	var buf bytes.Buffer
@@ -547,8 +556,9 @@ func TestGitHubUninfected(t *testing.T) {
 	}
 }
 
-// TestNarrowedSurvived は、通るテストの一部を、記録で値が変わらなかったので実行せずに出した Survived(Narrowed で、
-// Uninfected でない)を、「テストがすべて通った」と書かないことを確かめます。
+// TestNarrowedSurvived checks that a Survived mutant for which some of the covering tests were not
+// run, because they did not change the value while recording (Narrowed but not Uninfected), is not
+// reported as "all tests passed".
 func TestNarrowedSurvived(t *testing.T) {
 	dir := t.TempDir()
 	rs := wideResults(t, dir)
@@ -580,7 +590,8 @@ func TestNarrowedSurvived(t *testing.T) {
 	}
 }
 
-// TestTextDryRun は、dry-run の結果を、ミュータントの一覧と、mutator ごととパッケージごとの数で出すことを確かめます。
+// TestTextDryRun checks that the results of a dry run are printed as the list of mutants and the
+// counts per mutator and per package.
 func TestTextDryRun(t *testing.T) {
 	mk := func(pkg, file string, line int, mutator string) runner.MutantResult {
 		return runner.MutantResult{
@@ -613,7 +624,7 @@ func TestTextDryRun(t *testing.T) {
 		t.Errorf("dry-run にスコアを出しました:\n%s", out)
 	}
 
-	// --since と一緒。
+	// Together with --since.
 	buf.Reset()
 	rep.Since, rep.Total = "main", 10
 	Text(&buf, "dir", rep)
@@ -627,7 +638,8 @@ func TestTextDryRun(t *testing.T) {
 	}
 }
 
-// TestJSONDryRun は、dry-run の JSON が、スキーマの Pending の状態で、必須の項目を満たすことを確かめます。
+// TestJSONDryRun checks that the JSON of a dry run uses the Pending status of the schema and has
+// the required fields.
 func TestJSONDryRun(t *testing.T) {
 	dir := t.TempDir()
 	results := wideResults(t, dir)
@@ -644,7 +656,8 @@ func TestJSONDryRun(t *testing.T) {
 	}
 }
 
-// TestTextIgnored は、注釈で止めたミュータントを理由つきで出し、数をスコアの行に足し、スコアからは除くことを確かめます。
+// TestTextIgnored checks that a mutant ignored by a directive is printed with its reason, counted
+// in the score line, and excluded from the score.
 func TestTextIgnored(t *testing.T) {
 	mk := func(line int, st runner.Status, reason string) runner.MutantResult {
 		return runner.MutantResult{
@@ -670,9 +683,9 @@ func TestTextIgnored(t *testing.T) {
 		}
 	}
 
-	// --since: 交差するもののうち、止めたものは判定していない。判定した数は、止めたものを除いた数です
-	// (「1 個を判定しました(うち 1 個は判定していません)」と読めていた)。
-	// 「のうち」も重ねない。
+	// --since: of the mutants that overlap the changes, the ignored ones were not evaluated, so the
+	// number evaluated excludes them (it used to read as "evaluated 1 (1 of them was not
+	// evaluated)"). The line does not nest one "of" inside another.
 	buf.Reset()
 	rep.Since, rep.Total = "main", 9
 	Text(&buf, "dir", rep)
@@ -680,14 +693,14 @@ func TestTextIgnored(t *testing.T) {
 		t.Errorf("出力 = %q, want %q で始まる", buf.String(), want)
 	}
 	only := *rep
-	only.Results = rep.Results[1:] // 止めたものだけ
+	only.Results = rep.Results[1:] // only the ignored one
 	buf.Reset()
 	Text(&buf, "dir", &only)
 	if want := "--since main: 全体 9 個のうち、変更と交差するのは 1 個で、0 個を判定しました(Ignored の 1 個は判定していません)\n"; !strings.HasPrefix(buf.String(), want) {
 		t.Errorf("止めたものだけ: 出力 = %q, want %q で始まる", buf.String(), want)
 	}
 
-	// dry-run: 判定するものの数に、止めた数を添える。
+	// dry-run: the number of ignored mutants is added after the number to evaluate.
 	buf.Reset()
 	rep.Since = ""
 	rep.DryRun = true
@@ -698,7 +711,8 @@ func TestTextIgnored(t *testing.T) {
 	}
 }
 
-// TestJSONIgnored は、注釈で止めたミュータントを、スキーマの Ignored と、理由の statusReason で出すことを確かめます。
+// TestJSONIgnored checks that a mutant ignored by a directive is written with the Ignored status of
+// the schema and with the reason in statusReason.
 func TestJSONIgnored(t *testing.T) {
 	dir := t.TempDir()
 	results := wideResults(t, dir)[:1]
@@ -715,7 +729,8 @@ func TestJSONIgnored(t *testing.T) {
 	}
 }
 
-// TestGitHubIgnored は、注釈で止めたミュータントにアノテーションを付けず、通知の行に数を出すことを確かめます。
+// TestGitHubIgnored checks that a mutant ignored by a directive gets no annotation and is counted
+// in the notice line.
 func TestGitHubIgnored(t *testing.T) {
 	dir := t.TempDir()
 	results := wideResults(t, dir)[:1]
@@ -729,7 +744,7 @@ func TestGitHubIgnored(t *testing.T) {
 	}
 }
 
-// skippedCallResult は、--skip-calls で外した呼び出しの文(Ignored)の結果を作ります。
+// skippedCallResult returns the result of a call-only statement skipped by --skip-calls (Ignored).
 func skippedCallResult(t *testing.T, dir string) runner.MutantResult {
 	t.Helper()
 	r := wideResults(t, dir)[0]
@@ -737,9 +752,10 @@ func skippedCallResult(t *testing.T, dir string) runner.MutantResult {
 	return r
 }
 
-// TestSkippedCallsAllFormats は、--skip-calls で外した呼び出しの文を、どの形式でも見えるように出すことを確かめます
-// (既定で外すのに、github と json では見えなかった)。text は Ignored の行と数の行、json は
-// Ignored と statusReason、github は数の行です。
+// TestSkippedCallsAllFormats checks that call-only statements skipped by --skip-calls are visible
+// in every format (they are skipped by default, but github and json did not show them). text has
+// the Ignored line and the count line, json has Ignored and statusReason, and github has the count
+// line.
 func TestSkippedCallsAllFormats(t *testing.T) {
 	dir := t.TempDir()
 	rep := &runner.Report{Results: []runner.MutantResult{skippedCallResult(t, dir)}}
@@ -772,7 +788,7 @@ func TestSkippedCallsAllFormats(t *testing.T) {
 		t.Errorf("github に数の行がないか、アノテーションがあります:\n%s", buf.String())
 	}
 
-	// dry-run の数の行は、注釈と --skip-calls を分けて数える。
+	// The count line of a dry run counts directives and --skip-calls separately.
 	buf.Reset()
 	ann := skippedCallResult(t, dir)
 	ann.SkippedCall, ann.Reason = "", "表の値"
@@ -783,8 +799,9 @@ func TestSkippedCallsAllFormats(t *testing.T) {
 	}
 }
 
-// TestExcludedFilesLine は、--exclude-files で外したファイルとミュータントの数を、text(dry-run も)と github の最後に
-// 1 行で出すことを確かめます(広すぎるパターンに気づけるように)。外したものがなければ出しません。
+// TestExcludedFilesLine checks that text (also for a dry run) and github print the numbers of files
+// and mutants excluded by --exclude-files in one line at the end (so that a pattern that is too
+// broad gets noticed). Nothing is printed if nothing was excluded.
 func TestExcludedFilesLine(t *testing.T) {
 	dir := t.TempDir()
 	line := "--exclude-files で外したファイル 2 個(ミュータント 7 個。判定せず、結果にも出していません)\n"

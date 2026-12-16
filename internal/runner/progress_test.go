@@ -6,9 +6,10 @@ import (
 	"time"
 )
 
-// TestRunProgress は、Run が Progress に、判定するパッケージの数と、パッケージの始まり、作業の段階、判定の組の数と
-// 終わった数、ミュータントを有効にした起動の数を書くことを確かめます。1 段目で使い回すパッケージは、段階を書きません
-// (表示する側が、作業をしたパッケージだけを行に出すため)。
+// TestRunProgress checks that Run writes to Progress the number of packages to evaluate, the start
+// of each package, the phases of the work, the size of the batch of mutants being evaluated and how
+// many of it are done, and the number of launches with a mutant active. A package reused in stage 1
+// writes no phase (so that the display shows a line only for packages that did some work).
 func TestRunProgress(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, excludeModule, excludeWorld())
@@ -60,7 +61,7 @@ func TestRunProgress(t *testing.T) {
 		t.Errorf("最後の判定の組: 終わった %d / %d", last.Done, last.Batch)
 	}
 
-	// 2 回目は 1 段目ですべて使い回すので、パッケージは進むが、段階は書かない。
+	// The second run reuses everything in stage 1, so the packages advance but no phase is written.
 	_, states, last = run()
 	if last.Index != 2 || last.Runs != 0 {
 		t.Errorf("2 回目の最後の状態 = %+v", last)
@@ -72,10 +73,11 @@ func TestRunProgress(t *testing.T) {
 	}
 }
 
-// TestProgressPhases は、重なった段階のうち、最後に始めてまだ終わっていないものを出すことを確かめます。
+// TestProgressPhases checks that, of overlapping phases, the one shown is the last one started that
+// has not finished yet.
 func TestProgressPhases(t *testing.T) {
 	var pg *Progress
-	pg.enter("ビルド") // nil でも何もしない
+	pg.enter("ビルド") // does nothing on nil
 	pg.leave("ビルド")
 	if s := pg.State(); s != (ProgressState{}) {
 		t.Errorf("nil の状態 = %+v", s)

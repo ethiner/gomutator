@@ -7,7 +7,7 @@ import (
 	"unicode/utf8"
 )
 
-// sources は、読んだソースをファイルごとに覚えておきます。
+// sources caches the source files that have been read.
 type sources map[string][]byte
 
 func (s sources) read(path string) ([]byte, error) {
@@ -22,9 +22,10 @@ func (s sources) read(path string) ([]byte, error) {
 	return b, nil
 }
 
-// column は位置 p の列を、行の先頭から数えた UTF-16 の単位(1 から)で返します。
-// p.Column はバイト単位なので、同じ行の手前に日本語などがあるとずれます。
-// src が p と合わない(読む前にファイルが変わったなど)ときは、p.Column をそのまま返します。
+// column returns the column of position p in UTF-16 units counted from the start of the line (from
+// 1). p.Column counts bytes, so it is off when non-ASCII text such as Japanese comes earlier on the
+// same line. If src does not match p (for example, because the file changed before it was read), it
+// returns p.Column as is.
 func column(src []byte, p token.Position) int {
 	start := p.Offset - (p.Column - 1)
 	if p.Column < 1 || start < 0 || p.Offset > len(src) {
@@ -32,7 +33,7 @@ func column(src []byte, p token.Position) int {
 	}
 	n := 0
 	for b := src[start:p.Offset]; len(b) > 0; {
-		// 不正な UTF-8 は、1 バイトずつ U+FFFD(1 単位)として数える。
+		// Count each byte of invalid UTF-8 as one U+FFFD (1 unit).
 		r, size := utf8.DecodeRune(b)
 		b = b[size:]
 		n += utf16.RuneLen(r)

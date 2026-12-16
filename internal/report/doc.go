@@ -1,17 +1,20 @@
-// Package report は、runner.Report を利用者に見せる形で書き出します。
+// Package report writes a runner.Report in the forms shown to the user.
 //
-// 形式は 3 つです。
-//   - Text: 1 行に 1 ミュータントずつと、最後にスコア(既定)
-//   - JSON: mutation-testing-elements の形式(schemaVersion 2)。HTML のビューアで読めます
-//   - GitHub: GitHub Actions のワークフローコマンド。検出できなかったミュータントを、ソースの行に
-//     警告として付けます
+// There are three formats.
+//   - Text: one mutant per line, with the score at the end (default)
+//   - JSON: the mutation-testing-elements format (schemaVersion 2), readable by its HTML viewer
+//   - GitHub: GitHub Actions workflow commands that attach a warning to the source line of each
+//     undetected mutant
 //
-// 通るテストはあるが、どのテストでも変異の場所の値が一度も元と変わらなかった(感染しなかった)ので実行せずに
-// Survived にしたミュータント(runner.MutantResult.Uninfected)は、どの形式でもそのことを書きます(Text は行の末尾と
-// 最後の数の行、JSON は statusReason、GitHub は警告のメッセージ)。通るテストの一部だけを実行した Survived
-// (runner.MutantResult.Narrowed)も、「テストがすべて通った」とは書かず、記録で値が変わったものだけを実行したと
-// 書きます(Text は行の末尾、JSON は statusReason、GitHub は警告のメッセージ)。
+// For a mutant that is covered by tests but was marked Survived without being run, because no test
+// ever changed the value at the mutation site (no test infected it;
+// runner.MutantResult.Uninfected), every format says so (Text at the end of the line and in the
+// count line at the end, JSON in statusReason, GitHub in the warning message). For Survived after
+// running only some of the covering tests (runner.MutantResult.Narrowed), the output also avoids
+// claiming that all tests passed, and says that only the tests that changed the value in the
+// recording were run (Text at the end of the line, JSON in statusReason, GitHub in the warning
+// message).
 //
-// JSON と GitHub の列は、バイトではなく UTF-16 の単位で数えます(ビューアは JavaScript の文字列の
-// 位置で扱うため)。そのためにソースを読み直します。
+// Columns in JSON and GitHub are counted in UTF-16 units, not bytes (viewers treat them as
+// positions in JavaScript strings). The sources are reread for this.
 package report

@@ -15,12 +15,16 @@ import (
 	"github.com/ethiner/gomutator/internal/proctree/proctreetest"
 )
 
-// TestHelperProcess は、テストが子と孫として起こすプロセスです。
-//   - sleep: 孫。出力を書いてから、自分の PID を PROCTREE_PIDFILE に書き、止まらない
-//   - hang: 子。孫を exec.Command で起こし(出力のパイプを引き継ぐ)、孫の PID が書かれたら止まらない
-//   - exit: 子。hang と同じく孫を起こし、孫の PID が書かれたらすぐ終わる
-//   - nested: 子。孫を proctree.Run で起こし(入れ子の Job)、孫の PID が書かれたら止まらない
-//   - escape: 子。exit と同じだが、孫を木の外に出す(Unix では setsid)
+// TestHelperProcess is the process that the tests start as a child and a grandchild.
+//   - sleep: the grandchild. It writes some output, then writes its PID to PROCTREE_PIDFILE, and
+//     never exits
+//   - hang: a child. It starts the grandchild with exec.Command (which inherits the output pipe)
+//     and, once the grandchild's PID is written, never exits
+//   - exit: a child. It starts the grandchild like hang, and exits as soon as the grandchild's PID
+//     is written
+//   - nested: a child. It starts the grandchild with proctree.Run (a nested Job) and, once the
+//     grandchild's PID is written, never exits
+//   - escape: a child. Same as exit, but it puts the grandchild outside the tree (setsid on Unix)
 func TestHelperProcess(t *testing.T) {
 	mode := os.Getenv("PROCTREE_HELPER")
 	pidFile := os.Getenv("PROCTREE_PIDFILE")
@@ -68,9 +72,10 @@ func helper(ctx context.Context, mode, pidFile string) *exec.Cmd {
 	return cmd
 }
 
-// runTree は、モード mode の子を CombinedOutput に通し、出力、エラー、かかった時間、孫を返します。
-// cancelOnReady が真なら、孫の PID が書かれたところで Context を取り消します(時間切れと同じ経路)。
-// 決まった時間で切らないので、起動が遅くても、孫が出る前に止めてしまうことはありません。
+// runTree runs a child with the given mode through CombinedOutput and returns the output, the
+// error, the elapsed time and the grandchild. If cancelOnReady is true, it cancels the Context once
+// the grandchild's PID is written (the same path as a timeout). It does not cut off after a fixed
+// time, so even if startup is slow, the child is never killed before the grandchild appears.
 func runTree(t *testing.T, mode string, cancelOnReady bool) (string, error, time.Duration, *proctreetest.Grandchild) {
 	t.Helper()
 	pidFile := filepath.Join(t.TempDir(), "pid")
@@ -119,7 +124,8 @@ func TestRunExitStopsGrandchild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err = %v\n%s", err, out)
 	}
-	// 孫は出力のパイプを握ったまま止まらないので、子が終わったところで孫を止めないと戻らない。
+	// The grandchild holds the output pipe and never exits, so this does not return unless the
+	// grandchild is killed when the child exits.
 	if elapsed > time.Minute {
 		t.Errorf("%v かかりました。子が終わったあと、すぐに戻っていません", elapsed)
 	}
@@ -131,8 +137,9 @@ func TestRunExitStopsGrandchild(t *testing.T) {
 	}
 }
 
-// 木の外のプロセスが出力のパイプを握っていても、上限で読み側を閉じて戻る。
-// 書き側が開いたままなので、上限より前には戻らない(読み終わりを待たずに戻ると、出力が欠けうる)。
+// TestDrainLimit checks that even if a process outside the tree holds the output pipe, drain closes
+// the read end at the limit and returns. The write end stays open, so it does not return before the
+// limit (returning without waiting for the end of the output could lose some of it).
 func TestDrainLimit(t *testing.T) {
 	var buf bytes.Buffer
 	o := &output{}
@@ -150,7 +157,7 @@ func TestDrainLimit(t *testing.T) {
 	}
 	d := time.Since(start)
 	if d < limit {
-		// 読むゴルーチンがまだ buf に書いているかもしれないので、buf は見ない。
+		// The reading goroutine may still be writing to buf, so do not look at buf.
 		t.Fatalf("%v で戻りました。上限まで読み終わりを待っていません", d)
 	}
 	if d > 10*time.Second {

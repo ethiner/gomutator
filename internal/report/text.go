@@ -12,13 +12,14 @@ import (
 	"github.com/ethiner/gomutator/internal/runner"
 )
 
-// Text は結果をテキストで書き出します。dir はファイルの名前を相対パスにする基準です。
+// Text writes the results as text. dir is the base for making file names relative.
 func Text(w io.Writer, dir string, rep *runner.Report) {
 	if rep.Since != "" {
 		if len(rep.Results) == 0 {
 			fmt.Fprintln(w, noneLine(rep))
-			// 変更が --exclude-files で外したファイルだけのときも、外した数を出す(広すぎるパターンで、変更が丸ごと
-			// 外れていることに気づけるように)。
+			// Print the excluded count even if the changes are only in files excluded by
+			// --exclude-files, so that the user can notice when a pattern that is too broad
+			// excludes the whole change.
 			silencedLines(w, rep)
 			return
 		}
@@ -63,8 +64,9 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 	silencedLines(w, rep)
 }
 
-// silencedLines は、利用者の設定で判定から外したものの数の行(--skip-calls と --exclude-files)を書きます。text と
-// github の最後に出し、外していることに気づけるようにします。
+// silencedLines writes the lines with the number of items left out by the user's settings
+// (--skip-calls and --exclude-files). They come at the end of text and github so that the user
+// notices what is left out.
 func silencedLines(w io.Writer, rep *runner.Report) {
 	for _, line := range []string{skippedCallsLine(rep), excludedFilesLine(rep)} {
 		if line != "" {
@@ -73,8 +75,10 @@ func silencedLines(w io.Writer, rep *runner.Report) {
 	}
 }
 
-// excludedFilesLine は、--exclude-files で外したファイルとミュータントの数の 1 行です(なければ空)。外したものは
-// 結果に出ないので、広すぎるパターン(internal/ など)が残っていても、この行のほかには見えません。
+// excludedFilesLine returns one line with the number of files and mutants excluded by
+// --exclude-files, or an empty string if there are none. Excluded mutants do not appear in the
+// results, so this line is the only place where a pattern that is too broad (such as internal/)
+// shows up.
 func excludedFilesLine(rep *runner.Report) string {
 	if rep.ExcludedMutants == 0 {
 		return ""
@@ -82,8 +86,9 @@ func excludedFilesLine(rep *runner.Report) string {
 	return fmt.Sprintf("--exclude-files で外したファイル %d 個(ミュータント %d 個。判定せず、結果にも出していません)", rep.ExcludedFiles, rep.ExcludedMutants)
 }
 
-// skippedCallsLine は、--skip-calls で STMT の判定から外した文(Ignored)の数の 1 行です。なければ空です。既定で
-// 外すので、外していることに気づけるように、text と github に出します(json は 1 つずつの Ignored で見える)。
+// skippedCallsLine returns one line with the number of statements that --skip-calls left out of
+// STMT (Ignored), or an empty string if there are none. They are left out by default, so text and
+// github print the line to make this noticeable (in json, each one is visible as Ignored).
 func skippedCallsLine(rep *runner.Report) string {
 	n := skippedCalls(rep)
 	if n == 0 {
@@ -92,7 +97,7 @@ func skippedCallsLine(rep *runner.Report) string {
 	return fmt.Sprintf("Ignored のうち %d 個は、--skip-calls で STMT の判定から外したログなどの呼び出しの文です(判定するときは --skip-calls none)", n)
 }
 
-// skippedCalls は、--skip-calls で外した文(Ignored)の数です。
+// skippedCalls returns the number of statements left out by --skip-calls (Ignored).
 func skippedCalls(rep *runner.Report) int {
 	n := 0
 	for _, r := range rep.Results {
@@ -103,7 +108,8 @@ func skippedCalls(rep *runner.Report) int {
 	return n
 }
 
-// dryRunLine は、dry-run で判定するミュータント(Pending)の数を、mutator ごとに数えた 1 行です。
+// dryRunLine returns one line with the number of mutants to evaluate in a dry run (Pending),
+// counted per mutator.
 func dryRunLine(rep *runner.Report) string {
 	counts := map[string]int{}
 	for _, r := range rep.Results {
@@ -130,7 +136,8 @@ func dryRunLine(rep *runner.Report) string {
 		rep.Count(runner.Pending), strings.Join(parts, "、"), ignored)
 }
 
-// dryRunPackages は、dry-run で判定するミュータントの数を、パッケージごとに 1 行ずつ(パスの順)並べたものです。
+// dryRunPackages lists the number of mutants to evaluate in a dry run, one package per line in path
+// order.
 func dryRunPackages(rep *runner.Report) string {
 	counts := map[string]int{}
 	for _, r := range rep.Results {
@@ -145,7 +152,8 @@ func dryRunPackages(rep *runner.Report) string {
 	return b.String()
 }
 
-// uninfectedLine は、どのテストでも値が変わらなかった(感染しなかった)Survived の数の 1 行です。なければ空です。
+// uninfectedLine returns one line with the number of Survived mutants for which no test changed the
+// value (no test infected them), or an empty string if there are none.
 func uninfectedLine(rep *runner.Report) string {
 	n := 0
 	for _, r := range rep.Results {
@@ -160,12 +168,13 @@ func uninfectedLine(rep *runner.Report) string {
 		rep.Count(runner.Survived), n, uninfectedHint)
 }
 
-// noneLine は --since で判定するミュータントがなかったときの 1 行です。
+// noneLine returns the line for when --since leaves no mutants to evaluate.
 func noneLine(rep *runner.Report) string {
 	return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差するミュータントはありません", rep.Since, rep.Total)
 }
 
-// sinceLine は --since で判定した数の 1 行です。dry-run では判定していないので、交差する数だけを言います。
+// sinceLine returns the line with the number of mutants evaluated with --since. A dry run evaluates
+// nothing, so it only gives the number that overlap.
 func sinceLine(rep *runner.Report) string {
 	if rep.DryRun {
 		return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差するのは %d 個です", rep.Since, rep.Total, len(rep.Results))
@@ -174,14 +183,14 @@ func sinceLine(rep *runner.Report) string {
 	if n == 0 {
 		return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差する %d 個を判定しました", rep.Since, rep.Total, len(rep.Results))
 	}
-	// 判定した数は、止めたものを除いた数です(「のうち」は重ねない)。
+	// The number evaluated excludes the ignored ones (the wording avoids one "of" inside another).
 	return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差するのは %d 個で、%d 個を判定しました(Ignored の %d 個は判定していません)",
 		rep.Since, rep.Total, len(rep.Results), len(rep.Results)-n, n)
 }
 
-// scoreLine は判定ごとの数とスコアの 1 行です。CompileError と Ignored(注釈で止めたものと、--skip-calls で外した
-// もの)はスコアに含めません。
-// Ignored は、1 つもなければ出しません。
+// scoreLine returns the line with the number of mutants per status and the score. CompileError and
+// Ignored (ignored by directives, or left out by --skip-calls) are not part of the score. Ignored
+// is omitted if there are none.
 func scoreLine(rep *runner.Report) string {
 	killed, survived := rep.Count(runner.Killed), rep.Count(runner.Survived)
 	timeout, noCov := rep.Count(runner.Timeout), rep.Count(runner.NoCoverage)
@@ -195,7 +204,7 @@ func scoreLine(rep *runner.Report) string {
 		scored+compileErr, killed, survived, timeout, noCov, compileErr, score, scored)
 }
 
-// statsLine はビルドと実行の回数の 1 行です。
+// statsLine returns the line with the number of builds and runs.
 func statsLine(rep *runner.Report) string {
 	line := fmt.Sprintf("ビルド %d 回(カバレッジ用 %d 回)、ミュータントを有効にした実行 %d 回、前回の結果を使ったミュータント %d 個",
 		rep.Builds, rep.CoverBuilds, rep.TestRuns, rep.Reused)
@@ -211,7 +220,8 @@ func statsLine(rep *runner.Report) string {
 	return line
 }
 
-// textPath は、name を dir からの相対パスにして、区切りを / にします。dir の外なら ../ が付きます。
+// textPath makes name relative to dir and uses / as the separator. If it is outside dir, it starts
+// with ../.
 func textPath(dir, name string) string {
 	if rel, err := filepath.Rel(dir, name); err == nil {
 		name = rel

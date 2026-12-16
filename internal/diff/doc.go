@@ -1,9 +1,11 @@
-// Package diff は、git diff から変更された範囲を取り出し、対象のミュータントを選びます。
+// Package diff extracts the changed ranges from git diff and selects the target mutants.
 //
-// --since <ref> で使います。git merge-base で ref と HEAD の共通の祖先を基準にし、基準と作業ツリーを
-// git diff -U0 で比べて変更行の範囲を取ります。コミットしていない変更も含み、未追跡のファイルは
-// 全行を変更とみなします。ミュータントの選択は、行の一致ではなく、変更範囲とミュータントの範囲
-// (変異の場所の開始行から終了行まで。比較と算術は二項式全体、代入演算子は代入文、COND は条件、
-// STMT は文、ZERO は return 文)の交差で判定します。削除だけの変更は、前後の行に触れたものとして
-// 扱います。
+// It is used by --since <ref>. The common ancestor of ref and HEAD from git merge-base is the base,
+// and the ranges of changed lines come from comparing the base with the working tree using git diff
+// -U0. Uncommitted changes are included, and every line of an untracked file counts as changed.
+// Mutants are selected not by matching lines but by the overlap between the changed ranges and the
+// range of the mutant (from the first to the last line of the mutation site: the whole binary
+// expression for comparisons and arithmetic, the assignment statement for assignment operators, the
+// condition for COND, the statement for STMT, and the return statement for ZERO). A deletion-only
+// change is treated as touching the lines before and after it.
 package diff

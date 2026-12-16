@@ -12,11 +12,12 @@ import (
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
-// TestSourcesForBuildConstraints は、go list の結果(deps.local)があれば、今のビルドの設定(GOFLAGS の -tags、GOOS
-// など)で使うテストファイルがあるパッケージだけをテスト元にすることを確かめます。テストファイルがビルド制約で
-// 外れるパッケージ(//go:build integration のテストしかない、x_linux_test.go しかないなど)をテスト元にすると、
-// go test -c がテストバイナリを作らず、実行全体がエラーで止まっていました。go list の結果がないパッケージは、
-// これまでどおりディレクトリの *_test.go で見ます。
+// TestSourcesForBuildConstraints checks that, when the go list results (deps.local) are available,
+// only packages with test files that the current build settings (-tags in GOFLAGS, GOOS and so on)
+// use become test sources. When a package whose test files are excluded by build constraints (it
+// has only //go:build integration tests, only x_linux_test.go, and so on) was made a test source,
+// go test -c produced no test binary and the whole run stopped with an error. Packages without go
+// list results still go by the *_test.go files in the directory.
 func TestSourcesForBuildConstraints(t *testing.T) {
 	root := t.TempDir()
 	var pkgs []*instrument.Package
@@ -32,9 +33,9 @@ func TestSourcesForBuildConstraints(t *testing.T) {
 	}
 	deps := depSums{local: map[string]*listedPkg{
 		"example.com/a": {ImportPath: "example.com/a", Dir: pkgs[0].Dir, TestGoFiles: []string{"x_test.go"}},
-		"example.com/b": {ImportPath: "example.com/b", Dir: pkgs[1].Dir}, // テストファイルはビルド制約で外れる
+		"example.com/b": {ImportPath: "example.com/b", Dir: pkgs[1].Dir}, // the test file is excluded by build constraints
 		"example.com/c": {ImportPath: "example.com/c", Dir: pkgs[2].Dir, XTestGoFiles: []string{"x_test.go"}},
-		// d は go list の結果にない(ディレクトリで見る)
+		// d is not in the go list results (goes by the directory)
 	}}
 	got := slices.Sorted(maps.Keys(sourcesFor(pkgs, deps, false).byPath))
 	if want := []string{"example.com/a", "example.com/c", "example.com/d"}; !slices.Equal(got, want) {
@@ -46,8 +47,8 @@ func TestSourcesForBuildConstraints(t *testing.T) {
 	}
 }
 
-// tagsModule は、テストがビルドタグ(integration)の付いたファイルにしかないパッケージ integ と、ふつうのテストのある
-// パッケージ a のモジュールです。
+// tagsModule is a module with a package integ, whose tests are only in files with a build tag
+// (integration), and a package a with ordinary tests.
 var tagsModule = map[string]string{
 	"go.mod":            "module example.com/tg\n\ngo 1.22\n",
 	"a/a.go":            "package a\n\nfunc Pos(x int) bool { return x > 0 }\n",
@@ -57,11 +58,13 @@ var tagsModule = map[string]string{
 	"integ/doc_test.go": "//go:build integration\n\npackage integ_test\n",
 }
 
-// TestRunBuildConstraintsReal は、本物の go で、タグの付いたテストしかないパッケージを、タグを付けずに回しても
-// 実行全体が止まらず(そのパッケージは NoCoverage)、テストファイルがすべて外れることを警告することを
-// 確かめます。go list の結果でテスト元を決める直しは、Run が go list を待ってからテスト元を
-// 決めることに頼るので、sourcesFor の単体のテストだけでは、その配線を戻しても通ってしまう。キャッシュを使う回
-// (CLI と同じ)と使わない回の両方で見ます。警告は毎回ソースから決め、前回の結果を使い回す回にも 1 度だけ出します。
+// TestRunBuildConstraintsReal checks with the real go that, for a package with only tagged tests,
+// running without the tag does not stop the whole run (the package gets NoCoverage), and that a
+// warning says that all its test files are excluded. The fix that chooses test sources from the go
+// list results relies on Run waiting for go list before it chooses them, so the unit test of
+// sourcesFor alone would still pass if that wiring were reverted. Runs that use the cache (like the
+// CLI) and runs that do not are both checked. The warning is determined from the source every time,
+// and appears exactly once, also in runs that reuse previous results.
 func TestRunBuildConstraintsReal(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -102,9 +105,10 @@ func TestRunBuildConstraintsReal(t *testing.T) {
 	}
 }
 
-// TestHasTestFilesIgnored は、go がビルドの設定と関係なくいつも無視するファイル(_ と . で始まる名前。テストを一時的に
-// 止めた _x_test.go、エディタのロックファイルの .#x_test.go)を、テストファイルに数えないことを確かめます
-// (数えると、タグを付けても変わらないのに「ビルドの設定ですべて外れる」と警告していた)。
+// TestHasTestFilesIgnored checks that files that go always ignores, regardless of the build
+// settings (names that start with _ or ., such as a temporarily disabled _x_test.go or an editor
+// lock file .#x_test.go), do not count as test files. When they counted, the warning said that all
+// test files were excluded by the build settings, although adding a tag changes nothing.
 func TestHasTestFilesIgnored(t *testing.T) {
 	for _, c := range []struct {
 		files []string
@@ -127,8 +131,9 @@ func TestHasTestFilesIgnored(t *testing.T) {
 	}
 }
 
-// constrainedTestsModule は、反対のビルド制約を持つ 2 つのテストファイルに、同じ名前のテスト TestPos がある
-// モジュールです。今のビルドの設定(タグなし)で使うのは a_on_test.go で、名前の順で後ろの b_off_test.go は外れます。
+// constrainedTestsModule is a module where two test files with opposite build constraints have a
+// test with the same name, TestPos. The current build settings (no tags) use a_on_test.go, and
+// b_off_test.go, which comes later in name order, is excluded.
 var constrainedTestsModule = map[string]string{
 	"go.mod":        "module example.com/ct\n\ngo 1.22\n",
 	"ct.go":         "package ct\n\nfunc Pos(x int) bool { return x > 0 }\n",
@@ -136,17 +141,18 @@ var constrainedTestsModule = map[string]string{
 	"b_off_test.go": "//go:build gm_off\n\npackage ct\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) {\n\tif !Pos(1) || Pos(0) {\n\t\tt.Fatal(\"Pos\")\n\t}\n}\n",
 }
 
-// TestRunTestHashesBuildConstraints は、ビルド制約で外れるテストファイルを、テストのハッシュに入れないことを
-// 確かめます。ディレクトリの *_test.go をすべて読んでいたので、外れる b_off_test.go の TestPos が、
-// 使う a_on_test.go の TestPos のハッシュを上書きしていました。a_on_test.go の TestPos を書き換えても、2 段目で
-// 「TestPos は変わっていない」とみなし、書き換えたテストを一度も実行せずに前回の Survived を使い回していた。
-// 逆に、外れるほうの TestPos を変えても、前回の結果を使い回します(読むのは go list が出すテストファイルだけ)。
+// TestRunTestHashesBuildConstraints checks that test files excluded by build constraints are not
+// part of the test hashes. All *_test.go files in the directory used to be read, so TestPos in the
+// excluded b_off_test.go overwrote the hash of TestPos in a_on_test.go, the one in use. When
+// TestPos in a_on_test.go was rewritten, stage 2 still treated TestPos as unchanged and reused the
+// previous Survived without ever running the rewritten test. Conversely, changing the excluded
+// TestPos still reuses the previous results (only the test files that go list prints are read).
 func TestRunTestHashesBuildConstraints(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, constrainedTestsModule, map[string][]*fakeTest{
 		"example.com/ct": {{name: "TestPos", covers: []string{"Pos"}, weak: true}},
 	})
-	// 使うテストファイルは go list から決めるので、本物を使う。
+	// The test files in use are determined from go list, so use the real one.
 	c.f.list = memoList(realToolchain{}.listDeps)
 	_, got := c.run()
 	if len(got) == 0 {
@@ -157,7 +163,7 @@ func TestRunTestHashesBuildConstraints(t *testing.T) {
 			t.Fatalf("1 回目: %s %s→%s が %v, want Survived(TestPos は何も確かめない)", r.Mutator, r.Original, r.Replacement, r.Status)
 		}
 	}
-	// 使うほうの TestPos を、Pos を確かめるように書き換える。
+	// Rewrite the TestPos in use so that it checks Pos.
 	c.f.test("example.com/ct", "TestPos").weak = false
 	c.edit("a_on_test.go", "func TestPos(t *testing.T) { _ = Pos(1) }", "func TestPos(t *testing.T) {\n\tif !Pos(1) || Pos(0) {\n\t\tt.Fatal(\"Pos\")\n\t}\n}")
 	_, got = c.run()
@@ -175,8 +181,8 @@ func TestRunTestHashesBuildConstraints(t *testing.T) {
 	}
 }
 
-// ignoredBrokenModule は、//go:build ignore の付いた、構文の壊れたテストファイルのあるモジュールです。ok には
-// ふつうのテストもあり、only は壊れたファイルがただ 1 つの *_test.go です。
+// ignoredBrokenModule is a module with test files that are marked //go:build ignore and have broken
+// syntax. ok also has an ordinary test, and in only, the broken file is the only *_test.go.
 var ignoredBrokenModule = map[string]string{
 	"go.mod":              "module example.com/ib\n\ngo 1.22\n",
 	"ok/ok.go":            "package ok\n\nfunc Pos(x int) bool { return x > 0 }\n",
@@ -186,9 +192,9 @@ var ignoredBrokenModule = map[string]string{
 	"only/broken_test.go": "//go:build ignore\n\npackage only\n\nfunc broken( {\n",
 }
 
-// TestRunIgnoredBrokenTestFile は、//go:build ignore の付いた壊れたテストファイルがあっても、実行全体が止まらないことを
-// 確かめます(go test は通るのに、テストのハッシュを求めるときに読めずに止まっていた)。
-// 前回の結果を使い回す 2 回目も見ます。
+// TestRunIgnoredBrokenTestFile checks that a broken test file marked //go:build ignore does not
+// stop the whole run (go test passed, but the run stopped because the file could not be read when
+// computing the test hashes). The second run, which reuses previous results, is checked too.
 func TestRunIgnoredBrokenTestFile(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, ignoredBrokenModule, map[string][]*fakeTest{
@@ -217,13 +223,14 @@ func TestRunIgnoredBrokenTestFile(t *testing.T) {
 	}
 }
 
-// TestRunConstrainedWarningSince は、--since のとき、テストファイルがすべてビルド制約で外れる警告を、変更と交差する
-// ミュータントのあるパッケージにだけ出すことを確かめます(--since で
-// 絞る前のミュータントで決めていたので、変更していないパッケージにも毎回出していた)。--since なしでは出します。
+// TestRunConstrainedWarningSince checks that, with --since, the warning that all test files are
+// excluded by build constraints appears only for packages with mutants that overlap the changes (it
+// was decided from the mutants before narrowing by --since, so it appeared every time for unchanged
+// packages too). Without --since, it appears.
 func TestRunConstrainedWarningSince(t *testing.T) {
 	parallelRun(t)
-	c := fakeSinceRepo(t) // sample.go の IsAdult の行を変えた
-	// タグの付いたテストしかないパッケージを足してコミットする(変更には入らない)。
+	c := fakeSinceRepo(t) // the IsAdult line of sample.go is changed
+	// Add and commit a package with only tagged tests (it is not part of the changes).
 	writeModule(t, c.dir, map[string]string{
 		"integ/integ.go":  "package integ\n\nfunc Neg(x int) bool { return x < 0 }\n",
 		"integ/x_test.go": "//go:build integration\n\npackage integ\n\nimport \"testing\"\n\nfunc TestNeg(t *testing.T) {}\n",

@@ -20,8 +20,9 @@ import (
 	"github.com/ethiner/gomutator/internal/runner"
 )
 
-// noRun は、呼ばれたらテストを失敗させる mutationRunner です。引数の解釈を壊す変異が入っても、
-// 本物の runner.Run を走らせない(カレントディレクトリに .gomutator/ を書かない、重い実行をしない)ために使います。
+// noRun returns a mutationRunner that fails the test if it is called. It keeps the real runner.Run
+// from running even when a mutation breaks argument parsing (so that nothing is written to
+// .gomutator/ in the current directory and nothing heavy is run).
 func noRun(t *testing.T) mutationRunner {
 	return func(context.Context, runner.Config) (*runner.Report, error) {
 		t.Error("ミューテーションテストを実行しようとしました")
@@ -86,7 +87,8 @@ func TestParseRunArgs(t *testing.T) {
 			t.Errorf("parseRunArgs(%q) = %+v, %v", args, o, err)
 		}
 	}
-	// 既定は全部の範囲。=all も同じ(前の書き方)。速い範囲は =uncovered のときだけ。
+	// Full mode is the default. =all means the same (the older spelling). Fast mode is used only
+	// with =uncovered.
 	for _, args := range [][]string{{"--cross-package", "./..."}, {"--cross-package=all", "./..."}, {"--cross-package=all", "--cross-package", "./..."},
 		{"--cross-package", "--cross-package", "./..."}} {
 		if o, err := parseRunArgs(args); err != nil || !o.cross || o.uncovered || len(o.patterns) != 1 {
@@ -174,7 +176,8 @@ func TestParseRunArgsFormat(t *testing.T) {
 	}
 }
 
-// TestWriteReportOutput は、--output を付けると標準出力には何も書かず、ファイルに書くことを確かめます。
+// TestWriteReportOutput checks that with --output, nothing is written to stdout and the results go
+// to the file.
 func TestWriteReportOutput(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "r.json")
 	var stdout bytes.Buffer
@@ -265,7 +268,7 @@ func TestParseRunArgsMinScore(t *testing.T) {
 	}
 }
 
-// reportOf は、判定ごとに counts の数だけミュータントを並べた Report を作ります。
+// reportOf returns a Report with as many mutants of each status as counts specifies.
 func reportOf(counts map[runner.Status]int) *runner.Report {
 	rep := &runner.Report{}
 	for s, n := range counts {
@@ -281,7 +284,7 @@ func TestBelowMinScore(t *testing.T) {
 		name     string
 		counts   map[runner.Status]int
 		minScore float64
-		want     string // 空なら下回らない
+		want     string // empty if not below
 	}{
 		{"ちょうど同じなら通る", map[runner.Status]int{runner.Killed: 4, runner.Survived: 1}, 80, ""},
 		{"割り算の誤差で下回らない", map[runner.Status]int{runner.Killed: 29, runner.Survived: 71}, 29, ""},
@@ -303,8 +306,9 @@ func TestBelowMinScore(t *testing.T) {
 	}
 }
 
-// TestRunMinScore は、run サブコマンドが --min-score を下回ったときだけ終了コード 1 を返し、
-// そのときも結果を書き出すことを確かめます。IsAdult の境界(18)を試さないので、>= → > が Survived になります。
+// TestRunMinScore checks that the run subcommand returns exit code 1 only when the score is below
+// --min-score, and that the results are written even then. The tests do not try the boundary of
+// IsAdult (18), so >= → > becomes Survived.
 func TestRunMinScore(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -335,7 +339,8 @@ func TestRunMinScore(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			// 進み具合は、実行が 1 秒を超えると標準エラーに出る(機械の速さで変わる)ので止める。
+			// Progress is printed to stderr once a run takes longer than a second, which depends on
+			// the speed of the machine, so turn it off.
 			args := append([]string{"run", "--mutators", "ROR", "--no-progress"}, tt.flags...)
 			if got := run(args, &stdout, &stderr, runner.Run); got != tt.wantCode {
 				t.Errorf("終了コード = %d, want %d\nstdout:\n%s\nstderr:\n%s", got, tt.wantCode, stdout.String(), stderr.String())
@@ -375,9 +380,10 @@ func TestParseRunArgsTimeoutParallel(t *testing.T) {
 	}
 }
 
-// TestRunTimeoutFlag は、--timeout と --no-infection が実行に届くことを確かめます。上限を 1ns にすると、
-// テストバイナリを起動する前に時間切れになるので、実行したミュータントはすべて Timeout になります。
-// 感染で選ぶと、>= → > は TestIsAdult(30 と 5)では値が変わらないので実行せず、Survived になります。
+// TestRunTimeoutFlag checks that --timeout and --no-infection reach the run. With a limit of 1ns,
+// the timeout expires before the test binary is launched, so every mutant that is run becomes
+// Timeout. When tests are selected by infection, >= → > is not run and becomes Survived, because
+// TestIsAdult (30 and 5) does not change its value.
 func TestRunTimeoutFlag(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -398,9 +404,11 @@ func TestRunTimeoutFlag(t *testing.T) {
 	if got := run([]string{"run", "--mutators", "ROR", "--timeout", "1ns", "--parallel", "1", "--no-cache"}, &stdout, &stderr, runner.Run); got != 0 {
 		t.Fatalf("終了コード = %d\nstderr:\n%s", got, stderr.String())
 	}
-	// >= → > は記録で感染しない。測った時間が fastTestLimit より短ければ、外さずに実行して短い上限で Timeout になり、
-	// 機械が混んで長ければ、実行せずに Survived(印)になる(どちらになるかは機械の速さで決まるので、両方を受け入れる。
-	// 2026-12-07 に、機械の負荷でこのテストの期待が揺れうることに気づいた)。ほかの 4 個は Timeout。
+	// No test infects >= → > while recording. If the measured time is shorter than fastTestLimit,
+	// the test is not left out, so it is run and the short limit makes the mutant Timeout; if the
+	// machine is busy and the time is longer, the test is not run and the mutant becomes Survived
+	// (with the mark). Which one happens depends on the speed of the machine, so both are accepted.
+	// The other 4 are Timeout.
 	if out := stdout.String(); !strings.Contains(out, "Survived 0、Timeout 5、") && !strings.Contains(out, "Survived 1、Timeout 4、") {
 		t.Errorf("4 個か 5 個が Timeout になるはず(感染しない >= → > は、速いテストなら実行する):\n%s", out)
 	}
@@ -413,8 +421,8 @@ func TestRunTimeoutFlag(t *testing.T) {
 	}
 }
 
-// TestRunConfig は、run サブコマンドがフラグを runner.Config に渡し、前回の結果をカレントディレクトリの
-// .gomutator/ に置くことを確かめます。本物の実行はしません。
+// TestRunConfig checks that the run subcommand passes its flags to runner.Config and keeps the
+// previous results in .gomutator/ in the current directory. It does not do a real run.
 func TestRunConfig(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -447,7 +455,8 @@ func TestRunConfig(t *testing.T) {
 	}
 }
 
-// TestRunDryRunFlag は、--dry-run を runner.Config に渡し、--format github とは一緒に使えないことを確かめます。
+// TestRunDryRunFlag checks that --dry-run is passed to runner.Config and that it cannot be used
+// with --format github.
 func TestRunDryRunFlag(t *testing.T) {
 	t.Chdir(t.TempDir())
 	var got runner.Config
@@ -475,8 +484,9 @@ func TestRunDryRunFlag(t *testing.T) {
 	}
 }
 
-// TestRunSilenceFlags は、--exclude-files と --skip-calls を読んで runner.Config に渡すことを確かめます。どちらも
-// 何度でも書けて、カンマで区切れます。--skip-calls を省くと既定のリスト、none なら空です。
+// TestRunSilenceFlags checks that --exclude-files and --skip-calls are parsed and passed to
+// runner.Config. Both can be repeated and take comma-separated values. Omitting --skip-calls gives
+// the default list, and none gives an empty one.
 func TestRunSilenceFlags(t *testing.T) {
 	t.Chdir(t.TempDir())
 	var got runner.Config
@@ -510,7 +520,7 @@ func TestRunSilenceFlags(t *testing.T) {
 	if want := []string{"*_gen.go", "internal/legacy/", "mock_*.go"}; !slices.Equal(got.ExcludeFiles, want) {
 		t.Errorf("ExcludeFiles = %q, want %q", got.ExcludeFiles, want)
 	}
-	// --skip-calls も、カンマのあとの空白を除く(--exclude-files と --mutators は除いていた)。
+	// --skip-calls also trims the spaces after commas (--exclude-files and --mutators already did).
 	if want := append(slices.Clone(mutators.DefaultSkipCalls), "example.com/obs.Inc", "example.com/obs.Dec"); !slices.Equal(got.SkipCalls, want) {
 		t.Errorf("SkipCalls = %q, want %q", got.SkipCalls, want)
 	}

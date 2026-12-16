@@ -1,95 +1,126 @@
-// Package runner は、テストバイナリをビルドし、ミュータントごとに実行して判定します。
+// Package runner builds test binaries and runs them for each mutant to evaluate it.
 //
-// テストを使うパッケージ(テスト元)ごとに go test -c -overlay=... でバイナリを 1 回だけ作ります。
-// ミュータントは、そのパッケージのテストで判定します。Config.CrossPackage(CLI の --cross-package)なら、
-// 今回の対象のうちそのパッケージをリンクするほかのテスト元(テストファイルだけのパッケージを含む)のテストでも、
-// 自分のパッケージを先に、テスト元を 1 つずつ判定します(sources.go。まだ検出されていないものがあるテスト元だけを
-// ビルドする)。Config.CrossUncovered(--cross-package=uncovered)なら、ほかのテスト元で判定するのは、自分の
-// パッケージのテストが通らないミュータントだけです(速い範囲)。
-// 各ミュータントは、そのミュータントを有効にする環境変数を付けて、通るテストのうち感染したものを 1 本ずつ
-// 単独で(-test.run=^(TestX)$)、カバレッジの測定で測った時間の短い順に起動し、最初に落ちたところで止めます
-// (Killed は「通るテストのどれかを、ミュータントを有効にして
-// 単独で実行すると落ちる」)。通るテストは internal/coverage で、元のソースから作ったカバレッジ用のバイナリを
-// 使って求めます。
+// For each package whose tests are used (a test source), a binary is built only once with go test
+// -c -overlay=.... A mutant is evaluated with the tests of its own package. With
+// Config.CrossPackage (--cross-package of the CLI), it is also evaluated with the tests of the
+// other test sources in this run that link its package (including packages that contain only test
+// files), its own package first and then one test source at a time (sources.go; only test sources
+// that still have undetected mutants are built). With Config.CrossUncovered
+// (--cross-package=uncovered), only the mutants that no test of their own package covers are
+// evaluated with other test sources (fast mode). For each mutant, the covering tests that infect it
+// are launched alone, one at a time (-test.run=^(TestX)$), with the environment variable that
+// activates the mutant, from the shortest to the longest time measured in the coverage measurement,
+// stopping at the first failure (Killed means that one of the covering tests fails when run alone
+// with the mutant active). The covering tests are found by internal/coverage with a coverage binary
+// built from the original sources.
 //
-// 感染で選ぶ(infection.go): 切り替え用のバイナリで、通るテストを 1 つずつ
-// 記録のモード(instrument.EnvRecord)で 2 回か 4 回(map の range を自然の順で 2 回と、キーの昇順と降順で 1 回ずつ。自然の順の
-// 2 回がどちらも通り、包んだ map の range に来なかったテストは、昇順と降順の回を省く)実行し、
-// 変異の場所で値が元と変わった(感染した)ミュータントをテストごとに集めます。ミュータントは、通るテストのうち感染した
-// ものと速いもの(fastTestLimit)で判定し、どのテストも感染しなければ、遅いテストを実行せずに Survived にして、
-// MutantResult.Uninfected の印を付けます。記録の回どうしで感染が食い違ったテストがあれば、その単位では何も外しません。記録が落ちたか時間切れか読めないテストは、変異なしで単独に 1 回確かめてから使い
-// (checkAlone。名前を警告に出す)、確かめでも落ちるか時間切れになるテストを使う単位は、テスト元の全テストを 1 つの
-// プロセスで一緒に実行します(テストを単独で実行する前と同じ実行。Tests とテストのハッシュも全テストにする)。単独で失敗するテストの
-// あるテスト元も、全テストを一緒に実行します。単独で失敗するテストは、カバレッジの測定で落ち、測定のあとの確かめ
-// 直しでも落ちたもの(coverage.Map.Failed)で、確かめ直しで通ったもの(coverage.Map.Retried)は、ほかのテストと
-// 同じく使い、名前を警告に出します(coverRetryWarning)。上限、Tests、テストのハッシュは外す前の単位で決めます。
-// Config.NoInfection(CLI の --no-infection)で、感染の選び方だけを外し、通るテストをすべて 1 本ずつ単独で
-// 実行できます。
+// Selecting tests by infection (infection.go): each covering test is run alone with the switch
+// binary in the record mode (instrument.EnvRecord), 2 or 4 times (twice with map ranges in the
+// natural order, and once each in ascending and descending key order; the latter two are skipped
+// for a test that passed both natural-order runs without reaching a wrapped map range). This
+// collects, for each test, the mutants whose value differed from the original at the mutation site
+// (the mutants it infects). A mutant is evaluated with the covering tests that infect it and those
+// that are fast (fastTestLimit). Coverage and infection are also determined by running each test
+// alone, so "running a test" means the same while recording and while evaluating, and leaving out
+// tests that do not infect does not change the verdict as long as the tests are deterministic. If
+// no test infects it, it is marked Survived without running the slow tests, and
+// MutantResult.Uninfected is set. If the recordings of some test disagree about infection, nothing
+// is left out of that unit. A test whose recording failed, timed out, or could not be read is first
+// run alone once with no mutant active (checkAlone; a warning names it). A unit that uses a test
+// that fails or times out in this check runs all tests of the test source together in one process
+// (the same as before tests were run alone; Tests and the test hashes then cover all tests too). A
+// test source with a test that fails alone also runs all its tests together. A test that fails
+// alone is one that failed both in the coverage measurement and in the retry after it
+// (coverage.Map.Failed). One that passed the retry (coverage.Map.Retried) is used like any other
+// test, and a warning names it (coverRetryWarning). Tests and the test hashes are determined by the
+// unit before any tests are left out. Config.NoInfection (--no-infection of the CLI) turns off only
+// the selection by infection, so that all covering tests are run alone, one at a time.
 //
-// 判定:
-//   - 通るテストがない: NoCoverage(実行しない)
-//   - 通るテストはあるが、どのテストも感染しない: Survived(遅いテストは実行せず、速いテストは実行して通った。
-//     Uninfected。--no-infection の回は、使い回した判定にも印を出さない)
-//   - テストのどれかが、単独の実行で失敗した: Killed
-//   - テストがすべて、単独の実行で通った: Survived
-//   - 時間切れ: Timeout(プロセスごと終了させる)
-//   - 埋め込むとビルドできない: CompileError(実行しない。スコアに含めない)
+// Verdicts:
+//   - No covering tests: NoCoverage (nothing is run)
+//   - There are covering tests, but none infects the mutant: Survived (slow tests are not run; fast
+//     tests were run and passed. Uninfected; a run with --no-infection does not show the mark, even
+//     on reused verdicts)
+//   - One of the tests failed when run alone: Killed
+//   - All tests passed when run alone: Survived
+//   - Timeout: Timeout (the whole process tree is killed)
+//   - The build fails with the mutant embedded: CompileError (not run, and not part of the score)
 //
-// 切り替え用のビルドが失敗したら、エラーの位置から原因の変異の場所(Site。比較、算術、条件、文、return の
-// どれか)を特定して外し、ビルドし直します。
-// 位置で特定できなければ二分探索で探します(build.go)。
+// If the switch build fails, the offending mutation site (Site; a comparison, arithmetic, a
+// condition, a statement, or a return) is identified from the position of the error and excluded,
+// and the build is tried again. If the position does not identify it, it is searched for by
+// bisection (build.go).
 //
-// 時間切れの上限は、テストバイナリの起動ごとに、その起動で実行するテストから決めます。テスト 1 本の起動は、
-// そのテストをカバレッジの測定で測った時間と、切り替え用のバイナリで変異なしにそのテストだけを実行して通った時間
-// (記録か単独の確かめ。switchTook。自分のテスト元では、変異なしの全テストの時間 T で抑える)の長いほうの 3 倍に
-// 5 秒(testLimit)、全テストを一緒に実行する起動は、T と測った全テストの時間の和 S と並列の数 P から
-// 3 × min(P × T, max(T, S)) + 5 秒(ほかのテスト元は 3 × max(S, T) + 5 秒。togetherLimit)です。
-// Config.Timeout(CLI の --timeout)で、全部の起動に同じ値を指定できます。
-// 同時に実行する数は CPU の数の半分で、6 までです(DefaultParallel)。Config.Parallel(CLI の --parallel)で
-// 変えられます。
+// The timeout limit is decided for each launch of a test binary from the tests it runs. For a
+// launch with a single test, it is 3 times the longer of the time of the test in the coverage
+// measurement and the time it took to pass when run alone with the switch binary and no mutant
+// active (recording or alone check; switchTook; for the mutant's own test source, capped at T, the
+// time of the baseline run of all tests), plus 5 seconds (testLimit). For a launch that runs all
+// tests together, it is computed from T, the sum S of the measured times of all tests, and the
+// parallelism P as 3 × min(P × T, max(T, S)) + 5 seconds (for other test sources, 3 × max(S, T) + 5
+// seconds; togetherLimit). Config.Timeout (--timeout of the CLI) sets the same value for all
+// launches. The number of launches at once is half the number of CPUs, up to 6 (DefaultParallel).
+// It can be changed with Config.Parallel (--parallel of the CLI).
 //
-// go env と go list -deps -test は、パッケージの読み込みと同時に走らせます。前回の記録がないパッケージでは、
-// 切り替え用のバイナリのビルドを、カバレッジ用のビルドと測定と同時に走らせます(job)。
+// go env and go list -deps -test run at the same time as the packages are loaded. For packages
+// without previous entries, the switch binary is built at the same time as the coverage build and
+// measurement (job).
 //
-// テストバイナリは internal/proctree で起動し、時間切れのときも普通に終わったときも、テストが起こした
-// 子孫のプロセスまで止めます(Windows は Job Object、Unix はプロセスグループ)。
+// Test binaries are launched through internal/proctree, which kills the descendants started by the
+// tests both on timeout and on normal exit (a Job Object on Windows, a process group on Unix).
 //
-// go コマンドとテストバイナリの起動は、toolchain の継ぎ目(toolchain.go)を通します。既定は本物の実装です。
-// テストでは、判断のロジック(キャッシュの使い回し、--since の選び方、上限と Timeout の記録、単独で失敗する
-// テスト、変異なしの失敗、ビルドの失敗から変異の場所を外すこと、感染で選ぶこと)を、偽の実装(fake_test.go)で
-// 確かめます(logic_test.go、infection_test.go)。偽の実装の記録は、既定ではどのテストもどのミュータントにも感染する
-// (前の方式と同じ実行になる)ので、感染しない組はテストが指定します。偽の実装は、テストが決めた「テストの世界」から結果を返し、プロセスを起こしません。
-// パッケージの読み込み(instrument.Load)も継ぎ目を通り、偽の実装は go コマンドを起こさずに読み込みます
-// (srcload_test.go)。本物と同じ結果になることは TestSrcLoadMatchesLoad で確かめます。replace、vendor、
-// go.work、cgo を使うテスト(TestRunCacheReplace、TestRunCacheCgo など)だけは、偽の読み込みがほかのモジュールの
-// import と cgo を扱えないので、本物の読み込みを使います。TestRunCacheWorkspaceRequire は go env も本物です
-// (tracked_test.go)。TestRunCacheWorkspacePatterns は、ワークスペースのモジュールごとに偽の読み込みを呼びます。
-// Run を呼ぶテストは同時に 4 つまで動かします。gomutator を自分に当てるときは、環境変数
-// GOMUTATOR_TEST_SLOTS=1 で 1 つずつにします(既定の上限の下限は変異なしの実行時間か、カバレッジの測定で測ったテストの時間から決まり、テストを
-// t.Parallel で並べて速くするほど縮むため)。
+// The go command and the test binaries are launched through the toolchain seam (toolchain.go). The
+// default is the real implementation. Tests check the decision logic (reusing the cache, selecting
+// with --since, limits and the recording of Timeout, tests that fail alone, failures with no mutant
+// active, excluding mutation sites after a build failure, and selecting by infection) with a fake
+// implementation (fake_test.go) in logic_test.go and infection_test.go. By default, every test
+// infects every mutant in the recordings of the fake (so the execution is the same as without
+// selection), and tests specify the pairs that do not infect. The fake returns results from a
+// "world of tests" defined by the test and starts no processes. Loading packages (instrument.Load)
+// also goes through the seam, and the fake loads them without running the go command
+// (srcload_test.go). TestSrcLoadMatchesLoad checks that it gives the same result as the real one.
+// Only the tests that use replace, vendor, go.work, or cgo (such as TestRunCacheReplace and
+// TestRunCacheCgo) use the real loading, because the fake one cannot handle imports of other
+// modules and cgo. TestRunCacheWorkspaceRequire uses the real go env too (tracked_test.go).
+// TestRunCacheWorkspacePatterns calls the fake loading for each module of the workspace. Up to 4
+// tests that call Run run at the same time. When applying gomutator to itself, set the environment
+// variable GOMUTATOR_TEST_SLOTS=1 to run them one at a time (the lower bound of the default limit
+// is decided from the time of the baseline run or the test times in the coverage measurement, so it
+// shrinks as t.Parallel makes the tests faster).
 //
-// 本物の go を通すテストは、偽の実装では確かめられない、go コマンドとテストバイナリの事実に頼るものだけです。
-//   - TestRunSample と TestRunSampleAllMutators: testdata/sample の全体。README の表どおりに判定し、元のファイルを書き換えない
-//   - TestRunTricky: カバレッジがどの位置を測るか(パッケージ変数の初期化と case の式は測らない)と、テストのない
-//     パッケージをビルドしないこと
-//   - TestRunNamedBoolDefault、TestRunEquality、TestRunAllMutatorsTraps: 埋め込んだコードがビルドでき、変異が
-//     手で導いたとおりに効くこと
-//   - TestRunZeroShadowedType: 本物のコンパイラのエラーの位置から、原因の変異の場所を特定して外すこと
-//   - TestRunLoopsAndAssign: 止まらない変異を、本物のテストバイナリで上限まで待って打ち切ること(Timeout)
-//   - TestRunSince: 本物の git と go で --since を通すこと(偽の実装のテストでも、git は本物)
-//   - TestExecTest: テストバイナリの判定と、時間切れと普通の終了のあとに孫プロセスが残らないこと
-//   - TestRunCrossPackageReal: --cross-package で、-coverpkg に複数を渡したときのプロファイルのファイル名、
-//     テストファイルだけのパッケージの go list の出力、ほかのテスト元のバイナリに変換後のコードが入ること
-//   - TestRunInfectionReal: 本物のランタイムの記録で選んだ判定が、通るテストをすべて実行した判定と同じになり、
-//     印が手で導いたミュータントにだけ付くこと(パッケージ変数の初期化、case の式、短絡評価、テストが自分を
-//     再実行した子プロセスの中の感染を含む)
-//   - TestRunMapOrderFirstBig: map の順を変えた記録の回で、2 要素の map の順で決まる感染を見ることと、包んだ map の
-//     range に来ないテストの順を変えた回を省くこと
-//   - TestRunMapRangeFallback: 呼び出し元の関数の名前を見るテストが、map の range を包むと変異なしで落ちるので、
-//     包みを外してビルドし直し、止めずに判定すること
-//   - TestRunMapRangeRecover: defer した関数の中の map の range の本体が recover を直接呼ぶとき、包まないので
-//     recover でき、ミュータントの panic で Killed にならないこと
-//   - TestRunBuildConstraintsReal: タグの付いたテストしかないパッケージを、タグを付けずに回すと、go list が
-//     テストファイルを返さないので、テストのないパッケージとして判定し(実行全体は止まらない)、警告を出すこと
-//     (キャッシュのあるなしの両方)
+// Only the tests that rely on facts about the go command and test binaries that the fake cannot
+// check go through the real go.
+//   - TestRunSample and TestRunSampleAllMutators: all of testdata/sample. The verdicts match the
+//     table in its README, and the original files are not modified
+//   - TestRunTricky: which positions the coverage measures (it does not measure the initialization
+//     of package variables or case expressions), and that packages without tests are not built
+//   - TestRunNamedBoolDefault, TestRunEquality, and TestRunAllMutatorsTraps: the embedded code
+//     builds, and the mutations behave as derived by hand
+//   - TestRunZeroShadowedType: the offending mutation site is identified from the position of a
+//     real compiler error and excluded
+//   - TestRunLoopsAndAssign: a mutation that never stops is cut off at the limit with a real test
+//     binary (Timeout)
+//   - TestRunSince: --since works with the real git and go (the tests with the fake implementation
+//     use the real git too)
+//   - TestExecTest: verdicts from a test binary, and no grandchild process left after a timeout or
+//     a normal exit
+//   - TestRunCrossPackageReal: with --cross-package, the file names in the profile when several
+//     packages are passed to -coverpkg, the go list output for packages that contain only test
+//     files, and that the binaries of other test sources contain the transformed code
+//   - TestRunInfectionReal: the verdicts selected by the recordings of the real runtime are the
+//     same as when all covering tests are run, and only the mutants derived by hand are marked
+//     (including infection in the initialization of package variables, case expressions,
+//     short-circuit evaluation, and a child process in which a test runs itself again)
+//   - TestRunMapOrderFirstBig: the recording runs that vary the map order see an infection that
+//     depends on the order of a map with 2 elements, and these runs are skipped for tests that do
+//     not reach a wrapped map range
+//   - TestRunMapRangeFallback: a test that looks at the name of the calling function fails with no
+//     mutant active when map ranges are wrapped, so the wrappers are removed, the binary is built
+//     again, and evaluation goes on without stopping
+//   - TestRunMapRangeRecover: when the body of a map range in a deferred function calls recover
+//     directly, the range is not wrapped, so it can recover, and a panic of a mutant does not
+//     result in Killed
+//   - TestRunBuildConstraintsReal: when a package whose only tests have build tags is run without
+//     the tags, go list returns no test files, so it is treated as a package without tests (the run
+//     as a whole does not stop) and a warning is printed (both with and without the cache)
 package runner

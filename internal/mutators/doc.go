@@ -1,12 +1,16 @@
-// Package mutators は、AST ノードから変異の候補(置換テキスト)を作る関数群です。
+// Package mutators contains the functions that create candidate mutations (replacement text) from
+// AST nodes.
 //
-// 各 mutator は副作用のない純粋関数にします。入力はノードと型情報(go/types)、
-// 出力は置換の一覧です。型情報を使い、コンパイルできない変異をなるべく生成しません。
+// Each mutator is a pure function without side effects. Its inputs are a node and type information
+// (go/types), and its output is a list of replacements. The type information is used to avoid
+// creating mutations that do not compile as much as possible.
 //
-// 扱う mutator は次のとおりです(All)。どこを対象にするかは各関数のコメントにあります。
-//   - ROR: 比較演算子(< <= > >= == !=)の置き換え。順序のある型でない == と != は入れ替えだけ
-//   - AOR: 算術演算子(+ - * / %)と代入演算子(+= -= *= /= %=)の置き換え
-//   - COND: if と for の条件を true または false にする
-//   - STMT: 文の削除
-//   - ZERO: return の結果をゼロ値にする
+// The mutators are the following (All). The comment of each function describes what exactly it
+// applies to.
+//   - ROR: replaces comparison operators (< <= > >= == !=). == and != on types that are not ordered
+//     are only swapped
+//   - AOR: replaces arithmetic operators (+ - * / %) and assignment operators (+= -= *= /= %=)
+//   - COND: makes the condition of an if or for true or false
+//   - STMT: deletes a statement
+//   - ZERO: makes the result of a return the zero value
 package mutators

@@ -10,19 +10,20 @@ import (
 	"strings"
 )
 
-// mutator の名前です。
+// Names of the mutators.
 const (
-	AORName  = "AOR"  // 算術演算子の置き換え
-	CondName = "COND" // if の条件を true または false にする
-	StmtName = "STMT" // 文の削除
-	ZeroName = "ZERO" // 戻り値をゼロ値にする
+	AORName  = "AOR"  // replace arithmetic operators
+	CondName = "COND" // make the condition of an if true or false
+	StmtName = "STMT" // delete a statement
+	ZeroName = "ZERO" // make a return value the zero value
 )
 
-// All は扱うすべての mutator の名前です。
+// All holds the names of all supported mutators.
 var All = []string{RORName, AORName, CondName, StmtName, ZeroName}
 
-// Select は、利用者が指定した mutator の名前を確かめ、All の順に並べて重複を除いたものを返します。
-// 大文字と小文字は区別しません。空のときと、知らない名前があるときはエラーです。
+// Select checks the mutator names given by the user and returns them in the order of All without
+// duplicates. The names are not case-sensitive. It returns an error if there are none or if a name
+// is unknown.
 func Select(names []string) ([]string, error) {
 	if len(names) == 0 {
 		return nil, fmt.Errorf("mutator を 1 つ以上指定してください(%s)", strings.Join(All, ", "))
@@ -44,12 +45,14 @@ func Select(names []string) ([]string, error) {
 	return out, nil
 }
 
-// Arith は AOR が扱う算術演算子です。並び順はランタイムの演算子番号と対応します。
+// Arith holds the arithmetic operators that AOR handles. The order corresponds to the operator
+// numbers in the runtime.
 var Arith = []token.Token{token.ADD, token.SUB, token.MUL, token.QUO, token.REM}
 
-// AORReplacement は算術演算子 op の置き換え先を返します。1 つの演算子につき 1 つです。
+// AORReplacement returns the replacement for the arithmetic operator op. There is one for each
+// operator:
 //
-//   - → -、- → +、* → /、/ → *、% → *
+//   - → -, - → +, * → /, / → *, % → *
 func AORReplacement(op token.Token) (token.Token, bool) {
 	switch op {
 	case token.ADD:
@@ -66,7 +69,7 @@ func AORReplacement(op token.Token) (token.Token, bool) {
 	return 0, false
 }
 
-// ArithIndex は Arith の中での op の位置を返します。見つからなければ -1 です。
+// ArithIndex returns the position of op in Arith, or -1 if it is not found.
 func ArithIndex(op token.Token) int {
 	for i, a := range Arith {
 		if a == op {
@@ -76,8 +79,8 @@ func ArithIndex(op token.Token) int {
 	return -1
 }
 
-// ArithKind は算術の式の種類です。整数と浮動小数点数で、埋め込むヘルパーを分けます
-// (% は浮動小数点数では使えないため)。
+// ArithKind is the kind of an arithmetic expression. Integers and floating-point numbers use
+// different helpers (because % cannot be used with floating-point numbers).
 type ArithKind int
 
 const (
@@ -86,11 +89,13 @@ const (
 	ArithFloat
 )
 
-// AOR は算術の式 e に対する変異の候補と、その式の種類を返します。対象にならなければ ok は false です。
+// AOR returns the candidate mutations for the arithmetic expression e and the kind of the
+// expression. ok is false if the expression does not qualify.
 //
-// 対象は、両辺が整数か浮動小数点数(とそれを基にした名前付き型)の + - * / % だけです。
-// 文字列の +、複素数、定数式、型パラメータ、シフトとビット演算は扱いません。
-// += などの代入演算子は AORAssign で扱います。++ と -- は扱いません。
+// It applies only to + - * / % whose operands are both integers or floating-point numbers (or named
+// types based on them). It does not handle + on strings, complex numbers, constant expressions,
+// type parameters, shifts, and bitwise operators. Assignment operators such as += are handled by
+// AORAssign. ++ and -- are not handled.
 func AOR(e *ast.BinaryExpr, info *types.Info) (m Mutation, kind ArithKind, ok bool) {
 	repl, ok := AORReplacement(e.Op)
 	if !ok {
@@ -106,7 +111,7 @@ func AOR(e *ast.BinaryExpr, info *types.Info) (m Mutation, kind ArithKind, ok bo
 	return Mutation{Mutator: AORName, Original: e.Op, Replacement: repl}, kx, true
 }
 
-// assignOps は代入演算子と、それに対応する算術演算子です。
+// assignOps maps the assignment operators to the corresponding arithmetic operators.
 var assignOps = map[token.Token]token.Token{
 	token.ADD_ASSIGN: token.ADD,
 	token.SUB_ASSIGN: token.SUB,
@@ -115,13 +120,15 @@ var assignOps = map[token.Token]token.Token{
 	token.REM_ASSIGN: token.REM,
 }
 
-// AssignOp は代入演算子 tok に対応する算術演算子を返します(+= なら +)。
+// AssignOp returns the arithmetic operator that corresponds to the assignment operator tok (+ for
+// +=).
 func AssignOp(tok token.Token) (token.Token, bool) {
 	op, ok := assignOps[tok]
 	return op, ok
 }
 
-// assignTok は算術演算子 op に対応する代入演算子を返します(+ なら +=)。
+// assignTok returns the assignment operator that corresponds to the arithmetic operator op (+= for
+// +).
 func assignTok(op token.Token) token.Token {
 	for tok, o := range assignOps {
 		if o == op {
@@ -131,12 +138,15 @@ func assignTok(op token.Token) token.Token {
 	return token.ILLEGAL
 }
 
-// AORAssign は代入演算子の文 s(x += y など)に対する変異の候補と、左辺の種類を返します。
-// 対象にならなければ ok は false です。置き換え先は AOR と同じで、+= → -= のように 1 か所 1 個です。
+// AORAssign returns the candidate mutations for the assignment operator statement s (such as x +=
+// y) and the kind of the left-hand side. ok is false if the statement does not qualify. The
+// replacements are the same as in AOR, one per site, as in += → -=.
 //
-// 埋め込む側は、左辺のアドレスを取ってヘルパーに渡します(左辺を 1 回しか評価しないため)。
-// そのため、アドレスを取れない map の要素(m[k] += 1)は外します。左辺の型の条件は AOR と同じで、
-// 文字列の +=、シフトとビット演算の代入演算子も扱いません。
+// The instrumentation takes the address of the left-hand side and passes it to a helper (so that
+// the left-hand side is evaluated only once). Map elements (m[k] += 1), which are not addressable,
+// are therefore excluded. The conditions on the type of the left-hand side are the same as in AOR,
+// so += on strings and the assignment operators for shifts and bitwise operators are not handled
+// either.
 func AORAssign(s *ast.AssignStmt, info *types.Info) (m Mutation, kind ArithKind, ok bool) {
 	op, ok := AssignOp(s.Tok)
 	if !ok || len(s.Lhs) != 1 || len(s.Rhs) != 1 {
@@ -153,9 +163,10 @@ func AORAssign(s *ast.AssignStmt, info *types.Info) (m Mutation, kind ArithKind,
 	return Mutation{Mutator: AORName, Original: s.Tok, Replacement: assignTok(repl)}, kx, true
 }
 
-// addressable は、代入の左辺 e のアドレスを取れるかを返します。変数、ポインターの参照先、
-// 構造体のフィールド、スライスと配列の要素は取れます。map の要素は取れません。
-// 添字の対象の型が型パラメータのときは、map かもしれないので外します。
+// addressable reports whether the address of e, the left-hand side of an assignment, can be taken.
+// It can for variables, pointer indirections, struct fields, and elements of slices and arrays, but
+// not for map elements. If the type of the indexed operand is a type parameter, it might be a map,
+// so the result is false.
 func addressable(e ast.Expr, info *types.Info) bool {
 	switch e := ast.Unparen(e).(type) {
 	case *ast.Ident, *ast.StarExpr, *ast.SelectorExpr:
@@ -196,9 +207,10 @@ func arithKind(t types.Type) ArithKind {
 	return ArithNone
 }
 
-// CondTarget は、if と for の条件 cond を true と false に置き換える対象かを返します。
-// 定数の条件(if true など)は外します。for の条件を true にすると止まらないことが多く、
-// そのときは Timeout になります(時間切れまで待つので、1 個あたり数秒かかります)。
+// CondTarget reports whether the condition cond of an if or for can be replaced by true and false.
+// Constant conditions (such as if true) are excluded. Making the condition of a for true often
+// results in an endless loop, which becomes a Timeout (each one takes a few seconds, because it has
+// to wait for the limit).
 func CondTarget(cond ast.Expr, info *types.Info) bool {
 	tv, ok := info.Types[cond]
 	if !ok || tv.Value != nil {
@@ -208,12 +220,13 @@ func CondTarget(cond ast.Expr, info *types.Info) bool {
 	return ok && b.Info()&types.IsBoolean != 0
 }
 
-// StmtTarget は、文 s を削除する対象かを返します。呼び出し側は、ブロックと case の本体に
-// 並ぶ文だけを渡します(for や if の初期化と後処理の文は渡さない)。
+// StmtTarget reports whether the statement s can be deleted. The caller passes only statements
+// listed in blocks and case bodies (not the init and post statements of for and if).
 //
-// 対象は、呼び出しの式文、:= でない代入(+= なども含む)、++ と -- です。panic の呼び出しは外します
-// (関数の最後の文だと、消すと return が足りなくなるため)。return、分岐、defer、go、宣言、
-// ラベル付きの文などは対象にしません。
+// It applies to call statements, assignments other than := (including += and the like), and ++ and
+// --. Calls to panic are excluded (deleting one that is the last statement of a function would
+// leave a missing return). return, branches, defer, go, declarations, labeled statements, and so on
+// do not qualify.
 func StmtTarget(s ast.Stmt, info *types.Info) bool {
 	switch s := s.(type) {
 	case *ast.ExprStmt:
@@ -235,8 +248,9 @@ func StmtTarget(s ast.Stmt, info *types.Info) bool {
 	return false
 }
 
-// IsZeroValue は、式 e がすでにゼロ値(nil、0、""、false、空の構造体や配列のリテラル)かを返します。
-// 戻り値をゼロ値にしても変わらないので、ZERO の対象から外すのに使います。
+// IsZeroValue reports whether the expression e is already a zero value (nil, 0, "", false, or an
+// empty struct or array literal). Making such a return value the zero value changes nothing, so
+// this is used to exclude it from ZERO.
 func IsZeroValue(e ast.Expr, info *types.Info) bool {
 	tv, ok := info.Types[e]
 	if !ok {

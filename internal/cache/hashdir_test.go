@@ -13,11 +13,12 @@ import (
 type linkKind struct {
 	name string
 	dir  func(t *testing.T, link, target string)
-	file func(t *testing.T, link, target string) // nil ならファイルへのリンクを作らない
+	file func(t *testing.T, link, target string) // nil means no links to files are created
 }
 
-// linkKinds は、HashDir のテストで作るリンクの種類です。Windows のジャンクションはディレクトリにしか
-// 張れず、シンボリックリンクは Windows では権限が要ります(作れなければ飛ばす)。
+// linkKinds lists the kinds of links that the HashDir tests create. Windows junctions can only
+// point to directories, and symbolic links require a privilege on Windows (skipped if they cannot
+// be created).
 var linkKinds = []linkKind{
 	{"junction", junction, nil},
 	{"symlink", symlink, symlink},
@@ -43,17 +44,18 @@ func symlink(t *testing.T, link, target string) {
 	}
 }
 
-// linkTree は root の下に次の形を作り、testdata のパスを返します。dangling なら、たどれないリンクも置きます。
+// linkTree creates the following tree under root and returns the path of testdata. If dangling is
+// true, it also adds a link that cannot be followed.
 //
-//	root/out/o.txt                 testdata の外のディレクトリのファイル
-//	root/file.txt                  testdata の外のファイル
+//	root/out/o.txt                 file in a directory outside testdata
+//	root/file.txt                  file outside testdata
 //	root/td/real/f.txt
-//	root/td/in    -> root/td/real  testdata の中のディレクトリ
-//	root/td/out   -> root/out      testdata の外のディレクトリ
-//	root/td/loop  -> root/td       祖先(ループ)
-//	root/td/real/back -> root/td   祖先(ループ。2 本あると、ループを切らなければ指数的に増える)
-//	root/td/f.txt -> root/file.txt  ファイル(作れる種類だけ)
-//	root/td/dead  -> root/nowhere  たどれない(dangling のときだけ)
+//	root/td/in    -> root/td/real  directory inside testdata
+//	root/td/out   -> root/out      directory outside testdata
+//	root/td/loop  -> root/td       ancestor (loop)
+//	root/td/real/back -> root/td   ancestor (loop; with two, exponential unless cut)
+//	root/td/f.txt -> root/file.txt  file (only for the kinds that can link to files)
+//	root/td/dead  -> root/nowhere  cannot be followed (only if dangling)
 func linkTree(t *testing.T, k linkKind, root string, dangling bool) string {
 	t.Helper()
 	td := filepath.Join(root, "td")
@@ -73,10 +75,11 @@ func linkTree(t *testing.T, k linkKind, root string, dangling bool) string {
 	return td
 }
 
-// TestHashDirLinks は、testdata の中のリンク(ジャンクションとシンボリックリンク)で HashDir が止まらず、
-// リンク先(testdata の外を含む)の変更でハッシュが変わることを確かめます。ループは切り、たどれないリンクは
-// リンクとして記録します。たどったリンクの行き先のパスはハッシュに入れないので、同じ形の木なら
-// 置き場所が違っても同じハッシュになります。
+// TestHashDirLinks checks that HashDir does not fail on links in testdata (junctions and symbolic
+// links), and that changing a link target (including one outside testdata) changes the hash. Loops
+// are cut, and a link that cannot be followed is recorded as a link. The target path of a followed
+// link is not part of the hash, so trees of the same shape have the same hash even in different
+// places.
 func TestHashDirLinks(t *testing.T) {
 	for _, k := range linkKinds {
 		t.Run(k.name, func(t *testing.T) {
@@ -102,7 +105,8 @@ func TestHashDirLinks(t *testing.T) {
 				before = after
 			}
 
-			// たどれないリンクの行き先は記録するので、置き場所によらないことは、それを除いた木で比べる。
+			// The target of a link that cannot be followed is recorded, so use trees without one to
+			// check that the location does not matter.
 			a, err := HashDir(linkTree(t, k, t.TempDir(), false))
 			if err != nil {
 				t.Fatalf("HashDir: %v", err)
@@ -118,10 +122,12 @@ func TestHashDirLinks(t *testing.T) {
 	}
 }
 
-// TestHashDirNestedLinks は、入れ子のディレクトリのそれぞれにある自分を指すリンクを、たどらずに
-// 「1 段上の祖先」として切ることを確かめます。普通のディレクトリを祖先に入れないと、リンクを 1 周してから
-// 切るので、たどる量が深さの指数で増えます(Windows のジャンクションの深さ 16 で約 13 万個のディレクトリを
-// 読み、数分かかった)。Linux では深さ 16 でもすぐ終わるので、時間ではなく、入れる値で確かめます。
+// TestHashDirNestedLinks checks that in nested directories that each contain a link to themselves,
+// the links are not followed but cut as "the ancestor 1 level up". If ordinary directories were not
+// counted as ancestors, a link would be cut only after going around once, and the amount of work
+// would grow exponentially with the depth (with Windows junctions at depth 16, it read about
+// 130,000 directories and took several minutes). On Linux even depth 16 finishes quickly, so this
+// checks the hashed values instead of the time.
 func TestHashDirNestedLinks(t *testing.T) {
 	for _, k := range linkKinds {
 		t.Run(k.name, func(t *testing.T) {

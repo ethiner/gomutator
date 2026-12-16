@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// fakeFunc は、パッケージ pkgPath の関数 name を作ります。recv が空でなければ、その名前の型(ptr ならそのポインター)の
-// メソッドにします。
+// fakeFunc creates the function name of package pkgPath. If recv is not empty, the function is a
+// method of the type with that name (of a pointer to it if ptr is true).
 func fakeFunc(pkgPath, recv string, ptr bool, name string) *types.Func {
 	pkg := types.NewPackage(pkgPath, pkgPath[strings.LastIndex(pkgPath, "/")+1:])
 	var r *types.Var
@@ -32,15 +32,16 @@ func TestSkipCallsDefault(t *testing.T) {
 		f    *types.Func
 		want bool
 	}{
-		// 標準出力への表示は、CLI の出力や Example で見る出力そのものなので、既定では外さない。
+		// Printing to standard output is the output itself that a CLI produces or an Example
+		// checks, so it is not skipped by default.
 		{fakeFunc("fmt", "", false, "Println"), false},
 		{fakeFunc("fmt", "", false, "Printf"), false},
 		{fakeFunc("fmt", "", false, "Print"), false},
-		{fakeFunc("fmt", "", false, "Fprintln"), false}, // 本当の出力(HTTP の応答など)
+		{fakeFunc("fmt", "", false, "Fprintln"), false}, // real output (such as an HTTP response)
 		{fakeFunc("fmt", "", false, "Sprintf"), false},
 		{fakeFunc("log", "", false, "Printf"), true},
 		{fakeFunc("log", "Logger", true, "Println"), true},
-		{fakeFunc("log", "", false, "Fatal"), false}, // 止める。消すと制御の流れが変わる
+		{fakeFunc("log", "", false, "Fatal"), false}, // exits; deleting it changes the control flow
 		{fakeFunc("log", "", false, "Panicf"), false},
 		{fakeFunc("log", "Logger", true, "Fatalf"), false},
 		{fakeFunc("log", "", false, "SetOutput"), false},
@@ -49,15 +50,15 @@ func TestSkipCallsDefault(t *testing.T) {
 		{fakeFunc("log/slog", "", false, "Warn"), true},
 		{fakeFunc("log/slog", "", false, "ErrorContext"), true},
 		{fakeFunc("log/slog", "", false, "LogAttrs"), true},
-		{fakeFunc("log/slog", "", false, "SetDefault"), false}, // 出力ではなく設定
+		{fakeFunc("log/slog", "", false, "SetDefault"), false}, // configuration, not output
 		{fakeFunc("log/slog", "Logger", true, "InfoContext"), true},
 		{fakeFunc("log/slog", "Logger", true, "Log"), true},
 		{fakeFunc("log/slog", "Logger", true, "LogAttrs"), true},
 		{fakeFunc("log/slog", "Logger", true, "Debug"), true},
 		{fakeFunc("log/slog", "Logger", true, "WarnContext"), true},
 		{fakeFunc("log/slog", "Logger", true, "Error"), true},
-		// Logger のほかのメソッドは、ログを書かないので入れない(Logger.* だと、これからの
-		// Go で足されるメソッドまで黙って外す)。
+		// The other methods of Logger do not write logs, so they are not included (Logger.* would
+		// silently skip even methods added in future versions of Go).
 		{fakeFunc("log/slog", "Logger", true, "With"), false},
 		{fakeFunc("log/slog", "Logger", true, "WithGroup"), false},
 		{fakeFunc("log/slog", "Logger", true, "Enabled"), false},
@@ -69,17 +70,18 @@ func TestSkipCallsDefault(t *testing.T) {
 			t.Errorf("%s: Match = %v, want %v", c.f.FullName(), got, c.want)
 		}
 	}
-	// パッケージのない関数(エラーの Error メソッドなど)と nil には合わない。
+	// Functions without a package (such as the Error method of error) and nil do not match.
 	if m.Match(types.NewFunc(token.NoPos, nil, "Println", types.NewSignatureType(nil, nil, nil, nil, nil, false))) || m.Match(nil) {
 		t.Error("パッケージのない関数か nil に合いました")
 	}
 }
 
-// TestSkipCallsPatterns は、パターンの読み方(パッケージパスの全体か「パッケージパス.名前」、default と none)を確かめます。
+// TestSkipCallsPatterns checks how patterns are read (a whole package path or "package path.name",
+// default and none).
 func TestSkipCallsPatterns(t *testing.T) {
 	for _, c := range []struct {
 		in      []string
-		want    []string // nil なら DefaultSkipCalls
+		want    []string // nil means DefaultSkipCalls
 		wantErr string
 	}{
 		{in: []string{"default"}},
@@ -108,7 +110,7 @@ func TestSkipCallsPatterns(t *testing.T) {
 		}
 	}
 
-	// パッケージパスの全体(最後の要素に . があってもよい)と、「パッケージパス.名前」。
+	// A whole package path (the last element may contain a .) and "package path.name".
 	m, err := NewCallMatcher([]string{"gopkg.in/yaml.v3", "example.com/obs.Logger.*", "example.com/m.Inc"})
 	if err != nil {
 		t.Fatal(err)
@@ -132,8 +134,9 @@ func TestSkipCallsPatterns(t *testing.T) {
 	}
 }
 
-// TestSkipCallsStarDot は、名前の部分の * が . を越えない(メソッドは「型.名前」と書いたときだけ合う)ことを確かめます
-// (example.com/metrics.Inc* が IncomeReport.Save のメソッドにも合っていた)。
+// TestSkipCallsStarDot checks that * in the name part does not match across a . (a method matches
+// only when written as Type.Method) (example.com/metrics.Inc* also matched the method
+// IncomeReport.Save).
 func TestSkipCallsStarDot(t *testing.T) {
 	m, err := NewCallMatcher([]string{"example.com/metrics.Inc*", "example.com/obs.*.Info", "log/slog.Log*"})
 	if err != nil {
@@ -157,9 +160,10 @@ func TestSkipCallsStarDot(t *testing.T) {
 	}
 }
 
-// TestSkipCallsUnused は、どの呼び出しにも合わなかったパターンを返すことを確かめます。既定の
-// リストのパターンは返しません(ログを書かないプロジェクトで毎回知らせないため)。パッケージの名前で書いたパターン
-// (slog.Info)は、合った呼び出しのパッケージパスから、パスで書いた形を勧めます。
+// TestSkipCallsUnused checks that Unused returns the patterns that matched no call. It does not
+// return patterns of the default list (so that projects that write no logs do not get a notice on
+// every run). For a pattern written with the package name (slog.Info), it suggests the form with
+// the package path, taken from the package path of a call that matched.
 func TestSkipCallsUnused(t *testing.T) {
 	m, err := NewCallMatcher(append(slices.Clone(DefaultSkipCalls), "slog.Info", "example.com/metrics.Inc", "example.com/metrics.Incr", "example.com/none"))
 	if err != nil {

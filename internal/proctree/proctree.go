@@ -1,8 +1,9 @@
-// Package proctree は、プロセスを、そのプロセスが起こした子孫ごと止められるように実行します。
+// Package proctree runs processes in such a way that they can be killed together with all the
+// descendants they started.
 //
-// cmd の Context が終わったとき(時間切れ)と、プロセスが普通に終わったときの両方で、残った子孫を
-// 止めます。Windows では Job Object を、Unix ではプロセスグループを使います。Unix では、自分で
-// setsid や setpgid をした子孫は止められません。
+// Remaining descendants are killed both when the Context of cmd is done (on timeout) and when the
+// process exits normally. It uses a Job Object on Windows and a process group on Unix. On Unix,
+// descendants that called setsid or setpgid themselves cannot be killed.
 package proctree
 
 import (
@@ -14,12 +15,14 @@ import (
 	"time"
 )
 
-// drainLimit は、木を止めたあとに出力を読み切るのを待つ上限です。木の外に逃げた子孫が出力の
-// パイプを握っていると、読み終わらないためです。
+// drainLimit is how long to wait for the output to be read to the end after the tree has been
+// killed. Reading would never finish if a descendant that escaped from the tree held the output
+// pipe.
 const drainLimit = time.Second
 
-// Run は cmd を起動して終わるまで待ち、残った子孫を止めてから、cmd.Wait のエラーを返します。
-// cmd は exec.CommandContext で作ります。cmd.Cancel と cmd.SysProcAttr の一部は Run が上書きします。
+// Run starts cmd, waits for it to exit, kills the remaining descendants, and returns the error of
+// cmd.Wait. cmd must be created with exec.CommandContext. Run overwrites cmd.Cancel and parts of
+// cmd.SysProcAttr.
 func Run(cmd *exec.Cmd) error {
 	out, err := redirect(cmd)
 	if err != nil {
@@ -39,7 +42,7 @@ func Run(cmd *exec.Cmd) error {
 	return err
 }
 
-// CombinedOutput は Run と同じように cmd を実行し、標準出力と標準エラーをまとめて返します。
+// CombinedOutput runs cmd in the same way as Run and returns its stdout and stderr together.
 func CombinedOutput(cmd *exec.Cmd) ([]byte, error) {
 	var b bytes.Buffer
 	cmd.Stdout = &b
@@ -48,16 +51,17 @@ func CombinedOutput(cmd *exec.Cmd) ([]byte, error) {
 	return b.Bytes(), err
 }
 
-// output は、Run が子の Stdout と Stderr の代わりに作ったパイプです。書き込み側の *os.File を
-// 子に渡すので、cmd.Wait はパイプを待たず、子が終わった時点で戻ります。
+// output holds the pipes that Run created in place of the Stdout and Stderr of the child. The child
+// gets the write end as an *os.File, so cmd.Wait does not wait for the pipes and returns as soon as
+// the child exits.
 type output struct {
-	child   []*os.File // 子に渡した書き込み側。起動したら閉じる
+	child   []*os.File // write ends passed to the child; closed once it has started
 	readers []*os.File
 	done    []chan error
 }
 
-// redirect は、cmd.Stdout と cmd.Stderr のうち *os.File でも nil でもないものを、パイプに
-// 差し替えます。同じ書き込み先なら、1 本のパイプを共有します(os/exec と同じ)。
+// redirect replaces cmd.Stdout and cmd.Stderr with pipes, unless they are nil or an *os.File. If
+// both are the same writer, they share one pipe (as in os/exec).
 func redirect(cmd *exec.Cmd) (*output, error) {
 	o := &output{}
 	stdout, err := o.pipeTo(cmd.Stdout)
@@ -98,7 +102,8 @@ func (o *output) pipeTo(w io.Writer) (io.Writer, error) {
 	return pw, nil
 }
 
-// sameWriter は a と b が同じ書き込み先かを返します。比べられない型なら別とみなします。
+// sameWriter reports whether a and b are the same writer. Values of types that cannot be compared
+// are treated as different.
 func sameWriter(a, b io.Writer) (same bool) {
 	defer func() {
 		if recover() != nil {
@@ -120,8 +125,8 @@ func (o *output) closeReaders() {
 	}
 }
 
-// drain は、出力を最後まで読むのを limit まで待ち、過ぎたら読み側を閉じて止めます。止めたときは、
-// 読みのエラーを返しません。
+// drain waits up to limit for the output to be read to the end, and after that closes the read ends
+// to stop. If it had to stop, it does not return read errors.
 func (o *output) drain(limit time.Duration) error {
 	timer := time.AfterFunc(limit, o.closeReaders)
 	var errs []error

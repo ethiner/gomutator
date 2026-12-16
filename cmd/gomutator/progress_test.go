@@ -17,20 +17,20 @@ func TestProgressTTY(t *testing.T) {
 	if got, want := pp.render(s), "\r[2/12] example.com/foo 判定 37/120 2m31s"; got != want {
 		t.Errorf("1 行目 = %q, want %q", got, want)
 	}
-	// 短くなった行は、前の行の残りを空白で消す。
+	// A shorter line clears the rest of the previous one with spaces.
 	s.Phase, s.Elapsed = "ビルド", 152*time.Second
 	got := pp.render(s)
 	if want := "\r[2/12] example.com/foo ビルド 2m32s"; !strings.HasPrefix(got, want) || displayWidth(got[1:]) != displayWidth("[2/12] example.com/foo 判定 37/120 2m31s") {
 		t.Errorf("2 行目 = %q, want %q のあとに空白(前の行の幅まで)", got, want)
 	}
-	// 段階のないパッケージ(1 段目で使い回す)と、パッケージの前。
+	// A package without a phase (reused in stage 1), and the time before the first package.
 	if got := pp.render(runner.ProgressState{Packages: 12, Index: 3, Package: "example.com/bar", Elapsed: time.Second}); !strings.HasPrefix(got, "\r[3/12] example.com/bar 1s") {
 		t.Errorf("段階なし = %q", got)
 	}
 	if got := pp.render(runner.ProgressState{Phase: "読み込み", Elapsed: 2 * time.Second}); !strings.HasPrefix(got, "\r読み込み 2s") {
 		t.Errorf("パッケージの前 = %q", got)
 	}
-	// 長いパッケージのパスは、頭を ... にして 79 桁に収める。
+	// The front of a long package path is replaced with ... so that the line fits in 79 columns.
 	long := runner.ProgressState{Packages: 120, Index: 100, Package: "example.com/" + strings.Repeat("abcdefghij/", 8) + "last", Phase: "カバレッジの測定", Elapsed: time.Hour}
 	got = pp.render(long)
 	line := strings.TrimRight(got[1:], " ")
@@ -42,22 +42,23 @@ func TestProgressTTY(t *testing.T) {
 	}
 }
 
-// TestProgressPlain は、端末でないときの表示を確かめます。初めの 30 秒は何も出さず(短い実行では標準エラーに何も
-// 出さない)、そのあとは、作業をするパッケージの始まりと 30 秒ごとに 1 行を出します。行の頭は
-// エラーの行(gomutator: )と分けて「gomutator 進み具合: 」にします。
+// TestProgressPlain checks the output when stderr is not a terminal. Nothing is printed for the
+// first 30 seconds (a short run prints nothing to stderr). After that, one line is printed when
+// work on a package starts and every 30 seconds. Lines start with "gomutator progress:" to keep
+// them apart from error lines ("gomutator:").
 func TestProgressPlain(t *testing.T) {
 	pp := &progressPrinter{beat: 30 * time.Second, quiet: 30 * time.Second}
-	// 初めの 30 秒は、パッケージを始めても出さない。
+	// Nothing is printed for the first 30 seconds, even when a package starts.
 	s := runner.ProgressState{Packages: 3, Index: 1, Seq: 1, Package: "example.com/a", Mutants: 40, Phase: "ビルド", Elapsed: 2 * time.Second}
 	if got := pp.render(s); got != "" {
 		t.Errorf("30 秒たつ前のパッケージの始まり = %q", got)
 	}
-	// 30 秒を過ぎたら、いまのパッケージを出す。
+	// After 30 seconds, the current package is printed.
 	s.Phase, s.Batch, s.Done, s.Runs, s.Elapsed = "判定", 30, 4, 9, 31*time.Second
 	if got, want := pp.render(s), "gomutator 進み具合: [1/3] example.com/a のミュータント 40 個を判定します(経過 31s)\n"; got != want {
 		t.Errorf("30 秒を過ぎた = %q, want %q", got, want)
 	}
-	// 1 段目で使い回すパッケージ(段階なし)は出さない。
+	// Packages reused in stage 1 (without a phase) are not printed.
 	s = runner.ProgressState{Packages: 3, Index: 2, Seq: 2, Package: "example.com/b", Mutants: 5, Elapsed: 40 * time.Second}
 	if got := pp.render(s); got != "" {
 		t.Errorf("段階なし = %q", got)
@@ -80,15 +81,16 @@ func TestProgressPlain(t *testing.T) {
 	if got := pp.clear(); got != "" {
 		t.Errorf("TTY でないときに消す = %q", got)
 	}
-	// パッケージの前でも、30 秒を過ぎたら出す。
+	// Even before the first package, a line is printed after 30 seconds.
 	pp = &progressPrinter{beat: 30 * time.Second, quiet: 30 * time.Second}
 	if got, want := pp.render(runner.ProgressState{Phase: "読み込み", Elapsed: 31 * time.Second}), "gomutator 進み具合: 読み込み(経過 31s)\n"; got != want {
 		t.Errorf("読み込み = %q, want %q", got, want)
 	}
 }
 
-// TestStartProgressQuiet は、startProgress が、端末でない出し方に初めの 30 秒の間を付けることを確かめます(render の
-// テストは progressPrinter を手で作るので、CLI の配線はここで見る)。
+// TestStartProgressQuiet checks that startProgress sets the quiet first 30 seconds for output that
+// is not a terminal (the render tests build progressPrinter by hand, so the wiring of the CLI is
+// checked here).
 func TestStartProgressQuiet(t *testing.T) {
 	var buf bytes.Buffer
 	pp := startProgress(&buf, runner.NewProgress())
@@ -98,8 +100,9 @@ func TestStartProgressQuiet(t *testing.T) {
 	}
 }
 
-// TestPlainEnv は、CI(環境変数 CI が空でない)と TERM=dumb では、標準エラーが端末でも行を書き直さないことを
-// 確かめます(PTY を割り当てる CI では、書き直す行がログに積もる)。
+// TestPlainEnv checks that in CI (the CI environment variable is not empty) and with TERM=dumb, the
+// line is not rewritten even if stderr is a terminal (in a CI that allocates a PTY, the rewritten
+// lines pile up in the log).
 func TestPlainEnv(t *testing.T) {
 	for _, c := range []struct {
 		env  map[string]string
@@ -125,8 +128,8 @@ func TestDisplayWidth(t *testing.T) {
 	}
 }
 
-// TestRunProgressFlag は、--no-progress で runner.Config.Progress を渡さないことと、ふだんは渡し、標準出力を
-// 汚さないことを確かめます(dry-run では渡さない)。
+// TestRunProgressFlag checks that --no-progress leaves runner.Config.Progress unset, and that
+// otherwise it is set and does not pollute stdout (it is not set for a dry run).
 func TestRunProgressFlag(t *testing.T) {
 	t.Chdir(t.TempDir())
 	var got runner.Config
@@ -151,9 +154,10 @@ func TestRunProgressFlag(t *testing.T) {
 	}
 }
 
-// TestFitLineNonASCII は、日本語などを含む長いパッケージのパスの頭を落とすとき、文字の途中で切らないことを
-// 確かめます(バイトで切っていたので、端末に壊れた UTF-8 を出していた)。落としたあとも
-// 79 桁に収まり、ほぼいっぱいまで使います(幅 2 の文字の分、1 桁空くことがある)。
+// TestFitLineNonASCII checks that dropping the front of a long package path that contains Japanese
+// or other non-ASCII text never cuts in the middle of a character (it used to cut by bytes and sent
+// broken UTF-8 to the terminal). The result still fits in 79 columns and uses nearly all of them
+// (one column can be left over because of characters of width 2).
 func TestFitLineNonASCII(t *testing.T) {
 	for n := 5; n < 15; n++ {
 		for _, last := range []string{"pkg", "pkgx", "pkgxy"} {
@@ -173,8 +177,8 @@ func TestFitLineNonASCII(t *testing.T) {
 	}
 }
 
-// TestProgressStopTwice は、Stop を 2 回呼んでも止まらないことを確かめます(defer と
-// 明示の呼び出しを重ねたときに、閉じたチャネルを閉じて panic していた)。
+// TestProgressStopTwice checks that calling Stop twice does not crash (a deferred call on top of an
+// explicit one used to close a closed channel and panic).
 func TestProgressStopTwice(t *testing.T) {
 	var buf bytes.Buffer
 	pp := startProgress(&buf, runner.NewProgress())

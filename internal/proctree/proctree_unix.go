@@ -9,13 +9,13 @@ import (
 	"syscall"
 )
 
-// tree は、子を先頭にしたプロセスグループです。
+// tree is the process group led by the child.
 type tree struct {
 	pgid int
 }
 
-// start は、cmd を新しいプロセスグループで起動します。グループは fork と exec のあいだに作られるので、
-// 孫は必ず同じグループで生まれます。
+// start starts cmd in a new process group. The group is created between fork and exec, so
+// grandchildren are always born in it.
 func start(cmd *exec.Cmd) (*tree, error) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
@@ -30,7 +30,7 @@ func start(cmd *exec.Cmd) (*tree, error) {
 	return &tree{pgid: cmd.Process.Pid}, nil
 }
 
-// stop は、グループに残ったプロセスを全部止めます。
+// stop kills all processes that remain in the group.
 func (t *tree) stop() {
 	killGroup(t.pgid)
 }

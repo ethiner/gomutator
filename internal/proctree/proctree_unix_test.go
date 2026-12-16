@@ -14,7 +14,9 @@ func detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }
 
-// setsid した孫はグループの外なので止められない。孫が出力のパイプを握っていても、読み切りの上限で戻る。
+// TestRunEscapedGrandchild checks the case of a grandchild that called setsid. It is outside the
+// group, so it cannot be killed. Even if it holds the output pipe, the call returns at the drain
+// limit.
 func TestRunEscapedGrandchild(t *testing.T) {
 	t.Parallel()
 	out, err, elapsed, g := runTree(t, "escape", false)

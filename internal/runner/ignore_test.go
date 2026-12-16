@@ -9,7 +9,7 @@ import (
 	"github.com/ethiner/gomutator/internal/diff"
 )
 
-// ignoreModule は、注釈で変異を止めるテストのモジュールです。
+// ignoreModule is a module for tests that ignore mutants with directives.
 var ignoreModule = map[string]string{
 	"go.mod": "module example.com/ig\n\ngo 1.22\n",
 	"a.go": `package ig
@@ -33,10 +33,12 @@ func ignoreWorld() map[string][]*fakeTest {
 	}}
 }
 
-// TestRunIgnore は、注釈(コメントだけの変更)を足すと、そのミュータントを判定せずに Ignored と理由で出し、スコアから
-// 除くことを確かめます。コメントはパッケージのハッシュにも ScopeHash にも入らないので、ほかのミュータントは 1 段目で
-// 使い回します。注釈を外すと、前の記録(併合して残したもの)を使い回し、Ignored は残りません。
-// --mutators で絞ると、それだけでパッケージを併合するので、すべての mutator で回します。
+// TestRunIgnore checks that, after a directive is added (a comment-only change), its mutants are
+// not evaluated but reported as Ignored with the reason, and are left out of the score. Comments
+// are part of neither the package hash nor ScopeHash, so the other mutants are reused in stage 1.
+// After the directive is removed, the earlier entries (kept by merging) are reused, and no Ignored
+// remains. Narrowing with --mutators would cause the package to be merged by itself, so run every
+// mutator.
 func TestRunIgnore(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, ignoreModule, ignoreWorld())
@@ -47,14 +49,15 @@ func TestRunIgnore(t *testing.T) {
 		return c.runConfig(cfg)
 	}
 
-	// IsAdult は ROR 5 と ZERO 1、Discount は COND 2、ROR 5、AOR 2、ZERO 2。
+	// IsAdult has 5 ROR and 1 ZERO. Discount has 2 COND, 5 ROR, 2 AOR and 2 ZERO.
 	rep, first := run()
 	if len(first) != 17 || rep.Count(Survived) != 1 || rep.Count(Ignored) != 0 {
 		t.Fatalf("1 回目: 結果 %d 個、Survived %d、Ignored %d; want 17、1、0", len(first), rep.Count(Survived), rep.Count(Ignored))
 	}
 	c.f.takeRuns()
 
-	// 注釈を足す(コメントだけ)。IsAdult の 6 個は Ignored になり、Discount は 1 段目で使い回す。
+	// Add a directive (a comment only). The 6 mutants of IsAdult become Ignored, and Discount is
+	// reused in stage 1.
 	const directive = " //gomutator:ignore all 境界の 18 は仕様で決まっていない"
 	c.edit("a.go", "return age >= 18 }", "return age >= 18 }"+directive)
 	for _, step := range []string{"注釈を足した", "そのまま"} {
@@ -78,7 +81,8 @@ func TestRunIgnore(t *testing.T) {
 		}
 	}
 
-	// 注釈を外すと、前の記録を 1 段目で使い回す(注釈のあいだも併合して残した)。
+	// After the directive is removed, the earlier entries are reused in stage 1 (they were kept by
+	// merging while the directive was there).
 	c.edit("a.go", directive, "")
 	rep, got := run()
 	expectRuns(t, "注釈を外した", rep, 0, 0, 0)
@@ -87,7 +91,8 @@ func TestRunIgnore(t *testing.T) {
 		t.Errorf("注釈を外した: Ignored %d、使い回し %d; want 0 と 17", rep.Count(Ignored), rep.Reused)
 	}
 
-	// 書き方の誤りは警告にして、止めない。警告はキャッシュに残さないので、直したら 1 段目でも出ない。
+	// A malformed directive causes a warning and ignores nothing. Warnings are not kept in the
+	// cache, so after it is fixed, they do not appear, even in stage 1.
 	c.edit("a.go", "return age >= 18 }", "return age >= 18 } //gomutator:ignore ROR")
 	rep, got = run()
 	if rep.Count(Ignored) != 0 || !slices.ContainsFunc(rep.Warnings, func(w string) bool {
@@ -101,8 +106,9 @@ func TestRunIgnore(t *testing.T) {
 		t.Errorf("直した: 警告 %q、Ignored %d; want なしと 5", rep.Warnings, rep.Count(Ignored))
 	}
 
-	// 置換に絞ると、その置換だけを止め、同じ場所のほかの置換は判定に残す(ここではコメントだけの変更なので、
-	// 前の記録を使い回す)。
+	// When the directive is narrowed to one replacement, only that replacement is ignored, and the
+	// other replacements at the same site are still evaluated (here the change is only in a
+	// comment, so the earlier entries are reused).
 	c.edit("a.go", "//gomutator:ignore ROR 理由", "//gomutator:ignore ROR:> 18 歳ちょうどの扱いは決まっていない")
 	rep, got = run()
 	expectRuns(t, "置換に絞った", rep, 0, 0, 0)
@@ -117,8 +123,9 @@ func TestRunIgnore(t *testing.T) {
 	}
 }
 
-// TestRunIgnoreScopeChange は、注釈を付けたまま止めた関数のコードを変え、そのあとで注釈を外すと、止めていたあいだに
-// 併合して残した古い記録(ScopeHash が違う)を使わず、判定し直すことを確かめます。
+// TestRunIgnoreScopeChange checks that, when the code of an ignored function changes while its
+// directive stays, and the directive is removed afterwards, the old entries kept by merging while
+// it was ignored (their ScopeHash differs) are not used and the mutants are evaluated again.
 func TestRunIgnoreScopeChange(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, ignoreModule, ignoreWorld())
@@ -134,8 +141,9 @@ func TestRunIgnoreScopeChange(t *testing.T) {
 	}
 	c.f.takeRuns()
 
-	// IsAdult の ROR を止めたまま、IsAdult のコードを変える。ROR の 5 個は判定せず(古い記録は併合して残る)、
-	// ZERO の 1 個だけを判定し直す。
+	// Change the code of IsAdult while its ROR mutants stay ignored. The 5 ROR mutants are not
+	// evaluated (the old entries are merged and stay), and only the 1 ZERO mutant is evaluated
+	// again.
 	c.edit("a.go", "return age >= 18 }", "return age >= 20 } //gomutator:ignore ROR 境界は仕様で決まっていない")
 	rep, got := run()
 	if runs := c.f.takeRuns(); len(runs) != 1 || !strings.HasPrefix(runs[0], "IsAdult ") {
@@ -145,7 +153,8 @@ func TestRunIgnoreScopeChange(t *testing.T) {
 		t.Errorf("止めたまま変えた: Ignored %d、使い回し %d; want 5 と 11", rep.Count(Ignored), rep.Reused)
 	}
 
-	// 注釈を外すと、ROR の 5 個は、ScopeHash の違う古い記録を使わずに判定する。
+	// After the directive is removed, the 5 ROR mutants are evaluated without using the old
+	// entries, whose ScopeHash differs.
 	c.edit("a.go", " //gomutator:ignore ROR 境界は仕様で決まっていない", "")
 	rep, got = run()
 	var want []string
@@ -166,8 +175,8 @@ func TestRunIgnoreScopeChange(t *testing.T) {
 	}
 }
 
-// TestRunIgnoreFirst は、前回の記録がないときも、止めたミュータントは実行せず、残りだけを判定することを確かめます。
-// 止めたミュータントしかないパッケージは、ビルドもしません。
+// TestRunIgnoreFirst checks that, also when there are no previous entries, ignored mutants are not
+// run and only the rest are evaluated. A package with only ignored mutants is not even built.
 func TestRunIgnoreFirst(t *testing.T) {
 	parallelRun(t)
 	module := map[string]string{}
@@ -189,7 +198,7 @@ func TestRunIgnoreFirst(t *testing.T) {
 		t.Errorf("ビルド %d 回(カバレッジ用 %d 回), want 1 と 1(sub はビルドしない)", rep.Builds, rep.CoverBuilds)
 	}
 
-	// dry-run でも、止めたものを Ignored と理由で出す。
+	// A dry run also reports the ignored mutants as Ignored with the reason.
 	cfg := c.config()
 	cfg.DryRun = true
 	rep, got = c.runConfig(cfg)
@@ -203,17 +212,18 @@ func TestRunIgnoreFirst(t *testing.T) {
 	}
 }
 
-// TestRunIgnoreSince は、--since で、変更と交差しない止めたミュータントを出さないことを確かめます。git は本物です。
+// TestRunIgnoreSince checks that, with --since, ignored mutants that do not overlap the changes are
+// not reported. git is real.
 func TestRunIgnoreSince(t *testing.T) {
 	parallelRun(t)
-	c := fakeSinceRepo(t) // IsAdult の行を変えた
+	c := fakeSinceRepo(t) // the IsAdult line is changed
 	c.edit("sample.go", "func Clamp(", "//gomutator:ignore ROR コミットしていない注釈\nfunc Clamp(")
 	c.edit("sample.go", "// 編集\n", "//gomutator:ignore ROR >= の境界\n")
 	for _, dry := range []bool{false, true} {
 		cfg := c.config()
 		cfg.DryRun, cfg.Since = dry, "HEAD"
 		rep, got := c.runConfig(cfg)
-		// Clamp の行は、注釈の行を足しただけで、ミュータントのある行は変わっていない。
+		// In Clamp, only the directive line was added; the lines with mutants have not changed.
 		if len(got) != 5 || rep.Count(Ignored) != 5 {
 			t.Errorf("dry-run %v: 結果 %d 個、Ignored %d; want 5 と 5", dry, len(got), rep.Count(Ignored))
 		}
@@ -225,9 +235,10 @@ func TestRunIgnoreSince(t *testing.T) {
 	}
 }
 
-// TestRunSinceDiffOnce は、--since の変更範囲を、止めたミュータントと判定するミュータントとで 1 回だけ求めることを
-// 確かめます(2 回求めると、そのあいだに作業ツリーが変わったときに選び方がずれる)。
-// diffChanged を差し替えるので、並列にしません(並列のテストは、並列でないテストが終わってから動く)。
+// TestRunSinceDiffOnce checks that the changed ranges for --since are computed only once for both
+// the ignored and the evaluated mutants (if they were computed twice, the selections would disagree
+// when the working tree changes in between). It replaces diffChanged, so it is not parallel
+// (parallel tests run after the non-parallel ones have finished).
 func TestRunSinceDiffOnce(t *testing.T) {
 	c := fakeSinceRepo(t)
 	c.edit("sample.go", "// 編集\n", "//gomutator:ignore ROR >= の境界\n")

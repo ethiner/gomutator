@@ -1,11 +1,11 @@
-// Package identity は、位置に依存しないミュータントの ID と、関数単位のハッシュを計算します。
+// Package identity computes position-independent mutant IDs and per-function hashes.
 //
-//	MutantKey = hash(パッケージパス, 関数名, 関数内の AST パス, mutator, 元, 置換)
-//	ScopeHash = hash(関数の正規化 AST。コメントと空白を除く)
+//	MutantKey = hash(package path, function name, AST path within the function, mutator, original, replacement)
+//	ScopeHash = hash(normalized AST of the function, without comments and whitespace)
 //
-// どちらにも行番号と列番号を入れません。コードを移動しても、別の関数を編集しても、
-// ID とハッシュが変わらないようにするためです。関数名にはメソッドのレシーバーの型も含めます。
-// 関数の外にあるトップレベルの宣言は、宣言 1 つ(var、const、type の中の Spec 1 つ)を
-// 1 スコープとして扱います。同じ名前のスコープ(init の複数定義など)は、呼び出し側で
-// 「#2」のような番号を付けて区別します。
+// Neither contains line or column numbers, so moving code or editing another function does not
+// change the IDs and hashes. The function name includes the receiver type of a method. A top-level
+// declaration outside functions is treated as one scope per declaration (one Spec in a var, const,
+// or type). Scopes with the same name (such as multiple init functions) are distinguished by the
+// caller with a number such as "#2".
 package identity

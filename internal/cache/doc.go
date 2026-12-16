@@ -1,43 +1,56 @@
-// Package cache は、前回の結果をスナップショットとして保存し、再利用できるかを判定します。
+// Package cache saves the previous results as a snapshot and decides whether they can be reused.
 //
-// 判定は 2 段です(呼び出し側は internal/runner)。
+// The decision has two stages (the caller is internal/runner).
 //
-//  1. 判定するミュータントの記録がすべて、今回と同じパッケージのハッシュ(テストでないソース、
-//     テストファイルと testdata、import 先のコード、環境)で判定済みなら、
-//     ビルドもテストも実行せずに全部を使い回します。ハッシュは記録(Entry)ごとに持つので、
-//     --since で一部だけを判定したあとでも使えます。
-//     import 先のコードは、今回読み込んだパッケージだけを何段でもたどります。たどって届かないローカルの依存
-//     (メインモジュールと、replace でディレクトリを指すモジュールのパッケージ)は、ファイルの中身で入れます。
-//     宣言の AST に入らないファイル(cgo の Go ファイル、go:embed のファイル、.c、.s、.h、.syso などの
-//     Go 以外のソース)は、名前と中身で入れます。外部モジュールは、go が選んだ版で入れます。
-//     --cross-package のときは、その印と、そのパッケージをリンクするほかのテスト元のコードとテストも入れます。
-//  2. 違うなら、カバレッジを測り直し、ミュータントごとに Entry.Reusable で判定します。
+//  1. If every entry of the mutants to evaluate was evaluated with the same package hash as this
+//     time (non-test sources, test files and testdata, code of imported packages, environment),
+//     everything is reused without building or testing. The hash is kept per entry, so this works
+//     even after evaluating only some of the mutants with --since. For the code of imported
+//     packages, only the packages loaded this time are followed, to any depth. Local dependencies
+//     that are not reached this way (packages of the main module and of modules that replace
+//     points to a directory) are included by file contents. Files that are not part of the AST of
+//     declarations (cgo Go files, go:embed files, and non-Go sources such as .c, .s, .h, and
+//     .syso) are included by name and contents. External modules are included by the version that
+//     go selected. With --cross-package, a marker for it and the code and tests of the other test
+//     sources that link the package are included too.
+//  2. Otherwise, the coverage is measured again, and Entry.Reusable decides for each mutant.
 //
-// 2 段目の再利用の条件:
-//   - Killed: ScopeHash が同じで、前回 kill したテストが残っていて変わっておらず、今もその位置を通る
-//     (kill したテストがわからないときは Survived と同じ条件)
-//   - Survived、Timeout: ScopeHash と、通るテストの集合とその内容が同じ。Timeout は、さらに今回の上限が
-//     記録の上限(時間切れになった起動の上限)より長くない(Entry.WithinLimit。1 段目でも確かめる)
-//   - NoCoverage、CompileError: 実行せずに求め直せるので使わない
-//   - 感染で選ばない回(--no-infection)の Survived(Entry.NoInfection): 感染で選ぶ回では使わない(印を出すため)
-//   - 感染で絞って出した判定(Entry.Narrowed。Killed、Survived、Timeout): 感染で選ばない回(--no-infection)では、1 段目でも 2 段目でも
-//     使わない(呼び出し側の internal/runner が確かめる)。感染で選ぶ回では、それぞれの判定と同じ条件で使う(同じコードと
-//     同じテストなら、感染するテストの集合も同じとみなす)。使い回すときは、印(Narrowed と Uninfected)も引き継ぐ
-//   - 全テストを 1 つのプロセスで一緒に実行して出した判定(Entry.Together): Killed の意味が単独の実行と違うので、
-//     今回も同じ形で判定するときだけ使う(呼び出し側の internal/runner が確かめる)。1 段目では、パッケージのハッシュが
-//     同じなら、ほかの判定と同じく使い回す
+// Conditions for reuse in stage 2:
+//   - Killed: ScopeHash is the same, and the test that killed the mutant still exists, is
+//     unchanged, and still covers the position (if that test is unknown, the conditions are those
+//     of Survived)
+//   - Survived, Timeout: ScopeHash, the set of covering tests, and their contents are the same. For
+//     Timeout, this run's limit must also not be longer than the recorded one (the limit of the
+//     launch that timed out; Entry.WithinLimit, which is checked in stage 1 too)
+//   - NoCoverage, CompileError: not used, because they can be determined again without running
+//     anything
+//   - Survived from a run that does not select by infection (--no-infection; Entry.NoInfection):
+//     not used in a run that selects by infection (so that the mark is shown)
+//   - Verdicts narrowed by infection (Entry.Narrowed; Killed, Survived, Timeout): not used in
+//     either stage in a run that does not select by infection (--no-infection; checked by the
+//     caller, internal/runner). In a run that selects by infection, they are used under the same
+//     conditions as the respective verdicts (with the same code and the same tests, the set of
+//     infecting tests is assumed to be the same). When reused, the marks (Narrowed and Uninfected)
+//     are carried over
+//   - Verdicts from running all tests together in one process (Entry.Together): Killed means
+//     something different from running tests alone, so they are used only if the mutant is
+//     evaluated in the same way this time (checked by the caller, internal/runner). In stage 1, if
+//     the package hash is the same, they are reused like any other verdict
 //
-// テストの内容には、テストファイルのほかの宣言(ヘルパー、TestMain など)、testdata の中身、
-// テストだけが import するローカルのパッケージ(とその testdata)、go:embed で埋め込むファイルも含めます。
-// testdata の中のリンクはたどります(HashDir)。Entry.Tests と TestHashes のキーは、そのパッケージのテストは名前だけ、
-// ほかのパッケージのテスト(--cross-package)は「パッケージパス.テスト名」です。
+// The contents of a test also include the other declarations in the test files (helpers, TestMain,
+// and so on), the contents of testdata, local packages imported only by tests (and their testdata),
+// and files embedded with go:embed. Links in testdata are followed (HashDir). In Entry.Tests and
+// the keys of TestHashes, tests of the package itself are given by name only and tests of other
+// packages (--cross-package) as "package path.test name".
 //
-// Go のバージョン、GOOS などのビルドの設定、go.mod と go.sum(単一のモジュールのとき)、go.work、gomutator の
-// バージョンと、gomutator を表す値(ToolID。リリース版は版と sum、開発中のビルドは実行ファイルのハッシュ)、
-// スナップショットの形式の版が変わったら、すべて無効にします。go が選んだ依存のモジュールの版は、
-// パッケージのハッシュ(コードの依存)とテストの内容(テストだけの依存)に入れます。パッケージのモジュールの
-// 言語の版は、パッケージのハッシュとテストの内容の両方に入れます。ワークスペースでは go.mod をキーに入れず、
-// この 2 つで追います(読み込んだパッケージの go.mod はパターンで変わるため)。
-// どの mutator を使うかは含めません(一部だけの実行は、呼び出し側が前回の記録に併合します)。
-// 保存先は、CLI ではカレントディレクトリの .gomutator/ です(中に .gitignore を置きます)。
+// Everything is invalidated if any of these change: the Go version, build settings such as GOOS,
+// go.mod and go.sum (for a single module), go.work, the version of gomutator, the value that
+// identifies gomutator (ToolID: version and sum for a release, hash of the executable for a
+// development build), or the version of the snapshot format. The module versions of dependencies
+// selected by go are included in the package hash (code dependencies) and in the test contents
+// (test-only dependencies). The language version of the package's module is included in both. In a
+// workspace, go.mod is not part of the key, and these two track it instead (the go.mod files of the
+// loaded packages depend on the patterns). The choice of mutators is not included (the caller
+// merges the results of a partial run into the previous entries). The CLI saves to .gomutator/ in
+// the current directory (with a .gitignore inside).
 package cache

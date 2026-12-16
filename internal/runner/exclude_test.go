@@ -20,7 +20,7 @@ func TestFileExcluder(t *testing.T) {
 		"main":   filepath.Join(dir, "cmd", "tool", "main.go"),
 		"root":   filepath.Join(dir, "main.go"),
 		"mock":   filepath.Join(dir, "pkg", "mock_store.go"),
-		"out":    filepath.Join(filepath.Dir(dir), "other", "z_gen.go"), // dir の外(ファイル名のパターンだけが合う)
+		"out":    filepath.Join(filepath.Dir(dir), "other", "z_gen.go"), // outside dir (only file name patterns match)
 	}
 	for _, c := range []struct {
 		pattern string
@@ -33,10 +33,10 @@ func TestFileExcluder(t *testing.T) {
 		{"cmd/**/main.go", []string{"main"}},
 		{"**/mock_*.go", []string{"mock"}},
 		{"./pkg/mock_*.go", []string{"mock"}},
-		{"**", []string{"deep", "gen", "legacy", "main", "mock", "out", "root"}}, // / を含まないので、ファイル名で比べる
+		{"**", []string{"deep", "gen", "legacy", "main", "mock", "out", "root"}}, // contains no /, so it is compared with file names
 		{"x.go", []string{"legacy"}},
 		{"main.go", []string{"main", "root"}},
-		{"./main.go", []string{"root"}}, // ./ を付けると、カレントディレクトリからの相対パス
+		{"./main.go", []string{"root"}}, // with ./, it is a path relative to the current directory
 		{"./*.go", []string{"gen", "root"}},
 		{"./", []string{"deep", "gen", "legacy", "main", "mock", "root"}},
 	} {
@@ -56,7 +56,7 @@ func TestFileExcluder(t *testing.T) {
 		}
 	}
 	if runtime.GOOS == "windows" {
-		// Windows では \ も区切りとして読む。
+		// On Windows, \ is also read as a separator.
 		ex, err := newFileExcluder(dir, []string{`internal\legacy\*.go`})
 		if err != nil || !ex.match(files["legacy"]) {
 			t.Errorf(`internal\legacy\*.go が合いません(エラー %v)`, err)
@@ -68,7 +68,7 @@ func TestFileExcluder(t *testing.T) {
 		}
 	}
 
-	// 当たらなかったパターンを知らせる。
+	// Patterns that matched nothing are reported.
 	ex, err := newFileExcluder(dir, []string{"*_gen.go", "nothing_*.go"})
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func TestFileExcluder(t *testing.T) {
 	}
 }
 
-// excludeModule は、ファイルの除外を見るモジュールです(ex に 2 つのファイル、sub に 1 つ)。
+// excludeModule is a module for testing file exclusion (two files in ex, one in sub).
 var excludeModule = map[string]string{
 	"go.mod":        "module example.com/ex\n\ngo 1.22\n",
 	"a.go":          "package ex\n\nfunc IsAdult(age int) bool { return age >= 18 }\n",
@@ -100,17 +100,20 @@ func excludeWorld() map[string][]*fakeTest {
 	}
 }
 
-// TestRunExcludeFiles は、--exclude-files で除外したファイルのミュータントを作らず、結果にも出さないことと、キャッシュ
-// との関係を確かめます。除外はキーに入れず、併合もしません。パッケージの一部のファイルを除外した回は、そのパッケージの
-// 記録を判定したものだけで保存し直すので、除外を外すと、除外していたミュータントだけを 2 段目で判定します。パッケージの
-// すべてのファイルを除外した回は、そのパッケージの記録に触らないので、除外を外すと 1 段目で使い回します。
+// TestRunExcludeFiles checks that the mutants of files excluded with --exclude-files are not
+// created and do not appear in the results, and how exclusion interacts with the cache. Exclusions
+// are not part of the key, and nothing is merged. A run that excludes some of the files of a
+// package saves the entries of that package with only the evaluated ones, so after the exclusion is
+// removed, only the mutants that were excluded are evaluated in stage 2. A run that excludes all
+// files of a package does not touch the entries of that package, so after the exclusion is removed,
+// they are reused in stage 1.
 func TestRunExcludeFiles(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, excludeModule, excludeWorld())
 	run := func(patterns ...string) (*Report, map[string]MutantResult) {
 		t.Helper()
 		cfg := c.config()
-		cfg.Mutators = nil // --mutators で絞ると、それだけで併合するので、すべての mutator で回す
+		cfg.Mutators = nil // narrowing with --mutators would cause a merge by itself, so run every mutator
 		cfg.ExcludeFiles = patterns
 		return c.runConfig(cfg)
 	}
@@ -125,7 +128,7 @@ func TestRunExcludeFiles(t *testing.T) {
 		return out
 	}
 
-	// IsAdult、IsChild、Positive は、どれも ROR 5 と ZERO 1。
+	// IsAdult, IsChild and Positive each have 5 ROR and 1 ZERO.
 	rep, first := run()
 	if len(first) != 18 || rep.Builds != 2 {
 		t.Fatalf("1 回目: 結果 %d 個、ビルド %d 回; want 18 と 2", len(first), rep.Builds)
@@ -139,7 +142,7 @@ func TestRunExcludeFiles(t *testing.T) {
 	if f := files(got); !slices.Equal(f, []string{"a.go", "c.go"}) || rep.Total != 12 || rep.Builds != 0 || rep.Reused != 12 {
 		t.Errorf("b.go を除外: ファイル %v、全体 %d、ビルド %d、使い回し %d; want [a.go c.go]、12、0、12", f, rep.Total, rep.Builds, rep.Reused)
 	}
-	// 外した数は、判定の結果にはないが、Report に数える。
+	// The excluded ones are not in the results, but Report counts them.
 	if rep.ExcludedFiles != 1 || rep.ExcludedMutants != 6 {
 		t.Errorf("b.go を除外: 除外したファイル %d 個、ミュータント %d 個; want 1 と 6", rep.ExcludedFiles, rep.ExcludedMutants)
 	}
@@ -147,14 +150,15 @@ func TestRunExcludeFiles(t *testing.T) {
 		t.Errorf("b.go を除外: 警告 %q", rep.Warnings)
 	}
 
-	// 除外を外すと、b.go のミュータントだけを判定する(記録を併合していないため)。
+	// After the exclusion is removed, only the mutants of b.go are evaluated (because the entries
+	// were not merged).
 	rep, got = run()
 	sameStatus(t, "除外を外した", first, got)
 	if rep.Builds != 1 || rep.Reused != 12 {
 		t.Errorf("除外を外した: ビルド %d、使い回し %d; want 1 と 12(b.go の 6 個だけを判定)", rep.Builds, rep.Reused)
 	}
 
-	// パッケージのすべてのファイルを除外すると、そのパッケージの記録には触らない。
+	// Excluding all files of a package does not touch the entries of that package.
 	rep, got = run("sub/")
 	if f := files(got); !slices.Equal(f, []string{"a.go", "b.go"}) || rep.Builds != 0 {
 		t.Errorf("sub/ を除外: ファイル %v、ビルド %d; want [a.go b.go] と 0", f, rep.Builds)
@@ -168,13 +172,13 @@ func TestRunExcludeFiles(t *testing.T) {
 		t.Errorf("sub/ の除外を外した: ビルド %d、使い回し %d; want 0 と 18", rep.Builds, rep.Reused)
 	}
 
-	// 当たらないパターンは警告にする。
+	// A pattern that matches nothing causes a warning.
 	rep, _ = run("nothing_*.go", "b.go")
 	if len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "nothing_*.go") {
 		t.Errorf("当たらないパターン: 警告 %q", rep.Warnings)
 	}
 
-	// dry-run でも同じく除外する。
+	// A dry run excludes files in the same way.
 	cfg := c.config()
 	cfg.Mutators, cfg.ExcludeFiles, cfg.DryRun = nil, []string{"b.go"}, true
 	rep, got = c.runConfig(cfg)
@@ -185,7 +189,7 @@ func TestRunExcludeFiles(t *testing.T) {
 		t.Errorf("dry-run: 除外したファイル %d 個、ミュータント %d 個; want 1 と 6", rep.ExcludedFiles, rep.ExcludedMutants)
 	}
 
-	// パターンの誤りはエラーにする。
+	// An invalid pattern is an error.
 	cfg = c.config()
 	cfg.ExcludeFiles = []string{"../x.go"}
 	if _, err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "--exclude-files") {
@@ -193,8 +197,9 @@ func TestRunExcludeFiles(t *testing.T) {
 	}
 }
 
-// TestRunSkipCalls は、--skip-calls で外した呼び出しの STMT を判定せず、呼び出し先と一緒に Ignored の結果にすること
-// と、キャッシュとの関係(キーに入れず、併合もしない)を確かめます。
+// TestRunSkipCalls checks that STMT on calls skipped with --skip-calls is not evaluated but
+// reported as Ignored together with the callee, and how this interacts with the cache (it is not
+// part of the key, and nothing is merged).
 func TestRunSkipCalls(t *testing.T) {
 	parallelRun(t)
 	module := map[string]string{
@@ -221,7 +226,8 @@ func Hello(name string) string {
 		cfg.SkipCalls = skip
 		return c.runConfig(cfg)
 	}
-	// stmts は判定した STMT の行、skipped は --skip-calls で外した(Ignored の)文の行と呼び出し先です。
+	// stmts returns the lines of the evaluated STMT mutants. skipped returns the lines and callees
+	// of the statements skipped with --skip-calls (Ignored).
 	stmts := func(got map[string]MutantResult) []int {
 		var lines []int
 		for _, r := range got {
@@ -247,12 +253,13 @@ func Hello(name string) string {
 	if l, s := stmts(first), skipped(first); !slices.Equal(l, []int{9}) || !slices.Equal(s, []string{"8:log.Println:"}) {
 		t.Fatalf("既定: STMT の行 %v、外した呼び出し %q; want [9] と 8 行の log.Println", l, s)
 	}
-	// 外さないと、log.Println の STMT だけを判定する。
+	// Without skipping, only STMT on log.Println is evaluated.
 	rep, got := run(nil)
 	if l := stmts(got); !slices.Equal(l, []int{8, 9}) || len(skipped(got)) != 0 || rep.Builds != 1 || rep.Reused != len(first)-1 {
 		t.Errorf("外さない: STMT の行 %v、外した呼び出し %q、ビルド %d、使い回し %d; want [8 9]、なし、1、%d", l, skipped(got), rep.Builds, rep.Reused, len(first)-1)
 	}
-	// 既定に戻すと、1 段目で使い回す(外した文の Ignored はキャッシュから読まず、毎回ソースから決める)。
+	// Back at the default, results are reused in stage 1 (Ignored for the skipped statements is not
+	// read from the cache, but determined from the source every time).
 	rep, got = run(mutators.DefaultSkipCalls)
 	sameStatus(t, "既定に戻した", first, got)
 	if rep.Builds != 0 || !slices.Equal(skipped(got), []string{"8:log.Println:"}) {
@@ -266,9 +273,10 @@ func Hello(name string) string {
 	}
 }
 
-// TestRunSkipCallsUnused は、--skip-calls のパターンのうち、どの呼び出しの文にも合わなかったもの(既定のリストのもの
-// を除く)を警告にすることを確かめます。STMT を作らない回(--mutators で外した)は、合うかを
-// 調べていないので知らせません。警告は毎回ソースから決め、1 段目で使い回す回にも出します。
+// TestRunSkipCallsUnused checks that --skip-calls patterns that matched no call statement (except
+// those in the default list) cause a warning. A run that creates no STMT mutants (left out with
+// --mutators) does not report them, because it has not checked whether they match. The warnings are
+// determined from the source every time, and also appear in runs that reuse results in stage 1.
 func TestRunSkipCallsUnused(t *testing.T) {
 	parallelRun(t)
 	module := map[string]string{
@@ -293,11 +301,12 @@ func TestRunSkipCallsUnused(t *testing.T) {
 	}
 }
 
-// TestRunExcludeFilesSince は、--since のとき、外した数を変更範囲と交差するものだけで数えることを確かめます(判定する
-// ミュータントと、止めたミュータントの選び方に合わせる)。git は本物です。
+// TestRunExcludeFilesSince checks that, with --since, only excluded files and mutants that overlap
+// the changes are counted (in line with how the evaluated and the ignored mutants are selected).
+// git is real.
 func TestRunExcludeFilesSince(t *testing.T) {
 	parallelRun(t)
-	c := fakeSinceRepo(t) // IsAdult の行を変えた
+	c := fakeSinceRepo(t) // the IsAdult line is changed
 	for _, dry := range []bool{false, true} {
 		cfg := c.config()
 		cfg.DryRun, cfg.Since, cfg.ExcludeFiles = dry, "HEAD", []string{"sample.go"}

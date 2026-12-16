@@ -14,9 +14,11 @@ import (
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
-// firstBigModule は、map の順で感染が決まる場所のあるモジュールです。y を先に、x を
-// あとに入れた 2 要素の map は、自然の順ではほとんど y から回り、y で返すので、x の値は場所に来ません。v > 10 → v != 10
-// は x(5)でだけ値が変わるので、自然の順の記録はたいてい感染を見ず、判定の起動ではときどき(x から回ったとき)落ちます。
+// firstBigModule is a module with a site whose infection depends on the map order. A two-element
+// map filled with y first and x second is almost always iterated from y in natural order, and the
+// function returns at y, so the value of x does not reach the site. v > 10 → v != 10 changes the
+// value only for x (5), so recordings in natural order mostly see no infection, while an evaluation
+// launch fails now and then (when the iteration starts from x).
 var firstBigModule = map[string]string{
 	"go.mod": "module example.com/firstbig\n\ngo 1.23\n",
 	"f.go": `package firstbig
@@ -53,11 +55,14 @@ func TestPos(t *testing.T) {
 `,
 }
 
-// TestRunMapOrderFirstBig は、記録で map の range をキーの昇順と降順でも回すので、自然の順ではたまにしか場所に来ない
-// x の値で感染する v > 10 → v != 10 を、記録で感染しなかったとみなさず(Uninfected にせず)、テストを実行することを
-// 確かめます。2 段目の前は、自然の順の 2 回の記録がどちらも y から回る率(約 77%)で、テストを外していました。
-// 速いテストを外さない 1 段目と分けるため、keepFast を切ります。map の range に来ない TestPos は、自然の順の 2 回で
-// map の行がないので、順を変えた回を省きます(記録は TestFirstBig が 4 回、TestPos が 2 回)。
+// TestRunMapOrderFirstBig checks that v > 10 → v != 10, which infects only with the value of x that
+// rarely reaches the site in natural order, is not treated as uninfected while recording (not
+// marked Uninfected) and that its tests are run, because recording also iterates map ranges in
+// ascending and descending key order. With natural-order recordings only, the test was left out
+// whenever both natural-order recordings started from y (about 77% of the time). keepFast is turned
+// off so that the test is not kept just because it is fast. TestPos reaches no map range, so its
+// two natural-order passes write no map line and its passes with a varied order are skipped (4
+// recording passes for TestFirstBig, 2 for TestPos).
 func TestRunMapOrderFirstBig(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go build を使う")
@@ -89,8 +94,9 @@ func TestRunMapOrderFirstBig(t *testing.T) {
 	}
 }
 
-// callerModule は、呼び出し元の関数の名前を見るテストのあるモジュールです。map の range を包むと、range の本体は
-// 関数(each-range1)になるので、TestCaller は包んだときだけ落ちます。
+// callerModule is a module with a test that looks at the name of the calling function. Wrapping a
+// map range turns its body into a function (each-range1), so TestCaller fails only when the range
+// is wrapped.
 var callerModule = map[string]string{
 	"go.mod": "module example.com/caller\n\ngo 1.23\n",
 	"c.go": `package caller
@@ -127,8 +133,8 @@ func TestPos(t *testing.T) {
 `,
 }
 
-// TestRunMapRangeFallback は、変異なしの実行が map の range を包んだときだけ落ちるなら、そのパッケージの包みを外して
-// ビルドし直し、止めずに判定して、警告を出すことを確かめます。
+// TestRunMapRangeFallback checks that, if the baseline run fails only when map ranges are wrapped,
+// the package is unwrapped and rebuilt, and evaluation goes on with a warning instead of stopping.
 func TestRunMapRangeFallback(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go build を使う")
@@ -149,19 +155,20 @@ func TestRunMapRangeFallback(t *testing.T) {
 	}
 }
 
-// unwrapTC は、unwrapMapRanges を確かめる toolchain です。切り替え用のバイナリのビルドで、overlay のどれかのファイルが
-// map の range を包んでいたかを覚え、変異なしの実行は、包んだバイナリか、always なら常に落ちます。ほかの呼び出しは
-// しない(埋め込んだ nil の toolchain で panic する)。
+// unwrapTC is the toolchain for testing unwrapMapRanges. When it builds a switch binary, it
+// remembers whether any file in the overlay wraps a map range. A baseline run fails if the binary
+// is wrapped, or always if always is set. No other method is called (the embedded nil toolchain
+// would panic).
 type unwrapTC struct {
 	toolchain
 	always  bool
-	wrapped map[string]bool // バイナリ → 包んでいたか
-	builds  []bool          // ビルドごとの包み
-	// flaky は、包みと関係なく落ちる変異なしの実行の残りの回数です(揺れ)。failBuild なら、ビルドが(コンパイル
-	// エラーでなく)失敗します。
+	wrapped map[string]bool // binary → whether it was wrapped
+	builds  []bool          // wrapping of each build
+	// flaky is the number of remaining baseline runs that fail regardless of wrapping. failBuild
+	// makes the build fail (not with a compile error).
 	flaky     int
 	failBuild bool
-	// onBaseline があれば、変異なしの実行のたびに、実行したバイナリで呼びます。
+	// onBaseline, if set, is called on every baseline run with the binary that is run.
 	onBaseline func(bin string)
 }
 
@@ -204,9 +211,10 @@ func (u *unwrapTC) baseline(_ context.Context, bin, _ string, _ []string) (time.
 	return time.Millisecond, nil
 }
 
-// TestUnwrapMapRanges は、変異なしの実行が落ちたとき、テスト元のパッケージの map の range の包みを外してビルドし直し、
-// 通れば包みを外したままにして警告を残し、外しても落ちるなら(包みのせいではない)、外した包みとバイナリを戻すことを
-// 確かめます(あとでビルドするパッケージの包みを黙って消したままにしない)。
+// TestUnwrapMapRanges checks that, when the baseline run fails, the map ranges of the test source's
+// package are unwrapped and the binary is rebuilt. If it then passes, the ranges stay unwrapped and
+// a warning is recorded. If it still fails (wrapping is not the cause), the wrapping and the binary
+// are restored, so that packages built later do not silently lose their wrapping.
 func TestUnwrapMapRanges(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go list を使う")
@@ -245,7 +253,7 @@ func TestUnwrapMapRanges(t *testing.T) {
 		if err == nil || s.baselineErr == nil || s.bin != "orig" || in.MapRanges() != 1 || len(b.mapWarnings) != 0 {
 			t.Errorf("包みと関係なく落ちる: err %v、bin %s、残りの包み %d、警告 %q", err, s.bin, in.MapRanges(), b.mapWarnings)
 		}
-		// 外したビルドは包みなしで、戻したあとの overlay は包む。
+		// The rebuild is unwrapped, and the overlay wraps again after the wrapping is restored.
 		if !slices.Equal(tc.builds, []bool{false}) {
 			t.Errorf("ビルドの包み = %v, want [false]", tc.builds)
 		}
@@ -255,7 +263,7 @@ func TestUnwrapMapRanges(t *testing.T) {
 	}
 }
 
-// newUnwrapEnv は、files のモジュールを読み込み、unwrapMapRanges を確かめる runEnv を作ります。
+// newUnwrapEnv loads the module in files and returns a runEnv for testing unwrapMapRanges.
 func newUnwrapEnv(t *testing.T, files map[string]string, tc *unwrapTC) (*runEnv, *instrument.Instrumenter, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -282,10 +290,11 @@ var unwrapModule = map[string]string{
 	"u_test.go": "package unwrap\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(map[int]int{1: 1}) != 1 {\n\t\tt.Fatal()\n\t}\n}\n",
 }
 
-// TestUnwrapMapRangesFlaky は、変異なしの実行が包みと関係なく 1 回だけ落ちた(揺れ)とき、包みを外して通っても、
-// 包んだバイナリでもう 1 回実行して通るなら、包みのせいとみなさず、包みとバイナリを戻して警告を出さず、最初の実行の
-// とおり変異なしで落ちたとして扱うことを確かめます(包みのないパッケージと同じ。
-// 揺れを黙って通さない)。
+// TestUnwrapMapRangesFlaky checks the case where the baseline run fails just once, regardless of
+// wrapping (flakiness). Even if the unwrapped binary passes, when the wrapped binary also passes on
+// one more run, the failure is not blamed on wrapping: the wrapping and the binary are restored, no
+// warning is issued, and the source is treated as failing with no mutant active, as the first run
+// showed (the same as for a package with nothing wrapped; flakiness does not pass silently).
 func TestUnwrapMapRangesFlaky(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go list を使う")
@@ -300,10 +309,11 @@ func TestUnwrapMapRangesFlaky(t *testing.T) {
 	}
 }
 
-// TestUnwrapMapRangesBuildFails は、包みを外したビルドが(コンパイルエラーでなく)失敗したとき、テストが落ちたとは
-// 覚えず(s.baselineErr を残さない)、包みとバイナリを戻してエラーを返すことを確かめます。覚えると、ほかのテスト元の
-// baselineTests が、ビルドの失敗や取り消しを変異なしで落ちたと取り違えて、
-// テスト元を外した結果を出す。
+// TestUnwrapMapRangesBuildFails checks that, when the unwrapped build fails (not with a compile
+// error), this is not remembered as a test failure (s.baselineErr is not kept), the wrapping and
+// the binary are restored, and an error is returned. If it were remembered, baselineTests for other
+// test sources would mistake a build failure or a cancellation for tests that fail with no mutant
+// active, and produce results with the test source dropped.
 func TestUnwrapMapRangesBuildFails(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go list を使う")
@@ -318,9 +328,10 @@ func TestUnwrapMapRangesBuildFails(t *testing.T) {
 	}
 }
 
-// TestUnwrapMapRangesStaleBin は、ほかのテスト元のためにどのパッケージの包みも外したあと、その前にビルドしたテスト元の
-// バイナリ(包みが残る)が包みのせいで落ちたら、いまの overlay でビルドし直して確かめることを確かめます(外す包みが
-// もうないので、前は変異なしで落ちるテスト元とみなして外していた)。
+// TestUnwrapMapRangesStaleBin checks the case where the map ranges of every package were unwrapped
+// for another test source, and the binary of a test source built before that (still wrapped) then
+// fails because of wrapping: it is rebuilt with the current overlay and checked again. There is
+// nothing left to unwrap, so the source used to be dropped as one that fails with no mutant active.
 func TestUnwrapMapRangesStaleBin(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go list を使う")
@@ -346,9 +357,10 @@ func TestUnwrapMapRangesStaleBin(t *testing.T) {
 	}
 }
 
-// recoverModule は、defer した関数の中の map の range の本体が recover を直接呼ぶ
-// モジュールです。包むと本体が別の関数になり、recover が nil を返して panic が外に出ます。b != 0 のミュータントは 0 で
-// 割って panic しますが、元のコードは recover して -1 を返し、テストは結果を見ないので、どれも Survived が正しい。
+// recoverModule is a module where the body of a map range inside a deferred function calls recover
+// directly. Wrapping would turn the body into another function, so recover would return nil and the
+// panic would escape. The mutants of b != 0 divide by 0 and panic, but the original code recovers
+// and returns -1, and the test does not look at the result, so Survived is correct for all of them.
 var recoverModule = map[string]string{
 	"go.mod": "module example.com/rec\n\ngo 1.23\n",
 	"r.go": `package rec
@@ -380,8 +392,9 @@ func TestSafe(t *testing.T) {
 `,
 }
 
-// TestRunMapRangeRecover は、本体が recover を直接呼ぶ map の range を包まないこと(包むと recover できなくなり、
-// 変異なしの実行では見えずに Killed が増える)を、本物の go で確かめます。
+// TestRunMapRangeRecover checks with the real go that a map range whose body calls recover directly
+// is not wrapped (wrapping would break the recover and increase Killed, without showing in the
+// baseline run).
 func TestRunMapRangeRecover(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go build を使う")
@@ -408,8 +421,9 @@ func TestRunMapRangeRecover(t *testing.T) {
 	}
 }
 
-// TestUnwrapMapRangesUndoFails は、包みを外しても落ちたので包みを戻すとき、overlay の書き出しが失敗したら、テストが
-// 落ちたとは覚えずに(s.baselineErr を残さない)エラーを返すことを確かめます。
+// TestUnwrapMapRangesUndoFails checks that, if writing the overlay fails while the wrapping is
+// being restored because the unwrapped binary failed too, an error is returned and this is not
+// remembered as a test failure (s.baselineErr is not kept).
 func TestUnwrapMapRangesUndoFails(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go list を使う")
@@ -417,7 +431,8 @@ func TestUnwrapMapRangesUndoFails(t *testing.T) {
 	parallelRun(t)
 	tc := &unwrapTC{always: true, wrapped: map[string]bool{"orig": true}}
 	e, _, dir := newUnwrapEnv(t, unwrapModule, tc)
-	// 外したバイナリの実行のあとで、書き出し先をファイルの下にして、戻すときの overlay の書き出しを失敗させる。
+	// After the unwrapped binary has run, put the output directory below a file, so that writing
+	// the overlay fails during the restore.
 	block := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(block, nil, 0o644); err != nil {
 		t.Fatal(err)

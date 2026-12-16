@@ -14,8 +14,8 @@ import (
 	"github.com/ethiner/gomutator/internal/mutators"
 )
 
-// recordProgram は、ランタイムのヘルパーを直接呼ぶ main です。ID は 100 から始まる(パッケージの ID の範囲の配列を
-// 確かめるため)。
+// recordProgram returns a main that calls the runtime helpers directly. IDs start at 100 (to check
+// the array for the ID range of the package).
 func recordProgram() string {
 	lt := strconv.Itoa(mutators.OpIndex(token.LSS))
 	eq := strconv.Itoa(mutators.OpIndex(token.EQL))
@@ -88,9 +88,9 @@ func main() {
 `
 }
 
-// TestRecordInfection は、記録のモードで、ヘルパーごとに値が変わった(感染した)ミュータントの ID が、
-// 初めてのときだけ 1 行ずつ書かれることを確かめます。モジュールの go は 1.18 です(ランタイムがその版で
-// ビルドできること)。
+// TestRecordInfection checks that, in record mode, every helper writes the ID of a mutant whose
+// value changed (an infection) on its own line, and only the first time. The module uses go 1.18
+// (the runtime must build with that version).
 func TestRecordInfection(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go build を使う")
@@ -134,22 +134,23 @@ func TestRecordInfection(t *testing.T) {
 	if n := len(got); len(slices.Compact(slices.Sorted(slices.Values(got)))) != n {
 		t.Errorf("同じ ID を 2 回書いています: %v", got)
 	}
-	// 1 < 2(true)と置き換え先の結果を比べる。a == a(true)、NaN < 1(false)も同じ。
+	// Compare 1 < 2 (true) with the results of its replacements. The same goes for a == a (true)
+	// and NaN < 1 (false).
 	want := []int{120, 122, 125, 131, 132, 141, 142, 145, 147, 150, 161, 163, 190, 999}
 	for d, r := range mutators.RORReplacements(token.LSS) {
-		if r == token.LEQ || r == token.NEQ { // 1 <= 2、1 != 2 は true で同じ
+		if r == token.LEQ || r == token.NEQ { // 1 <= 2 and 1 != 2 are also true
 			continue
 		}
 		want = append(want, 100+d)
 	}
 	for d, r := range mutators.RORReplacements(token.EQL) {
-		if r == token.LEQ || r == token.GEQ { // a <= a、a >= a は true で同じ
+		if r == token.LEQ || r == token.GEQ { // a <= a and a >= a are also true
 			continue
 		}
 		want = append(want, 105+d)
 	}
 	for d, r := range mutators.RORReplacements(token.LSS) {
-		if r == token.NEQ { // NaN != 1 だけが true
+		if r == token.NEQ { // only NaN != 1 is true
 			want = append(want, 110+d)
 		}
 	}
@@ -159,7 +160,8 @@ func TestRecordInfection(t *testing.T) {
 	}
 }
 
-// TestRecordOff は、記録の環境変数がないとき、ヘルパーが何も書かず、元の値を返すことを確かめます。
+// TestRecordOff checks that, without the recording environment variable, the helpers write nothing
+// and return the original values.
 func TestRecordOff(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go build を使う")
@@ -204,9 +206,10 @@ func main() {
 	}
 }
 
-// TestRecordFailExits は、記録のファイルを開けないとき、ランタイムが panic でなく終了コード 3 でプロセスを止めることを
-// 確かめます(panic だと対象のコードの recover が飲んで、書けなかった感染を「感染しない」と読ませる。止まったテストは、
-// runner が記録の落ちたテストとして扱い、絞らない)。
+// TestRecordFailExits checks that, when the recording file cannot be opened, the runtime stops the
+// process with exit code 3 instead of panicking (a recover in the code under test would swallow the
+// panic, and the infection that could not be written would be read as "not infected". The runner
+// treats the stopped test as one whose recording failed and does not leave it out).
 func TestRecordFailExits(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go build を使う")
@@ -242,7 +245,7 @@ func main() {
 	}
 	cmd := exec.Command(bin)
 	cmd.Dir = dir
-	// ディレクトリは書き込み用に開けない。
+	// A directory cannot be opened for writing.
 	cmd.Env = append(os.Environ(), EnvRecord+"="+dir)
 	out, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError

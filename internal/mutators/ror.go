@@ -6,21 +6,22 @@ import (
 	"go/types"
 )
 
-// RORName は比較演算子の置き換えを表す mutator の名前です。
+// RORName is the name of the mutator that replaces comparison operators.
 const RORName = "ROR"
 
-// Comparisons は ROR が扱う比較演算子です。並び順はランタイムの演算子番号と対応します。
+// Comparisons holds the comparison operators that ROR handles. The order corresponds to the
+// operator numbers in the runtime.
 var Comparisons = []token.Token{token.LSS, token.LEQ, token.GTR, token.GEQ, token.EQL, token.NEQ}
 
-// Mutation は 1 つの変異の候補です。
+// Mutation is one candidate mutation.
 type Mutation struct {
 	Mutator     string
 	Original    token.Token
 	Replacement token.Token
 }
 
-// RORReplacements は比較演算子 op を置き換える先の演算子を、決まった順で返します。
-// op が比較演算子でなければ nil を返します。
+// RORReplacements returns the operators that replace the comparison operator op, in a fixed order.
+// It returns nil if op is not a comparison operator.
 func RORReplacements(op token.Token) []token.Token {
 	if OpIndex(op) < 0 {
 		return nil
@@ -34,7 +35,7 @@ func RORReplacements(op token.Token) []token.Token {
 	return out
 }
 
-// OpIndex は Comparisons の中での op の位置を返します。見つからなければ -1 です。
+// OpIndex returns the position of op in Comparisons, or -1 if it is not found.
 func OpIndex(op token.Token) int {
 	for i, c := range Comparisons {
 		if c == op {
@@ -44,34 +45,36 @@ func OpIndex(op token.Token) int {
 	return -1
 }
 
-// RORKind は比較の種類で、埋め込み方を決めます。
+// RORKind is the kind of a comparison, which decides how it is instrumented.
 type RORKind int
 
 const (
 	RORNone RORKind = iota
-	// ROROrdered は、両辺が順序のある基本型の比較です。残りの 5 つの比較演算子に置き換えます。
+	// ROROrdered is a comparison whose operands are both of ordered basic types. It is replaced by
+	// the other five comparison operators.
 	ROROrdered
-	// ROREquality は、ROROrdered でない == と != です。== と != を入れ替えます(1 個)。
+	// ROREquality is == or != that is not ROROrdered. == and != are swapped (one mutant).
 	ROREquality
 )
 
-// ROR は比較式 e に対する変異の候補と、その比較の種類を返します。対象にならない式では
-// nil と RORNone を返します。
+// ROR returns the candidate mutations for the comparison e and the kind of the comparison. For an
+// expression that does not qualify, it returns nil and RORNone.
 //
-// 両辺が順序のある基本型(整数、浮動小数点数、文字列とそれを基にした名前付き型)の比較は
-// ROROrdered で、残りの 5 つの比較演算子に置き換えます。それ以外の == と != は ROREquality で、
-// == と != を入れ替えるだけです(ポインター、インターフェース、チャネル、構造体、配列、bool、
-// 複素数、nil との比較、型パラメータなど)。定数式は、
-// どちらでも対象にしません。
+// A comparison whose operands are both of ordered basic types (integers, floating-point numbers,
+// strings, and named types based on them) is ROROrdered and is replaced by the other five
+// comparison operators. Any other == or != is ROREquality, and == and != are only swapped
+// (pointers, interfaces, channels, structs, arrays, bool, complex numbers, comparisons with nil,
+// type parameters, and so on). Constant expressions do not qualify in either case.
 //
-// 比較の結果の型は調べません。ROROrdered の場所は、結果が bool 以外の型(type MyBool bool など)として
-// 使われているとき、埋め込む側が ResultIsBool で見分けて包み方を変えます。
+// The type of the result is not checked. For ROROrdered sites whose result is used as a type other
+// than bool (such as type MyBool bool), the instrumentation detects this with ResultIsBool and
+// wraps them differently.
 func ROR(e *ast.BinaryExpr, info *types.Info) ([]Mutation, RORKind) {
 	if OpIndex(e.Op) < 0 {
 		return nil, RORNone
 	}
 	if tv, ok := info.Types[e]; ok && tv.Value != nil {
-		return nil, RORNone // 定数式
+		return nil, RORNone // constant expression
 	}
 	if isOrdered(info.TypeOf(e.X)) && isOrdered(info.TypeOf(e.Y)) {
 		reps := RORReplacements(e.Op)
@@ -90,10 +93,11 @@ func ROR(e *ast.BinaryExpr, info *types.Info) ([]Mutation, RORKind) {
 	return nil, RORNone
 }
 
-// ResultIsBool は、比較の結果の型 t が bool か、型の決まっていない bool かを返します。
-// そうでない ROROrdered の比較は、bool を返すヘルパーで包むだけではビルドできないので、
-// 埋め込む側がヘルパーの結果を true と比べて、型の決まっていない bool に戻します。
-// go/types は、型の決まっていない bool の式に、使われた場所で決まった型を記録します。
+// ResultIsBool reports whether t, the type of the result of a comparison, is bool or untyped bool.
+// Any other ROROrdered comparison would not compile if it were only wrapped in a helper that
+// returns bool, so the instrumentation compares the result of the helper with true to turn it back
+// into an untyped bool. For an untyped bool expression, go/types records the type determined by
+// where it is used.
 func ResultIsBool(t types.Type) bool {
 	b, ok := t.(*types.Basic)
 	return ok && (b.Kind() == types.Bool || b.Kind() == types.UntypedBool)
@@ -110,8 +114,9 @@ func isOrdered(t types.Type) bool {
 	if !ok {
 		return false
 	}
-	// 型の決まっていない定数は、もう一方の辺の型に合わせて呼び出しの引数になるので問題ない。
-	// 型の決まっていない非定数(シフト式など)は、引数にすると型が変わることがあるので外す。
+	// An untyped constant is fine, because as a call argument it takes the type of the other
+	// operand. An untyped non-constant (such as a shift expression) is excluded, because its type
+	// may change when it becomes an argument.
 	if b.Info()&types.IsUntyped != 0 {
 		return false
 	}

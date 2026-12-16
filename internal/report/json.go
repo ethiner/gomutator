@@ -11,7 +11,7 @@ import (
 	"github.com/ethiner/gomutator/internal/runner"
 )
 
-// JSON の形は mutation-testing-elements の mutation-testing-report-schema(schemaVersion 2)に従います。
+// The JSON follows mutation-testing-report-schema (schemaVersion 2) of mutation-testing-elements.
 // https://github.com/stryker-mutator/mutation-testing-elements/tree/master/packages/report-schema
 
 type mteReport struct {
@@ -70,17 +70,19 @@ type mteFramework struct {
 	Version string `json:"version,omitempty"`
 }
 
-// しきい値は Stryker の既定と同じにします。ビューアの色分けにだけ使われます。
+// The thresholds are the Stryker defaults. They are only used for coloring in the viewer.
 const (
 	thresholdHigh = 80
 	thresholdLow  = 60
 )
 
-// JSON は結果を mutation-testing-elements の形式で書き出します。dir はファイルの名前を相対パスにする
-// 基準で、projectRoot にも入れます。ファイルの中身を入れるため、ソースを読み直します。
+// JSON writes the results in the mutation-testing-elements format. dir is the base for making file
+// names relative and also goes into projectRoot. The sources are reread because the output includes
+// the file contents.
 //
-// ミュータントの id は MutantKey です(実行をまたいで同じミュータントを指す)。テストの id は
-// 「パッケージパス.テスト名」で、testFiles のキーはパッケージパスです(テストのファイルは調べない)。
+// The id of a mutant is its MutantKey, which identifies the same mutant across runs. The id of a
+// test is "package path.test name", and the keys of testFiles are package paths (the file of a test
+// is not looked up).
 func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 	out := mteReport{
 		SchemaVersion: "2",
@@ -89,9 +91,10 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 		Files:         map[string]*mteFile{},
 		Framework:     mteFramework{Name: "gomutator", Version: version},
 	}
-	tests := map[string]map[string]bool{} // テストのパッケージパス → テスト名
-	// testID は、パッケージ pkg のミュータントの Tests の 1 つを、テストの id(「パッケージパス.テスト名」)にします。
-	// ほかのパッケージのテスト(--cross-package)では、パッケージはミュータントのパッケージと違います。
+	tests := map[string]map[string]bool{} // package path of the tests -> test names
+	// testID turns one of the Tests of a mutant in package pkg into a test id ("package path.test
+	// name"). For tests of other packages (--cross-package), the package differs from that of the
+	// mutant.
 	testID := func(pkg, test string) string {
 		id := runner.TestID(pkg, test)
 		i := strings.LastIndex(id, ".")
@@ -159,21 +162,25 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 	return enc.Encode(out)
 }
 
-// uninfectedHint は、どのテストでも値が変わらなかった(感染しなかった)理由の見込みです。記録した実行で見たことだけを
-// 言い切り、理由は推測として書きます(時刻や map の順で分かれるテストでは、記録しなかった実行で値が変わることがある。
-// 変異の種類によって、境界の入力がない、ゼロ値しか返さない、式が評価されない、のように意味が違う)。
-// map の順や時刻で値が変わる場所のことも書く(利用者が「テストを足せばよい」とだけ
-// 受け取らないように)。
+// uninfectedHint gives the likely reason why no test changed the value (infected the mutant). Only
+// what was seen in the recording runs is stated as fact, and the reason is worded as a guess: a
+// test that branches on time or map order may change the value in runs that were not recorded, and
+// depending on the kind of mutation the meaning differs (no input at the boundary, only zero values
+// returned, expression never evaluated, and so on). It also mentions sites whose value depends on
+// map order or time, so that the user does not simply conclude that adding a test is enough.
 const uninfectedHint = "値を変える入力がテストにないか、その式が評価されていないかもしれません。map の順や時刻で値が変わる場所では、記録しなかった実行で変わることもあります"
 
-// uninfectedReason は、どのテストでも値が変わらなかった(感染しなかった)Survived の statusReason です。
+// uninfectedReason is the statusReason of a Survived mutant for which no test changed the value (no
+// test infected it).
 const uninfectedReason = "通るテストはあるが、記録した実行では、どのテストでも変異の場所の値が元と変わらなかった(遅いテストは実行せず、速いテストは実行して通った。" + uninfectedHint + ")"
 
-// narrowedReason は、通るテストの一部を、記録で値が変わらなかったので実行せずに出した Survived(Narrowed で、
-// Uninfected でない)の statusReason です(実行していないテストがあるので、「すべて通った」とは書かない)。
+// narrowedReason is the statusReason of a Survived mutant for which some covering tests were not
+// run because they did not change the value while recording (Narrowed but not Uninfected). Some
+// tests were not run, so it does not say that all of them passed.
 const narrowedReason = "通るテストのうち、記録した実行で変異の場所の値が元と変わったものと、速いものだけを 1 本ずつ実行し、どれも通った(ほかのテストは値が変わらなかったので実行していない)"
 
-// relPathInside は、name を dir からの相対パスにして、区切りを / にします。dir の外なら絶対パスのままです。
+// relPathInside makes name relative to dir and uses / as the separator. If it is outside dir, the
+// absolute path is kept.
 func relPathInside(dir, name string) string {
 	if rel, err := filepath.Rel(dir, name); err == nil && filepath.IsLocal(rel) {
 		name = rel

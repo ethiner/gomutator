@@ -24,64 +24,69 @@ import (
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
-// fakeToolchain は、go コマンドとテストバイナリの代わりに、テストが決めた「テストの世界」から結果を返します。
-// プロセスは起こしません。判断のロジック(キャッシュ、--since、上限、ビルドの失敗の扱い)を確かめるテストに使います。
+// fakeToolchain stands in for the go command and the test binaries, and returns results from a
+// world defined by each test. It starts no processes. It is used to test the decision logic (the
+// cache, --since, limits, and the handling of build failures).
 //
-// ミュータントの判定は、テストごとの規則から決めます。テストは covers の関数にあるミュータントを殺します。
-// ただし survive にあるものでは通り、hang にあるものでは止まりません。規則は「関数名 元→置換」で書きます
-// (例: "IsAdult >=→>")。行と列を入れないので、コードを動かしても同じ規則が当たります。
-// ほかのパッケージの関数(--cross-package)は「パッケージパス.関数名」で書きます。
+// Verdicts come from per-test rules. A test kills the mutants in the functions listed in covers,
+// except that it passes on those in survive and hangs on those in hang. Rules are written as
+// "function original→replacement" (for example, "IsAdult >=→>"). They contain no line or column, so
+// the same rule still applies after the code moves. Functions of other packages (--cross-package)
+// are written as "package path.function".
 type fakeToolchain struct {
 	mu   sync.Mutex
-	pkgs map[string]*fakePkg // パッケージのパス → テスト
+	pkgs map[string]*fakePkg // package path → tests
 
-	// list が nil でなければ go list -deps -test の代わりに呼びます。nil なら空の出力を返します
-	// (go:embed のファイルも、テストだけが import するパッケージもない)。
+	// list, if not nil, is called instead of go list -deps -test. If nil, the output is empty (no
+	// go:embed files, and no packages imported only by tests).
 	list func(ctx context.Context, dir string, patterns []string) ([]byte, error)
-	// loader が nil でなければ、GOMUTATOR_TEST_LOAD によらず、偽の読み込み(srcLoad)の代わりに呼びます。
-	// srcLoad はほかのモジュールを import できないので、replace で指すモジュールを使うテストは
-	// instrument.Load を渡します。
+	// loader, if not nil, is called instead of the fake load (srcLoad), regardless of
+	// GOMUTATOR_TEST_LOAD. srcLoad cannot import other modules, so tests that use a module pointed
+	// to by replace pass instrument.Load.
 	loader func(dir string, patterns []string) ([]*instrument.Package, error)
-	// env が nil でなければ go env の代わりに呼びます。go.work を使うテストは本物を渡します。
+	// env, if not nil, is called instead of go env. Tests that use go.work pass the real one.
 	env func(ctx context.Context, dir string) (map[string]string, error)
 
-	// badSites は、埋め込むとビルドが失敗する変異の場所(Site.ID)と、そのときのメッセージです。
+	// badSites maps the mutation sites (Site.ID) that break the build when embedded to their error
+	// messages.
 	badSites map[int]string
-	// noPos なら、ビルドが失敗したときの出力に位置を出しません(二分探索の経路を通る)。
+	// noPos leaves positions out of the output of a failed build, which leads to the bisection
+	// path.
 	noPos bool
-	// brokenRuntime なら、変異の場所を 1 つも埋め込まなくてもビルドが失敗します。
+	// brokenRuntime makes the build fail even with no mutation sites embedded.
 	brokenRuntime bool
-	// onBaseline が nil でなければ、変異なしの実行の初めに、そのバイナリのパッケージを渡して呼びます。onRecord は、
-	// 記録のモードの実行の初めに同じように呼びます。
+	// onBaseline, if not nil, is called at the start of each run with no mutant active, with the
+	// package of the binary. onRecord is called in the same way at the start of each run in record
+	// mode.
 	onBaseline func(pkg string)
 	onRecord   func(pkg string)
-	// coverFail は、カバレッジ用のビルド("build")か、テストの一覧の取得("list")が失敗するパッケージです
-	// (go かテストバイナリが 0 でない終了コードで終わる)。"build-start" と "list-start" は、終了コードでない
-	// エラー(go やテストバイナリを起動できない)で失敗します。
+	// coverFail gives the packages whose coverage build ("build") or test listing ("list") fails
+	// because go or the test binary exits with a nonzero code. "build-start" and "list-start" fail
+	// with an error that is not an exit code (go or the test binary cannot be started).
 	coverFail map[string]string
-	// onCover が nil でなければ、カバレッジ用のビルドの初めに、そのパッケージを渡して呼びます。
+	// onCover, if not nil, is called at the start of each coverage build, with its package.
 	onCover func(ctx context.Context, pkg string)
 
-	bins     map[string]string   // 切り替え用のバイナリのパス → パッケージのパス
-	wrapped  map[string]bool     // 切り替え用のバイナリのパス → map の range を包んだ overlay でビルドしたか
-	covPkgs  map[string]string   // カバレッジ用のバイナリのパス → パッケージのパス
-	covLinks map[string][]string // カバレッジ用のバイナリのパス → 計測するパッケージ(-coverpkg)
-	dirs     map[string]string   // 読み込んだパッケージのパス → ディレクトリ
+	bins     map[string]string   // switch binary path → package path
+	wrapped  map[string]bool     // switch binary path → whether it was built with an overlay that wraps map ranges
+	covPkgs  map[string]string   // coverage binary path → package path
+	covLinks map[string][]string // coverage binary path → measured packages (-coverpkg)
+	dirs     map[string]string   // loaded package path → directory
 
-	// 記録
-	coverBuilds, switchBuilds []string // ビルドしたパッケージ
+	// Log of calls.
+	coverBuilds, switchBuilds []string // packages built
 	runs                      []fakeRun
-	measureParallel           []int // カバレッジの測定に渡された同時に実行する数
+	measureParallel           []int // parallelism passed to each coverage measurement
 	baselines                 []fakeBaseline
-	records                   []string       // 記録のモードの実行(「パッケージ テスト名」)
-	recordCalls               map[string]int // 「パッケージ テスト名」→ 記録した回数(Run をまたいで数える)
-	naturalCalls              map[string]int // 「パッケージ テスト名」→ 自然の順で記録した回数(1 回目と 2 回目を分ける)
+	records                   []string       // runs in record mode ("package test")
+	recordCalls               map[string]int // "package test" → number of recording passes (counted across Runs)
+	naturalCalls              map[string]int // "package test" → number of natural-order recording passes (tells the first from the second)
 }
 
-// fakeBaseline は変異なしの実行 1 回の記録です。
+// fakeBaseline is the log entry of one run with no mutant active.
 type fakeBaseline struct {
-	pkg  string // テストバイナリのパッケージ
-	args string // テストバイナリに渡した引数(全テストなら空)
+	pkg  string // package of the test binary
+	args string // arguments passed to the test binary (empty for all tests)
 }
 
 type fakePkg struct {
@@ -90,94 +95,111 @@ type fakePkg struct {
 
 type fakeTest struct {
 	name   string
-	covers []string // 通る関数の名前(メソッドはレシーバーを付けない)
-	alone  bool     // 単独で実行すると失敗する(全テストを順に実行すると通る)
-	broken bool     // 変異がなくても失敗する(単独でも、変異なしの実行でも)
-	// baselineBroken は、変異なしの実行(テストバイナリで並べて実行する)でだけ失敗します(カバレッジの測定では通る)。
+	covers []string // names of the covered functions (methods without the receiver)
+	alone  bool     // fails when run alone (passes when all tests run in order)
+	broken bool     // fails even with no mutant active (both alone and in the baseline run)
+	// baselineBroken makes the test fail only in runs with no mutant active, where the test binary
+	// runs its tests in parallel (it passes in the coverage measurement).
 	baselineBroken bool
-	// after が空でなければ、同じ実行の中で、テスト after のあとに動くと失敗します(テストどうしの順の依存。
-	// 単独では通るので、カバレッジの測定では通る)。変異なしの実行でも、ミュータントの実行でも同じです。
+	// after, if not empty, makes the test fail when it runs after the test of that name in the same
+	// run (an order dependency between tests; it passes alone, so it passes in the coverage
+	// measurement). This applies both with no mutant active and with a mutant active.
 	after string
-	// dirties、cleans、failsIfDirty は、テストどうしの状態です(同じ実行の中で)。dirties のテストは状態を汚し、
-	// cleans のテストは戻し、failsIfDirty のテストは汚れていると落ちます(変異と関係なく。変異なしの実行でも、
-	// ミュータントの実行でも同じ)。単独と、宣言の順に全部を実行したときは通るように置きます。
+	// dirties, cleans and failsIfDirty model state shared between tests within one run. A dirties
+	// test dirties the state, a cleans test restores it, and a failsIfDirty test fails while it is
+	// dirty (regardless of the mutation, both with no mutant active and with a mutant active).
+	// Arrange the tests so that they pass alone and when all of them run in declaration order.
 	dirties, cleans, failsIfDirty bool
-	// dirtiesUnder は、そのミュータント(「関数名 元→置換」)を有効にしたときだけ状態を汚すミュータントです(変異の効き目を、
-	// 感染しない cleans のテストが打ち消す形)。
+	// dirtiesUnder lists the mutants ("function original→replacement") under which the test dirties
+	// the state, only while they are active. It models a mutation whose effect is canceled out by
+	// an uninfected cleans test.
 	dirtiesUnder []string
-	// soloBroken は、切り替え用のバイナリで、このテストだけを実行すると落ちます(カバレッジの測定と、ほかのテストと
-	// 一緒の実行では通る。単独で不安定なテストの代わり)。
+	// soloBroken makes the test fail when it is the only test run in a switch binary. It passes in
+	// the coverage measurement and when run together with other tests (stands in for a test that is
+	// flaky when run alone).
 	soloBroken bool
-	// coverFlaky は、カバレッジの測定の 1 回目だけ落ち、測定のあとの確かめ直しでは通ることです(並列の測定の負荷で
-	// 揺れたテストの代わり。coverage.Map.Retried に入り、カバレッジは普通に持つ)。
+	// coverFlaky makes the test fail only the first time in the coverage measurement and pass in
+	// the retry after the measurement (stands in for a test that is flaky under the load of the
+	// parallel measurement; it goes into coverage.Map.Retried and has coverage as usual).
 	coverFlaky bool
-	// coverFlakyTook は、coverFlaky のテストの、測定の 1 回目(落ちた回)の時間です(took は確かめ直しの回の時間)。
+	// coverFlakyTook is the time a coverFlaky test takes the first time in the measurement, when it
+	// fails (took is the time of the retry).
 	coverFlakyTook time.Duration
-	// failName が空でなければ、このテストが落ちたときの出力の最初の「--- FAIL:」の名前です(テストが起動した子プロセスの
-	// go test の出力が混ざる形)。
+	// failName, if not empty, is the first "--- FAIL:" name in the output when this test fails (the
+	// case where the output of go test from a child process started by the test is mixed in).
 	failName string
-	// weak なら、通る関数のミュータントを 1 つも検出しません(カバレッジだけを持つ)。
+	// weak makes the test detect none of the mutants in the functions it covers (it only has
+	// coverage).
 	weak    bool
-	survive []string // このテストが殺さないミュータント(「関数名 元→置換」)
-	hang    []string // このテストが止まらなくなるミュータント
-	// 記録のモード(感染)の指定です。何も指定しなければ、テストはどのミュータントにも感染します(通るテストを
-	// すべて実行する、前の方式と同じ実行になる)。ミュータントを有効にした実行の結果(survive、hang、weak)とは
-	// 独立です(「実行したら落ちるが、感染しないと記録されたテスト」も置ける)。
-	uninfected []string // 感染しないミュータント(「関数名 元→置換」。ほかのパッケージは「パッケージパス.関数名 元→置換」)
-	firstOnly  []string // 記録のうち、自然の順の 1 回目だけ感染するミュータント
-	secondOnly []string // 記録のうち、自然の順の 2 回目だけ感染するミュータント
-	// orderOnly は、記録のうち、map の順を変えた回(昇順と降順)だけ感染するミュータントです(2 要素の map の順で
-	// 決まる場所の代わり。自然の順の 2 回はたまたま同じ順を見た)。
+	survive []string // mutants this test does not kill ("function original→replacement")
+	hang    []string // mutants that make this test hang
+	// The fields below configure record mode (infection). With none of them set, every mutant
+	// infects the test, so all covering tests are run, as in the previous scheme. They are
+	// independent of the results with a mutant active (survive, hang, weak), so a test that fails
+	// when run but is recorded as not infected is also possible.
+	uninfected []string // mutants that do not infect ("function original→replacement"; for other packages, "package path.function original→replacement")
+	firstOnly  []string // mutants that infect only in the first natural-order recording pass
+	secondOnly []string // mutants that infect only in the second natural-order recording pass
+	// orderOnly lists the mutants that infect only in the recording passes with a varied map order
+	// (ascending and descending). It stands in for a site that depends on the order of a
+	// two-element map, where the two natural-order passes happened to see the same order.
 	orderOnly  []string
-	recordFail bool // 記録の実行が落ちる(時間切れや記録を読めないときと同じく、record は nil を返す)
-	// recordFailPass が 1 から 4 なら、記録のうちその回だけが落ちます(ほかの回は感染の指定どおり。3 と 4 は昇順と
-	// 降順の回)。
+	recordFail bool // the recording run fails (record returns nil, as on a timeout or when the record cannot be read)
+	// recordFailPass, if 1 to 4, makes only that recording pass fail (the other passes follow the
+	// infection settings; 3 and 4 are the ascending and descending passes).
 	recordFailPass int
-	// noMap なら、記録のどの回でも包んだ map の range に来ません(map の行を書かない)。mapOnly が 1 か 2 なら、自然の順の
-	// その回だけ来ます(順を変えた回は来る)。どちらもなければ、どの回でも来ます。
+	// noMap makes every recording pass miss the wrapped map ranges (no map line is written). If
+	// mapOnly is 1 or 2, only that one of the natural-order passes reaches them (the passes with a
+	// varied order do too). With neither set, every pass reaches them.
 	noMap   bool
 	mapOnly int
-	// aloneHang は、切り替え用のバイナリで、変異なしにこのテストだけを実行すると止まらないことです(上限まで待って
-	// 止められる。単独の確かめの時間切れの代わり)。
+	// aloneHang makes the test hang when it is the only test run in a switch binary with no mutant
+	// active (it waits until the limit and is killed; stands in for a timeout of the alone check).
 	aloneHang bool
-	// wrapBroken は、map の range を包んだ overlay でビルドした切り替え用のバイナリでは、変異なしの実行でも、記録でも、
-	// 単独の確かめでも、ミュータントの実行でも落ちることです(呼び出し元の関数の名前を見るテストの代わり)。
+	// wrapBroken makes the test fail in a switch binary built with an overlay that wraps map
+	// ranges: in the baseline run, while recording, in the alone check, and with a mutant active
+	// (stands in for a test that looks at the name of the calling function).
 	wrapBroken bool
-	// took は、カバレッジの測定で測ったことにする時間と、ミュータントを有効にした実行で足す時間です
-	// (待たない)。
+	// took is the time the coverage measurement reports for the test, and the time it adds to a run
+	// with a mutant active (nothing actually waits).
 	took time.Duration
-	// runTook が 0 でなければ、切り替え用のバイナリでの時間です(ミュータントを有効にした実行で足す時間と、変異なしに
-	// このテストだけを実行したとき(単独の確かめと記録)の時間)。カバレッジの測定は took のままです。計装の重い
-	// テストで、測定のバイナリより判定のバイナリが遅い世界の代わりです。
+	// runTook, if not 0, is the time in a switch binary: the time added to a run with a mutant
+	// active, and the time of running only this test with no mutant active (the alone check and
+	// recording). The coverage measurement still reports took. It models a world where a test with
+	// heavy instrumentation is slower in the binary used for evaluation than in the one used for
+	// measurement.
 	runTook time.Duration
-	// recordTook が 0 でなければ、記録のモードでの時間です(記録の起動が返す時間)。記録のモードは、場所ごとに
-	// ミュータントの値も計算するので、計装の重いテストでは素の切り替え用のバイナリより何倍も遅くなります。
+	// recordTook, if not 0, is the time in record mode (the time a recording launch returns).
+	// Record mode also computes the values of the mutants at each site, so a test with heavy
+	// instrumentation is several times slower than in the plain switch binary.
 	recordTook time.Duration
 }
 
-// runTime は、切り替え用のバイナリでの時間です(runTook、なければ took)。
+// runTime returns the time in a switch binary (runTook, or took if not set).
 func (t *fakeTest) runTime() time.Duration {
 	return cmp.Or(t.runTook, t.took)
 }
 
-// recordTime は、記録のモードでの時間です(recordTook、なければ runTime)。
+// recordTime returns the time in record mode (recordTook, or runTime if not set).
 func (t *fakeTest) recordTime() time.Duration {
 	return cmp.Or(t.recordTook, t.runTime())
 }
 
-// fakeRun はミュータントの実行 1 回の記録です。
+// fakeRun is the log entry of one run with a mutant active.
 type fakeRun struct {
 	key   string // MutantKey
-	name  string // 「関数名 行:元→置換」
-	src   string // 実行したテストバイナリのパッケージ
-	tests string // 実行したテスト。全テストなら "*"
+	name  string // "function line:original→replacement"
+	src   string // package of the test binary that was run
+	tests string // tests that were run, or "*" for all tests
 	limit time.Duration
 }
 
-// fakeRunTime は、偽のテストバイナリの 1 回の実行にかかる時間です。上限がこれ以下なら Timeout にします。
+// fakeRunTime is the time one run of a fake test binary takes. If the limit is no longer than this,
+// the result is Timeout.
 const fakeRunTime = time.Millisecond
 
-// fakeBaselineTime は、偽の変異なしの実行にかかる時間です(既定の上限は 3 倍に 5 秒を足した値)。
+// fakeBaselineTime is the time a fake baseline run takes (the default limit is 3 times this plus 5
+// seconds).
 const fakeBaselineTime = 100 * time.Millisecond
 
 func newFake(pkgs map[string][]*fakeTest) *fakeToolchain {
@@ -189,7 +211,7 @@ func newFake(pkgs map[string][]*fakeTest) *fakeToolchain {
 	return f
 }
 
-// test は、パッケージ pkg のテスト name を返します(世界を書き換えるため)。
+// test returns the test called name in package pkg, so that a test can change the world.
 func (f *fakeToolchain) test(pkg, name string) *fakeTest {
 	for _, t := range f.pkgs[pkg].tests {
 		if t.name == name {
@@ -199,11 +221,13 @@ func (f *fakeToolchain) test(pkg, name string) *fakeTest {
 	panic("偽のテストがありません: " + pkg + " " + name)
 }
 
-// takeRuns は、前回の呼び出しからあとに実行したミュータントを、「関数名 行:元→置換」の並べた形で返し、記録を消します。
+// takeRuns returns the mutants run since the previous call as a sorted list of "function
+// line:original→replacement", and clears the log.
 func (f *fakeToolchain) takeRuns() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	// 判定はテスト 1 本ずつの起動になったので、ミュータントとテスト元の組ごとに 1 つにまとめる(実行したかどうかを見る)。
+	// Tests are now launched one at a time, so merge the launches of each mutant and test source
+	// into one entry (what matters is whether it was run).
 	var out []string
 	seen := map[string]bool{}
 	for _, r := range f.runs {
@@ -218,9 +242,11 @@ func (f *fakeToolchain) takeRuns() []string {
 	return out
 }
 
-// load は、go コマンドを起こさずに読み込みます(srcLoad)。環境変数 GOMUTATOR_TEST_LOAD で変えられます。
-//   - go: 本物の instrument.Load を使う(偽の読み込みのせいでテストの結果が変わらないかを比べるため)
-//   - check: 両方で読み、結果が食い違えばエラーにする(偽のテストが読むすべてのモジュールで確かめるため)
+// load loads packages without starting the go command (srcLoad). The environment variable
+// GOMUTATOR_TEST_LOAD changes this.
+//   - go: use the real instrument.Load (to compare whether the fake load changes the test results)
+//   - check: load both ways and return an error if the results differ (to check every module that
+//     the fake tests load)
 func (f *fakeToolchain) load(dir string, patterns []string) ([]*instrument.Package, error) {
 	var pkgs []*instrument.Package
 	var err error
@@ -264,7 +290,7 @@ func (f *fakeToolchain) buildCover(ctx context.Context, _, pkgPath string, cover
 	defer f.mu.Unlock()
 	f.coverBuilds = append(f.coverBuilds, pkgPath)
 	if err := ctx.Err(); err != nil {
-		// 本物は go を止めるので、0 でない終了コードで終わる。
+		// The real one kills go, so it ends with a nonzero exit code.
 		return fmt.Errorf("%s のカバレッジ用テストバイナリをビルドできませんでした: %w", pkgPath, fakeExit{})
 	}
 	switch f.coverFail[pkgPath] {
@@ -278,7 +304,8 @@ func (f *fakeToolchain) buildCover(ctx context.Context, _, pkgPath string, cover
 	return nil
 }
 
-// siteRE は、変換後のファイルで変異の場所を包んだヘルパーの呼び出しです。最初の引数がその場所の ID です。
+// siteRE matches a call to a helper that wraps a mutation site in a transformed file. The first
+// argument is the ID of the site.
 var siteRE = regexp.MustCompile(`_gomutator_[a-z]+(?:\[[^\]]*\])?\((\d+)\b`)
 
 func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out string) (string, error) {
@@ -293,7 +320,7 @@ func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out 
 	if err := json.Unmarshal(b, &o); err != nil {
 		return "", err
 	}
-	// コンパイラと同じく、変換後のファイルのパスと行と列でエラーを出す。
+	// Like the compiler, report errors with the path, line and column in the transformed file.
 	var errs []string
 	dsts := make([]string, 0, len(o.Replace))
 	for _, dst := range o.Replace {
@@ -341,7 +368,8 @@ func (f *fakeToolchain) measure(_ context.Context, bin, pkgDir, _ string, parall
 	defer f.mu.Unlock()
 	f.measureParallel = append(f.measureParallel, parallel)
 	if parallel < 1 {
-		// 本物は容量 0 のセマフォで待ち、1 本も起動できないので、ここでわかるように失敗させる。
+		// The real one would wait on a semaphore of capacity 0 and never launch anything, so fail
+		// here to make it visible.
 		return nil, fmt.Errorf("同時に実行する数が %d です", parallel)
 	}
 	pkgPath := f.covPkgs[bin]
@@ -355,8 +383,9 @@ func (f *fakeToolchain) measure(_ context.Context, bin, pkgDir, _ string, parall
 	case "list-start":
 		return nil, fmt.Errorf("テストの一覧を取れませんでした: テストバイナリを起動できません")
 	}
-	// -coverpkg にパターンが来たら(coverPkgs が、リンク先をつなぐと長すぎるときに渡す)、本物と同じく、
-	// 読み込んだパッケージすべてを計測する(偽のテストはパターンを ./... に限る)。
+	// If -coverpkg contains a pattern (coverPkgs passes one when joining the linked packages would
+	// be too long), measure every loaded package, like the real one (fake tests only use the
+	// pattern ./...).
 	var links []string
 	for _, q := range f.covLinks[bin] {
 		if _, ok := f.dirs[q]; ok || q == pkgPath {
@@ -419,7 +448,7 @@ type fakeFunc struct {
 	block     coverage.Block
 }
 
-// funcBodies は、dir のテストでない Go ファイルの関数ごとに、本体を 1 つのブロックにして返します。
+// funcBodies returns the body of each function in the non-test Go files of dir as a single block.
 func funcBodies(dir, pkgPath string) ([]fakeFunc, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	if err != nil {
@@ -450,8 +479,8 @@ func funcBodies(dir, pkgPath string) ([]fakeFunc, error) {
 	return out, nil
 }
 
-// fakeExit は、本物の Baseline と同じく、テストバイナリの終了コードのエラー(*exec.ExitError)を包みます。
-// 文には何も足しません。
+// fakeExit wraps an exit code error of the test binary (*exec.ExitError), like the real Baseline.
+// It adds nothing to the message.
 type fakeExit struct{}
 
 func (fakeExit) Error() string { return "" }
@@ -464,7 +493,8 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if ctx.Err() != nil {
-		// 本物は、取り消しでテストバイナリを止めると、終了コードのエラーを errBaselineFailed で包んで返す。
+		// When canceled, the real one kills the test binary and returns the exit code error wrapped
+		// in errBaselineFailed.
 		return 0, fmt.Errorf("%w: exit status 1%w", errBaselineFailed, fakeExit{})
 	}
 	var run *regexp.Regexp
@@ -483,7 +513,8 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 			}
 		}
 		if n == 1 && only.aloneHang {
-			// 止まらない。上限(ctx)まで待つあいだは、ほかの偽の実行を止めないよう鍵を外す。
+			// The test hangs. Release the lock while waiting for the limit (ctx), so that other
+			// fake runs are not blocked.
 			f.mu.Unlock()
 			<-ctx.Done()
 			f.mu.Lock()
@@ -501,10 +532,11 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 			}
 		}
 		if run != nil && len(selected) == 1 {
-			took = selected[0].runTime() // テスト 1 本だけの実行(単独の確かめ)は、そのテストの時間
+			took = selected[0].runTime() // a run of a single test (the alone check) takes the time of that test
 		} else {
-			// 全テストの実行は、切り替え用のバイナリでの時間(runTook)を持つテストの時間の和か、fakeBaselineTime の長いほう
-			// (runTook を持つテストのない世界では、前と同じ fakeBaselineTime)
+			// A run of all tests takes the sum of the times of the tests that set their time in the
+			// switch binary (runTook), or fakeBaselineTime if that is longer (in a world where no
+			// test sets runTook, it is fakeBaselineTime as before).
 			var sum time.Duration
 			for _, t := range selected {
 				sum += t.runTook
@@ -529,7 +561,7 @@ func (f *fakeToolchain) binPkg(bin string) string {
 	return f.bins[bin]
 }
 
-// fakeVerdict は、テスト 1 つをミュータントを有効にして実行した結果です。
+// fakeVerdict is the result of running one test with a mutant active.
 type fakeVerdict int
 
 const (
@@ -538,11 +570,11 @@ const (
 	fakeHang
 )
 
-// fakeInfections は、偽のテスト 1 つの記録 1 回分です。
+// fakeInfections is one recording pass of one fake test.
 type fakeInfections struct {
 	t    *fakeTest
 	src  string
-	pass int // 1 から 4(passOrders の順)
+	pass int // 1 to 4 (in the order of passOrders)
 }
 
 func (r fakeInfections) reachedMap() bool {
@@ -595,8 +627,10 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 		f.recordCalls = map[string]int{}
 	}
 	f.recordCalls[key]++
-	// 回は順で決める(passOrders)。自然の順の 1 回目を全部終えてから残りを始めるので、2 回目以降は同じテストの回
-	// どうしの順が入れ替わりうる。自然の順の 2 回は、自然の順の呼び出しの数で分ける(Run をまたいで交互)。
+	// The pass is determined by the order (passOrders). The other passes start only after the first
+	// natural-order pass of every test has finished, so from the second pass on, the passes of one
+	// test can come in any order. The two natural-order passes are told apart by the number of
+	// natural-order calls (alternating across Runs).
 	var pass int
 	switch order {
 	case "asc", "desc":
@@ -622,17 +656,17 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 	return nil, 0, fmt.Errorf("偽のテストがありません: %s", key)
 }
 
-// mutantName は、規則に書く「関数名 元→置換」です。
+// mutantName returns "function original→replacement", as written in the rules.
 func mutantName(m instrument.Mutant) string {
 	return m.Scope[strings.LastIndex(m.Scope, " ")+1:] + " " + m.Original + "→" + m.Replacement
 }
 
-// coversFunc は、テスト元 src のテスト t が、パッケージ pkg の関数 fn を通るかを返します。
+// coversFunc reports whether test t of test source src covers function fn of package pkg.
 func (t *fakeTest) coversFunc(src, pkg, fn string) bool {
 	return pkg == src && slices.Contains(t.covers, fn) || slices.Contains(t.covers, pkg+"."+fn)
 }
 
-// verdict は、テスト元 src のテスト t を、ミュータント m を有効にして実行した結果です。
+// verdict returns the result of running test t of test source src with mutant m active.
 func (t *fakeTest) verdict(src string, m instrument.Mutant) fakeVerdict {
 	fn := m.Scope[strings.LastIndex(m.Scope, " ")+1:]
 	name := mutantName(m)
@@ -693,7 +727,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 	if timeout <= took {
 		return Timeout, "", nil
 	}
-	// テストはテストの順に 1 つずつ動く。止まらないテストに来たら、そこから先には進まない。
+	// The tests run one at a time, in order. When a test hangs, nothing after it runs.
 	killedBy := ""
 	ran := map[string]bool{}
 	dirty := false
@@ -704,7 +738,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 	for _, t := range selected {
 		v := t.verdict(src, m)
 		if t.after != "" && ran[t.after] || t.failsIfDirty && dirty || t.soloBroken && len(selected) == 1 || t.wrapBroken && f.wrapped[bin] {
-			v = fakeFail // 順の依存か、汚れた状態か、単独で不安定か、包みのせいで、変異と関係なく落ちる
+			v = fakeFail // fails regardless of the mutation: order dependency, dirty state, flaky when alone, or wrapping
 		}
 		ran[t.name] = true
 		dirty = (dirty || t.dirties || slices.Contains(t.dirtiesUnder, name)) && !t.cleans

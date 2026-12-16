@@ -24,54 +24,60 @@ import (
 	"github.com/ethiner/gomutator/internal/identity"
 )
 
-// FormatVersion はスナップショットの形式の版です。形式や再利用の条件を変えたら上げます。
-// gomutator のコードの変更は、ToolID(リリース版は版と sum、開発中のビルドは実行ファイルのハッシュ)で捨てます。
-// 9 は、判定もテストを 1 本ずつ単独で実行する形にして、Killed の意味を
-// 変えたときです。2026-12-12 に、Timeout の Limit と DefaultLimit を、ミュータント 1 個の上限から、
-// 時間切れになった起動の上限に変えましたが、形と WithinLimit の比べ方は同じなので、上げていません(前の記録は
-// ToolID で捨てる)。
+// FormatVersion is the version of the snapshot format. Bump it when the format or the conditions
+// for reuse change. Changes to the code of gomutator itself are handled by ToolID (version and sum
+// for a release, hash of the executable for a development build). Version 9 is when evaluation also
+// started to run each test alone, which changed the meaning of Killed. On 2026-12-12, Limit and
+// DefaultLimit of Timeout changed from the limit of a whole mutant to the limit of the launch that
+// timed out, but the version was not bumped because the format and the comparison in WithinLimit
+// are the same (older entries are discarded by ToolID).
 const FormatVersion = 9
 
-// FileName はスナップショットのファイル名です。
+// FileName is the name of the snapshot file.
 const FileName = "snapshot.json"
 
-// Entry は 1 つのミュータントの前回の結果です。
+// Entry is the previous result of one mutant.
 type Entry struct {
-	// Fingerprint は、この結果を判定した(または確かめ直した)ときの、パッケージのハッシュです。
-	// パッケージのハッシュが今回と同じなら、何も実行せずにこの結果を使えます(1 段目)。
-	// --since で判定しなかったミュータントの記録は、前の値のまま残ります。
+	// Fingerprint is the hash of the package when this result was evaluated (or revalidated). If
+	// the package hash is the same this time, the result can be used without running anything
+	// (stage 1). Entries of mutants not evaluated because of --since keep their earlier value.
 	Fingerprint string `json:",omitempty"`
 	ScopeHash   string
-	Status      string   // "Killed"、"Survived"、"Timeout"、"NoCoverage"、"CompileError"
-	Tests       []string `json:",omitempty"` // 判定に使ったテスト(ほかのパッケージのテストは「パッケージパス.テスト名」)
+	Status      string   // "Killed", "Survived", "Timeout", "NoCoverage", or "CompileError"
+	Tests       []string `json:",omitempty"` // tests used for the verdict ("package path.test name" for tests of other packages)
 	AllTests    bool     `json:",omitempty"`
-	KilledBy    string   `json:",omitempty"` // 失敗したテスト。わからなければ空
-	// TestHashes は Tests の各テストの、判定したときのハッシュです。
+	KilledBy    string   `json:",omitempty"` // test that failed; empty if unknown
+	// TestHashes holds the hash of each test in Tests at the time of evaluation.
 	TestHashes map[string]string `json:",omitempty"`
-	Reason     string            `json:",omitempty"` // CompileError の理由
-	// Limit と DefaultLimit は Timeout のときだけ記録します。Limit は、その回に時間切れになったテストバイナリの起動の
-	// 上限(--timeout か、その起動の既定の上限)、DefaultLimit は、その起動の既定の上限です(上限は起動ごとに、その
-	// 起動で実行するテストから決まる)。
+	Reason     string            `json:",omitempty"` // reason of CompileError
+	// Limit and DefaultLimit are recorded only for Timeout. Limit is the limit of the test binary
+	// launch that timed out in that run (--timeout, or the default limit of that launch), and
+	// DefaultLimit is the default limit of that launch (limits are decided per launch from the
+	// tests it runs).
 	Limit        time.Duration `json:",omitempty"`
 	DefaultLimit time.Duration `json:",omitempty"`
-	// Narrowed は、Tests の一部を、記録で値が変わらなかった(感染しなかった)ので実行せずに判定したこと、Uninfected は
-	// Survived のとき、記録でどのテストも感染しなかったことです(遅いテストは実行せず、
-	// 速いテストは実行して通った)。
-	// 感染で選ばない回(--no-infection)は、Narrowed の記録を使いません。
+	// Narrowed means that some of Tests were not run because they did not change the value (did not
+	// infect the mutant) while recording. Uninfected, for Survived, means that no test infected the
+	// mutant while recording (slow tests were not run; fast tests were run and passed). A run that
+	// does not select by infection (--no-infection) does not use Narrowed entries.
 	Narrowed   bool `json:",omitempty"`
 	Uninfected bool `json:",omitempty"`
-	// NoInfection は、感染で選ばない回(--no-infection)に判定した Survived に付けます。感染で選ぶ回は、この記録を
-	// 使いません(使い回すと、「記録では値が変わらない」の印が付かないまま残るため)。
+	// NoInfection is set on Survived evaluated in a run that does not select by infection
+	// (--no-infection). A run that selects by infection does not use such an entry, because reusing
+	// it would leave the result without the "value unchanged while recording" mark.
 	NoInfection bool `json:",omitempty"`
-	// Together は、どれかのテスト元で、テストを 1 本ずつ単独でなく、全テストを 1 つのプロセスで一緒に実行して
-	// 判定したことです(単独で落ちるテストのあるテスト元など)。
-	// Killed の意味が単独の実行と違うので、2 段目では、今回も同じ形で判定するときだけ使います(runner が決める)。
+	// Together means that, for at least one test source, the verdict came from running all its
+	// tests together in one process instead of each test alone (for example, because the test
+	// source has a test that fails alone). Killed then means something different, so stage 2 uses
+	// the entry only if the mutant is evaluated in the same way this time (the runner decides).
 	Together bool `json:",omitempty"`
 }
 
-// ReusableIn は、記録 e を、感染で選ぶか(noInfection が false)選ばないか(true)の回で使えるかを返します。
-// 感染で選ばない回は、感染で絞って出した判定(Narrowed)を使いません。感染で選ぶ回は、感染で選ばない回の
-// Survived(NoInfection)を使いません。どちらも、判定は同じはずですが、印と、切り分けの意味を保つためです。
+// ReusableIn reports whether the entry e can be used in a run that selects by infection
+// (noInfection is false) or one that does not (true). A run that does not select by infection does
+// not use verdicts narrowed by infection (Narrowed), and a run that does select does not use
+// Survived from a run that does not (NoInfection). The verdicts should be the same either way, but
+// this preserves the marks and the value of --no-infection for troubleshooting.
 func (e Entry) ReusableIn(noInfection bool) bool {
 	if noInfection {
 		return !e.Narrowed
@@ -79,30 +85,32 @@ func (e Entry) ReusableIn(noInfection bool) bool {
 	return !e.NoInfection
 }
 
-// Package は 1 つのパッケージの前回の結果です。
+// Package holds the previous results of one package.
 type Package struct {
-	Mutants  map[string]Entry // MutantKey → 結果
-	Warnings []string         `json:",omitempty"` // 使い回すときに出し直す警告
-	// Kept は、一部のミュータントしか判定しなかった回(runner の partial)に、判定しなかった記録のために残した、
-	// テストの確かめ直しの警告です。Warnings と違って 1 段目では出さず、2 段目でその記録を使い回すときだけ
-	// 出し直します(runner の retryWarnings。1 段目で出すと、同じ入力の 2 回で警告が食い違う)。
+	Mutants  map[string]Entry // MutantKey -> result
+	Warnings []string         `json:",omitempty"` // warnings to print again when reusing
+	// Kept holds the test retry warnings that a run evaluating only some of the mutants (partial in
+	// the runner) preserved for the entries it did not evaluate. Unlike Warnings, stage 1 does not
+	// print them; they are printed again only when stage 2 reuses those entries (retryWarnings in
+	// the runner; printing them in stage 1 would make the warnings of two runs with the same input
+	// differ).
 	Kept []string `json:",omitempty"`
 }
 
-// Snapshot は保存する結果の全体です。
+// Snapshot holds all saved results.
 type Snapshot struct {
 	Format   int
 	Env      string
 	Packages map[string]*Package
 }
 
-// New は空のスナップショットを返します。
+// New returns an empty snapshot.
 func New(env string) *Snapshot {
 	return &Snapshot{Format: FormatVersion, Env: env, Packages: map[string]*Package{}}
 }
 
-// Load は path のスナップショットを読みます。ファイルがない、読めない、形式の版か env が違う
-// ときは、空のスナップショットを返します(すべて無効にする)。
+// Load reads the snapshot at path. If the file does not exist or cannot be read, or if the format
+// version or env differs, it returns an empty snapshot (everything is invalidated).
 func Load(path, env string) *Snapshot {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -115,9 +123,9 @@ func Load(path, env string) *Snapshot {
 	return &s
 }
 
-// Save は s を path に書きます。途中で止まっても壊れたファイルが残らないよう、
-// 一時ファイルに書いてから名前を変えます。ディレクトリには、中身を Git に入れない
-// .gitignore も置きます。
+// Save writes s to path. It writes to a temporary file and renames it, so that an interruption does
+// not leave a broken file. It also places a .gitignore in the directory that keeps its contents out
+// of Git.
 func (s *Snapshot) Save(path string) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -153,21 +161,23 @@ func (s *Snapshot) Save(path string) error {
 	return nil
 }
 
-// ToolID は、実行中の gomutator を表す値です。EnvKey に入れて、gomutator が変わったら前回の結果を
-// すべて捨てます。求めるのはプロセスで 1 回です。テストで差し替えられるよう変数にしています。
+// ToolID identifies the running gomutator. It is part of EnvKey, so that all previous results are
+// discarded when gomutator changes. It is computed once per process. It is a variable so that tests
+// can replace it.
 var ToolID = sync.OnceValues(func() (string, error) {
 	bi, _ := debug.ReadBuildInfo()
 	return toolID(bi, exeHash)
 })
 
-// toolID は、ビルド情報 bi から gomutator を表す値を決めます(リリース版と開発中のビルドの二本立て)。
+// toolID derives the value that identifies gomutator from the build information bi.
 //
-//   - リリース版: モジュールの sum があるビルド(go install …@版 で、モジュールのキャッシュから作ったもの)は、
-//     モジュールのパス、版、sum と、ビルドに使った Go の版で決めます。実行ファイルを読まないので、
-//     入れた場所やマシンが違っても同じ値になります。依存の版は、その版の go.mod で決まります。
-//   - 開発中のビルド: それ以外(手元の checkout からの go build など)は、実行ファイルのハッシュで決めます。
-//     手元のビルドにはタグから版が付くこと(v0.9.0+dirty など)がありますが、sum は付かないので、
-//     コミットしていない変更も見落としません。
+//   - Release: a build whose module has a sum (go install …@version, built from the module cache)
+//     is identified by the module path, version, sum, and the Go version used for the build. The
+//     executable is not read, so the value is the same regardless of the install location or the
+//     machine. The versions of dependencies are fixed by the go.mod of that version.
+//   - Development build: anything else (such as go build in a local checkout) is identified by the
+//     hash of the executable. A local build can get a version from a tag (such as v0.9.0+dirty) but
+//     never a sum, so uncommitted changes are not missed.
 func toolID(bi *debug.BuildInfo, exe func() (string, error)) (string, error) {
 	if bi != nil && bi.Main.Sum != "" {
 		return "release " + identity.Hash(bi.Main.Path, bi.Main.Version, bi.Main.Sum, bi.GoVersion), nil
@@ -179,7 +189,8 @@ func toolID(bi *debug.BuildInfo, exe func() (string, error)) (string, error) {
 	return "exe " + h, nil
 }
 
-// exeHash は、実行中のプログラム(gomutator。テストではテストバイナリ)の実行ファイルのハッシュを返します。
+// exeHash returns the hash of the executable of the running program (gomutator, or the test binary
+// in tests).
 func exeHash() (string, error) {
 	path, err := os.Executable()
 	if err != nil {
@@ -197,17 +208,19 @@ func exeHash() (string, error) {
 	return hex.EncodeToString(h.Sum(nil)[:16]), nil
 }
 
-// EnvKey は、変わったらすべての結果を無効にするもののハッシュを返します。
-// Go のバージョンと GOOS などのビルドの設定(goEnv。対象のディレクトリで実行した go env の値)、
-// goMods(go.mod)とその go.sum の中身、goWork(go.work。空なら使わない)の中身、gomutator のバージョン、
-// gomutator を表す値(tool。ToolID)、スナップショットの形式の版です。
+// EnvKey returns a hash of everything that invalidates all results when it changes: the Go version
+// and build settings such as GOOS (goEnv, the values of go env run in the target directory), the
+// contents of goMods (go.mod) and their go.sum, the contents of goWork (go.work; empty if not
+// used), the version of gomutator, the value that identifies gomutator (tool; ToolID), and the
+// version of the snapshot format.
 //
-// ワークスペースでは、呼び出し側は goMods を空にします。読み込んだパッケージの go.mod はパターンで変わるためです
-// (go.mod が効く言語の版と選ばれる版は、呼び出し側がパッケージごとに入れる)。
+// In a workspace, the caller leaves goMods empty, because the go.mod files of the loaded packages
+// depend on the patterns (the language version and the selected versions that go.mod controls are
+// included per package by the caller).
 //
-// go.work.sum は入れません。go はワークスペースのモードで、go list のたびに、読み込むパッケージが要る sum を
-// go.work.sum に書き足すので、中身がパターンで変わります。選ばれる版は呼び出し側がパッケージごとに入れるので、
-// sum は版の中身を確かめるだけです。
+// go.work.sum is not included. In workspace mode, every go list appends the sums needed by the
+// loaded packages to go.work.sum, so its contents depend on the patterns. The selected versions are
+// included per package by the caller, and the sums only verify the contents of those versions.
 func EnvKey(goEnv map[string]string, goMods []string, goWork, toolVersion, tool string) (string, error) {
 	parts := []string{fmt.Sprint(FormatVersion), toolVersion, tool}
 	for _, k := range slices.Sorted(maps.Keys(goEnv)) {
@@ -232,24 +245,28 @@ func EnvKey(goEnv map[string]string, goMods []string, goWork, toolVersion, tool 
 	return identity.Hash(parts...), nil
 }
 
-// TestHashes は、ディレクトリ dir のテストファイルにあるトップレベルのテスト(Test、Example、Fuzz)の
-// ハッシュと、テストファイル全体のハッシュを返します。
+// TestHashes returns the hashes of the top-level tests (Test, Example, and Fuzz) in the test files
+// of the directory dir, and the hash of all test files together.
 //
-// files は読むテストファイルの名前(dir からの相対)で、go list の TestGoFiles と XTestGoFiles(今のビルドの設定で
-// ビルド制約を満たすもの)を渡します。外れるファイルまで読むと、反対のタグを持つ 2 つのファイルにある同じ名前の
-// テストが、使うほうのハッシュを上書きしたり(書き換えたテストを実行せずに前回の判定を使い回す)、//go:build ignore の
-// 壊れたファイルで止まったりするためです。空(nil でない)なら何も読みません。nil なら(go list の結果がないとき)、
-// ディレクトリの *_test.go のうち、go がいつも無視する _ と . で始まる名前のもの以外をすべて読みます。
+// files are the names of the test files to read (relative to dir): TestGoFiles and XTestGoFiles of
+// go list, which satisfy the build constraints under the current build settings. Reading excluded
+// files too would let tests with the same name in two files with opposite tags overwrite the hash
+// of the one in use (so that a rewritten test would not be run and the previous verdict would be
+// reused), or stop on a broken file with //go:build ignore. If files is empty (not nil), nothing is
+// read. If it is nil (no go list result), all *_test.go files in the directory are read, except
+// those whose names start with _ or ., which go always ignores.
 //
-// テストのハッシュには、テスト関数そのもの(Example は // Output: のコメントも)に加え、
-// テストファイルのほかの宣言(ヘルパー、TestMain、変数、import)と dir/testdata の中身を含めます。
-// ヘルパーやテスト用のデータを変えたら、そのパッケージのテストはすべて変わったとみなします。
+// The hash of a test covers the test function itself (for an Example, the // Output: comment too),
+// the other declarations in the test files (helpers, TestMain, variables, imports), and the
+// contents of dir/testdata. If a helper or test data changes, all tests of the package are
+// considered changed.
 //
-// extra は、テストの共通部分に足すハッシュです(テストだけが import するパッケージや、
-// go:embed で埋め込むファイルのハッシュ。呼び出し側で求める)。
+// extra is a hash added to the part shared by all tests (hashes of packages imported only by tests
+// and of files embedded with go:embed; computed by the caller).
 //
-// 同じ名前のテストが 2 つ以上あれば(go list の結果がないときの反対のタグのファイルなど)、どれを変えてもそのテストが
-// 変わったとみなすよう、ファイルの名前の順にまとめてハッシュします。1 つだけの名前のハッシュは変わりません。
+// If two or more tests have the same name (for example, in files with opposite tags when there is
+// no go list result), they are hashed together in file name order, so that changing any of them
+// counts as changing the test. The hash of a name that occurs only once is unaffected.
 func TestHashes(dir string, files []string, extra string) (tests map[string]string, all string, err error) {
 	var paths []string
 	if files == nil {
@@ -286,7 +303,8 @@ func TestHashes(dir string, files []string, extra string) (tests map[string]stri
 			if fd, ok := d.(*ast.FuncDecl); ok && isTestFunc(fd) {
 				h := identity.HashNode(fd)
 				if strings.HasPrefix(fd.Name.Name, "Example") {
-					// 出力の比較は // Output: のコメントにあるので、ソースの文字列も入れる。
+					// The expected output is in the // Output: comment, so include the source text
+					// too.
 					tf := fset.File(fd.Pos())
 					h = identity.Hash(h, string(src[tf.Offset(fd.Pos()):tf.Offset(fd.End())]))
 				}
@@ -320,9 +338,10 @@ func TestHashes(dir string, files []string, extra string) (tests map[string]stri
 	return tests, identity.Hash(allParts...), nil
 }
 
-// isTestFunc は、fd が go test の実行するトップレベルのテストかを返します。
-// 名前の接頭辞だけでなく引数の形も見ます。TestMain(*testing.M を取る)や、Fuzz で始まる
-// ヘルパーなどはテストではなく、ほかのテストのハッシュに入る共通部分として扱います。
+// isTestFunc reports whether fd is a top-level test that go test runs. It checks the parameters as
+// well as the name prefix. TestMain (which takes *testing.M), helpers whose names start with Fuzz,
+// and the like are not tests; they belong to the shared part included in the hash of the other
+// tests.
 func isTestFunc(fd *ast.FuncDecl) bool {
 	if fd.Recv != nil || fd.Type.TypeParams != nil {
 		return false
@@ -339,8 +358,8 @@ func isTestFunc(fd *ast.FuncDecl) bool {
 	return false
 }
 
-// hasTestPrefix は go test と同じく、接頭辞のすぐ後ろが小文字でないかも確かめます
-// (Testing や Fuzzy はテストではない)。
+// hasTestPrefix, like go test, also checks that the prefix is not followed by a lower-case letter
+// (Testing and Fuzzy are not tests).
 func hasTestPrefix(name, prefix string) bool {
 	if !strings.HasPrefix(name, prefix) {
 		return false
@@ -353,7 +372,7 @@ func hasTestPrefix(name, prefix string) bool {
 	return !unicode.IsLower(r)
 }
 
-// oneParam は、引数が *pkg.typ の 1 つだけかを返します(pkg は testing の別名でもよい)。
+// oneParam reports whether the only parameter is *pkg.typ (pkg may be an alias of testing).
 func oneParam(params []*ast.Field, typ string) bool {
 	if len(params) != 1 || len(params[0].Names) > 1 {
 		return false
@@ -366,12 +385,15 @@ func oneParam(params []*ast.Field, typ string) bool {
 	return ok && sel.Sel.Name == typ
 }
 
-// HashDir は、ディレクトリ dir の中のファイルの名前と中身のハッシュを返します。なければ空文字列です。
+// HashDir returns a hash of the names and contents of the files in the directory dir, or an empty
+// string if there are none.
 //
-// テストはリンク(シンボリックリンクと Windows のジャンクション)をたどって読むので、リンクもたどります
-// (dir の外を指すものも)。たどったリンクの行き先のパスは入れません(ジャンクションの行き先は絶対パスで、
-// 機械ごとに変わる)。祖先に戻るリンクは、たどらずに何段上の祖先かを入れます。たどれないリンクと、
-// 通常のファイルでもディレクトリでもないもの(名前付きパイプなど)は、名前と os.Readlink の値だけを入れます。
+// Tests read through links (symbolic links and Windows junctions), so links are followed too (even
+// those that point outside dir). The target path of a followed link is not included (the target of
+// a junction is an absolute path that differs between machines). A link back to an ancestor is not
+// followed; how many levels up it points is included instead. For links that cannot be followed,
+// and for anything that is neither a regular file nor a directory (such as named pipes), only the
+// name and the value of os.Readlink are included.
 func HashDir(dir string) (string, error) {
 	fi, err := os.Stat(dir)
 	if err != nil {
@@ -384,12 +406,14 @@ func HashDir(dir string) (string, error) {
 	return identity.Hash(parts...), nil
 }
 
-// hashTree は、ディレクトリ path(HashDir の dir からの相対は rel)の中を名前の順にたどり、名前と中身を
-// parts に足します。chain は、dir から path までの祖先のディレクトリ(path を含む)です。
+// hashTree walks the directory path (rel is relative to dir of HashDir) in name order and appends
+// names and contents to parts. chain holds the ancestor directories from dir to path (including
+// path).
 //
-// ループはリンクに入るときだけ調べます。リンクのない木はループしないためです。祖先には普通のディレクトリも
-// 入れます。リンクの行き先だけにすると、普通のディレクトリの祖先に戻るリンクは 1 周してから切れ、それが
-// 入れ子の段ごとに重なって、たどる量が深さの指数で増えます(実測)。
+// Loops are checked only when entering a link, because a tree without links has none. The ancestors
+// include ordinary directories too. With link targets only, a link back to an ordinary ancestor
+// would be cut only after one more round, and this would compound at each level of nesting, so the
+// amount of work would grow exponentially with the depth.
 func hashTree(path, rel string, chain []os.FileInfo, parts *[]string) error {
 	entries, err := os.ReadDir(path)
 	if err != nil {
@@ -400,7 +424,7 @@ func hashTree(path, rel string, chain []os.FileInfo, parts *[]string) error {
 		if rel != "" {
 			r = rel + "/" + e.Name()
 		}
-		// ジャンクションは ModeIrregular になる。
+		// Junctions have ModeIrregular.
 		if e.Type()&(fs.ModeSymlink|fs.ModeIrregular) == 0 {
 			switch {
 			case e.IsDir():
@@ -450,7 +474,8 @@ func hashFile(path, rel string, parts *[]string) error {
 	return nil
 }
 
-// ancestor は、fi が chain の何番目に同じディレクトリとしてあるかを、最後を 1 として返します。なければ 0 です。
+// ancestor returns the position in chain of the directory that is the same as fi, counting the last
+// one as 1, or 0 if there is none.
 func ancestor(chain []os.FileInfo, fi os.FileInfo) int {
 	for i := len(chain) - 1; i >= 0; i-- {
 		if os.SameFile(chain[i], fi) {
@@ -460,14 +485,16 @@ func ancestor(chain []os.FileInfo, fi os.FileInfo) int {
 	return 0
 }
 
-// WithinLimit は、前回の結果 e を、今回の上限 timeout(--timeout。0 なら既定の上限)で使い回せるかを返します。
-// Timeout でなければ、上限によらず true です。
+// WithinLimit reports whether the previous result e can be reused under this run's limit timeout
+// (--timeout; 0 means the default limit). It is true for anything other than Timeout.
 //
-// Timeout は「時間切れになった起動が、その上限では終わらなかった」という結果なので、今回のその起動の上限のほうが
-// 長ければ使い回しません。既定の上限は測定と変異なしの実行のあとでしか決まらない
-// ので、今回が既定なら、前回の時間切れになった起動の既定の上限(DefaultLimit)を今回の値とみなします。そのため、
-// 既定どうしでは、実行のたびの揺れを比べずに使い回します。時間切れになった起動より前の起動は、前回その上限の
-// 中で通ったので、今回の上限が短くて時間切れになっても、判定は Timeout のままです。
+// Timeout means "the launch that timed out did not finish within its limit", so it is not reused if
+// the limit of that launch is longer this time. The default limit is only known after the
+// measurement and the baseline run, so if this run uses the default, the default limit of the
+// launch that timed out last time (DefaultLimit) is taken as this run's value. Default against
+// default is therefore reused without comparing the fluctuations between runs. Launches before the
+// one that timed out passed within their limits last time, so even if a shorter limit makes one of
+// them time out this time, the verdict is still Timeout.
 func (e Entry) WithinLimit(timeout time.Duration) bool {
 	if e.Status != "Timeout" {
 		return true
@@ -478,17 +505,21 @@ func (e Entry) WithinLimit(timeout time.Duration) bool {
 	return e.Limit > 0 && timeout <= e.Limit
 }
 
-// Reusable は、カバレッジを測り直したあとで、前回の結果 e をそのまま使えるかを返します。
+// Reusable reports whether the previous result e can be used as is after the coverage has been
+// measured again.
 //
-//   - ScopeHash が変わっていたら使えません。
-//   - CompileError と NoCoverage は、実行せずに求め直せるので使いません。
-//   - Killed で失敗したテストがわかっているなら、そのテストが今もこの位置を通り、
-//     内容が変わっていなければ使えます。
-//   - それ以外(Survived、Timeout、失敗したテストがわからない Killed)は、通るテストの集合が
-//     同じで、どのテストの内容も変わっていなければ使えます。Timeout は、さらに WithinLimit が要ります。
+//   - It cannot be used if ScopeHash has changed.
+//   - CompileError and NoCoverage are not reused, because they can be determined again without
+//     running anything.
+//   - Killed with a known failed test can be used if that test still covers the position and its
+//     content has not changed.
+//   - Anything else (Survived, Timeout, Killed without a known failed test) can be used if the set
+//     of covering tests is the same and none of them has changed. Timeout additionally requires
+//     WithinLimit.
 //
-// tests と allTests は今回の判定で使うテスト、testHashes は今回のテストのハッシュ、
-// timeout は今回の --timeout の値(0 なら起動ごとの既定の上限。WithinLimit)です。
+// tests and allTests are the tests used to evaluate the mutant this time, testHashes are the hashes
+// of the tests this time, and timeout is this run's --timeout (0 means the default limit per
+// launch; see WithinLimit).
 func (e Entry) Reusable(scopeHash string, tests []string, allTests bool, testHashes map[string]string, timeout time.Duration) bool {
 	if e.ScopeHash != scopeHash || !e.WithinLimit(timeout) {
 		return false

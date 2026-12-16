@@ -46,9 +46,10 @@ func TestMeasureDurations(t *testing.T) {
 	}
 }
 
-// TestBuildCoverPattern は、-coverpkg にインポートパスでなく、go test を実行するディレクトリから見たパターン
-// (./...)を渡しても、リンク先のパッケージのブロックが「インポートパス/ファイル名」の名前でプロファイルに
-// 出ることを確かめます(runner の coverPkgs が、リンク先をつなぐと長すぎるときにパターンで渡すため)。
+// TestBuildCoverPattern checks that the blocks of a linked package appear in the profile under the
+// name "<import path>/<file name>" even if -coverpkg is given a pattern relative to the directory
+// where go test runs (./...) instead of import paths (coverPkgs in runner passes a pattern when the
+// joined list of linked packages is too long).
 func TestBuildCoverPattern(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go コマンドでビルドする")
@@ -81,7 +82,7 @@ func TestBuildCoverPattern(t *testing.T) {
 		t.Fatal(err)
 	}
 	bFile := filepath.Join(dir, "b", "b.go")
-	// 5 行目(return 1)は TestF が通り、7 行目(return 0)は通らない。
+	// TestF covers line 5 (return 1) but not line 7 (return 0).
 	if tests, known := m.TestsFor("example.com/m/b", bFile, 5, 3); !known || len(tests) != 1 || tests[0] != "TestF" {
 		t.Errorf("b.go:5 = %v, %v; want [TestF], true", tests, known)
 	}

@@ -6,29 +6,34 @@ import (
 	"time"
 )
 
-// 速いテストは、感染しなくても外さない(map の順や時刻で決まる場所の取りこぼしを、
-// 速いテストでは起こさない)ことを確かめるテストです。
+// These tests check that fast tests are not dropped even when they are not infected, so that fast
+// tests do not miss mutants at sites that depend on map order or time.
 
-// TestRunInfectionKeepFast は、カバレッジの測定で測った時間が fastTestLimit より短いテストを、記録で感染しなくても
-// 外さずに実行し、感染したテストのあとに並べることを確かめます。遅いテストは今までどおり外します。
+// TestRunInfectionKeepFast checks that a test whose time in the coverage measurement is shorter
+// than fastTestLimit is run, not dropped, even if it was not infected while recording, and that it
+// comes after the infected tests. Slow tests are dropped as before.
 func TestRunInfectionKeepFast(t *testing.T) {
 	parallelRun(t)
 	fast, slow := 10*time.Millisecond, 2*fastTestLimit
 	for _, tc := range []struct {
 		name     string
 		set      func(a, b *fakeTest)
-		want     string // Pos >→>= の起動(空白で区切る)
+		want     string // launches of Pos >→>= (separated by spaces)
 		status   Status
 		narrowed bool
 		uninf    bool
 	}{
-		// どちらも速く、感染しない: 外さずに実行し、TestB が(記録では感染しないが)検出する。
+		// Both are fast and not infected: both run, and TestB detects the mutant (although it is
+		// not infected while recording).
 		{"速いテストは外さない", func(a, b *fakeTest) { a.took, b.took = fast, fast }, "TestA TestB", Killed, false, false},
-		// TestB は遅いので外し、速い TestA だけを実行する。どのテストも記録で感染しないので印を付ける。
+		// TestB is slow, so it is dropped, and only the fast TestA runs. No test is infected while
+		// recording, so the mutant is marked.
 		{"遅いテストは外す", func(a, b *fakeTest) { a.took, b.took = fast, slow }, "TestA", Survived, true, true},
-		// 測っていない(0)のは速いとみなさない(偽の世界と verify の模型は時間が 0)。
+		// A test that was not measured (0) is not considered fast (in the fake world and the verify
+		// model, times are 0).
 		{"時間 0 は外す", func(a, b *fakeTest) {}, "", Survived, true, true},
-		// 感染したテスト(TestB、遅い)を先に、残した速いテスト(TestA)をあとに並べる。
+		// The infected test (TestB, the slower one) comes first, and the fast test that was kept
+		// (TestA) comes after it.
 		{"感染したテストが先", func(a, b *fakeTest) {
 			a.took, b.took = fast, fastTestLimit/2
 			a.weak, b.uninfected = false, nil
@@ -52,8 +57,9 @@ func TestRunInfectionKeepFast(t *testing.T) {
 	}
 }
 
-// TestRunInfectionKeepFastUninfected は、速いテストだけが通り、どれも記録で感染しないミュータントが、実行して通ったときも
-// 「記録では値が変わらない」の印(Uninfected)を保つことを確かめます(入力が境界を通っていない、という手がかりは同じ)。
+// TestRunInfectionKeepFastUninfected checks that a mutant that is covered only by fast tests, none
+// of them infected while recording, keeps the "value unchanged while recording" mark (Uninfected)
+// even after those tests have run and passed (the hint is the same: no input hits the boundary).
 func TestRunInfectionKeepFastUninfected(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()

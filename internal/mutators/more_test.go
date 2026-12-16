@@ -134,7 +134,7 @@ func g(ch chan int) int {
 	}
 }
 
-// stmtExpr は表示用に、文の最初の式を返します。
+// stmtExpr returns the first expression of a statement, for display.
 func stmtExpr(s ast.Stmt) ast.Expr {
 	switch s := s.(type) {
 	case *ast.ExprStmt:

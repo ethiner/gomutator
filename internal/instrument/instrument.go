@@ -19,23 +19,25 @@ import (
 	"github.com/ethiner/gomutator/internal/mutators"
 )
 
-// EnvActive は有効にするミュータントの ID を渡す環境変数の名前です。
+// EnvActive is the name of the environment variable that passes the ID of the mutant to activate.
 const EnvActive = "GOMUTATOR_ACTIVE"
 
-// EnvRecord は、記録のモード(感染したミュータントの ID を書くファイル)を渡す環境変数の名前です(RuntimeSource)。
+// EnvRecord is the name of the environment variable that turns on the record mode by passing the
+// file to which the IDs of infected mutants are written (RuntimeSource).
 const EnvRecord = "GOMUTATOR_RECORD"
 
-// EnvMapOrder は、記録のモードで map の range の順を変える(asc か desc)ことを渡す環境変数の名前です(RuntimeSource の
-// _gomutator_seq)。
+// EnvMapOrder is the name of the environment variable that changes the order of map ranges in the
+// record mode (asc or desc) (_gomutator_seq in RuntimeSource).
 const EnvMapOrder = "GOMUTATOR_MAPORDER"
 
-// mapOrderGoVersion は、map の range を包む(range over func を使う)のに必要な言語のバージョンです。
+// mapOrderGoVersion is the language version required to wrap map ranges (with range over func).
 const mapOrderGoVersion = "go1.23"
 
-// RuntimeFileName は overlay でパッケージに追加するランタイムファイルの名前です。
+// RuntimeFileName is the name of the runtime file added to the package through the overlay.
 const RuntimeFileName = "zz_gomutator_runtime.go"
 
-// 埋め込むコードが使う識別子です。対象パッケージの識別子と衝突しないかを確かめます。
+// Identifiers used by the embedded code. They are checked for collisions with the identifiers of
+// the target package.
 const (
 	identActive  = "_gomutator_active"
 	identOrdered = "_gomutator_ordered"
@@ -56,98 +58,110 @@ const (
 
 var runtimeIdents = []string{identActive, identOrdered, identCmp, identTable, identInt, identFloat,
 	identAOR, identIArith, identFArith, identCond, identOn, identZero, identIAssign, identFAssign,
-	// 記録のモード(RuntimeSource)の識別子と、import の別名
+	// Identifiers of the record mode (RuntimeSource), and import aliases
 	"_gomutator_recPath", "_gomutator_recOn", "_gomutator_recSeen", "_gomutator_recMu", "_gomutator_recFile",
 	"_gomutator_infect", "_gomutator_recFail", "_gomutator_recDone", "_gomutator_cmpop", "_gomutator_recCmp", "_gomutator_iop",
 	"_gomutator_recIArith", "_gomutator_fop", "_gomutator_recFArith", "_gomutator_fsame", "_gomutator_recZero",
 	"_gomutator_isZero", "_gomutator_math", "_gomutator_reflect", "_gomutator_sync", "_gomutator_atomic",
 	"_gomutator_unsafe",
-	// map の range の包み(RuntimeSource)
+	// Wrapper for map ranges (RuntimeSource)
 	identSeq, "_gomutator_mapOrder", "_gomutator_mapSlow", "_gomutator_seqSlow", "_gomutator_recMap", "_gomutator_recMapSeen",
 	"_gomutator_seqSorted", "_gomutator_keyCmp", "_gomutator_cmp3", "_gomutator_sort"}
 
-// minGoVersion は、ランタイムファイルがジェネリクスを使うために必要な言語のバージョンです。
+// minGoVersion is the language version required because the runtime file uses generics.
 const minGoVersion = "go1.18"
 
-// Mutant は埋め込んだ 1 つのミュータントです。
+// Mutant is one embedded mutant.
 type Mutant struct {
-	ID   int // この実行の中での番号。GOMUTATOR_ACTIVE に渡す
-	Site int // ミュータントを埋め込む変異の場所の ID(Site.ID)
-	// Key は行と列を含まない ID で、実行をまたいで同じミュータントを指します(internal/identity)。
+	ID   int // number within this run, passed in GOMUTATOR_ACTIVE
+	Site int // ID of the mutation site in which the mutant is embedded (Site.ID)
+	// Key is an ID without line and column numbers that identifies the same mutant across runs
+	// (internal/identity).
 	Key       string
-	Scope     string // ミュータントを含むトップレベルの宣言の名前
-	ScopeHash string // そのスコープの正規化した AST のハッシュ
+	Scope     string // name of the top-level declaration that contains the mutant
+	ScopeHash string // hash of the normalized AST of that scope
 	PkgPath   string
-	File      string         // 元ファイルの絶対パス
-	Pos       token.Position // 演算子の位置(条件、文、return では、その先頭)
-	// End は、置き換えた範囲(演算子、条件、文、return)の直後の位置です。レポートに使います。
+	File      string         // absolute path of the original file
+	Pos       token.Position // position of the operator (for a condition, a statement, or a return, its start)
+	// End is the position just after the replaced range (operator, condition, statement, or
+	// return). It is used in reports.
 	End token.Position
-	// StartLine と EndLine は、変異の場所が占める行の範囲です(--since の交差の判定に使う)。
-	// 比較と算術は二項式全体、代入演算子は代入文、COND は条件、STMT は文、ZERO は return 文です。
+	// StartLine and EndLine are the range of lines occupied by the mutation site (used by --since
+	// to check for overlap): the whole binary expression for comparisons and arithmetic, the
+	// assignment statement for assignment operators, the condition for COND, the statement for
+	// STMT, and the return statement for ZERO.
 	StartLine, EndLine int
 	Mutator            string
 	Original           string
 	Replacement        string
 }
 
-// Package は変換の対象になる、型検査済みのパッケージです。
+// Package is a type-checked package to be transformed.
 type Package struct {
 	PkgPath   string
 	Name      string
 	Dir       string
-	GoVersion string // go.mod の go の値(例: "1.22")。わからなければ空
-	GoMod     string // go.mod の絶対パス。わからなければ空
+	GoVersion string // value of go in go.mod (for example "1.22"); empty if unknown
+	GoMod     string // absolute path of go.mod; empty if unknown
 	Fset      *token.FileSet
-	Files     []*ast.File // テストでないソースファイル
+	Files     []*ast.File // non-test source files
 	Types     *types.Package
 	Info      *types.Info
 }
 
-// Site はミュータントを埋め込む 1 か所(1 つの比較式、算術の式、if の条件、文、return)です。
-// コンパイルできるかどうかは置換先によらないので、外すときはこの単位で外します。
+// Site is one place where mutants are embedded (a comparison, an arithmetic expression, the
+// condition of an if, a statement, or a return). Whether it compiles does not depend on the
+// replacement, so this is the unit in which mutants are excluded.
 type Site struct {
-	ID      int // この場所の最初のミュータントの ID
+	ID      int // ID of the first mutant of this site
 	PkgPath string
-	File    string // 元ファイルの絶対パス
+	File    string // absolute path of the original file
 	Mutants []Mutant
 
-	wraps []wrap // 包む範囲。return の結果が複数あるときは複数になる
-	// skipCall は、Options.SkipCall で外す呼び出しの文(STMT)の、呼び出し先です(mutators.CallName。外さないなら空)。
+	wraps []wrap // ranges to wrap; more than one if a return has several results
+	// skipCall is the callee of a call statement (STMT) that Options.SkipCall leaves out
+	// (mutators.CallName; empty if it is not left out).
 	skipCall string
 }
 
-// wrap は、元ファイルの [start, end) を open と close で包む書き換えです。
-// hasOp なら、[opOff, opEnd)(二項演算子)を "," に置き換えて、両辺をヘルパーの引数にします。
+// wrap is an edit that wraps [start, end) of the original file in open and close. If hasOp is set,
+// [opOff, opEnd) (a binary operator) is replaced by "," so that the two operands become arguments
+// of the helper.
 type wrap struct {
 	start, end   int
 	open, close  string
 	hasOp        bool
 	opOff, opEnd int
-	// rank は、同じ範囲を包むものどうしの外側からの順です(小さいほど外側)。
-	// return a < b のように、戻り値と比較が同じ範囲を包むことがあるためです。
+	// rank is the order, from the outside, among wraps of the same range (smaller is further out).
+	// It is needed because a return value and a comparison can wrap the same range, as in return a
+	// < b.
 	rank int
 }
 
-// 同じ範囲を包むときの外側からの順です。
+// Order, from the outside, when wrapping the same range.
 const (
-	rankStmt  = iota // 文の削除
-	rankOuter        // return の結果、if の条件
-	rankArith        // 算術
-	rankCmp          // 比較
+	rankStmt  = iota // statement deletion
+	rankOuter        // return results and conditions of if
+	rankArith        // arithmetic
+	rankCmp          // comparison
 )
 
-// rankRange は、map の range の式の包みの順です(ミュータントの包みとは同じ範囲にならない)。
+// rankRange is the order for wrapping the expression of a map range (it never has the same range as
+// a mutant).
 const rankRange = rankOuter
 
-// Options は New の設定です。
+// Options holds the settings of New.
 type Options struct {
-	// Mutators は使う mutator の名前です(mutators.All の中から)。nil ならすべてを使います。
+	// Mutators holds the names of the mutators to use (from mutators.All). nil means all of them.
 	Mutators []string
-	// SkipFile が true を返すファイル(元ファイルの絶対パス)には、ミュータントを作りません(CLI の --exclude-files)。
-	// 生成されたファイルを含む、パッケージのすべてのファイルについて呼びます。nil ならどれも外しません。
+	// No mutants are created for files (given by the absolute path of the original file) for which
+	// SkipFile returns true (--exclude-files of the CLI). It is called for every file of the
+	// package, including generated files. nil means that no file is excluded.
 	SkipFile func(path string) bool
-	// SkipCall が true を返す関数を呼ぶだけの文は、STMT で消しません(CLI の --skip-calls)。受け手か引数の式に副作用を
-	// 持ち得るもの(関数の呼び出しとチャネルの受信)がある文は、合っても STMT を作ります。nil ならどれも外しません。
+	// STMT does not delete a statement that only calls a function for which SkipCall returns true
+	// (--skip-calls of the CLI). If the receiver or an argument contains something that may have
+	// side effects (a function call or a channel receive), the STMT mutant is created even if the
+	// function matches. nil means that no call is left out.
 	SkipCall func(*types.Func) bool
 }
 
@@ -155,41 +169,47 @@ func (o Options) use(name string) bool {
 	return o.Mutators == nil || slices.Contains(o.Mutators, name)
 }
 
-// Instrumenter は、ミュータントの ID を決めたあと、選んだ変異の場所だけを埋め込んだファイルを
-// 何度でも書き出せるようにします。ID は書き出し方によらず変わりません。
+// Instrumenter assigns the IDs of the mutants once, and can then write out, any number of times,
+// files in which only selected mutation sites are embedded. The IDs do not depend on what is
+// written.
 type Instrumenter struct {
 	Sites   []*Site
 	Mutants []Mutant
-	// Ignored は、ソースの注釈(//gomutator:ignore)で止めたミュータントと、Options.SkipCall で外した呼び出しの文の
-	// STMT(Call のあるもの)です。Mutants には入れません(判定しない)。場所のミュータントがすべて止まったら、その
-	// 場所は Sites にも入れず、埋め込みません。一部だけなら、場所を埋め込み、止めたミュータントは Site.Mutants に
-	// 残します(ID は振ってあるので、ソースの順に並べられる)。Notices は、注釈の書き方の誤りなどの知らせです。
+	// Ignored holds the mutants ignored by directives in the source (//gomutator:ignore) and the
+	// STMT mutants of call statements left out by Options.SkipCall (those with Call). They are not
+	// part of Mutants (they are not evaluated). If all mutants of a site are ignored, the site is
+	// not part of Sites either and is not embedded. If only some are, the site is embedded and the
+	// ignored mutants stay in Site.Mutants (they have IDs, so they can be listed in source order).
+	// Notices holds notices such as mistakes in directives.
 	Ignored []IgnoredMutant
 	Notices []Notice
-	// Filtered は、作ったミュータントの一部を、注釈で止めたパッケージです(runner は、--mutators で一部だけを使う
-	// ときと同じく、前回の記録に併合して保存する)。Options.SkipFile と SkipCall で外しただけの
-	// パッケージは入れません。
+	// Filtered holds the packages in which some of the created mutants were ignored by directives
+	// (as when only some of the mutators are used with --mutators, the runner saves them by merging
+	// into the previous entries). It does not include packages in which mutants were only left out
+	// by Options.SkipFile and SkipCall.
 	Filtered map[string]bool
-	// Excluded は、Options.SkipFile で外したファイルに作るはずだったミュータントです(判定せず、結果にも出さない。
-	// 外した数を知らせるため。注釈は読まないので、注釈で止まるものも入る)。
+	// Excluded holds the mutants that would have been created in the files excluded by
+	// Options.SkipFile (they are neither evaluated nor shown in the results; this is for reporting
+	// how many were excluded). Directives are not read for them, so mutants that a directive would
+	// ignore are included too.
 	Excluded []Mutant
 	files    []*srcFile
 	pkgs     []*Package
 }
 
 type srcFile struct {
-	pkg   int // pkgs の添字
-	index int // パッケージ内のファイルの番号
+	pkg   int // index into pkgs
+	index int // number of the file in the package
 	path  string
 	src   []byte
 	sites []*Site
-	// ranges は、map の range の式を _gomutator_seq で包む書き換えです(ミュータントを持たない。mapRanges)。
-	// rangesOff なら、Write で包みません(DropMapRanges)。
+	// ranges holds the edits that wrap the expressions of map ranges in _gomutator_seq (they have
+	// no mutants; mapRanges). If rangesOff is set, Write does not apply them (DropMapRanges).
 	ranges    []wrap
 	rangesOff bool
 }
 
-// MapRanges は、いま包む map の range の数です。
+// MapRanges returns the number of map ranges currently being wrapped.
 func (in *Instrumenter) MapRanges() int {
 	n := 0
 	for _, f := range in.files {
@@ -200,10 +220,11 @@ func (in *Instrumenter) MapRanges() int {
 	return n
 }
 
-// DropMapRanges は、パッケージ pkgPath(空なら全部)の map の range を、これからの Write で包まないようにします。
-// 包んだビルドが失敗したときや、変異なしの実行が包んだときだけ落ちたときに、包みを外してビルドし直すために使います
-// (runner)。外したものがなければ nil を、あれば、この呼び出しで外した包みを戻す関数を返します(外しても直らなかった
-// ときに戻すため)。
+// DropMapRanges makes later calls to Write leave the map ranges of package pkgPath (all packages if
+// empty) unwrapped. The runner uses it to remove the wrappers and build again when the build with
+// them fails or when the baseline run fails only because of them. It returns nil if there was
+// nothing to remove, and otherwise a function that restores the wrappers removed by this call (for
+// when removing them did not help).
 func (in *Instrumenter) DropMapRanges(pkgPath string) (restore func()) {
 	var off []*srcFile
 	for _, f := range in.files {
@@ -222,8 +243,8 @@ func (in *Instrumenter) DropMapRanges(pkgPath string) (restore func()) {
 	}
 }
 
-// New は pkgs のすべての変異の場所を調べて、ミュータントの ID を 0 から順に振ります。
-// 元ファイルは読むだけです。
+// New examines all mutation sites in pkgs and numbers the mutants from 0. It only reads the
+// original files.
 func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 	in := &Instrumenter{pkgs: pkgs, Filtered: map[string]bool{}}
 	nextID := 0
@@ -231,10 +252,11 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 		if err := checkCollisions(p); err != nil {
 			return nil, err
 		}
-		scopeNames := map[string]int{} // 同じ名前のスコープ(init の複数定義など)を区別する
+		scopeNames := map[string]int{} // to distinguish scopes with the same name (such as multiple init functions)
 		for fi, f := range p.Files {
 			path := p.Fset.File(f.Pos()).Name()
-			// 生成されたファイルにも呼ぶ(パターンが当たったかを、呼ぶ側が数えるため)。
+			// Call it for generated files too (the caller counts whether each pattern matched
+			// anything).
 			excluded := opts.SkipFile != nil && opts.SkipFile(path)
 			if ast.IsGenerated(f) {
 				continue
@@ -248,8 +270,10 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 				return nil, fmt.Errorf("%s の変換に失敗しました: %w", path, err)
 			}
 			if excluded {
-				// 計画はしてから捨てる(ID と、同じ名前のスコープの番号を、除外の有無で変えないため)。注釈は読まない。
-				// map の range の包みは残す(ほかのファイルのミュータントの感染の記録で、map の順を変えるため)。
+				// Plan the file and then discard the result, so that the IDs and the numbers of
+				// scopes with the same name do not depend on exclusions. Directives are not read.
+				// The wrappers for map ranges stay (to vary the map order when recording infection
+				// for mutants in other files).
 				for _, s := range sites {
 					in.Excluded = append(in.Excluded, s.Mutants...)
 				}
@@ -263,9 +287,13 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 			sites, ignored, unused := ignoreSites(sites, dirs, opts.Mutators == nil)
 			in.Ignored = append(in.Ignored, ignored...)
 			in.Notices = append(append(in.Notices, notices...), unused...)
-			// 外す呼び出しの文は、注釈の照合のあとで、呼び出し先と一緒に Ignored にする(注釈が当たれば、注釈で止めた
-			// ものにする。注釈が「止めるミュータントがない」にならないよう、照合は外す前のすべての場所で行う)。
-			// Filtered にはしない(キャッシュに併合しない)。
+			// Call statements to leave out are put into Ignored, together with the callee, after
+			// the directives are matched (if a directive applies, the mutant counts as ignored by
+			// the directive). Directives are matched against all sites before any are left out, so
+			// that a directive does not end up with no mutants to ignore. This does not make the
+			// package Filtered (previous entries are not merged into the cache): logging calls are
+			// left out by default, so almost every package that logs would otherwise count as only
+			// partly evaluated.
 			sites = slices.DeleteFunc(sites, func(s *Site) bool {
 				if s.skipCall == "" {
 					return false
@@ -275,7 +303,7 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 				}
 				return true
 			})
-			skip := map[int]bool{} // 注釈で止めたミュータントの ID。場所を埋め込んでも、判定しない
+			skip := map[int]bool{} // IDs of the mutants ignored by directives; they are not evaluated even if the site is embedded
 			for _, m := range ignored {
 				skip[m.ID] = true
 			}
@@ -292,7 +320,8 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 			in.files = append(in.files, &srcFile{pkg: pi, index: fi, path: path, src: src, sites: sites, ranges: ranges})
 			in.Sites = append(in.Sites, sites...)
 			for _, s := range sites {
-				// s.Mutants からは除かない(Write がパッケージの ID の範囲を s.Mutants から決めるため)。
+				// They are not removed from s.Mutants, because Write derives the range of IDs of
+				// the package from s.Mutants.
 				for _, m := range s.Mutants {
 					if !skip[m.ID] {
 						in.Mutants = append(in.Mutants, m)
@@ -301,7 +330,8 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 			}
 		}
 	}
-	// map の range だけのファイルは、ミュータントのあるパッケージ(ランタイムファイルを足す)のものだけを残す。
+	// Files that have only map ranges are kept only if their package has mutants (and therefore
+	// gets the runtime file).
 	withSites := map[int]bool{}
 	for _, f := range in.files {
 		if len(f.sites) > 0 {
@@ -312,14 +342,16 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 	return in, nil
 }
 
-// mapRanges は、ファイル f の map の range の式を _gomutator_seq で包む書き換えを返します。記録のモードで、
-// map の range の順をキーの昇順と降順に変えた回を取るためです。
-// 次のものは包みません。
+// mapRanges returns the edits that wrap the expressions of the map ranges in the file f in
+// _gomutator_seq. In the record mode, this makes it possible to run with the map ranges in
+// ascending and descending key order. The following are not wrapped.
 //
-//   - ファイルの言語のバージョンが go1.23 より前(range over func を使えない)。
-//   - range の式の型が map でない(型パラメーターを含む)。
-//   - 本体に defer がある(包むと本体が関数になり、defer の割り当てが増えることがある)。
-//   - 本体が関数の境目を見る(seesFrame。組み込みの recover と、呼び出し元やスタックを見る runtime の関数)。
+//   - Files whose language version is older than go1.23 (range over func is not available).
+//   - Ranges whose expression is not of a map type (including type parameters).
+//   - Ranges whose body contains a defer (wrapping turns the body into a function, which may add
+//     allocations for the defer).
+//   - Ranges whose body looks at function boundaries (seesFrame: the recover builtin and the
+//     functions of runtime that look at the caller or the stack).
 func mapRanges(p *Package, f *ast.File) []wrap {
 	v := ""
 	if p.GoVersion != "" {
@@ -356,18 +388,23 @@ func mapRanges(p *Package, f *ast.File) []wrap {
 	return out
 }
 
-// seesFrame は、本体 b が(関数リテラルの中を除いて)、包むと変わる関数の境目を見るかを返します。包むと本体は
-// 別の関数(range over func の yield)になるので、次のものは意味が変わります。
+// seesFrame reports whether the body b, excluding the inside of function literals, looks at a
+// function boundary that wrapping changes. Wrapping turns the body into a separate function (the
+// yield function of range over func), so the following change their meaning.
 //
-//   - defer: 本体の関数を抜けるときに動く(割り当ても増えることがある)。
-//   - 組み込みの recover: defer した関数から直接呼ばないと nil を返すので、包むと recover できず、panic が外に出る。
-//     変異なしの実行では panic が起きないので、unwrapMapRanges の逃げ道でも見つからず、ミュータントが panic させた
-//     ときだけ Killed が増える。
-//   - 呼び出し元やスタックを見る runtime.Caller、runtime.Callers、runtime.Stack、runtime/debug.Stack、
-//     runtime/debug.PrintStack: 間に関数が入る。
+//   - defer: it runs when the function that contains the body returns (and may need more
+//     allocations).
+//   - The recover builtin: it returns nil unless called directly by a deferred function, so it
+//     would no longer recover, and the panic would escape. No panic happens in the baseline run, so
+//     the fallback of unwrapMapRanges would not notice it, and the only effect would be extra
+//     Killed verdicts for mutants that panic.
+//   - runtime.Caller, runtime.Callers, runtime.Stack, runtime/debug.Stack, and
+//     runtime/debug.PrintStack, which look at the caller or the stack: there is one more function
+//     in between.
 //
-// ほかの関数の中でこれらを呼ぶ形(呼び出しの深さを渡すヘルパーなど)は、静的には見つけられないので包みます(変異なしの
-// 実行で落ちれば unwrapMapRanges が外す)。
+// Calls to these inside other functions (such as helpers that take a call depth) cannot be found
+// statically, so such ranges are wrapped (if the baseline run fails because of that,
+// unwrapMapRanges removes the wrappers).
 func seesFrame(info *types.Info, b *ast.BlockStmt) bool {
 	found := false
 	ast.Inspect(b, func(n ast.Node) bool {
@@ -384,13 +421,13 @@ func seesFrame(info *types.Info, b *ast.BlockStmt) bool {
 	return found
 }
 
-// framedFuncs は、呼び出し元やスタックを見る関数です(seesFrame)。
+// framedFuncs holds the functions that look at the caller or the stack (seesFrame).
 var framedFuncs = map[string]bool{
 	"runtime.Caller": true, "runtime.Callers": true, "runtime.Stack": true,
 	"runtime/debug.Stack": true, "runtime/debug.PrintStack": true,
 }
 
-// framed は、呼び出す関数 fun が、組み込みの recover か、framedFuncs の関数かを返します。
+// framed reports whether the called function fun is the recover builtin or one of framedFuncs.
 func framed(info *types.Info, fun ast.Expr) bool {
 	var id *ast.Ident
 	switch f := ast.Unparen(fun).(type) {
@@ -410,12 +447,12 @@ func framed(info *types.Info, fun ast.Expr) bool {
 	return false
 }
 
-// Output は Write で書き出したファイルの情報です。
+// Output describes the files written by Write.
 type Output struct {
-	// Overlay は元ファイルの絶対パスから、変換後のファイルの絶対パスへの対応です。
-	// ランタイムファイルの追加も含みます。
+	// Overlay maps the absolute paths of the original files to the absolute paths of the
+	// transformed files. It also includes the added runtime files.
 	Overlay map[string]string
-	files   map[string]*outFile // 変換後のファイルの絶対パス(正規化済み)をキーにする
+	files   map[string]*outFile // keyed by the normalized absolute path of the transformed file
 }
 
 type outFile struct {
@@ -423,25 +460,26 @@ type outFile struct {
 	spans   []span
 }
 
-// span は変換後のファイルで、1 つの包みが占める範囲 [start, end) です。
+// span is the range [start, end) that one wrap occupies in the transformed file.
 type span struct {
 	start, end int
 	rank       int
 	site       *Site
 }
 
-// inner は、s が b より内側の包みかを返します(幅が狭いか、同じ幅で rank が大きい)。
+// inner reports whether s is further in than b (narrower, or of the same width with a larger rank).
 func (s *span) inner(b *span) bool {
 	ws, wb := s.end-s.start, b.end-b.start
 	return ws < wb || (ws == wb && s.rank > b.rank)
 }
 
-// Write は、include が true を返す変異の場所だけを埋め込んだファイルを outDir に書き出します。
-// 変異の場所のあるパッケージには、埋め込む場所が 1 つもなくてもランタイムファイルを足します。
-// outDir は空のディレクトリにしてください(前の書き出しのファイルを残さないため)。
+// Write writes files in which only the mutation sites for which include returns true are embedded
+// to outDir. A package that has mutation sites gets the runtime file even if none of its sites is
+// embedded. outDir must be an empty directory (so that no files of a previous write remain).
 func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output, error) {
 	out := &Output{Overlay: map[string]string{}, files: map[string]*outFile{}}
-	// パッケージごとのミュータントの ID の範囲(ランタイムの記録のモードの配列)。ID はパッケージの順に振るので連続する。
+	// Range of mutant IDs of each package (for the array used by the record mode of the runtime).
+	// IDs are assigned package by package, so they are contiguous.
 	first, end := map[int]int{}, map[int]int{}
 	for _, f := range in.files {
 		for _, s := range f.sites {
@@ -492,9 +530,9 @@ func (in *Instrumenter) Write(outDir string, include func(*Site) bool) (*Output,
 	return out, nil
 }
 
-// SiteAt は、変換後のファイル file の line 行 col 列(1 から数える、バイト単位)を含む変異の場所のうち、
-// 一番内側のものを返します。file は変換後のファイルのパスでも、元ファイルのパスでも構いません。
-// 見つからなければ nil を返します。
+// SiteAt returns the innermost mutation site that contains line line, column col (counted from 1,
+// in bytes) of the transformed file file. file may be the path of either the transformed file or
+// the original file. It returns nil if there is none.
 func (o *Output) SiteAt(file string, line, col int) *Site {
 	f, ok := o.files[normPath(file)]
 	if !ok {
@@ -531,7 +569,7 @@ func (o *Output) SiteAt(file string, line, col int) *Site {
 	return best.site
 }
 
-// offsetOf は line 行 col 列のバイトオフセットを返します。範囲の外なら -1 です。
+// offsetOf returns the byte offset of line line, column col, or -1 if it is out of range.
 func offsetOf(content []byte, line, col int) int {
 	if line < 1 || col < 1 {
 		return -1
@@ -559,14 +597,14 @@ func normPath(p string) string {
 	return p
 }
 
-// Result は Instrument の結果です。
+// Result is the result of Instrument.
 type Result struct {
 	Mutants []Mutant
 	Overlay map[string]string
 }
 
-// Instrument は pkgs の全ミュータントを埋め込んだファイルを outDir に書き出します。
-// New と Write をまとめて呼ぶのと同じです。
+// Instrument writes files in which all mutants of pkgs are embedded to outDir. It is the same as
+// calling New and then Write.
 func Instrument(pkgs []*Package, outDir string, opts Options) (*Result, error) {
 	in, err := New(pkgs, opts)
 	if err != nil {
@@ -579,7 +617,7 @@ func Instrument(pkgs []*Package, outDir string, opts Options) (*Result, error) {
 	return &Result{Mutants: in.Mutants, Overlay: out.Overlay}, nil
 }
 
-// WriteOverlay は go build の -overlay に渡す JSON を path に書き出します。
+// WriteOverlay writes the JSON to pass to -overlay of go build to path.
 func WriteOverlay(path string, overlay map[string]string) error {
 	b, err := json.MarshalIndent(struct{ Replace map[string]string }{overlay}, "", "  ")
 	if err != nil {
@@ -588,8 +626,9 @@ func WriteOverlay(path string, overlay map[string]string) error {
 	return os.WriteFile(path, b, 0o644)
 }
 
-// checkCollisions は、ランタイムファイルの名前と識別子が対象パッケージと衝突しないかを確かめます。
-// テストファイルの中の衝突は、ここでは調べません(ビルドの失敗として見つかります)。
+// checkCollisions checks that the name and the identifiers of the runtime file do not collide with
+// those of the target package. Collisions in test files are not checked here (they show up as a
+// build failure).
 func checkCollisions(p *Package) error {
 	rt := filepath.Join(p.Dir, RuntimeFileName)
 	if _, err := os.Stat(rt); err == nil {
@@ -603,10 +642,12 @@ func checkCollisions(p *Package) error {
 	return nil
 }
 
-// planFile はファイル f の埋め込む場所を調べ、ID を振った Site の一覧を返します。
+// planFile examines the places in the file f where mutants can be embedded and returns a list of
+// Sites with IDs assigned.
 //
-// 各ミュータントには、行と列を含まない MutantKey と、それを含むスコープ(トップレベルの宣言)の
-// ScopeHash を付けます。scopeNames はパッケージ内で使ったスコープの名前の数です。
+// Each mutant gets its MutantKey, which does not contain line and column numbers, and the ScopeHash
+// of the scope (top-level declaration) that contains it. scopeNames counts the uses of each scope
+// name in the package.
 func planFile(p *Package, f *ast.File, src []byte, nextID *int, scopeNames map[string]int, opts Options) ([]*Site, error) {
 	tf := p.Fset.File(f.Pos())
 	if tf.Size() != len(src) {
@@ -623,7 +664,7 @@ func planFile(p *Package, f *ast.File, src []byte, nextID *int, scopeNames map[s
 	return sites, nil
 }
 
-// planner はスコープ 1 つの中の埋め込む場所を調べます。
+// planner examines the places to embed within one scope.
 type planner struct {
 	p      *Package
 	tf     *token.File
@@ -633,10 +674,10 @@ type planner struct {
 	nextID *int
 	opts   Options
 	sites  []*Site
-	funcs  []*ast.FuncType // 囲んでいる関数(関数リテラルを含む)のシグネチャ。内側ほど後ろ
+	funcs  []*ast.FuncType // signatures of the enclosing functions (including function literals), innermost last
 }
 
-// planScope はスコープ sc の中の埋め込む場所を調べます。
+// planScope examines the places to embed within the scope sc.
 func planScope(p *Package, tf *token.File, src []byte, sc identity.Scope, nextID *int, opts Options) []*Site {
 	pl := &planner{p: p, tf: tf, src: src, sc: sc, paths: identity.Paths(sc.Node), nextID: nextID, opts: opts}
 	var stack []ast.Node
@@ -680,9 +721,10 @@ func planScope(p *Package, tf *token.File, src []byte, sc identity.Scope, nextID
 	return pl.sites
 }
 
-// add は、ID を振ったミュータントを持つ Site を作って足します。node は MutantKey の AST パスと
-// 位置に使うノード、pos はカバレッジと表示に使う位置、[pos, end) はレポートで置き換えた範囲として
-// 示す範囲(演算子、条件、文、return)、[from, to] は --since に使う範囲です。
+// add creates and appends a Site whose mutants have IDs assigned. node is the node used for the AST
+// path in MutantKey and for the position, pos is the position used for coverage and display, [pos,
+// end) is the range that reports show as replaced (operator, condition, statement, or return), and
+// [from, to] is the range used for --since.
 func (pl *planner) add(node ast.Node, pos, end token.Pos, from, to token.Pos, mutator string, pairs [][2]string, wraps []wrap) *Site {
 	s := &Site{ID: *pl.nextID, PkgPath: pl.p.PkgPath, File: pl.tf.Name(), wraps: wraps}
 	position, endPosition := pl.tf.PositionFor(pos, false), pl.tf.PositionFor(end, false)
@@ -711,13 +753,14 @@ func (pl *planner) add(node ast.Node, pos, end token.Pos, from, to token.Pos, mu
 
 func (pl *planner) off(pos token.Pos) int { return pl.tf.Offset(pos) }
 
-// opEndPos は、pos から始まる演算子 op の直後の位置を返します。
+// opEndPos returns the position just after the operator op that starts at pos.
 func opEndPos(pos token.Pos, op token.Token) token.Pos { return pos + token.Pos(len(op.String())) }
 
-// binary は比較(ROR)と算術(AOR)の式を調べます。
-// 順序のある型の比較は _gomutator_cmp(id, op, a , b) で包み、それ以外の == と != は
-// ((a == b) != _gomutator_on(id)) にします。順序のある型の比較の結果が名前付きの bool 型として使われる
-// 場所は、(_gomutator_cmp(id, op, a , b) == true) にして、結果を型の決まっていない bool に戻します。
+// binary examines comparisons (ROR) and arithmetic expressions (AOR). A comparison of ordered types
+// is wrapped as _gomutator_cmp(id, op, a , b), and any other == or != becomes ((a == b) !=
+// _gomutator_on(id)). Where the result of a comparison of ordered types is used as a named bool
+// type, it becomes (_gomutator_cmp(id, op, a , b) == true) to turn the result back into an untyped
+// bool.
 func (pl *planner) binary(e *ast.BinaryExpr) {
 	start, end := pl.off(e.X.Pos()), pl.off(e.Y.End())
 	opOff := pl.off(e.OpPos)
@@ -735,12 +778,15 @@ func (pl *planner) binary(e *ast.BinaryExpr) {
 			}
 			switch {
 			case kind == mutators.ROREquality:
-				// 元の比較をその場で実行し、有効なら結果を反転する。両辺の型と評価の順は元のままで、
-				// 結果は型の決まっていない bool なので、名前付きの bool 型の場所でもビルドできる。
+				// Evaluate the original comparison in place and invert the result if the mutant is
+				// active. The types of the operands and the order of evaluation stay the same, and
+				// the result is an untyped bool, so this compiles even where a named bool type is
+				// expected.
 				w = wrap{start: start, end: end, rank: rankCmp, open: "((", close: fmt.Sprintf(") != %s(%d))", identOn, id)}
 			case !mutators.ResultIsBool(pl.p.Info.TypeOf(e)):
-				// 結果が名前付きの bool 型(type MyBool bool)として使われている。bool を返すヘルパーの
-				// 結果を true と比べ、型の決まっていない bool に戻す(比較の結果は型の決まっていない bool)。
+				// The result is used as a named bool type (type MyBool bool). Compare the result of
+				// the helper, which returns bool, with true to turn it back into an untyped bool
+				// (the result of a comparison is an untyped bool).
 				w.open = "(" + w.open
 				w.close = ") == true)"
 			}
@@ -763,9 +809,11 @@ func (pl *planner) binary(e *ast.BinaryExpr) {
 	}
 }
 
-// assign は代入演算子の文(x += y など)の演算子を置き換える場所(AOR)を調べます。
-// x += y を _gomutator_iassign(id, op, &x , y) にします。左辺のアドレスを渡すので、左辺の添字や
-// ポインターの参照は 1 回しか評価しません。文の位置にも、for の後処理や if の初期化の位置にも置けます。
+// assign examines the places where the operator of an assignment operator statement (such as x +=
+// y) can be replaced (AOR). It turns x += y into _gomutator_iassign(id, op, &x , y). Because the
+// address of the left-hand side is passed, its indexes and pointer indirections are evaluated only
+// once. The call can appear as a statement and also as the post statement of a for or the init
+// statement of an if.
 func (pl *planner) assign(s *ast.AssignStmt) {
 	if !pl.opts.use(mutators.AORName) {
 		return
@@ -787,7 +835,7 @@ func (pl *planner) assign(s *ast.AssignStmt) {
 	}})
 }
 
-// cond は if と for の条件を true と false にする場所(COND)を調べます。
+// cond examines the places where the condition of an if or for can be made true and false (COND).
 func (pl *planner) cond(c ast.Expr) {
 	if !pl.opts.use(mutators.CondName) || !mutators.CondTarget(c, pl.p.Info) {
 		return
@@ -799,8 +847,9 @@ func (pl *planner) cond(c ast.Expr) {
 	}})
 }
 
-// stmts は、ブロックと case の本体に並ぶ文のうち、削除する場所(STMT)を調べます。
-// 文は if _gomutator_on(id) {} else { 元の文 } で包みます。クロージャは使いません。
+// stmts examines the places where a statement listed in a block or case body can be deleted (STMT).
+// The statement is wrapped as if _gomutator_on(id) {} else { original statement }. No closure is
+// used.
 func (pl *planner) stmts(list []ast.Stmt) {
 	if !pl.opts.use(mutators.StmtName) {
 		return
@@ -814,9 +863,11 @@ func (pl *planner) stmts(list []ast.Stmt) {
 			start: pl.off(s.Pos()), end: pl.off(s.End()), rank: rankStmt,
 			open: fmt.Sprintf("if %s(%d) {} else { ", identOn, id), close: " }",
 		}})
-		// 外す呼び出しも、場所を作って ID を振る(外すかどうかで、ほかのミュータントの ID を変えないため)。受け手か
-		// 引数の式に副作用を持ち得るもの(関数の呼び出しとチャネルの受信)があれば外さない(消すとその副作用も消え、
-		// テストが見分けられるため)。
+		// Create a site and assign IDs for calls to be left out too, so that the IDs of other
+		// mutants do not depend on what is left out. A call is not left out if its receiver or
+		// arguments contain something that may have side effects (a function call or a channel
+		// receive), because deleting the statement would also remove those side effects, which
+		// tests can detect.
 		if es, ok := s.(*ast.ExprStmt); ok && pl.opts.SkipCall != nil {
 			if call, ok := ast.Unparen(es.X).(*ast.CallExpr); ok {
 				if f := mutators.Callee(call, pl.p.Info); f != nil && pl.opts.SkipCall(f) && mutators.PureOperands(call, pl.p.Info) {
@@ -827,12 +878,13 @@ func (pl *planner) stmts(list []ast.Stmt) {
 	}
 }
 
-// zero は、return の結果をすべてゼロ値にする場所(ZERO)を調べます。
+// zero examines the places where all results of a return can be made zero values (ZERO).
 //
-// ゼロ値の型は、式から推論させずに、囲んでいる関数のシグネチャの結果の型を明示します。
-// 推論させると、return 1(結果が float64)が型違いになり、具体型のポインターを返す
-// error の関数では nil でない error が返るためです。名前付き結果の裸の return、多値の呼び出しを
-// 1 つだけ返す return、すでに全部がゼロ値の return は外します。
+// The type of the zero value is not inferred from the expression. Instead, the result type in the
+// signature of the enclosing function is written explicitly. With inference, return 1 (with a
+// float64 result) would be a type mismatch, and a function that returns error but returns a pointer
+// of a concrete type would return a non-nil error. Bare returns with named results, returns of a
+// single call with multiple values, and returns whose values are already all zero are excluded.
 func (pl *planner) zero(r *ast.ReturnStmt) {
 	if !pl.opts.use(mutators.ZeroName) || len(r.Results) == 0 || len(pl.funcs) == 0 {
 		return
@@ -872,16 +924,17 @@ func (pl *planner) zero(r *ast.ReturnStmt) {
 	pl.add(r, r.Pos(), r.End(), r.Pos(), r.End(), mutators.ZeroName, [][2]string{{"return", "ゼロ値"}}, wraps)
 }
 
-// edit はバイトオフセット off への挿入または置換です。
+// edit is an insertion or a replacement at the byte offset off.
 type edit struct {
-	off, end int // 置き換える範囲 [off, end)。挿入なら off == end
+	off, end int // range to replace: [off, end); off == end for an insertion
 	text     string
-	// 同じ位置の挿入を並べるための値です。閉じ括弧を先、開き括弧を後に置き、入れ子では
-	// 外側の開き括弧を前に、閉じ括弧を後に置きます。
+	// Values for ordering insertions at the same position. Closing parentheses come first and
+	// opening parentheses last. When nested, the outer opening parenthesis comes first and the
+	// outer closing parenthesis last.
 	order int
 	w     *wrap
 	site  *Site
-	kind  int // editOpen、editOp、editClose
+	kind  int // editOpen, editOp, or editClose
 }
 
 const (
@@ -890,12 +943,14 @@ const (
 	editClose
 )
 
-// applySites は sites と、ミュータントを持たない包み extra(map の range)を包んだソースと、変換後のソースで各 Site の
-// 包みが占める範囲を返します。書き換えは元のバイト列への挿入と置換だけで、改行を足さないので行番号は変わりません。
+// applySites returns the source with sites and extra (wraps without mutants, for map ranges)
+// applied, and the ranges that the wraps of each Site occupy in the transformed source. The edits
+// are only insertions into and replacements of the original bytes and add no newlines, so line
+// numbers do not change.
 func applySites(src []byte, sites []*Site, extra []wrap) ([]byte, []span) {
 	var edits []edit
 	type group struct {
-		site  *Site // nil は extra(spans に入れない)
+		site  *Site // nil for extra (not added to spans)
 		wraps []wrap
 	}
 	groups := make([]group, 0, len(sites)+1)
@@ -907,7 +962,7 @@ func applySites(src []byte, sites []*Site, extra []wrap) ([]byte, []span) {
 		site := g.site
 		for i := range g.wraps {
 			w := &g.wraps[i]
-			// 幅が広いほど、同じ幅なら rank が小さいほど外側。
+			// Wider ones are further out; for the same width, those with a smaller rank are.
 			outer := (1<<30-(w.end-w.start))*8 + w.rank
 			edits = append(edits,
 				edit{off: w.start, end: w.start, text: w.open, order: outer, w: w, site: site, kind: editOpen},

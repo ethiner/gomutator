@@ -16,12 +16,12 @@ import (
 	"github.com/ethiner/gomutator/internal/proctree/proctreetest"
 )
 
-// key はミュータントを「行:元の演算子→置換」で表します。
+// key formats a mutant as "line:original operator→replacement".
 func key(r MutantResult) string {
 	return fmt.Sprintf("%d:%s→%s", r.Pos.Line, r.Original, r.Replacement)
 }
 
-// snapshot は dir 以下のファイルの名前と中身のハッシュを返します。
+// snapshot returns the names and content hashes of the files under dir.
 func snapshot(t *testing.T, dir string) map[string][32]byte {
 	t.Helper()
 	m := map[string][32]byte{}
@@ -42,7 +42,8 @@ func snapshot(t *testing.T, dir string) map[string][32]byte {
 	return m
 }
 
-// TestRunSample は testdata/sample に対して、testdata/sample/README.md の表どおりの結果になることを確かめます。
+// TestRunSample checks that running on testdata/sample gives the results in the table of
+// testdata/sample/README.md.
 func TestRunSample(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -62,7 +63,8 @@ func TestRunSample(t *testing.T) {
 	if rep.Builds != 1 || rep.CoverBuilds != 1 {
 		t.Errorf("ビルドの回数 = %d(カバレッジ用 %d), want どちらも 1(パッケージは 1 つ)", rep.Builds, rep.CoverBuilds)
 	}
-	// 本物の go env と go list でキャッシュの環境とハッシュを求めても、何も変えなければ何も実行しない。
+	// Even when the cache environment and the hashes come from the real go env and go list, nothing
+	// runs if nothing changed.
 	again, err := Run(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -74,19 +76,19 @@ func TestRunSample(t *testing.T) {
 	if len(rep.Results) != 20 {
 		t.Errorf("ミュータントの数 = %d, want 20(比較 4 か所 × 置換 5 種類)", len(rep.Results))
 	}
-	// 各ミュータントは、その関数を通るテストだけで判定する。
+	// Each mutant is evaluated only with the tests that cover its function.
 	testsByLine := map[int]string{8: "TestClamp", 11: "TestClamp", 19: "TestIsAdult", 24: "TestDiscount"}
 	for _, r := range rep.Results {
 		if got := strings.Join(r.Tests, ","); r.AllTests || got != testsByLine[r.Pos.Line] {
 			t.Errorf("%s: 実行したテスト = %q (全テスト=%v), want %q", key(r), got, r.AllTests, testsByLine[r.Pos.Line])
 		}
 	}
-	// README の表に載っている変異。
+	// The mutations listed in the README table.
 	want := map[string]Status{
-		"8:<→<=":   Survived, // Clamp の x < lo(等価)
-		"11:>→>=":  Survived, // Clamp の x > hi(等価)
-		"19:>=→>":  Survived, // IsAdult の age >= 18(テストの抜け)
-		"24:>=→>":  Killed,   // Discount の total >= 10000
+		"8:<→<=":   Survived, // x < lo in Clamp (equivalent)
+		"11:>→>=":  Survived, // x > hi in Clamp (equivalent)
+		"19:>=→>":  Survived, // age >= 18 in IsAdult (gap in the tests)
+		"24:>=→>":  Killed,   // total >= 10000 in Discount
 		"24:>=→<=": Killed,
 	}
 	seen := map[string]bool{}
@@ -95,7 +97,7 @@ func TestRunSample(t *testing.T) {
 		seen[k] = true
 		w, ok := want[k]
 		if !ok {
-			w = Killed // 表にない変異はすべて Killed になるはず
+			w = Killed // every mutation not in the table must be Killed
 		}
 		if r.Status != w {
 			t.Errorf("%s: %s, want %s", k, r.Status, w)
@@ -118,11 +120,13 @@ func TestRunSample(t *testing.T) {
 	}
 }
 
-// TestRunTricky は、入れ子の比較、パッケージ変数の初期化、メソッド、文字列、ループの条件、
-// どのテストも通らない関数、switch の case、テストファイルのないパッケージを含むモジュールで、
-// ビルドが通り、判定と実行するテストの選び方が正しいことを確かめます。どの位置をカバレッジが
-// 測るか(パッケージ変数の初期化と case の式は測らない)は本物の go の事実なので、偽の toolchain にしません。
-// 止まらない変異の Timeout は TestRunLoopsAndAssign で確かめます(上限まで待つので、ここでは作らない)。
+// TestRunTricky checks that the build succeeds, and that the verdicts and the choice of tests to
+// run are correct, for a module that contains nested comparisons, package variable initialization,
+// methods, strings, loop conditions, a function covered by no test, switch cases, and a package
+// without test files. Which positions coverage measures (it does not measure package variable
+// initialization or case expressions) is a fact about the real go command, so this test does not
+// use a fake toolchain. The Timeout of a mutation that never finishes is checked by
+// TestRunLoopsAndAssign (it waits until the limit, so there is none here).
 func TestRunTricky(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -231,24 +235,26 @@ func BenchmarkSteps(b *testing.B) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// テストファイルのない notest はビルドしない。
+	// notest has no test files, so it is not built.
 	if rep.Builds != 1 || rep.CoverBuilds != 1 {
 		t.Errorf("ビルドの回数 = %d(カバレッジ用 %d), want どちらも 1", rep.Builds, rep.CoverBuilds)
 	}
-	// tricky の比較は 8 か所(Big、Nested の 2 つ、Less、Before、Steps、Unused、Sign)、notest は 1 か所。
+	// tricky has 8 comparisons (Big, 2 in Nested, Less, Before, Steps, Unused, Sign), and notest
+	// has 1.
 	if len(rep.Results) != 45 {
 		t.Errorf("ミュータントの数 = %d, want 45", len(rep.Results))
 	}
-	// NoCoverage は Unused の 5 個と notest の 5 個で、それ以外を実行する。
+	// NoCoverage is the 5 mutants of Unused and the 5 of notest; the others run.
 	if n := rep.Count(NoCoverage); n != 10 {
 		t.Errorf("NoCoverage = %d, want 10", n)
 	}
-	// 感染で選ぶので、どのテストでも値が変わらない Survived は、遅いテストを実行しない(前の方式なら 35 回)。
+	// Tests are selected by infection, so a Survived mutant whose value changes in no test does not
+	// run slow tests (35 runs with the earlier method).
 	expectUninfected(t, rep, 35)
 
 	type want struct {
 		status Status
-		tests  string // 実行したテスト。"*" は全テスト
+		tests  string // tests that ran; "*" means all tests
 	}
 	got := map[string]want{}
 	for _, r := range rep.Results {
@@ -263,14 +269,14 @@ func BenchmarkSteps(b *testing.B) {
 		got[k] = want{r.Status, tests}
 	}
 	checks := map[string]want{
-		"29:<→!=":       {Survived, "TestSteps"}, // Steps: n が偶数なので結果が同じ
+		"29:<→!=":       {Survived, "TestSteps"}, // Steps: same result because n is even
 		"29:<→<=":       {Killed, "TestSteps"},
 		"29:<→>":        {Killed, "TestSteps"},
-		"8:>→<":         {Killed, "*"}, // Big: パッケージ変数の初期化はカバレッジの計測対象でない
+		"8:>→<":         {Killed, "*"}, // Big: coverage does not measure package variable initialization
 		"24:<→>=":       {Killed, "TestAll"},
 		"22:<→<=":       {Killed, "TestAll"}, // Less
 		"36:<→<=":       {NoCoverage, ""},    // Unused
-		"41:<→>=":       {Killed, "*"},       // Sign: case の式はカバレッジの計測対象でない
+		"41:<→>=":       {Killed, "*"},       // Sign: coverage does not measure case expressions
 		"notest:3:<→>=": {NoCoverage, ""},
 	}
 	for k, w := range checks {
@@ -280,7 +286,7 @@ func BenchmarkSteps(b *testing.B) {
 	}
 }
 
-// writeModule は files を dir に書き出します。名前の区切りは / です。
+// writeModule writes files to dir. Names are separated by /.
 func writeModule(t *testing.T, dir string, files map[string]string) {
 	t.Helper()
 	for name, src := range files {
@@ -294,9 +300,9 @@ func writeModule(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
-// TestHelperProcess は execTest のテストで子プロセスとして起動されます。
+// TestHelperProcess is launched as a child process by the execTest tests.
 func TestHelperProcess(t *testing.T) {
-	// proctreetest.Env が付いていれば、孫を起こしてから続ける。
+	// If proctreetest.Env is set, start a grandchild before going on.
 	proctreetest.Act()
 	switch os.Getenv("GOMUTATOR_HELPER") {
 	case "":
@@ -340,9 +346,11 @@ func TestExecTest(t *testing.T) {
 	}
 }
 
-// テストが起こした孫(出力のパイプを握ったまま止まらない)を、テストが通ったときも、止めたときも残さない。
-// 止めるのは、孫が出たところで ctx を取り消して行う(時間切れと同じ cmd.Cancel の経路)。決まった時間で
-// 切らないので、負荷が高くて起動が遅くても、孫が出る前に止めてしまうことはない。
+// TestExecTestStopsGrandchild checks that a grandchild started by a test (one that never finishes
+// and holds the output pipe) is not left behind, whether the test passes or is killed. The kill is
+// done by canceling ctx once the grandchild has appeared (the same cmd.Cancel path as a timeout).
+// No fixed time is involved, so even if launching is slow under heavy load, the test is never
+// killed before the grandchild appears.
 func TestExecTestStopsGrandchild(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"pass", "sleep"} {
@@ -399,7 +407,8 @@ func TestEnviron(t *testing.T) {
 
 func TestFailWatcher(t *testing.T) {
 	w := &failWatcher{}
-	// 書き込みが行の途中で切れても読める。サブテストの行(字下げあり)は見ない。
+	// It works even if a write is split in the middle of a line. Lines of subtests (indented) are
+	// ignored.
 	for _, chunk := range []string{"=== RUN TestA\n    --- FAIL: TestA/sub (0.0", "0s)\n--- FA", "IL: TestA (0.00s)\r\n--- FAIL: TestB (0.00s)\n"} {
 		w.Write([]byte(chunk))
 	}
@@ -408,8 +417,8 @@ func TestFailWatcher(t *testing.T) {
 	}
 }
 
-// TestDefaultParallel は、並列の既定が CPU の数の半分で、MaxDefaultParallel を超えず、1 を下回らないことを
-// 確かめます。0 になると、テストバイナリを 1 本も起動できません。
+// TestDefaultParallel checks that the default parallelism is half the number of CPUs, never above
+// MaxDefaultParallel and never below 1. With 0, not a single test binary could be launched.
 func TestDefaultParallel(t *testing.T) {
 	for _, tt := range []struct{ numCPU, want int }{
 		{1, 1}, {2, 1}, {3, 1}, {4, 2}, {8, 4}, {12, 6}, {13, 6}, {20, 6}, {128, 6},

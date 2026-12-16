@@ -6,15 +6,15 @@ import (
 	"time"
 )
 
-// proc は孫のプロセスのハンドルです。
+// proc is a handle to the grandchild process.
 type proc struct {
 	h syscall.Handle
 }
 
-// open は pid のハンドルを取ります。プロセスがもういなければ gone を true にします。
+// open opens a handle to pid. It sets gone to true if the process no longer exists.
 func open(pid int) (p *proc, gone bool, err error) {
 	h, err := syscall.OpenProcess(syscall.SYNCHRONIZE|syscall.PROCESS_TERMINATE, false, uint32(pid))
-	const errInvalidParameter = syscall.Errno(87) // ERROR_INVALID_PARAMETER。その PID のプロセスがない
+	const errInvalidParameter = syscall.Errno(87) // ERROR_INVALID_PARAMETER: there is no process with that PID
 	if errors.Is(err, errInvalidParameter) {
 		return nil, true, nil
 	}

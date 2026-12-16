@@ -1,7 +1,7 @@
-// Command gomutator は Go 向けの差分駆動ミューテーションテストツールです。
+// Command gomutator is a diff-driven mutation testing tool for Go.
 //
-// いまはプロトタイプの段階です。
-// 扱う変異の種類は internal/mutators の doc.go にあります。
+// It is still a prototype. The kinds of mutations it supports are listed in doc.go of
+// internal/mutators.
 package main
 
 import (
@@ -25,18 +25,19 @@ import (
 	"github.com/ethiner/gomutator/internal/runner"
 )
 
-// version はリリース時に -ldflags で上書きする想定です。
+// version is meant to be overridden with -ldflags at release time.
 var version = "0.0.0-dev"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, runner.Run))
 }
 
-// mutationRunner は、ミューテーションテストを実行する関数です。本物は runner.Run です。
+// mutationRunner is a function that runs mutation testing. The real one is runner.Run.
 type mutationRunner func(context.Context, runner.Config) (*runner.Report, error)
 
-// run は引数を解釈して終了コードを返します。テストから呼べるよう main から分けています。
-// run サブコマンドの実行は runMutation に任せます。テストでは、本物の重い実行を走らせないよう差し替えます。
+// run interprets the arguments and returns the exit code. It is separate from main so that tests
+// can call it. The run subcommand is delegated to runMutation, which tests replace to avoid real,
+// heavy runs.
 func run(args []string, stdout, stderr io.Writer, runMutation mutationRunner) int {
 	if len(args) == 0 {
 		usage(stderr)
@@ -149,8 +150,8 @@ run のフラグ:
 `, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()), wrapList(mutators.DefaultSkipCalls, 23, 72))
 }
 
-// wrapList は、items をカンマで区切って並べ、1 行が width 文字を超えないように折り返します。各行の頭に indent 個の
-// 空白を付けます(最後の行の改行は付けない)。
+// wrapList joins items with commas and wraps them so that no line exceeds width characters. Each
+// line is indented by indent spaces (no newline is added after the last line).
 func wrapList(items []string, indent, width int) string {
 	pad := strings.Repeat(" ", indent)
 	var lines []string
@@ -168,36 +169,38 @@ func wrapList(items []string, indent, width int) string {
 	return strings.Join(append(lines, pad+line), "\n")
 }
 
-// formats は --format で選べる形式です。
+// formats are the formats accepted by --format.
 var formats = []string{"text", "json", "github"}
 
-// runOptions は run サブコマンドの引数です。
+// runOptions holds the arguments of the run subcommand.
 type runOptions struct {
 	patterns  []string
 	noCache   bool
 	cross     bool // --cross-package
-	uncovered bool // --cross-package=uncovered(速い範囲)
+	uncovered bool // --cross-package=uncovered (fast mode)
 	noInf     bool // --no-infection
 	since     string
-	mutators  []string      // nil ならすべて
-	format    string        // formats のどれか
-	output    string        // 空なら標準出力
-	minScore  float64       // 0 から 100。スコアがこれを下回ったら終了コードを 1 にする(0 なら下回らない)
-	timeout   time.Duration // テストバイナリの起動 1 回の上限。0 なら起動ごとに、その起動で実行するテストの時間から決める
-	parallel  int           // 同時に実行する数。0 なら runner.DefaultParallel
-	dryRun    bool          // 判定せずに一覧だけを出す
-	noProg    bool          // --no-progress(進み具合を出さない)
-	// excludeFiles は --exclude-files のパターンです(カンマで分けたものを、書いた順に)。
+	mutators  []string      // nil means all
+	format    string        // one of formats
+	output    string        // empty means stdout
+	minScore  float64       // 0 to 100; exit with code 1 if the score is below this (never with 0)
+	timeout   time.Duration // limit for one launch of a test binary; 0 means it is decided per launch from the times of the tests it runs
+	parallel  int           // number of test binaries to run at once; 0 means runner.DefaultParallel
+	dryRun    bool          // only list the mutants without evaluating them
+	noProg    bool          // --no-progress (print no progress)
+	// excludeFiles holds the --exclude-files patterns (split at commas, in the order written).
 	excludeFiles []string
-	// skipCalls は --skip-calls を mutators.ExpandSkipCalls で広げたものです。省いたときは既定のリストです。
+	// skipCalls is --skip-calls expanded by mutators.ExpandSkipCalls. If the flag is omitted, it is
+	// the default list.
 	skipCalls []string
 }
 
-// parseRunArgs は run の引数を読みます。flag パッケージのエラーは英語なので、自分で読みます。
-// フラグは -name と --name のどちらでも書けます。値は「--since ref」と「--since=ref」のどちらでも書けます。
+// parseRunArgs parses the arguments of run. It does not use the flag package, so that the error
+// messages are worded by gomutator itself. Flags can be written as either -name or --name, and
+// values as either "--since ref" or "--since=ref".
 func parseRunArgs(args []string) (runOptions, error) {
 	o := runOptions{format: "text"}
-	var skipCalls []string // --skip-calls の値(広げる前)。nil なら省いた
+	var skipCalls []string // --skip-calls values before expansion; nil if omitted
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") {
@@ -205,8 +208,8 @@ func parseRunArgs(args []string) (runOptions, error) {
 			continue
 		}
 		name, value, hasValue := strings.Cut(strings.TrimLeft(a, "-"), "=")
-		// takeValue はフラグの値を読みます。「--name 値」なら次の引数を使います。
-		// 空の値と、- で始まる値(次のフラグを値と取り違えたもの)はエラーにします。
+		// takeValue reads the value of a flag. For "--name value" it consumes the next argument. An
+		// empty value and a value starting with - (the next flag mistaken for a value) are errors.
 		takeValue := func(example string) error {
 			if !hasValue {
 				if i+1 >= len(args) {
@@ -227,9 +230,11 @@ func parseRunArgs(args []string) (runOptions, error) {
 			}
 			o.noCache = true
 		case "cross-package":
-			// 値は「--cross-package=uncovered」(速い範囲)と「--cross-package=all」(全部の範囲。省略したときと同じ)の形
-			// だけで取る。「--cross-package all」は、all をパターンとして黙って読み込まず、エラーにして = の形を案内する。
-			// 範囲の食い違う指定(--cross-package=uncovered と --cross-package)もエラーにする。
+			// Values are accepted only in the forms "--cross-package=uncovered" (fast mode) and
+			// "--cross-package=all" (full mode, the same as without a value). "--cross-package all"
+			// is an error that points to the = form, instead of silently taking all as a pattern.
+			// Conflicting modes (--cross-package=uncovered together with --cross-package) are also
+			// an error.
 			if hasValue && value != "all" && value != "uncovered" {
 				return o, fmt.Errorf("--cross-package の値は all か uncovered だけです(省略すると全部の範囲): %s", a)
 			}
@@ -276,14 +281,14 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, err
 			}
 			for _, p := range strings.Split(value, ",") {
-				o.excludeFiles = append(o.excludeFiles, strings.TrimSpace(p)) // 「a.go, b.go」の空白
+				o.excludeFiles = append(o.excludeFiles, strings.TrimSpace(p)) // the space in "a.go, b.go"
 			}
 		case "skip-calls":
 			if err := takeValue("default,example.com/metrics.Inc"); err != nil {
 				return o, err
 			}
 			for _, p := range strings.Split(value, ",") {
-				skipCalls = append(skipCalls, strings.TrimSpace(p)) // 「default, example.com/obs.Inc」の空白
+				skipCalls = append(skipCalls, strings.TrimSpace(p)) // the space in "default, example.com/obs.Inc"
 			}
 		case "format":
 			if err := takeValue("json"); err != nil {
@@ -303,7 +308,7 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, err
 			}
 			v, err := strconv.ParseFloat(value, 64)
-			// ParseFloat は NaN と Inf も受け付けるので、範囲の比較で弾く。
+			// ParseFloat also accepts NaN and Inf, so the range comparison rejects them.
 			if err != nil || !(v >= 0 && v <= 100) {
 				return o, fmt.Errorf("--min-score には 0 から 100 までの数を指定してください: %q", value)
 			}
@@ -339,23 +344,25 @@ func parseRunArgs(args []string) (runOptions, error) {
 	}
 	o.skipCalls = calls
 	if o.dryRun && o.format == "github" {
-		// アノテーションは、検出できなかったミュータントに付けるもので、判定していない一覧には付けられない。
+		// Annotations are for undetected mutants, so they cannot be attached to a list that has not
+		// been evaluated.
 		return o, fmt.Errorf("--dry-run は --format github と一緒に使えません(text か json にしてください)")
 	}
 	return o, nil
 }
 
-// runCmd は run サブコマンドです。カレントディレクトリを基準にパッケージを解釈します。
+// runCmd is the run subcommand. Packages are resolved relative to the current directory.
 func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner) int {
 	opts, err := parseRunArgs(args)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	// 止めるシグナルを受けたら取り消し、テストバイナリを子孫ごと止める。Unix ではテストバイナリが別の
-	// プロセスグループにいて、端末やグループに送られたシグナルが届かないため。Windows では、コンソールを
-	// 閉じたときやログオフが SIGTERM として届く。nohup などで SIGHUP を無視して起動されたときは、SIGHUP を
-	// 受けない(Notify を呼ぶと無視が外れるため)。
+	// On a termination signal, cancel and kill the test binaries with all their descendants. On
+	// Unix the test binaries are in other process groups, which signals sent to the terminal or to
+	// our group do not reach. On Windows, closing the console or logging off arrives as SIGTERM.
+	// When started with SIGHUP ignored, as by nohup, do not listen for SIGHUP (calling Notify would
+	// stop ignoring it).
 	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
 	if !signal.Ignored(syscall.SIGHUP) {
 		sigs = append(sigs, syscall.SIGHUP)
@@ -367,7 +374,8 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	// 進み具合は標準エラーに出す(標準出力の結果を汚さない)。dry-run はすぐ終わるので出さない。
+	// Progress goes to stderr so that it does not pollute the results on stdout. A dry run finishes
+	// quickly, so it prints none.
 	var progress *runner.Progress
 	var printer *progressPrinter
 	if !opts.noProg && !opts.dryRun {
@@ -376,7 +384,7 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 	}
 	rep, err := runMutation(ctx, runner.Config{
 		Dir: dir, Patterns: opts.patterns,
-		// 前回の結果は、カレントディレクトリの .gomutator/ に置く。
+		// Previous results are kept in .gomutator/ in the current directory.
 		CacheDir:       filepath.Join(dir, ".gomutator"),
 		NoReuse:        opts.noCache,
 		CrossPackage:   opts.cross,
@@ -392,7 +400,7 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		Progress:       progress,
 		ToolVersion:    version,
 	})
-	// 結果や警告、エラーを出す前に止める(端末なら行を消す)。
+	// Stop before printing results, warnings, or errors (on a terminal, this clears the line).
 	printer.Stop()
 	if err != nil {
 		fmt.Fprintf(stderr, "gomutator: %v\n", err)
@@ -410,8 +418,9 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 	return 0
 }
 
-// belowMinScore は、スコアが minScore を下回ったときに、そのことを伝える 1 行を返します。
-// 下回らないときと、判定するミュータントがないとき(--since で 0 個、すべて CompileError など)は空です。
+// belowMinScore returns a one-line message if the score is below minScore. It returns an empty
+// string if it is not, or if there are no mutants to score (none selected by --since, all of them
+// CompileError, and so on).
 func belowMinScore(rep *runner.Report, minScore float64) string {
 	score, detected, scored := rep.Score()
 	if scored == 0 || score >= minScore {
@@ -421,15 +430,15 @@ func belowMinScore(rep *runner.Report, minScore float64) string {
 		score, scored, detected, strconv.FormatFloat(minScore, 'f', -1, 64))
 }
 
-// printWarnings は警告を 1 行ずつ書き出します。
+// printWarnings prints one warning per line.
 func printWarnings(w io.Writer, rep *runner.Report) {
 	for _, m := range rep.Warnings {
 		fmt.Fprintf(w, "警告: %s\n", m)
 	}
 }
 
-// writeReport は opts.format の形式で結果を書き出します。opts.output が空でなければ、stdout ではなく
-// そのファイルに書きます。
+// writeReport writes the results in opts.format. If opts.output is not empty, it writes to that
+// file instead of stdout.
 func writeReport(ctx context.Context, stdout io.Writer, dir string, opts runOptions, rep *runner.Report) error {
 	var buf bytes.Buffer
 	switch opts.format {
@@ -454,8 +463,9 @@ func writeReport(ctx context.Context, stdout io.Writer, dir string, opts runOpti
 	return nil
 }
 
-// ルートのパス(--show-toplevel)はリンクを解決した実体のパスなので、junction や symlink 越しの dir と
-// 比べられません。--show-prefix はリンクの位置によらず、ルートからの位置を返します。
+// The path of the root (--show-toplevel) has its links resolved, so it cannot be compared with a
+// dir that goes through a junction or a symlink. --show-prefix returns the position relative to the
+// root no matter where the links are.
 func dirFromRoot(ctx context.Context, dir string) string {
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-prefix")
 	cmd.Dir = dir

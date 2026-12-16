@@ -7,9 +7,10 @@ import (
 	"time"
 )
 
-// wrapCrossModule は、b に map の range(包む)があり、b を import する a のテストが、b のミュータントの判定に使える
-// モジュールです(--cross-package)。a 自身にはミュータントがない(Sign に比べる式がない)ので、a のテスト元は、b の
-// 判定でだけ、ほかのパッケージのテスト元として使われます。
+// wrapCrossModule is a module in which b has a map range (which gets wrapped) and the tests of a,
+// which imports b, can be used to evaluate the mutants of b (--cross-package). a itself has no
+// mutants (Sign has no comparison), so the test source of a is used only as a test source of
+// another package, to evaluate b.
 var wrapCrossModule = map[string]string{
 	"go.mod": "module example.com/wrapx\n\ngo 1.23\n",
 	"b/b.go": `package b
@@ -49,10 +50,12 @@ func TestSign(t *testing.T) {
 `,
 }
 
-// TestRunCrossPackageWrapBroken は、ほかのパッケージのテスト元で、テストが map の range の包みのせいで落ちる(記録でも
-// 単独の確かめでも)とき、全テストの変異なしの実行で包みを外したら、外したバイナリで記録と単独の確かめをやり直し、
-// テストを 1 本ずつ単独で実行して判定することを確かめます。前は、包んだバイナリでの記録と単独の確かめの結果のまま
-// 決めて、単独でも落ちるという誤った警告を出し、全テストを一緒に実行していました。
+// TestRunCrossPackageWrapBroken checks that when a test of another package's test source fails
+// because of the wrapping of a map range (in both recording and the alone check), and the baseline
+// run has removed the wrapping, recording and the alone check are repeated with the unwrapped
+// binary, and the tests are run alone, one at a time, to evaluate mutants. Previously the decision
+// was based on the recording and alone check with the wrapped binary: a false warning said that the
+// test fails when run alone, and all tests ran together.
 func TestRunCrossPackageWrapBroken(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, wrapCrossModule, map[string][]*fakeTest{
@@ -83,9 +86,10 @@ func TestRunCrossPackageWrapBroken(t *testing.T) {
 	}
 }
 
-// TestRunCrossPackageDroppedInfected は、ほかのパッケージのテスト元を、一緒に実行する組が変異なしで落ちたので外した
-// ミュータントでは、外したテスト元で感染した(か決められなかった)ことを、Uninfected の印に入れないことを確かめます
-// (外したテスト元は判定に使っていない)。
+// TestRunCrossPackageDroppedInfected checks that when another package's test source was dropped for
+// a mutant because the set to run together fails with no mutant active, an infection in the dropped
+// test source (or an undecided one) does not affect the Uninfected mark (the dropped test source is
+// not used for the verdict).
 func TestRunCrossPackageDroppedInfected(t *testing.T) {
 	parallelRun(t)
 	module := map[string]string{
@@ -109,7 +113,8 @@ func TestB(t *testing.T) {
 			{name: "TestB", covers: []string{"Pos"}, uninfected: []string{"Pos >→>="}, survive: []string{"Pos >→>="}},
 		},
 		"example.com/dropinf/a": {
-			// 単独では落ち(記録も単独の確かめも落ちる)、全テストの変異なしの実行でも落ちる。
+			// Fails when run alone (both recording and the alone check fail) and in the baseline
+			// run too.
 			{name: "TestSign", covers: []string{"example.com/dropinf/b.Pos"}, soloBroken: true, baselineBroken: true},
 		},
 	})
@@ -123,10 +128,10 @@ func TestB(t *testing.T) {
 	}
 }
 
-// TestRunNoInfectionHidesUninfected は、速いテストだけで Survived と Uninfected にした判定(どのテストも実行したので
-// Narrowed ではない)を、--no-infection の回で使い回しても、Uninfected の印を出さないことを確かめます(記録しない回に、
-// 記録の印を出さない)。印はキャッシュに残し、既定に戻した回では、
-// 何も起動せずに印が戻ります。
+// TestRunNoInfectionHidesUninfected checks that a verdict that became Survived and Uninfected with
+// fast tests only (every test ran, so it is not Narrowed) does not show the Uninfected mark when a
+// --no-infection run reuses it (a run that does not record must not show a mark that comes from
+// recording). The mark stays in the cache and returns in the next default run without any launch.
 func TestRunNoInfectionHidesUninfected(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()

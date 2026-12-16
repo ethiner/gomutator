@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// sinceRepo は testdata/sample の中身で git のリポジトリを作り、コミットします。
+// sinceRepo creates a git repository with the contents of testdata/sample and commits them.
 func sinceRepo(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
@@ -19,7 +19,7 @@ func sinceRepo(t *testing.T) string {
 	return gitRepo(t)
 }
 
-// gitRepo は testdata/sample の中身で git のリポジトリを作り、コミットします。
+// gitRepo creates a git repository with the contents of testdata/sample and commits them.
 func gitRepo(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -50,7 +50,7 @@ func TestRunSince(t *testing.T) {
 	parallelRun(t)
 	dir := sinceRepo(t)
 
-	// 変更がなければ、何も判定せず、何もビルドしない。
+	// With no changes, nothing is evaluated and nothing is built.
 	rep, err := Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir, Since: "HEAD"})
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestRunSince(t *testing.T) {
 			len(rep.Results), rep.Builds, rep.CoverBuilds, rep.Total)
 	}
 
-	// コミットしていない編集(IsAdult)と、未追跡のファイルだけが対象になる。
+	// Only the uncommitted edit (IsAdult) and the untracked file are targets.
 	path := filepath.Join(dir, "sample.go")
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -98,7 +98,9 @@ func TestRunSince(t *testing.T) {
 			t.Errorf("対象でない %s %s が判定されました", r.Scope, key(r))
 		}
 	}
-	// Big はテストがない。テストが境界を通らない >→> は感染しないが、速いテストとして実行する(keepFast を大きくして、機械の速さによらずにする)。
+	// Big has no tests. >→>, whose boundary no test reaches, does not infect, but it is run because
+	// the tests are fast (keepFast is set to a large value so that this does not depend on the
+	// speed of the machine).
 	if rep.TestRuns != 5 {
 		t.Errorf("実行 %d 回, want 5(Big はテストがない。>→> は感染しないが、テストが速いので実行する)", rep.TestRuns)
 	}

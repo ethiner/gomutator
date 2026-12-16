@@ -25,7 +25,7 @@ func TestRORReplacements(t *testing.T) {
 	}
 }
 
-// TestROR は、どの比較式が変異の対象になるかと、その種類を確かめます。
+// TestROR checks which comparison expressions are mutation targets, and of which kind.
 func TestROR(t *testing.T) {
 	const src = `package p
 
@@ -107,7 +107,7 @@ func g(i, j int, f float64, s string, a Age, p, q *S, e, k any, u uint8, err err
 		}
 		return true
 	})
-	// 型パラメータの x < y は対象外。最後の i < j は (i < j) == b1 の内側。
+	// x < y on a type parameter is not a target. The last i < j is the inner one of (i < j) == b1.
 	if want := []string{"i < j", "f >= 1.5", `s == "x"`, "18 <= a", "u != 0", "i < j"}; !slices.Equal(ordered, want) {
 		t.Errorf("順序のある比較 = %q, want %q", ordered, want)
 	}
@@ -118,8 +118,8 @@ func g(i, j int, f float64, s string, a Age, p, q *S, e, k any, u uint8, err err
 	}
 }
 
-// TestRORResultType は、ROR が比較の結果の型によらず候補を返し、ResultIsBool が
-// bool として使われない場所を見分けることを確かめます。
+// TestRORResultType checks that ROR returns candidates regardless of the result type of the
+// comparison, and that ResultIsBool detects the places where the result is not used as a bool.
 func TestRORResultType(t *testing.T) {
 	const src = `package p
 

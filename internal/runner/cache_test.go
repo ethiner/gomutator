@@ -7,9 +7,10 @@ import (
 	"testing"
 )
 
-// cacheModule は、Killed、Survived、Timeout、NoCoverage がそろうモジュールです。sub は cm を import します。
-// F は結果を名前付きの bool 型として使う比較です。2026-11-25 までは型検査で CompileError にしていましたが、
-// いまは == true で包んで判定し、どのテストも呼ばないので NoCoverage になります。
+// cacheModule is a module that produces all of Killed, Survived, Timeout and NoCoverage. sub
+// imports cm. F is a comparison whose result is used as a named bool type. Until 2026-11-25 it was
+// made CompileError by type checking. Now it is wrapped with == true and evaluated, and it is
+// NoCoverage because no test calls it.
 var cacheModule = map[string]string{
 	"go.mod": "module example.com/cm\n\ngo 1.22\n",
 	"a.go": `package cm
@@ -77,7 +78,8 @@ func TestAdult(t *testing.T) {
 `,
 }
 
-// editFile は、dir の name(区切りは /)の中の old を 1 か所だけ new に置き換えます。
+// editFile replaces the first occurrence of old with new in the file name (slash-separated) under
+// dir.
 func editFile(t *testing.T, dir, name, old, new string) {
 	t.Helper()
 	path := filepath.Join(dir, filepath.FromSlash(name))
@@ -93,7 +95,7 @@ func editFile(t *testing.T, dir, name, old, new string) {
 	}
 }
 
-// expectRuns は、実行の回数とビルドの回数を確かめます。
+// expectRuns checks the number of runs and the number of builds.
 func expectRuns(t *testing.T, step string, rep *Report, builds, coverBuilds, runs int) {
 	t.Helper()
 	if rep.Builds != builds || rep.CoverBuilds != coverBuilds || rep.TestRuns != runs {
@@ -102,8 +104,8 @@ func expectRuns(t *testing.T, step string, rep *Report, builds, coverBuilds, run
 	}
 }
 
-// sameStatus は、want の各ミュータントが got でも同じ判定であることを確かめます。
-// changed にある関数のミュータントは比べません。
+// sameStatus checks that every mutant in want has the same verdict in got. Mutants of the functions
+// in changed are not compared.
 func sameStatus(t *testing.T, step string, want, got map[string]MutantResult, changed ...string) {
 	t.Helper()
 	if len(want) != len(got) {
@@ -139,10 +141,10 @@ func countReused(results map[string]MutantResult, scope string) (reused, total i
 	return reused, total
 }
 
-// chainModule は、import が何段もつながるモジュールです。コードは dd → b → c → d、テストだけの依存は
-// dd のテスト → helper → helper/base です。dd が直接 import するのは b と helper だけです。
-// d は unit.txt を go:embed で埋め込みます。
-// ミュータントがあるのは dd だけです(ほかのパッケージには比較がない)。
+// chainModule is a module with a long chain of imports. The code is dd → b → c → d, and the
+// test-only dependencies are tests of dd → helper → helper/base. dd directly imports only b and
+// helper. d embeds unit.txt with go:embed. Only dd has mutants (the other packages have no
+// comparisons).
 var chainModule = map[string]string{
 	"go.mod": "module example.com/dd\n\ngo 1.22\n",
 	"a.go": `package dd
@@ -234,9 +236,9 @@ func Fail(t *testing.T) {
 `,
 }
 
-// replaceModule は、replace でローカルのモジュール(lib。入れ子のモジュールなので ./... に入らない)を指す
-// モジュールです。コードは rp → lib → lib/inner、テストだけの依存は rp のテスト → lib/check です。
-// ミュータントがあるのは rp だけです。
+// replaceModule is a module that points to a local module (lib, a nested module and therefore not
+// in ./...) with replace. The code is rp → lib → lib/inner, and the test-only dependency is tests
+// of rp → lib/check. Only rp has mutants.
 var replaceModule = map[string]string{
 	"go.mod": "module example.com/rp\n\ngo 1.22\n\nrequire example.com/lib v0.0.0\n\nreplace example.com/lib => ./lib\n",
 	"a.go": `package rp
@@ -292,8 +294,9 @@ func True(t *testing.T, ok bool) {
 `,
 }
 
-// workspaceModule は、go.work でもう 1 つのモジュール(b。入れ子のモジュールなので ./... に入らない)を使う
-// モジュールです。コードは ws → b です。b の go.mod の go の行は 1.21 で、go.work の 1.22 より低くできます。
+// workspaceModule is a module that uses another module (b, a nested module and therefore not in
+// ./...) through go.work. The code is ws → b. The go line of go.mod in b is 1.21, which may be
+// lower than the 1.22 of go.work.
 var workspaceModule = map[string]string{
 	"go.mod":  "module example.com/ws\n\ngo 1.22\n",
 	"go.work": "go 1.22\n\nuse (\n\t.\n\t./b\n)\n",
@@ -328,7 +331,8 @@ func Clamp(n int) int { return min(n, 20) }
 `,
 }
 
-// depsModule は、go:embed のファイルと、テストだけが import するパッケージ(testutil)を使うモジュールです。
+// depsModule is a module that uses a go:embed file and a package that only the tests import
+// (testutil).
 var depsModule = map[string]string{
 	"go.mod":    "module example.com/dl\n\ngo 1.22\n",
 	"limit.txt": "abc",

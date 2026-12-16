@@ -7,10 +7,12 @@ import (
 	"unsafe"
 )
 
-// detach は、Windows では何もしません。Job から抜けることは許していないので、木の外に出す方法がありません。
+// detach does nothing on Windows. Breaking away from the Job is not allowed, so there is no way to
+// get outside the tree.
 func detach(cmd *exec.Cmd) {}
 
-// SetInformationJobObject は大きさが違うと失敗するので、C の構造体と同じ大きさかを確かめる。
+// TestJobExtendedLimitSize checks that jobExtendedLimit has the same size as the C struct, because
+// SetInformationJobObject fails if the size is different.
 func TestJobExtendedLimitSize(t *testing.T) {
 	want := uintptr(144)
 	if runtime.GOARCH == "386" || runtime.GOARCH == "arm" {

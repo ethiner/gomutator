@@ -7,11 +7,13 @@ import (
 	"time"
 )
 
-// このファイルは、カバレッジの測定で落ちたが、測定のあとの確かめ直しで通ったテスト(coverage.Map.Retried)の扱いを、
-// 偽の toolchain で確かめます。確かめ直しそのもの
-// (Measure がもう一度だけ流すこと)は、internal/coverage の TestMeasureRetry が本物の go で確かめます。
+// This file tests, with the fake toolchain, how tests that failed during coverage measurement but
+// passed the retry after it (coverage.Map.Retried) are handled. The retry itself (Measure running
+// the test exactly once more) is verified with the real go command by TestMeasureRetry in
+// internal/coverage.
 
-// groupLaunches は、ミュータントを有効にした起動のうち、テスト 1 本だけでないもの(全テストか、カンマでつないだ組)を返します。
+// groupLaunches returns the launches with a mutant active that ran more than a single test (all
+// tests, or a set joined with commas).
 func (f *fakeToolchain) groupLaunches() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -24,9 +26,11 @@ func (f *fakeToolchain) groupLaunches() []string {
 	return out
 }
 
-// TestRunCoverRetryAlone は、測定の 1 回目だけ落ちて確かめ直しで通ったテストのあるテスト元を、「単独で落ちるテストの
-// あるテスト元」(全テストを一緒に実行する)にせず、ほかのテスト元と同じく、記録して 1 本ずつ単独で実行することと、
-// 名前を警告に出すこと、次の回で 1 段目に使い回すときも警告を出し直すことを確かめます。
+// TestRunCoverRetryAlone checks that a test source with a test that failed only the first
+// measurement and passed the retry is not treated as a test source with a test that fails alone
+// (all tests run together) but, like any other test source, is recorded and has its tests run
+// alone, one at a time. It also checks that the test is named in a warning, and that the warning is
+// repeated when the next run reuses the results in stage 1.
 func TestRunCoverRetryAlone(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -59,8 +63,8 @@ func TestRunCoverRetryAlone(t *testing.T) {
 	}
 }
 
-// TestRunCoverRetryWithFailed は、確かめ直しで通ったテストと、確かめ直しでも落ちたテストが同じテスト元にあれば、
-// これまでどおり全テストを一緒に実行し、警告を両方出すことを確かめます。
+// TestRunCoverRetryWithFailed checks that if a test source has both a test that passed the retry
+// and a test that failed it too, all tests run together as before, and both warnings are given.
 func TestRunCoverRetryWithFailed(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -81,10 +85,12 @@ func TestRunCoverRetryWithFailed(t *testing.T) {
 	}
 }
 
-// TestRunCoverRetrySoloBroken は、確かめ直しで通ったテストも、ほかのテストと同じく、記録(切り替え用のバイナリで単独に
-// 2 回)で単独で通ることを裏付けてから使い、記録でも変異なしの単独の確かめでも落ちれば、これまでの「単独の確かめでも
-// 落ちるテスト」(テスト元の全テストを一緒に実行する単位)に入ることを確かめます。確かめ直しの 1 回の
-// 合格だけを信じて、単独で揺れるテストを黙って判定に使わないためです。
+// TestRunCoverRetrySoloBroken checks that a test that passed the retry is, like any other test,
+// used only after recording (run alone twice with the switch binary) has shown that it passes
+// alone, and that if it fails both recording and the alone check with no mutant active, it is
+// handled like any test that fails its alone check (a unit that runs all tests of the test source
+// together). This keeps a test that is flaky when run alone from being used silently on the
+// strength of one passing retry.
 func TestRunCoverRetrySoloBroken(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -105,8 +111,9 @@ func TestRunCoverRetrySoloBroken(t *testing.T) {
 	}
 }
 
-// TestRunCoverRetryNoInfection は、--no-infection でも、確かめ直しで通ったテストを、ほかのテストと同じく変異なしの
-// 単独の確かめのあと 1 本ずつ単独で実行し、警告を出すことを確かめます。
+// TestRunCoverRetryNoInfection checks that with --no-infection too, a test that passed the retry
+// is, like any other test, run alone after its alone check with no mutant active, and that the
+// warning is given.
 func TestRunCoverRetryNoInfection(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -130,8 +137,9 @@ func TestRunCoverRetryNoInfection(t *testing.T) {
 	}
 }
 
-// TestRunCoverRetryCross は、--cross-package で、ほかのパッケージのテスト元(e2e)のテストが確かめ直しで通ったとき、
-// そのテスト元を一緒に実行するテスト元にせず、1 本ずつ単独で実行して判定に使うことと、警告を出すことを確かめます。
+// TestRunCoverRetryCross checks that with --cross-package, when a test of another package's test
+// source (e2e) passed the retry, the tests of that source are not run together but alone, one at a
+// time, to evaluate mutants, and that the warning is given.
 func TestRunCoverRetryCross(t *testing.T) {
 	parallelRun(t)
 	c := newCrossEnv(t)
@@ -148,11 +156,13 @@ func TestRunCoverRetryCross(t *testing.T) {
 	}
 }
 
-// TestRunCoverRetryVerdict は、判定がどう変わるかの例です(TestRunAloneCacheTogether の世界)。Pos >→>= を有効にすると
-// D が状態を汚し、V は汚れていると落ちます(E は何もしない)。E が測定で落ちると、確かめ直しがなければ(E が単独で
-// 落ちる、の形)全テストを一緒に実行し、D が汚した状態で V が落ちて Killed(TestV) です。E が測定の 1 回目だけ落ちた
-// なら、確かめ直しで通るので 1 本ずつ単独で実行し、どのテストも単独では通るので Survived です(Killed の意味「通る
-// テストのどれかを、変異を有効にして単独で実行すると落ちる」のとおり。遅い道でだけ出ていた Killed が Survived になる)。
+// TestRunCoverRetryVerdict is an example of how the verdict changes (in the world of
+// TestRunAloneCacheTogether). With Pos >→>= active, D dirties the state, and V fails if it is dirty
+// (E does nothing). When E fails during measurement, without a retry (as if E failed alone) all
+// tests run together, and V fails in the state that D dirtied: Killed(TestV). If E failed only the
+// first measurement, it passes the retry, so tests run alone, one at a time, and every test passes
+// alone: Survived. This follows the meaning of Killed, "some covering test fails when run alone
+// with the mutant active"; a Killed that appeared only on the slow path becomes Survived.
 func TestRunCoverRetryVerdict(t *testing.T) {
 	parallelRun(t)
 	world := func(flaky, broken bool) map[string][]*fakeTest {
@@ -176,7 +186,7 @@ func TestRunCoverRetryVerdict(t *testing.T) {
 	if want := []string{coverRetryWarning("example.com/st", "TestE")}; !slices.Equal(rep.Warnings, want) {
 		t.Errorf("警告 = %q, want %q", rep.Warnings, want)
 	}
-	// 確かめ直しでも落ちれば、これまでどおり一緒に実行して Killed(TestV)。
+	// If it fails the retry too, all tests run together as before: Killed(TestV).
 	c = newFakeEnv(t, stateModule, world(false, true))
 	c.cacheDir = ""
 	_, got = c.run()
@@ -185,16 +195,18 @@ func TestRunCoverRetryVerdict(t *testing.T) {
 	}
 }
 
-// TestRunCoverRetryLimit は、確かめ直しで通ったテストの起動の上限(testLimit)に、測定の回(落ちた回)と確かめ直しの回の
-// 長いほうの時間を使うことを確かめます。確かめ直しの回は負荷がなく短くなりがちで、そのまま使うと上限が縮み、終わる
-// はずのものが Timeout になって検出に数えられる(黙って高く出る)ためです。実行の順と速いテストの線引きには、
-// 確かめ直しの回の時間を使います(TestB が先に実行される)。
+// TestRunCoverRetryLimit checks that the limit (testLimit) of launches of a test that passed the
+// retry uses the longer of the times of the measurement (the pass that failed) and the retry. The
+// retry runs without load and tends to be short; using its time as is would shrink the limit, and
+// launches that would finish would become Timeout and count as detected, silently inflating the
+// score. The run order and the threshold for fast tests use the time of the retry (TestB runs
+// first).
 func TestRunCoverRetryLimit(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
 	world["example.com/inf"][0].took = 2 * time.Second                                                        // TestA
-	world["example.com/inf"][1].took = time.Second                                                            // TestB の確かめ直しの回
-	world["example.com/inf"][1].coverFlaky, world["example.com/inf"][1].coverFlakyTook = true, 10*time.Second // 測定の回
+	world["example.com/inf"][1].took = time.Second                                                            // retry of TestB
+	world["example.com/inf"][1].coverFlaky, world["example.com/inf"][1].coverFlakyTook = true, 10*time.Second // measurement
 	c := newFakeEnv(t, infModule, world)
 	c.cacheDir = ""
 	_, got := c.run()
@@ -204,7 +216,8 @@ func TestRunCoverRetryLimit(t *testing.T) {
 	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"TestB"}) {
 		t.Errorf("Pos >→< の起動 %v, want [TestB](確かめ直しの回の時間で速い順に並べ、最初に落ちたところで止める)", l)
 	}
-	// TestB の起動の上限は 3×10 秒+5 秒(長いほうの 10 秒。確かめ直しの回の 1 秒に並列の数を掛けても 10 秒より短い)。
+	// The limit of launches of TestB is 3×10s + 5s (10s is the longer one; the 1s of the retry
+	// multiplied by the parallelism is still shorter than 10s).
 	want := 3*(10*time.Second) + 5*time.Second
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()

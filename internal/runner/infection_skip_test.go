@@ -4,11 +4,14 @@ import (
 	"testing"
 )
 
-// TestRunInfectionSkipOrder は、自然の順の記録の 2 回がどちらも通り、どちらも包んだ map の range に来なかったテストだけ、
-// map の順を変えた回(昇順と降順)を省くことと、省いても判定(状態、実行したテスト、印)が省かないときと同じことを
-// 確かめます。省いてよいのは、包んだ range に来ないテストでは、順を変えても値の列が自然の順と同じになるためです。
-// 自然の順の回が落ちたテストと、2 回のどちらかだけ来たテストは省きません(来なかった回が、たまたまだったかもしれない)。
-// TestA と TestB は Pos >→>= に感染しないと記録され(TestB は実行すれば検出する)、TestC は Neg だけを通ります。
+// TestRunInfectionSkipOrder checks that the passes that vary the map order (ascending and
+// descending) are skipped only for tests whose two natural-order recordings both passed without
+// reaching a wrapped map range, and that skipping them does not change the verdict (status, tests
+// run, marks). Skipping is safe because for a test that does not reach a wrapped range, varying the
+// order gives the same sequence of values as the natural order. The passes are not skipped for a
+// test that failed a natural-order pass or reached a wrapped range in only one of the two (the pass
+// that did not reach it may have been a coincidence). TestA and TestB are recorded as not infected
+// by Pos >→>= (TestB would detect it if it ran), and TestC covers only Neg.
 func TestRunInfectionSkipOrder(t *testing.T) {
 	parallelRun(t)
 	type result struct {
@@ -38,17 +41,21 @@ func TestRunInfectionSkipOrder(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		set  func(a, b *fakeTest)
-		// skipped は、順を変えた回を省くテストです(記録は 2 回)。ほかは 4 回。
+		// skipped lists the tests whose varied-order passes are skipped (2 recordings). The others
+		// have 4.
 		skipped []string
 	}{
 		{"どれも来ない", func(a, b *fakeTest) { a.noMap, b.noMap = true, true }, []string{"TestA", "TestB"}},
 		{"TestB だけ来ない", func(a, b *fakeTest) { b.noMap = true }, []string{"TestB"}},
 		{"1 回目だけ来る", func(a, b *fakeTest) { a.noMap, b.mapOnly = true, 1 }, []string{"TestA"}},
 		{"2 回目だけ来る", func(a, b *fakeTest) { a.noMap, b.mapOnly = true, 2 }, []string{"TestA"}},
-		// 自然の順の回が落ちたテストは、来たかどうかがわからないので省かない(単独で通ることは、単独の確かめで裏付ける)。
+		// For a test that failed a natural-order pass, it is unknown whether it reached a wrapped
+		// range, so its passes are not skipped (the alone check is the evidence that it passes
+		// alone).
 		{"来ないが 1 回目の記録が落ちる", func(a, b *fakeTest) { a.noMap, b.noMap, b.recordFailPass = true, true, 1 }, []string{"TestA"}},
 		{"来ないが 2 回目の記録が落ちる", func(a, b *fakeTest) { a.noMap, b.noMap, b.recordFailPass = true, true, 2 }, []string{"TestA"}},
-		// 自然の順の 2 回で食い違えば、省いても守りが効く(単位では何も外さない)。
+		// If the two natural-order passes disagree, the safeguard works even with passes skipped
+		// (nothing is dropped from the unit).
 		{"来ないが 1 回目だけ感染", func(a, b *fakeTest) {
 			a.noMap, b.noMap = true, true
 			b.uninfected, b.firstOnly = nil, []string{"Pos >→>="}
@@ -60,7 +67,8 @@ func TestRunInfectionSkipOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, calls, rep := run(t, tc.set)
-			// 省かないとき(どのテストも、どの回も包んだ range に来る)と同じ判定になる。
+			// The verdict is the same as without skipping (every test reaches a wrapped range in
+			// every pass).
 			want, _, _ := run(t, func(a, b *fakeTest) {
 				tc.set(a, b)
 				for _, x := range []*fakeTest{a, b} {

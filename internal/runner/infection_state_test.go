@@ -6,13 +6,14 @@ import (
 	"testing"
 )
 
-// このファイルは、絞った組だけが変異と関係なく落ちる場合を確かめます。
-// 汚すテスト D、戻すテスト E、汚れていると落ちるテスト V がどれも変異の位置を通り、E だけが感染しないと、前の形
-// (感染したテストを 1 つのプロセスで一緒に実行する)では、絞った組 {D, V} が変異と関係なく落ちました。いまは判定も
-// テストを 1 本ずつ単独で実行するので、組というものがなく、
-// どのテストも汚れた状態を受け取りません。
+// This file tests the case where only the narrowed set fails regardless of the mutation. If the
+// test D that dirties the state, the test E that restores it and the test V that fails if it is
+// dirty all cover the mutation site, and only E is not infected, then in the previous design (the
+// infected tests run together in one process) the narrowed set {D, V} failed regardless of the
+// mutation. Now mutants are evaluated with each test run alone, one at a time, so there are no
+// sets, and no test receives a dirty state.
 
-// stateModule は、Pos を D、E、V の 3 本のテストが通るモジュールです。
+// stateModule is a module in which the 3 tests D, E and V cover Pos.
 var stateModule = map[string]string{
 	"go.mod": "module example.com/st\n\ngo 1.22\n",
 	"st.go": `package st
@@ -31,8 +32,8 @@ func TestV(t *testing.T) {}
 `,
 }
 
-// stateWorld は、D が汚し、E が戻し、V が汚れていると落ちる世界です。どのテストも Pos のミュータントを検出しません
-// (weak)。E は Pos >→>= と Pos >→!= に感染しません。
+// stateWorld is a world where D dirties the state, E restores it, and V fails if it is dirty. No
+// test detects any mutant of Pos (weak). E is not infected by Pos >→>= and Pos >→!=.
 func stateWorld() map[string][]*fakeTest {
 	return map[string][]*fakeTest{
 		"example.com/st": {
@@ -43,9 +44,11 @@ func stateWorld() map[string][]*fakeTest {
 	}
 }
 
-// TestRunInfectionStatefulPick は、前の形で絞った組だけが変異と関係なく落ちた世界で、どれも Survived になることを
-// 確かめます。判定は --no-infection と同じで、キャッシュありと --no-cache でも同じです。どの起動もテスト 1 本だけで、
-// 変異なしの確かめ(記録が取れたので要らない)もしません。
+// TestRunInfectionStatefulPick checks that every mutant is Survived in a world where, in the
+// previous design, only the narrowed set failed regardless of the mutation. The verdicts are the
+// same as with --no-infection, and the same with the cache and with --no-cache. Every launch runs a
+// single test, and there are no alone checks with no mutant active (they are not needed, since
+// recording succeeded).
 func TestRunInfectionStatefulPick(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, stateModule, stateWorld())
@@ -94,7 +97,7 @@ func TestRunInfectionStatefulPick(t *testing.T) {
 		t.Errorf("Killed %d 個, want 0", rep.Count(Killed))
 	}
 
-	// キャッシュあり(1 回目と、何も変えない 2 回目)も同じ。
+	// The same holds with the cache (the first run, and the second run with no change).
 	for i := 1; i <= 2; i++ {
 		_, got = c.run()
 		if g := statuses(got); !mapsEqual(g, want) {
@@ -103,12 +106,13 @@ func TestRunInfectionStatefulPick(t *testing.T) {
 	}
 }
 
-// TestRunInfectionStatefulPickGenuine は、変異で落ちるテスト V を単独で実行して Killed にし、感染しない E は
-// 実行しないことを確かめます。
+// TestRunInfectionStatefulPickGenuine checks that the test V, which fails because of the mutation,
+// is run alone and makes the mutant Killed, and that the uninfected E does not run.
 func TestRunInfectionStatefulPickGenuine(t *testing.T) {
 	parallelRun(t)
 	world := stateWorld()
-	// 汚さない世界では、絞った組 {D, V} は変異なしで通る。V は Pos >→>= を検出する。
+	// In a world where nothing dirties the state, the narrowed set {D, V} passes with no mutant
+	// active. V detects Pos >→>=.
 	for _, tt := range world["example.com/st"] {
 		tt.dirties = false
 	}
@@ -126,7 +130,8 @@ func TestRunInfectionStatefulPickGenuine(t *testing.T) {
 	}
 }
 
-// stateCrossModule は、テストのない b を、a の TestSign と、e2e の D、E、V が通るモジュールです(ほかのテスト元の形)。
+// stateCrossModule is a module in which b, which has no tests, is covered by TestSign of a and by
+// D, E and V of e2e (the case of other test sources).
 var stateCrossModule = map[string]string{
 	"go.mod":      "module example.com/stx\n\ngo 1.22\n",
 	"b/b.go":      "package b\n\nfunc Pos(x int) bool { return x > 0 }\n",
@@ -136,8 +141,9 @@ var stateCrossModule = map[string]string{
 		"func TestD(t *testing.T) {}\n\nfunc TestE(t *testing.T) {}\n\nfunc TestV(t *testing.T) {}\n",
 }
 
-// TestRunInfectionStatefulPickCrossPackage は、ほかのテスト元(e2e)で、前の形なら絞った組だけが変異と関係なく
-// 落ちた世界でも、Killed にしないことを確かめます(全部の範囲。--no-infection と同じ判定)。
+// TestRunInfectionStatefulPickCrossPackage checks that in another test source (e2e) too, a mutant
+// is not Killed in a world where, in the previous design, only the narrowed set would have failed
+// regardless of the mutation (full mode; the verdicts are the same as with --no-infection).
 func TestRunInfectionStatefulPickCrossPackage(t *testing.T) {
 	parallelRun(t)
 	const pos = "example.com/stx/b.Pos"
@@ -172,8 +178,9 @@ func TestRunInfectionStatefulPickCrossPackage(t *testing.T) {
 	}
 }
 
-// stateRealModule は、絞った組だけが変異と関係なく落ちる形の再現です。D と V は Big(10)、E は Big(20) を呼び、どのテストも
-// Big の結果を見ません。> → >= は D と V に感染し、E には感染しません。
+// stateRealModule is a real module in which the narrowed set would fail regardless of the mutation.
+// D and V call Big(10), E calls Big(20), and no test looks at the result of Big. D and V are
+// infected by > → >=, and E is not.
 var stateRealModule = map[string]string{
 	"go.mod": "module example.com/rst\n\ngo 1.22\n",
 	"p.go": `package rst
@@ -199,8 +206,9 @@ func TestV(t *testing.T) {
 `,
 }
 
-// TestRunInfectionStatefulPickReal は、本物の go で、stateRealModule の判定が、既定と --no-infection で同じに
-// なることを確かめます(どのテストも Big の結果を見ないので、全部 Survived)。
+// TestRunInfectionStatefulPickReal checks with the real go command that the verdicts for
+// stateRealModule are the same by default and with --no-infection (no test looks at the result of
+// Big, so every mutant is Survived).
 func TestRunInfectionStatefulPickReal(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")

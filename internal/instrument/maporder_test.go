@@ -9,7 +9,8 @@ import (
 	"testing"
 )
 
-// mapRangeSrc は、包む range と包まない range を並べたパッケージです。x < 0 はミュータントの場所(ファイルを残すため)。
+// mapRangeSrc is a package with ranges that are wrapped and ranges that are not. x < 0 is a
+// mutation site (so that the file is kept).
 const mapRangeSrc = `package p
 
 type M map[string]int
@@ -64,9 +65,11 @@ func H(m map[int]int) func() int {
 }
 `
 
-// TestMapRanges は、言語のバージョンが go1.23 以上のファイルで、map の range の式だけを _gomutator_seq で包むことを
-// 確かめます。スライス、配列、型パラメーターの range と、本体に defer がある range は包みません(関数リテラルの中の
-// defer は数えない)。DropMapRanges のあとは包みません。包んだソースは、ランタイムファイルと合わせて型検査を通ります。
+// TestMapRanges checks that, in files whose language version is go1.23 or later, only the
+// expressions of map ranges are wrapped in _gomutator_seq. Ranges over slices, arrays and type
+// parameters, and ranges with a defer in the body, are not wrapped (a defer inside a function
+// literal does not count). Nothing is wrapped after DropMapRanges. The wrapped source type-checks
+// together with the runtime file.
 func TestMapRanges(t *testing.T) {
 	dir := t.TempDir()
 	p := checkPkg(t, dir, mapRangeSrc)
@@ -127,11 +130,12 @@ func TestMapRanges(t *testing.T) {
 			t.Errorf("変換後のソースに %q がありません:\n%s", want, src)
 		}
 	}
-	// 行番号は変わらない。
+	// Line numbers do not change.
 	if strings.Count(src, "\n") != strings.Count(mapRangeSrc, "\n") {
 		t.Errorf("行の数が変わりました")
 	}
-	// ミュータントの場所は包みがあっても引け、包みの場所はミュータントの場所にならない。
+	// Mutation sites can still be looked up when there are wraps, and the position of a wrap is not
+	// a mutation site.
 	lines := strings.Split(src, "\n")
 	if s := out.SiteAt(out.Overlay[orig], 27, strings.Index(lines[26], "x ")+1); s == nil {
 		t.Errorf("x < 0 の場所が見つかりません: %q", lines[26])
@@ -150,8 +154,9 @@ func TestMapRanges(t *testing.T) {
 	if src := write(in); strings.Contains(src, identSeq+"(") {
 		t.Errorf("包みを外したのに包んでいます:\n%s", src)
 	}
-	// 包みの中の位置は、包みを囲むミュータントの場所(H の return の関数リテラルのゼロ値)を指す(包みを範囲に
-	// 入れると、一番内側の範囲が場所のない包みになり、ビルドのエラーの位置から場所を引けない)。
+	// A position inside a wrap points to the mutation site around the wrap (the zero value of the
+	// function literal that H returns). If wraps counted as ranges, the innermost range would be a
+	// wrap without a site, and the site could not be looked up from the position of a build error.
 	all, err := New([]*Package{p}, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -166,14 +171,14 @@ func TestMapRanges(t *testing.T) {
 	if s := out.SiteAt(out.Overlay[orig], ln+1, strings.Index(allLines[ln], identSeq)+1); s == nil {
 		t.Errorf("包みの中の位置で、囲む場所が見つかりません: %q", allLines[ln])
 	}
-	// 外しても直らなかったときは戻せる。
+	// The wraps can be restored when unwrapping did not help.
 	restore()
 	if in.MapRanges() != 6 || !strings.Contains(write(in), "range _gomutator_seq(m2)") {
 		t.Errorf("戻したのに包みが %d です", in.MapRanges())
 	}
 }
 
-// mapOrderProgram は、_gomutator_seq で回した順を 1 行ずつ出す main です。
+// mapOrderProgram is a main that prints the orders in which _gomutator_seq iterates, one per line.
 const mapOrderProgram = `package main
 
 import (
@@ -288,9 +293,11 @@ func main() {
 }
 `
 
-// TestMapOrderRuntime は、_gomutator_seq が、環境変数 EnvMapOrder がなければ map をそのまま回し、asc ならキーの昇順、
-// desc なら降順に回すことを確かめます。キーは整数、名前付きの map、構造体、interface(nil を含む)、NaN を含む浮動小数点数
-// です。回すあいだに消したキーは飛ばし、書き換えた値はその値で回します。
+// TestMapOrderRuntime checks that _gomutator_seq iterates over a map as is without the environment
+// variable EnvMapOrder, in ascending key order with asc, and in descending key order with desc. The
+// cases are integer keys, a named map type, struct keys, interface keys (including nil) and
+// floating-point keys including NaN. Keys deleted during the iteration are skipped, and values
+// overwritten during it are seen with their new value.
 func TestMapOrderRuntime(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go build を使う")
@@ -315,8 +322,9 @@ func TestMapOrderRuntime(t *testing.T) {
 	run := func(order string) map[string]string {
 		t.Helper()
 		cmd := exec.Command(bin)
-		// 外の gomutator の変数は継がない(gomutator を自分に当てた記録の回で、外の GOMUTATOR_MAPORDER を継ぐと、自然の
-		// 順の行が並んだ順になって落ちた。2026-12-07 の全体の実行)。
+		// Do not inherit the variables of an outer gomutator (in a recording pass of gomutator run
+		// on itself, inheriting the outer GOMUTATOR_MAPORDER made the natural-order lines come out
+		// sorted, and the test failed).
 		for _, kv := range os.Environ() {
 			if name, _, _ := strings.Cut(kv, "="); !strings.EqualFold(name, EnvMapOrder) && !strings.EqualFold(name, EnvRecord) &&
 				!strings.EqualFold(name, EnvActive) {
@@ -343,7 +351,7 @@ func TestMapOrderRuntime(t *testing.T) {
 			"named":  "1a 2b 3c",
 			"struct": "-1z 1a 1b",
 			"any":    "<nil> 1 2 x",
-			"float":  "NaN NaN -2 3 1 1", // NaN の 2 つの順は写した順(決まらない)なので、値を外して比べる
+			"float":  "NaN NaN -2 3 1 1", // the two NaNs come in copy order (unspecified), so compare without their values
 			"edit":   "1 1 2 20 4 4",
 		},
 		"desc": {
@@ -364,19 +372,21 @@ func TestMapOrderRuntime(t *testing.T) {
 			}
 		}
 	}
-	// 自然の順は並べないが、同じキーを回す。
+	// The natural order is not sorted, but it visits the same keys.
 	got := run("")
 	fields := strings.Fields(got["ints"])
 	if len(fields) != 13 || got["named"] == "" {
 		t.Errorf("自然の順: %v", got)
 	}
-	// 自然の順では、包んだ range は割り当てを増やさない(_gomutator_seq と返す関数がインライン化される)。
+	// In natural order a wrapped range adds no allocations (_gomutator_seq and the function it
+	// returns are inlined).
 	if got["allocs"] != "0 0 0" {
 		t.Errorf("自然の順で、包んだ range 1 回の割り当て = %s, want 0", got["allocs"])
 	}
 }
 
-// mapVisitProgram は、引数 range のときだけ包んだ map の range を回す main です(2 回回し、子プロセスでも回す)。
+// mapVisitProgram is a main that iterates over wrapped map ranges only when its argument is range
+// (twice, and also in a child process).
 const mapVisitProgram = `package main
 
 import (
@@ -405,9 +415,10 @@ func main() {
 }
 `
 
-// TestRecordMapRange は、記録のモードで、包んだ map の range を回したテストだけが、記録のファイルに map の行を
-// 1 プロセスに 1 回だけ書くことを確かめます(感染の ID の行と並ぶ。runner は、自然の順の 2 回のどちらでも map の行が
-// なければ、map の順を変えた回を省く)。記録しないときは何も書きません。
+// TestRecordMapRange checks that, in record mode, only a test that iterates over a wrapped map
+// range writes the map line to the recording file, and only once per process (next to the lines
+// with infected IDs; the runner skips the passes that vary the map order if neither of the two
+// natural-order passes has a map line). Nothing is written when not recording.
 func TestRecordMapRange(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go build を使う")
@@ -455,7 +466,7 @@ func TestRecordMapRange(t *testing.T) {
 		return strings.Join(lines, " ")
 	}
 	for _, tc := range []struct{ arg, order, want string }{
-		// 親と子の 2 プロセスで、それぞれ 1 回だけ書く。
+		// Two processes, the parent and the child, write it once each.
 		{"range", "", "5 map map"},
 		{"range", "asc", "5 map map"},
 		{"none", "", "5"},
@@ -467,7 +478,8 @@ func TestRecordMapRange(t *testing.T) {
 	}
 }
 
-// frameSrc は、本体が関数の境目を見る map の range を並べたパッケージです。x < 0 はミュータントの場所。
+// frameSrc is a package with map ranges whose body looks at function boundaries. x < 0 is a
+// mutation site.
 const frameSrc = `package p
 
 import (
@@ -512,10 +524,11 @@ func R(m map[int]int) (x int) {
 }
 `
 
-// TestMapRangesFrame は、本体が(関数リテラルの中を除いて)関数の境目を見る map の range を包まないことを確かめます。
-// 組み込みの recover(defer した関数から直接呼ばないと nil を返す)と、呼び出し元や
-// スタックを見る runtime.Caller、runtime.Callers、runtime.Stack、runtime/debug.Stack、runtime/debug.PrintStack です。
-// 関数リテラルの中の recover と、runtime のほかの名前は数えません。
+// TestMapRangesFrame checks that map ranges whose body (outside function literals) looks at
+// function boundaries are not wrapped. These are the built-in recover (it returns nil unless the
+// deferred function calls it directly) and the functions that look at the caller or the stack:
+// runtime.Caller, runtime.Callers, runtime.Stack, runtime/debug.Stack and runtime/debug.PrintStack.
+// A recover inside a function literal and other names in runtime do not count.
 func TestMapRangesFrame(t *testing.T) {
 	dir := t.TempDir()
 	p := checkPkg(t, dir, frameSrc)

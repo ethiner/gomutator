@@ -7,26 +7,28 @@ import (
 	"strings"
 )
 
-// fileExcluder は、--exclude-files(Config.ExcludeFiles)のパターンに合うファイルを選びます。
+// fileExcluder selects the files that match the patterns of --exclude-files (Config.ExcludeFiles).
 //
-//   - / を含まないパターンは、ファイル名で比べます(*_gen.go、mock_*.go)。./ で始めると、/ を含むパターンです
-//     (./main.go は、基準のディレクトリの main.go だけ)。
-//   - / を含むパターンは、基準のディレクトリ(Config.Dir)からの相対パス(区切りは /)で比べます。** は 0 個以上の
-//     ディレクトリに合います。/ で終わるパターンは、そのディレクトリの下のすべてのファイルです(dir/ は dir/** と同じ)。
-//   - 要素ごとの比べ方は path.Match です。大文字と小文字は区別します。Windows では \ も区切りとして読みます。
+//   - A pattern without / is compared with the file name (*_gen.go, mock_*.go). Starting it with ./
+//     makes it a pattern with / (./main.go is only the main.go of the base directory).
+//   - A pattern with / is compared with the path relative to the base directory (Config.Dir;
+//     separated by /). ** matches zero or more directories. A pattern that ends with / means all
+//     files under that directory (dir/ is the same as dir/**).
+//   - Each element is compared with path.Match. Patterns are case-sensitive. On Windows, \ is
+//     accepted as a separator too.
 type fileExcluder struct {
 	dir      string
 	patterns []filePattern
 }
 
 type filePattern struct {
-	text     string   // 利用者が書いたもの(知らせに使う)
-	segments []string // / で分けたもの。base なら 1 つ
-	base     bool     // ファイル名で比べる
+	text     string   // as written by the user (used in notices)
+	segments []string // split at /; a single element if base is set
+	base     bool     // compare with the file name
 	used     bool
 }
 
-// newFileExcluder は、パターン patterns の fileExcluder を作ります。パターンがなければ nil です。
+// newFileExcluder returns a fileExcluder for patterns, or nil if there are no patterns.
 func newFileExcluder(dir string, patterns []string) (*fileExcluder, error) {
 	if len(patterns) == 0 {
 		return nil, nil
@@ -37,7 +39,8 @@ func newFileExcluder(dir string, patterns []string) (*fileExcluder, error) {
 		if p == "" || path.IsAbs(p) || filepath.IsAbs(text) || filepath.VolumeName(text) != "" {
 			return nil, fmt.Errorf("--exclude-files のパターンが正しくありません: %q(カレントディレクトリからの相対パスか、ファイル名で書いてください)", text)
 		}
-		// ファイル名で比べるかは、./ を外す前に決める(./main.go はカレントディレクトリの main.go だけ)。
+		// Decide whether to compare with the file name before removing ./ (./main.go is only the
+		// main.go of the current directory).
 		base := !strings.Contains(p, "/")
 		if strings.HasSuffix(p, "/") {
 			p += "**"
@@ -54,8 +57,9 @@ func newFileExcluder(dir string, patterns []string) (*fileExcluder, error) {
 	return ex, nil
 }
 
-// match は、ファイル file(絶対パス)がどれかのパターンに合うかを返します。合ったパターンを覚えます(unused のため)。
-// すべてのパターンと比べるので、1 つのファイルに複数のパターンが合えば、どれも使ったことになります。
+// match reports whether file (an absolute path) matches any of the patterns. It remembers the
+// patterns that matched (for unused). It compares with every pattern, so if several patterns match
+// one file, all of them count as used.
 func (ex *fileExcluder) match(file string) bool {
 	var rel []string
 	if r, err := filepath.Rel(ex.dir, file); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
@@ -78,7 +82,8 @@ func (ex *fileExcluder) match(file string) bool {
 	return matched
 }
 
-// matchSegments は、/ で分けたパターン p が、/ で分けたパス s の全体に合うかを返します。** は 0 個以上の要素に合います。
+// matchSegments reports whether the pattern p matches the whole path s, both split at /. ** matches
+// zero or more elements.
 func matchSegments(p, s []string) bool {
 	if len(p) == 0 {
 		return len(s) == 0
@@ -98,7 +103,7 @@ func matchSegments(p, s []string) bool {
 	return ok && matchSegments(p[1:], s[1:])
 }
 
-// unused は、どのファイルにも合わなかったパターンの知らせです(書き誤りに気づけるように)。
+// unused returns notices for the patterns that matched no file (to help the user spot typos).
 func (ex *fileExcluder) unused() []string {
 	if ex == nil {
 		return nil

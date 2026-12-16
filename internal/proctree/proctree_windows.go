@@ -7,7 +7,7 @@ import (
 	"unsafe"
 )
 
-// kernel32 と ntdll は KnownDLLs なので、いつもシステムのフォルダから読み込まれます。
+// kernel32 and ntdll are KnownDLLs, so they are always loaded from the system directory.
 var (
 	kernel32                     = syscall.NewLazyDLL("kernel32.dll")
 	ntdll                        = syscall.NewLazyDLL("ntdll.dll")
@@ -26,7 +26,7 @@ const (
 	jobObjectLimitKillOnJobClose      = 0x00002000
 )
 
-// jobExtendedLimit は JOBOBJECT_EXTENDED_LIMIT_INFORMATION です。
+// jobExtendedLimit is JOBOBJECT_EXTENDED_LIMIT_INFORMATION.
 type jobExtendedLimit struct {
 	PerProcessUserTimeLimit int64
 	PerJobUserTimeLimit     int64
@@ -37,8 +37,8 @@ type jobExtendedLimit struct {
 	Affinity                uintptr
 	PriorityClass           uint32
 	SchedulingClass         uint32
-	// C では BASIC_LIMIT_INFORMATION が 8 バイト境界に揃うが、32 ビットの Go は int64 を 4 バイト境界に
-	// 置くので、その分を詰める(64 ビットでは 0 バイト)。
+	// In C, BASIC_LIMIT_INFORMATION is aligned to 8 bytes, but 32-bit Go aligns int64 to 4 bytes,
+	// so pad the difference (0 bytes on 64-bit).
 	_                     [8 - unsafe.Sizeof(uintptr(0))]byte
 	IoInfo                [6]uint64 // IO_COUNTERS
 	ProcessMemoryLimit    uintptr
@@ -47,13 +47,13 @@ type jobExtendedLimit struct {
 	PeakJobMemoryUsed     uintptr
 }
 
-// tree は、子とその子孫が入った Job Object です。
+// tree is the Job Object that contains the child and its descendants.
 type tree struct {
 	job syscall.Handle
 }
 
-// start は、cmd を止めたまま起動し、Job に入れてから動かします。止めたまま入れるので、子は Job に
-// 入る前に孫を起こせません。
+// start starts cmd suspended, puts it into the job, and then resumes it. Because it is suspended
+// until then, the child cannot start grandchildren before it is in the job.
 func start(cmd *exec.Cmd) (*tree, error) {
 	job, err := newJob()
 	if err != nil {
@@ -65,7 +65,7 @@ func start(cmd *exec.Cmd) (*tree, error) {
 	cmd.SysProcAttr.CreationFlags |= createSuspended
 	cmd.Cancel = func() error {
 		terminateJob(job)
-		// Job に入れる前に時間切れになったときのために、子そのものも止める。
+		// Kill the child itself too, in case of a timeout before it is put into the job.
 		return cmd.Process.Kill()
 	}
 	if err := cmd.Start(); err != nil {
@@ -81,7 +81,7 @@ func start(cmd *exec.Cmd) (*tree, error) {
 	return &tree{job: job}, nil
 }
 
-// stop は、Job に残ったプロセスを全部止めて、Job を閉じます。
+// stop kills all processes that remain in the job and closes the job.
 func (t *tree) stop() {
 	terminateJob(t.job)
 	syscall.CloseHandle(t.job)
@@ -103,7 +103,7 @@ func newJob() (syscall.Handle, error) {
 	return job, nil
 }
 
-// attach は、止めたまま起動したプロセス pid を Job に入れて、動かします。
+// attach puts the process pid, which was started suspended, into the job and resumes it.
 func attach(job syscall.Handle, pid int) error {
 	h, err := syscall.OpenProcess(processSetQuota|syscall.PROCESS_TERMINATE|processSuspendResume, false, uint32(pid))
 	if err != nil {

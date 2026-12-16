@@ -9,7 +9,8 @@ import (
 	"time"
 )
 
-// find は、スコープの名前が scope で終わり、mutator と置換が一致する結果を返します。
+// find returns the results whose scope name ends with scope and whose mutator and replacement
+// match.
 func find(results []MutantResult, scope, mutator, original, replacement string) []MutantResult {
 	var out []MutantResult
 	for _, r := range results {
@@ -21,8 +22,8 @@ func find(results []MutantResult, scope, mutator, original, replacement string) 
 	return out
 }
 
-// TestRunSampleAllMutators は、全種類の mutator で testdata/sample を判定し、
-// testdata/sample/README.md の 2 つの表どおりになることを確かめます。
+// TestRunSampleAllMutators evaluates testdata/sample with every mutator and checks that the results
+// match the two tables in testdata/sample/README.md.
 func TestRunSampleAllMutators(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -53,7 +54,7 @@ func TestRunSampleAllMutators(t *testing.T) {
 	if rep.Builds != 1 || rep.Count(CompileError) != 0 {
 		t.Errorf("ビルド %d 回、CompileError %d, want 1 と 0", rep.Builds, rep.Count(CompileError))
 	}
-	// Survived は ROR の 3 個と、Clamp の return lo だけ。
+	// Only 3 ROR mutants and return lo in Clamp are Survived.
 	var survived []string
 	for _, r := range rep.Results {
 		if r.Status == Survived {
@@ -80,7 +81,7 @@ func TestRunSampleAllMutators(t *testing.T) {
 	}
 }
 
-// trapsModule は、包み方で間違えやすい場所を集めたモジュールです。
+// trapsModule is a module that collects sites that are easy to wrap incorrectly.
 var trapsModule = map[string]string{
 	"go.mod": "module example.com/traps\n\ngo 1.22\n",
 	"a.go": `package traps
@@ -207,8 +208,9 @@ func TestTraps(t *testing.T) {
 `,
 }
 
-// TestRunAllMutatorsTraps は、包み方で間違えやすい場所を含むモジュールで、全種類の mutator を
-// 埋め込んでもビルドが 1 回で通り、CompileError がなく、種類ごとの判定が手で導いた値になることを確かめます。
+// TestRunAllMutatorsTraps checks that a module with sites that are easy to wrap incorrectly builds
+// at the first attempt with every mutator embedded, has no CompileError, and gets the verdicts
+// derived by hand for each mutator.
 func TestRunAllMutatorsTraps(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -238,31 +240,31 @@ func TestRunAllMutatorsTraps(t *testing.T) {
 	checks := []struct {
 		scope, mutator, original, replacement string
 		want                                  Status
-		n                                     int // 当てはまる結果の数
-		line                                  int // 0 でなければ、この行のものだけ
+		n                                     int // number of matching results
+		line                                  int // if not 0, only those on this line
 	}{
 		{"Flag", "COND", "", "true", Killed, 1, 0},
 		{"Flag", "COND", "", "false", Killed, 1, 0},
-		{"Count", "COND", "", "false", Survived, 1, 58}, // i == 100 にはならない
+		{"Count", "COND", "", "false", Survived, 1, 58}, // i == 100 never happens
 		{"Count", "COND", "", "true", Killed, 1, 58},
-		{"Count", "COND", "", "false", Killed, 1, 57}, // for の条件: 1 回も回らず 0
-		{"Count", "COND", "", "true", Killed, 1, 57},  // for の条件: i == 100 で抜けて 200
-		{"Count", "AOR", "+=", "-=", Killed, 1, 61},   // k -= 2 で -6
+		{"Count", "COND", "", "false", Killed, 1, 57}, // for condition: never iterates, returns 0
+		{"Count", "COND", "", "true", Killed, 1, 57},  // for condition: breaks at i == 100, returns 200
+		{"Count", "AOR", "+=", "-=", Killed, 1, 61},   // k -= 2 gives -6
 		{"Half", "ZERO", "", "ゼロ値", Killed, 2, 0},
 		{"Half", "AOR", "/", "*", Killed, 1, 0},
-		{"Find", "ZERO", "", "ゼロ値", Killed, 1, 0}, // return nil はゼロ値なので対象外
+		{"Find", "ZERO", "", "ゼロ値", Killed, 1, 0}, // return nil is already the zero value, so it is not a target
 		{"Pair", "ZERO", "", "ゼロ値", Killed, 2, 0},
 		{"Pair", "AOR", "%", "*", Killed, 1, 0},
 		{"MustPos", "ZERO", "", "ゼロ値", Killed, 1, 0},
-		{"MustPos", "STMT", "", "削除", Killed, 0, 0}, // panic は消さない
+		{"MustPos", "STMT", "", "削除", Killed, 0, 0}, // panic is not deleted
 		{"Count", "STMT", "", "削除", Killed, 1, 0},   // k += 2
-		{"Join", "AOR", "", "-", Killed, 0, 0},      // 文字列の + は対象外
+		{"Join", "AOR", "", "-", Killed, 0, 0},      // + on strings is not a target
 		{"Join", "ZERO", "", "ゼロ値", Killed, 1, 0},
-		{"Adder", "ZERO", "", "ゼロ値", Killed, 2, 0}, // 外側と、関数リテラルの中
+		{"Adder", "ZERO", "", "ゼロ値", Killed, 2, 0}, // the outer one, and the one inside the function literal
 		{"Adder", "AOR", "+", "-", Killed, 1, 0},
 		{"Scale", "AOR", "*", "/", Survived, 1, 0},
 		{"Log", "STMT", "", "削除", Survived, 1, 0},
-		{"Log", "ZERO", "", "ゼロ値", Survived, 1, 0}, // テストは Log(0) だけ
+		{"Log", "ZERO", "", "ゼロ値", Survived, 1, 0}, // the test only calls Log(0)
 	}
 	for _, c := range checks {
 		got := find(rep.Results, c.scope, c.mutator, c.original, c.replacement)
@@ -279,7 +281,7 @@ func TestRunAllMutatorsTraps(t *testing.T) {
 			}
 		}
 	}
-	// 種類ごとに Killed と Survived が 1 つ以上ある。
+	// Every mutator has at least one Killed and one Survived.
 	for _, m := range []string{"ROR", "AOR", "COND", "STMT", "ZERO"} {
 		var k, s int
 		for _, r := range rep.Results {
@@ -296,8 +298,9 @@ func TestRunAllMutatorsTraps(t *testing.T) {
 	}
 }
 
-// TestRunZeroShadowedType は、ZERO で書き写した結果の型が関数の中の変数名に隠される場合に、
-// ビルドの失敗から原因の return を特定して CompileError にし、ほかは判定することを確かめます。
+// TestRunZeroShadowedType checks that, when the result type that ZERO copies is shadowed by a
+// variable name in the function, the return that causes the build failure is identified and becomes
+// CompileError, and the rest are evaluated.
 func TestRunZeroShadowedType(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -357,7 +360,7 @@ func TestAll(t *testing.T) {
 	}
 }
 
-// loopsModule は、for の条件と代入演算子を集めたモジュールです。
+// loopsModule is a module that collects for conditions and assignment operators.
 var loopsModule = map[string]string{
 	"go.mod": "module example.com/loops\n\ngo 1.22\n",
 	"a.go": `package loops
@@ -452,8 +455,9 @@ func TestLoops(t *testing.T) {
 `,
 }
 
-// TestRunLoopsAndAssign は、for の条件と代入演算子の置き換えを、手で導いた判定と比べます。
-// for の条件を true にして止まらなくなるものは Timeout になります。
+// TestRunLoopsAndAssign compares the replacement of for conditions and assignment operators with
+// verdicts derived by hand. Mutants that never stop because their for condition becomes true are
+// Timeout.
 func TestRunLoopsAndAssign(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -468,7 +472,8 @@ func TestRunLoopsAndAssign(t *testing.T) {
 	if rep.Builds != 1 {
 		t.Errorf("ビルドの回数 = %d, want 1", rep.Builds)
 	}
-	// 代入演算子の AOR は Sum の 2 つ、Halve、Bump、Grow、Inc の 6 か所。map の要素と文字列は対象外。
+	// AOR on assignment operators has 6 sites: 2 in Sum, and 1 each in Halve, Bump, Grow and Inc.
+	// Map elements and strings are not targets.
 	aor := map[string]int{}
 	for _, r := range rep.Results {
 		if r.Mutator == "AOR" {
@@ -484,8 +489,9 @@ func TestRunLoopsAndAssign(t *testing.T) {
 			t.Errorf("AOR %s = %d, want %d(全体 %v)", k, aor[k], n, aor)
 		}
 	}
-	// Timeout は、Halve の for の条件を true にしたものと、n /= 2 を消したものの 2 つ。
-	// Survived は、Sum、Halve、Inc の比較を != にしたもの(テストの入力では結果が同じ)。
+	// There are 2 Timeouts: the for condition of Halve replaced with true, and n /= 2 deleted. The
+	// Survived ones are the comparisons in Sum, Halve and Inc replaced with != (the results are the
+	// same for the test inputs).
 	want := map[string]Status{
 		"Halve COND 23:条件→true": Timeout,
 		"Halve STMT 24:文→削除":    Timeout,

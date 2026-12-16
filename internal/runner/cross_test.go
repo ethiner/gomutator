@@ -12,8 +12,8 @@ import (
 	"github.com/ethiner/gomutator/internal/coverage"
 )
 
-// crossModule は、テストのない b を、a のテストだけが通るモジュールです。e2e はテストファイルだけのパッケージで、
-// b.Pos(0) を確かめます。
+// crossModule is a module where b has no tests and only the tests of a cover it. e2e is a package
+// with only test files, and it checks b.Pos(0).
 var crossModule = map[string]string{
 	"go.mod": "module example.com/cross\n\ngo 1.22\n",
 	"b/b.go": `package b
@@ -59,8 +59,9 @@ func TestZero(t *testing.T) {
 `,
 }
 
-// crossWorld は crossModule のテストの世界です(本物のテストで手で導いた判定と同じ)。a.TestSign は Sign と b.Pos を
-// 通り、Pos の >→>= は Sign(5) と Sign(-5) では結果が同じなので通り抜ける。e2e.TestZero は b.Pos を通る。
+// crossWorld is the world of crossModule's tests (the same verdicts as those derived by hand for
+// the real tests). a.TestSign covers Sign and b.Pos, and Pos >→>= gets past it because the result
+// is the same for Sign(5) and Sign(-5). e2e.TestZero covers b.Pos.
 func crossWorld() map[string][]*fakeTest {
 	return map[string][]*fakeTest{
 		"example.com/cross/a": {
@@ -72,18 +73,19 @@ func crossWorld() map[string][]*fakeTest {
 	}
 }
 
-// crossWant は、crossModule の 1 個のミュータントの期待です。
+// crossWant is the expectation for one mutant of crossModule.
 type crossWant struct {
 	status   Status
-	killedBy string // KilledBy。example.com/cross/ は省く
+	killedBy string // KilledBy, without the example.com/cross/ prefix
 }
 
-// crossKey は、ミュータントを「パッケージ/関数:元→置換」で表します(コメントを足しても変わらないよう、行を入れない)。
+// crossKey names a mutant as "package/function:original→replacement" (without the line, so that
+// adding comments does not change it).
 func crossKey(r MutantResult) string {
 	return strings.TrimPrefix(r.PkgPath, "example.com/cross/") + "/" + strings.TrimPrefix(r.Scope, "func ") + ":" + r.Original + "→" + r.Replacement
 }
 
-// checkCross は、ミュータントの判定と、失敗したテストを確かめます。
+// checkCross checks the verdicts of the mutants and the tests that failed.
 func checkCross(t *testing.T, step string, rep *Report, want map[string]crossWant) {
 	t.Helper()
 	if len(rep.Results) != len(want) {
@@ -101,9 +103,10 @@ func checkCross(t *testing.T, step string, rep *Report, want map[string]crossWan
 	}
 }
 
-// crossAll は、--cross-package を付けた ./... の期待です(手で導いた値)。a の 3 個はそのパッケージのテストなので
-// 名前だけ。b の Pos の >→>= 以外の 5 個は a.TestSign で、>→>= は a.TestSign を通り抜けて e2e.TestZero で検出する。
-// Unused はどのテストも通らない。
+// crossAll is the expectation for ./... with --cross-package (derived by hand). The 3 mutants of a
+// are killed by tests of their own package, so only the test name appears. In b, the 5 mutants of
+// Pos other than >→>= are detected by a.TestSign, and >→>= gets past a.TestSign and is detected by
+// e2e.TestZero. No test covers Unused.
 var crossAll = map[string]crossWant{
 	"a/Sign:条件→true":      {Killed, "TestSign"},
 	"a/Sign:条件→false":     {Killed, "TestSign"},
@@ -118,14 +121,16 @@ var crossAll = map[string]crossWant{
 	"b/Unused:return→ゼロ値": {NoCoverage, ""},
 }
 
-// withoutE2E は、crossAll から e2e のテストを使わなかったときの期待です。>→>= は a.TestSign を通り抜けて Survived。
+// withoutE2E is crossAll as expected when the tests of e2e are not used. >→>= gets past a.TestSign
+// and is Survived.
 func withoutE2E() map[string]crossWant {
 	want := maps.Clone(crossAll)
 	want["b/Pos:>→>="] = crossWant{Survived, ""}
 	return want
 }
 
-// crossOff は、--cross-package を付けないときの ./... の期待です。b にはテストがないので、8 個とも NoCoverage。
+// crossOff is the expectation for ./... without --cross-package. b has no tests, so all 8 of its
+// mutants are NoCoverage.
 func crossOff() map[string]crossWant {
 	want := map[string]crossWant{}
 	for k, w := range crossAll {
@@ -137,7 +142,7 @@ func crossOff() map[string]crossWant {
 	return want
 }
 
-// results は、rep の結果を MutantKey から引けるようにします。
+// results indexes the results of rep by MutantKey.
 func results(rep *Report) map[string]MutantResult {
 	got := map[string]MutantResult{}
 	for _, r := range rep.Results {
@@ -148,13 +153,14 @@ func results(rep *Report) map[string]MutantResult {
 
 func newCrossEnv(t *testing.T) *fakeEnv {
 	c := newFakeEnv(t, crossModule, crossWorld())
-	// テスト元とリンク先は go list から決めるので、本物を使う。テストの中の編集は import とファイルの一覧を
-	// 変えないので、パターンごとに 1 回だけ起こして使い回す(ファイルの中身は depHashes が毎回読む)。
+	// Test sources and the packages they link are determined from go list, so use the real one. The
+	// edits in the tests do not change the imports or the list of files, so launch it only once per
+	// pattern and reuse the output (depHashes reads the contents of the files every time).
 	c.f.list = memoList(realToolchain{}.listDeps)
 	return c
 }
 
-// memoList は、go list の出力をパターンごとに覚えて返します。
+// memoList remembers the go list output for each pattern and returns it.
 func memoList(list func(ctx context.Context, dir string, patterns []string) ([]byte, error)) func(ctx context.Context, dir string, patterns []string) ([]byte, error) {
 	var mu sync.Mutex
 	seen := map[string][]byte{}
@@ -173,17 +179,18 @@ func memoList(list func(ctx context.Context, dir string, patterns []string) ([]b
 	}
 }
 
-// crossConfig は、全 mutator で、キャッシュなしの設定です。
+// crossConfig is a configuration with all mutators and no cache.
 func (c *fakeEnv) crossConfig(cross bool, patterns ...string) Config {
 	cfg := c.config(patterns...)
 	cfg.Mutators, cfg.CacheDir, cfg.CrossPackage = nil, "", cross
 	return cfg
 }
 
-// TestRunCrossPackage は、--cross-package を付けたとき、テストのない b のミュータントを、b をリンクする a と、
-// テストファイルだけのパッケージ e2e のテストで判定することと、パターンに入れていないパッケージのテストは
-// 使わないことを確かめます。付けなければ、自分のパッケージのテストだけで判定します(go list は、キャッシュを
-// 使わなくても、テスト元のテストファイルをビルド制約で数えるために起こす)。
+// TestRunCrossPackage checks that, with --cross-package, the mutants of b, which has no tests, are
+// evaluated with the tests of a, which links b, and of e2e, a package with only test files, and
+// that tests of packages not in the patterns are not used. Without the flag, mutants are evaluated
+// only with the tests of their own package (go list is launched even without the cache, to count
+// the test files of the test sources under the build constraints).
 func TestRunCrossPackage(t *testing.T) {
 	parallelRun(t)
 	c := newCrossEnv(t)
@@ -193,7 +200,8 @@ func TestRunCrossPackage(t *testing.T) {
 		return realToolchain{}.listDeps(ctx, dir, patterns)
 	})
 
-	// フラグなしの ./...: ビルドは a の 1 回ずつ、実行は a の 3 個。キャッシュを使わなくても go list は起こす。
+	// ./... without the flag: one build of each kind for a, and runs for the 3 mutants of a. go
+	// list is launched even without the cache.
 	rep, _ := c.runConfig(c.crossConfig(false, "./..."))
 	checkCross(t, "フラグなし", rep, crossOff())
 	expectRuns(t, "フラグなし", rep, 1, 1, 3)
@@ -204,8 +212,8 @@ func TestRunCrossPackage(t *testing.T) {
 		t.Errorf("フラグなし: スコア = %.1f%%, want 27.3%%(11 個中 3 個)", score)
 	}
 
-	// ./...: 切り替え用とカバレッジ用のビルドは a と e2e の 2 回ずつ。実行は a の 3 個、b の Pos の 5 個(a で検出)、
-	// >→>= の 2 回(a で通り抜け、e2e で検出)で 10 回。
+	// ./...: 2 switch builds and 2 coverage builds, for a and e2e. There are 10 runs: 3 mutants of
+	// a, 5 of Pos in b (detected by a), and 2 for >→>= (gets past a, detected by e2e).
 	c.f.takeRuns()
 	rep, _ = c.runConfig(c.crossConfig(true, "./..."))
 	checkCross(t, "./...", rep, crossAll)
@@ -216,7 +224,8 @@ func TestRunCrossPackage(t *testing.T) {
 	if score, _, _ := rep.Score(); score < 81.8 || score > 81.9 {
 		t.Errorf("./...: スコア = %.1f%%, want 81.8%%(11 個中 9 個)", score)
 	}
-	// b の Pos のミュータントは、a.TestSign と e2e.TestZero の両方が通る(テスト元の順に並ぶ)。
+	// Both a.TestSign and e2e.TestZero cover the mutants of Pos in b (listed in the order of the
+	// test sources).
 	for _, r := range rep.Results {
 		if strings.HasSuffix(r.Scope, " Pos") {
 			if got := strings.Join(r.Tests, ","); got != "example.com/cross/a.TestSign,example.com/cross/e2e.TestZero" || r.AllTests {
@@ -224,7 +233,7 @@ func TestRunCrossPackage(t *testing.T) {
 			}
 		}
 	}
-	// >→>= だけが e2e のバイナリで動く。
+	// Only >→>= runs in the binary of e2e.
 	var e2e []string
 	for _, run := range c.f.runs {
 		if run.src == "example.com/cross/e2e" {
@@ -235,12 +244,13 @@ func TestRunCrossPackage(t *testing.T) {
 		t.Errorf("./...: e2e で実行したミュータント = %q", e2e)
 	}
 
-	// ./a ./b: e2e を使わないので、>→>= は Survived。ビルドは a の 1 回ずつ、実行は a の 3 個と Pos の 6 個。
+	// ./a ./b: e2e is not used, so >→>= is Survived. There is one build of each kind for a, and
+	// runs for the 3 mutants of a and the 6 of Pos.
 	rep, _ = c.runConfig(c.crossConfig(true, "./a", "./b"))
 	checkCross(t, "./a ./b", rep, withoutE2E())
 	expectRuns(t, "./a ./b", rep, 1, 1, 9)
 
-	// ./b だけ: b をリンクするテスト元がないので、8 個とも NoCoverage で、何もビルドしない。
+	// ./b only: no test source links b, so all 8 mutants are NoCoverage and nothing is built.
 	rep, _ = c.runConfig(c.crossConfig(true, "./b"))
 	onlyB := map[string]crossWant{}
 	for k := range crossAll {
@@ -252,8 +262,9 @@ func TestRunCrossPackage(t *testing.T) {
 	expectRuns(t, "./b", rep, 0, 0, 0)
 }
 
-// TestRunCrossPackageStaged は、手前のテスト元で全部を検出したら、後ろのテスト元のバイナリをビルドしないことを
-// 確かめます(カバレッジは、判定に使うテストを決めるので測る)。
+// TestRunCrossPackageStaged checks that, when an earlier test source detects everything, the
+// binaries of later test sources are not built (their coverage is still measured, because it
+// decides the tests used for evaluation).
 func TestRunCrossPackageStaged(t *testing.T) {
 	parallelRun(t)
 	c := newCrossEnv(t)
@@ -262,11 +273,13 @@ func TestRunCrossPackageStaged(t *testing.T) {
 	want := maps.Clone(crossAll)
 	want["b/Pos:>→>="] = crossWant{Killed, "a.TestSign"}
 	checkCross(t, "./...", rep, want)
-	// 切り替え用のビルドは a だけ、カバレッジ用は a と e2e。実行は a の 3 個と Pos の 6 個。
+	// The switch build is only for a; the coverage builds are for a and e2e. The runs are for the 3
+	// mutants of a and the 6 of Pos.
 	expectRuns(t, "./...", rep, 1, 2, 9)
 }
 
-// TestRunCrossPackageCache は、ほかのパッケージのテストで判定した結果を、どこまで使い回すかを確かめます。
+// TestRunCrossPackageCache checks how much of the results evaluated with tests of other packages is
+// reused.
 func TestRunCrossPackageCache(t *testing.T) {
 	parallelRun(t)
 	c := newCrossEnv(t)
@@ -280,14 +293,16 @@ func TestRunCrossPackageCache(t *testing.T) {
 	rep := run("./...")
 	checkCross(t, "1 回目", rep, crossAll)
 
-	// 何も変えなければ、何もビルドも実行もしない。
+	// With no changes, nothing is built or run.
 	rep = run("./...")
 	expectRuns(t, "2 回目", rep, 0, 0, 0)
 	checkCross(t, "2 回目", rep, crossAll)
 
-	// b にコメントを足すと、a は 1 段目で使い回す(a のコードのハッシュは AST なので変わらない)。b は e2e のテストだけの
-	// 依存で、テストだけの依存は生のファイルで追うので、e2e のテストが変わったとみなす。b は 2 段目に入り、a.TestSign で
-	// 検出した 5 個は使い回し、e2e.TestZero で検出した >→>= を実行し直す(a で通り抜け、e2e で検出)。
+	// When a comment is added to b, a is reused in stage 1 (the hash of a's code is based on the
+	// AST, so it does not change). b is a test-only dependency of e2e, and test-only dependencies
+	// are tracked by their raw files, so the tests of e2e count as changed. b goes to stage 2,
+	// which reuses the 5 mutants detected by a.TestSign and runs >→>=, detected by e2e.TestZero,
+	// again (gets past a, detected by e2e).
 	c.edit("b/b.go", "package b\n", "// Package b はテスト用です。\npackage b\n")
 	rep = run("./...")
 	checkCross(t, "b のコメント", rep, crossAll)
@@ -300,15 +315,16 @@ func TestRunCrossPackageCache(t *testing.T) {
 		t.Errorf("b のコメント: Pos の使い回し %d / %d, want 5 / 6", r, n)
 	}
 
-	// e2e のテストを変えても、同じく >→>= だけを実行し直す。
+	// Changing the test of e2e also runs only >→>= again.
 	c.edit("e2e/e2e_test.go", "\tif b.Pos(0) {", "\t_ = b.Pos(1)\n\tif b.Pos(0) {")
 	rep = run("./...")
 	checkCross(t, "e2e の編集", rep, crossAll)
 	expectRuns(t, "e2e の編集", rep, 2, 2, 2)
 
-	// a のテストでないコードを変える(Sign は変えないので、a の 3 個は使い回す)。a.TestSign で判定した b の結果は、
-	// a のコードが変わると当てにならないので、使い回さずに実行し直す(a.TestSign で検出した Pos の 5 個)。
-	// e2e.TestZero で検出した >→>= は、e2e のテストもコードも変わっていないので使い回す。
+	// Change the non-test code of a (Sign does not change, so the 3 mutants of a are reused). The
+	// results of b evaluated with a.TestSign cannot be trusted once the code of a changes, so they
+	// are not reused but run again (the 5 mutants of Pos detected by a.TestSign). >→>=, detected by
+	// e2e.TestZero, is reused because neither the tests nor the code of e2e changed.
 	c.edit("a/a.go", "func Sign", "var _ = 0\n\nfunc Sign")
 	rep = run("./...")
 	checkCross(t, "a のコードの編集", rep, crossAll)
@@ -321,14 +337,16 @@ func TestRunCrossPackageCache(t *testing.T) {
 		t.Errorf("a のコードの編集: Pos の使い回し %d / %d, want 1 / 6", r, n)
 	}
 
-	// ./b だけを実行すると、a と e2e のテストを使わないので、それで判定した記録は使わない。
+	// Running only ./b does not use the tests of a and e2e, so the entries evaluated with them are
+	// not used.
 	rep = run("./b")
 	if n := rep.Count(NoCoverage); n != 8 || rep.Reused != 0 {
 		t.Errorf("./b: NoCoverage %d 個、使い回し %d 個, want 8 と 0", n, rep.Reused)
 	}
 	expectRuns(t, "./b", rep, 0, 0, 0)
-	// そのあとの ./... は、a を 1 段目で使い回し、b の Pos の 6 個を実行し直して、もとの判定に戻る
-	// (カバレッジ用と切り替え用は a と e2e、実行は 5 個が a で 1 回ずつ、>→>= が 2 回)。
+	// The following ./... reuses a in stage 1, runs the 6 mutants of Pos in b again, and returns to
+	// the original verdicts (coverage and switch builds for a and e2e; 5 mutants run once each in
+	// a, and >→>= runs twice).
 	rep = run("./...")
 	checkCross(t, "./b のあとの ./...", rep, crossAll)
 	expectRuns(t, "./b のあとの ./...", rep, 2, 2, 7)
@@ -337,8 +355,9 @@ func TestRunCrossPackageCache(t *testing.T) {
 	}
 }
 
-// TestRunCrossPackageToggle は、--cross-package を付け替えたとき、キャッシュでフラグのあるなしの結果を
-// 混ぜないことを確かめます。パッケージのハッシュに印が入るので 1 段目は使えず、2 段目の条件で判定し直します。
+// TestRunCrossPackageToggle checks that toggling --cross-package does not mix the cached results
+// with and without the flag. The package hash includes a mark for the flag, so stage 1 cannot be
+// used, and the stage 2 conditions decide what is evaluated again.
 func TestRunCrossPackageToggle(t *testing.T) {
 	parallelRun(t)
 	c := newCrossEnv(t)
@@ -353,8 +372,9 @@ func TestRunCrossPackageToggle(t *testing.T) {
 	checkCross(t, "フラグなし", rep, crossOff())
 	expectRuns(t, "フラグなし", rep, 1, 1, 3)
 
-	// フラグを付けると、どちらのパッケージも 1 段目では使わない。a の 3 個は、通るテストが同じなので 2 段目で
-	// 使い回す。b の 6 個は、前は NoCoverage(使い回さない)なので実行する(a で 6 回、通り抜けた >→>= を e2e で 1 回)。
+	// With the flag, neither package is used in stage 1. The 3 mutants of a have the same covering
+	// tests, so stage 2 reuses them. The 6 mutants of b were NoCoverage before (which is not
+	// reused), so they are run (6 runs in a, and 1 in e2e for >→>=, which gets past a).
 	rep = run(true)
 	checkCross(t, "フラグあり", rep, crossAll)
 	expectRuns(t, "フラグあり", rep, 2, 2, 7)
@@ -362,7 +382,8 @@ func TestRunCrossPackageToggle(t *testing.T) {
 		t.Errorf("フラグあり: Sign の使い回し %d / %d, want 3 / 3", r, n)
 	}
 
-	// 外すと、また 1 段目では使わない。a は 2 段目で使い回し、b は NoCoverage に戻る。
+	// Without the flag again, stage 1 is again not used. a is reused in stage 2, and b goes back to
+	// NoCoverage.
 	rep = run(false)
 	checkCross(t, "フラグなしに戻す", rep, crossOff())
 	expectRuns(t, "フラグなしに戻す", rep, 0, 1, 0)
@@ -371,8 +392,9 @@ func TestRunCrossPackageToggle(t *testing.T) {
 	}
 }
 
-// TestRunCrossPackageBrokenSource は、ほかのパッケージの判定のためだけに使うテスト元(e2e)が変異なしで落ちたら、
-// 警告を出してそのテスト元を外し、自分のパッケージのテストが落ちるときはこれまでどおり止めることを確かめます。
+// TestRunCrossPackageBrokenSource checks that, when a test source used only to evaluate other
+// packages (e2e) fails with no mutant active, Run emits a warning and drops that test source, and
+// that it still stops as before when the tests of a mutant's own package fail.
 func TestRunCrossPackageBrokenSource(t *testing.T) {
 	parallelRun(t)
 	c := newCrossEnv(t)
@@ -381,20 +403,21 @@ func TestRunCrossPackageBrokenSource(t *testing.T) {
 	cfg.Mutators, cfg.CrossPackage = nil, true
 	rep, _ := c.runConfig(cfg)
 	checkCross(t, "e2e が落ちる", rep, withoutE2E())
-	// e2e は単独でも落ちる(カバレッジを信用しない)ので、その警告も出る。
+	// e2e also fails when run alone (its coverage is not trusted), so that warning is emitted too.
 	wantWarn := baselineFailureWarning("example.com/cross/e2e", "TestZero")
 	if !slices.Contains(rep.Warnings, wantWarn) || !slices.Contains(rep.Warnings, isolatedFailureWarning("example.com/cross/e2e", []string{"TestZero"}, true)) {
 		t.Errorf("警告 = %q", rep.Warnings)
 	}
-	// 外したテスト元のテストは、判定に使ったテストに残さない。
+	// The tests of a dropped test source do not remain in the tests used for the verdict.
 	for _, r := range rep.Results {
 		if crossKey(r) == "b/Pos:>→>=" && strings.Join(r.Tests, ",") != "example.com/cross/a.TestSign" {
 			t.Errorf(">→>=: 判定に使ったテスト = %q", r.Tests)
 		}
 	}
-	// 落ちたテスト元を外した記録は 1 段目で使わない(環境のせいで落ちたのなら、直ったかもしれない)。2 段目で、
-	// a で検出した 5 個は使い回し、>→>= は通るテストの集合(e2e を含む)が記録と違うので、a で実行し直す。
-	// e2e はまた落ちるので外し、警告もまた出す。
+	// Entries made after dropping a failed test source are not used in stage 1 (if it failed
+	// because of the environment, it may be fixed by now). In stage 2, the 5 mutants detected by a
+	// are reused, and >→>= is run again in a because its set of covering tests (which includes e2e)
+	// differs from the entry. e2e fails again, so it is dropped and the warning is emitted again.
 	rep, _ = c.runConfig(cfg)
 	checkCross(t, "2 回目", rep, withoutE2E())
 	expectRuns(t, "2 回目", rep, 2, 2, 1)
@@ -402,7 +425,7 @@ func TestRunCrossPackageBrokenSource(t *testing.T) {
 		t.Errorf("2 回目: 警告 = %q", rep.Warnings)
 	}
 
-	// 自分のパッケージ a のテストが落ちるなら、エラーで止める。
+	// If the tests of the own package, a, fail, stop with an error.
 	c.f.test("example.com/cross/e2e", "TestZero").broken = false
 	c.f.test("example.com/cross/a", "TestSign").broken = true
 	cfg.CacheDir = ""
@@ -411,9 +434,10 @@ func TestRunCrossPackageBrokenSource(t *testing.T) {
 	}
 }
 
-// TestRunCrossPackageReal は、本物の go で、--cross-package の判定を確かめます。偽の実装では確かめられない
-// 次のことに頼るためです: -coverpkg に複数のパッケージを渡したときのプロファイルのファイル名、テストファイルだけの
-// パッケージが go list にどう出るか、a と e2e のテストバイナリに b の変換後のコードが入ること。
+// TestRunCrossPackageReal checks the verdicts of --cross-package with the real go. It relies on the
+// following, which the fake implementation cannot check: the file names in the profile when several
+// packages are passed to -coverpkg, how go list reports a package with only test files, and that
+// the test binaries of a and e2e contain the transformed code of b.
 func TestRunCrossPackageReal(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -421,14 +445,16 @@ func TestRunCrossPackageReal(t *testing.T) {
 	parallelRun(t)
 	dir := t.TempDir()
 	writeModule(t, dir, crossModule)
-	// 本物のテストはどれも速いので、速いテストを外さない決まり(fastTestLimit)を切り、外す道を確かめる。
+	// The real tests are all fast, so turn off the rule that fast tests are never left out
+	// (fastTestLimit), to check the path that leaves tests out.
 	rep, err := Run(context.Background(), Config{Parallel: testParallel, Dir: dir, CrossPackage: true, keepFast: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkCross(t, "./...", rep, crossAll)
-	// b.Pos の >→>= は、a.TestSign(Sign(5) と Sign(-5))では値が変わらないので a では実行せず、e2e.TestZero
-	// (Pos(0))で実行して検出する(前の方式なら 10 回)。
+	// In a.TestSign (Sign(5) and Sign(-5)), the value of b.Pos >→>= does not change, so it is not
+	// run in a; it is run in e2e.TestZero (Pos(0)) and detected (the earlier method would need 10
+	// runs).
 	expectRuns(t, "./...", rep, 2, 2, 9)
 	for _, r := range rep.Results {
 		if crossKey(r) == "b/Pos:>→>=" && (r.Uninfected || !r.Narrowed) {
@@ -437,8 +463,10 @@ func TestRunCrossPackageReal(t *testing.T) {
 	}
 }
 
-// TestRunCrossPackageBrokenSourceRecovers は、変異なしで落ちたテスト元(e2e)を外して判定したあと、ファイルを
-// 変えずに e2e が直ったら(環境のせいで落ちていた)、外した結果を使い回さずに e2e で判定し直すことを確かめます。
+// TestRunCrossPackageBrokenSourceRecovers checks that, after a test source that failed with no
+// mutant active (e2e) was dropped for the evaluation, if e2e works again without any file change
+// (it had failed because of the environment), the results made without it are not reused and e2e is
+// used to evaluate again.
 func TestRunCrossPackageBrokenSourceRecovers(t *testing.T) {
 	parallelRun(t)
 	c := newCrossEnv(t)
@@ -453,17 +481,19 @@ func TestRunCrossPackageBrokenSourceRecovers(t *testing.T) {
 	if len(rep.Warnings) != 0 {
 		t.Errorf("e2e が直った: 警告 = %q", rep.Warnings)
 	}
-	// a は 1 段目で使い回す。b は 2 段目で、a で検出した 5 個を使い回し、>→>= を a と e2e で実行し直す。
+	// a is reused in stage 1. In stage 2, b reuses the 5 mutants detected by a and runs >→>= again
+	// in a and e2e.
 	expectRuns(t, "e2e が直った", rep, 2, 2, 2)
 	if r, n := countReused(results(rep), "Pos"); r != 5 || n != 6 {
 		t.Errorf("e2e が直った: Pos の使い回し %d / %d, want 5 / 6", r, n)
 	}
 }
 
-// TestRunCrossPackagePatternAndImports は、ほかのテスト元 a のテストで判定した b の結果を、a の import 先(c)の
-// 表し方や中身が変わっても使い回すことを確かめます。B の判定に使う a のテストのハッシュに足すのは a 自身のコード
-// だけで、import 先は入れません(自分のパッケージのテストが、呼び出し先の編集を追わないのと同じ近似)。
-// c は宣言だけで、ミュータントを持ちません。
+// TestRunCrossPackagePatternAndImports checks that the results of b evaluated with the tests of
+// another test source, a, are reused even when the representation or the contents of a package that
+// a imports (c) change. Only a's own code is added to the hash of the tests of a used to evaluate
+// b, not the packages it imports (the same approximation as the tests of the own package, which do
+// not track edits of callees). c has only declarations and no mutants.
 func TestRunCrossPackagePatternAndImports(t *testing.T) {
 	parallelRun(t)
 	module := maps.Clone(crossModule)
@@ -482,8 +512,10 @@ func TestRunCrossPackagePatternAndImports(t *testing.T) {
 	rep := run("./...")
 	checkCross(t, "1 回目", rep, crossAll)
 
-	// ファイルを変えずにパターンだけを替えると、c を読み込まなくなり(a のコードのハッシュでの c の表し方が、
-	// 宣言の AST からファイルの中身に変わる)、b は 1 段目で使えないが、2 段目で全部を使い回す。戻しても同じ。
+	// Changing only the patterns, without changing files, means that c is no longer loaded (its
+	// representation in the hash of a's code changes from the AST of the declarations to the
+	// contents of the files), so b cannot be used in stage 1, but stage 2 reuses everything.
+	// Changing back gives the same result.
 	for _, patterns := range [][]string{{"./a", "./b", "./e2e"}, {"./..."}} {
 		step := strings.Join(patterns, " ")
 		rep = run(patterns...)
@@ -496,7 +528,7 @@ func TestRunCrossPackagePatternAndImports(t *testing.T) {
 		}
 	}
 
-	// a の import 先の c を変えても、a のテストで判定した b の結果は使い回す。
+	// Changing c, which a imports, still reuses the results of b evaluated with the tests of a.
 	c.edit("c/c.go", "type T struct{}", "type T struct{ X int }")
 	rep = run("./...")
 	checkCross(t, "c の編集", rep, crossAll)
@@ -505,14 +537,14 @@ func TestRunCrossPackagePatternAndImports(t *testing.T) {
 	}
 }
 
-// TestRunCrossPackageOwnTimeout は、自分のパッケージのテストで Timeout になったものを、後ろのテスト元では
-// 実行しないことを確かめます(検出したものは、そこで判定が決まる)。
+// TestRunCrossPackageOwnTimeout checks that a mutant that became Timeout in the tests of its own
+// package is not run in later test sources (detection settles the verdict).
 func TestRunCrossPackageOwnTimeout(t *testing.T) {
 	parallelRun(t)
 	module := maps.Clone(crossModule)
 	module["b/b_test.go"] = "package b\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) {\n\tif !Pos(1) {\n\t\tt.Fatal(\"Pos\")\n\t}\n}\n"
 	world := crossWorld()
-	// b 自身の TestPos は Pos の >→< で止まらない。a.TestSign はそれを落とす。
+	// b's own TestPos does not terminate with Pos >→<. a.TestSign kills it.
 	world["example.com/cross/b"] = []*fakeTest{{name: "TestPos", covers: []string{"Pos"}, hang: []string{"Pos >→<"}, survive: []string{"Pos >→>=", "Pos >→!="}}}
 	c := newFakeEnv(t, module, world)
 	c.f.list = memoList(realToolchain{}.listDeps)
@@ -529,14 +561,16 @@ func TestRunCrossPackageOwnTimeout(t *testing.T) {
 	}
 }
 
-// TestRunCrossPackageCanceled は、ほかのパッケージのテスト元の変異なしの実行の途中で取り消されたとき、テストが
-// 落ちたと取り違えてそのテスト元を外したり、外した結果を保存したりせずに、エラーで止まることを確かめます。
+// TestRunCrossPackageCanceled checks that, when Run is canceled during the run of another package's
+// test source with no mutant active, it stops with an error, without mistaking this for a test
+// failure and dropping the test source, and without saving results made that way.
 func TestRunCrossPackageCanceled(t *testing.T) {
 	parallelRun(t)
 	c := newCrossEnv(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// e2e は単独で実行するテスト元なので、変異なしの全テストの実行はなく、記録の起動で取り消す。
+	// e2e is a test source whose tests are run alone, so it has no baseline run of all tests;
+	// cancel when the recording is launched.
 	stop := func(pkg string) {
 		if pkg == "example.com/cross/e2e" {
 			cancel()
@@ -548,7 +582,7 @@ func TestRunCrossPackageCanceled(t *testing.T) {
 	if _, err := Run(ctx, cfg); err == nil {
 		t.Fatal("取り消したのにエラーになりません")
 	}
-	// 何も保存していないので、次の実行は全部を判定し直し、e2e も使う。
+	// Nothing was saved, so the next run evaluates everything again and also uses e2e.
 	c.f.onBaseline, c.f.onRecord = nil, nil
 	c.f.takeRuns()
 	rep, _ := c.runConfig(cfg)
@@ -558,17 +592,18 @@ func TestRunCrossPackageCanceled(t *testing.T) {
 	}
 }
 
-// TestRunCrossPackageLongCoverPkg は、リンク先をカンマでつなぐと -coverpkg の上限を超えるとき、読み込みに使った
-// パターンを渡し、判定が変わらないことを確かめます(Windows のコマンドラインは 32767 文字まで)。
+// TestRunCrossPackageLongCoverPkg checks that, when the linked packages joined with commas exceed
+// the limit for -coverpkg, the patterns used for loading are passed instead and the verdicts do not
+// change (the Windows command line is limited to 32767 characters).
 func TestRunCrossPackageLongCoverPkg(t *testing.T) {
 	parallelRun(t)
 	c := newCrossEnv(t)
 	cfg := c.crossConfig(true, "./...")
-	cfg.coverPkgLimit = len("example.com/cross/a") // 1 つなら収まり、2 つ以上つなぐと超える
+	cfg.coverPkgLimit = len("example.com/cross/a") // one package fits, two or more joined do not
 	rep, _ := c.runConfig(cfg)
 	checkCross(t, "./...", rep, crossAll)
 	expectRuns(t, "./...", rep, 2, 2, 10)
-	// a はリンク先が a と b なのでパターンで、e2e は b だけなのでそのまま渡す。
+	// a links a and b, so it gets the patterns; e2e links only b, so that is passed as is.
 	want := map[string][]string{"example.com/cross/a": {"./..."}, "example.com/cross/e2e": {"example.com/cross/b"}}
 	got := map[string][]string{}
 	for bin, links := range c.f.covLinks {
@@ -579,10 +614,12 @@ func TestRunCrossPackageLongCoverPkg(t *testing.T) {
 	}
 }
 
-// TestRunCrossPackageBrokenCover は、ほかのパッケージの判定のためだけに使うテスト元(e2e)のカバレッジ用のビルドか、
-// テストの一覧の取得が失敗したら、変異なしで落ちたときと同じく、警告を出してそのテスト元を外して続けることを
-// 確かめます。外した記録は 1 段目で使わず、直ったら e2e で判定し直します。自分のパッケージのテスト元が失敗したら
-// これまでどおり止め、取り消しは失敗と取り違えません。
+// TestRunCrossPackageBrokenCover checks that, when the coverage build or listing the tests fails
+// for a test source used only to evaluate other packages (e2e), Run emits a warning, drops the test
+// source and continues, the same as when it fails with no mutant active. Entries made without it
+// are not used in stage 1, and once it is fixed, e2e is used to evaluate again. If the test source
+// of a mutant's own package fails, Run stops as before, and a cancellation is not mistaken for a
+// failure.
 func TestRunCrossPackageBrokenCover(t *testing.T) {
 	parallelRun(t)
 	for _, stage := range []string{"build", "list"} {
@@ -604,12 +641,13 @@ func TestRunCrossPackageBrokenCover(t *testing.T) {
 						t.Errorf("%s: >→>=: 判定に使ったテスト = %q", step, r.Tests)
 					}
 				}
-				// 外した記録は 1 段目で使わないので、2 回目も b は 2 段目に入り、e2e のカバレッジをまた試す。
+				// Entries made without e2e are not used in stage 1, so b goes to stage 2 in the
+				// second run as well and tries the coverage of e2e again.
 				if !slices.Contains(c.f.coverBuilds, "example.com/cross/e2e") {
 					t.Errorf("%s: e2e のカバレッジ用のビルドを試していません(%q)", step, c.f.coverBuilds)
 				}
 			}
-			// 直ったら、e2e で判定し直す。
+			// Once fixed, e2e is used to evaluate again.
 			c.f.coverFail = nil
 			rep, _ := c.runConfig(cfg)
 			checkCross(t, "直った", rep, crossAll)
@@ -619,8 +657,9 @@ func TestRunCrossPackageBrokenCover(t *testing.T) {
 		})
 	}
 
-	// go やテストバイナリを起動できないのは、テスト元の失敗ではないので、外して続けずにエラーで止める
-	// (外して続けると、NoCoverage が増えた結果を保存する)。
+	// Not being able to start go or a test binary is not a failure of the test source, so stop with
+	// an error instead of dropping it and continuing (continuing would save results with more
+	// NoCoverage).
 	for _, stage := range []string{"build-start", "list-start"} {
 		t.Run(stage, func(t *testing.T) {
 			c := newCrossEnv(t)
@@ -630,7 +669,7 @@ func TestRunCrossPackageBrokenCover(t *testing.T) {
 			if _, err := Run(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "起動できません") {
 				t.Fatalf("e2e を起動できないときのエラー = %v", err)
 			}
-			// 何も保存していないので、起動できるようになったら、e2e で判定する。
+			// Nothing was saved, so once e2e can be started, it is used to evaluate.
 			c.f.coverFail = nil
 			rep, _ := c.runConfig(cfg)
 			checkCross(t, "起動できるようになった", rep, crossAll)
@@ -662,7 +701,7 @@ func TestRunCrossPackageBrokenCover(t *testing.T) {
 		if _, err := Run(ctx, cfg); err == nil {
 			t.Fatal("取り消したのにエラーになりません")
 		}
-		// 何も保存していないので、次の実行は全部を判定し直し、e2e も使う。
+		// Nothing was saved, so the next run evaluates everything again and also uses e2e.
 		c.f.onCover = nil
 		rep, _ := c.runConfig(cfg)
 		checkCross(t, "取り消しのあと", rep, crossAll)
@@ -672,11 +711,13 @@ func TestRunCrossPackageBrokenCover(t *testing.T) {
 	})
 }
 
-// TestRunCrossPackagePartialBaseline は、ほかのパッケージの判定に使うテスト元(e2e)で、使わないテスト(TestOther)が
-// 変異なしで落ちても e2e を外さず、使うテスト(TestZero)が落ちるときだけ、これまでどおり外して警告を出すことを
-// 確かめます。e2e は単独で実行するテスト元なので、使うテストは記録で単独に通ることを裏付け、変異なしで一緒に実行
-// しません。TestZero が落ちるときは、記録も単独の確かめも落ちるので一緒に実行する単位になり、その組を変異なしで
-// 実行して落ちるので外します。
+// TestRunCrossPackagePartialBaseline checks that, for a test source used to evaluate other packages
+// (e2e), the failure of an unused test (TestOther) with no mutant active does not drop e2e, and
+// that only the failure of a used test (TestZero) drops it with a warning as before. e2e is a test
+// source whose tests are run alone, so the recording backs up that the tests it uses pass alone,
+// and they are not run together with no mutant active. When TestZero fails, both the recording and
+// the alone check fail, so the unit is run together; that set of tests is run with no mutant active
+// and fails, so e2e is dropped.
 func TestRunCrossPackagePartialBaseline(t *testing.T) {
 	parallelRun(t)
 	world := func(broken string) map[string][]*fakeTest {
@@ -695,7 +736,8 @@ func TestRunCrossPackagePartialBaseline(t *testing.T) {
 		return rep, c.f
 	}
 
-	// 使わないテストが落ちる: e2e は変異なしで一緒に実行せず(TestZero は記録で単独に通る)、>→>= を検出する。
+	// An unused test fails: e2e is not run together with no mutant active (the recording shows that
+	// TestZero passes alone), and it detects >→>=.
 	rep, f := run("TestOther")
 	checkCross(t, "TestOther が落ちる", rep, crossAll)
 	if len(rep.Warnings) != 0 {
@@ -711,25 +753,31 @@ func TestRunCrossPackagePartialBaseline(t *testing.T) {
 		t.Errorf("e2e の変異なしの実行 = %q, want なし", e2e)
 	}
 
-	// 使うテストが落ちる: これまでどおり e2e を外す。
+	// A used test fails: e2e is dropped as before.
 	rep, _ = run("TestZero")
 	checkCross(t, "TestZero が落ちる", rep, withoutE2E())
-	// TestZero は記録も単独の確かめも落ちるが、e2e は外したので、一緒に実行する警告は出さない
-	// (外す警告と食い違う)。
+	// TestZero fails both the recording and the alone check, but e2e was dropped, so the warning
+	// about running the tests together is not emitted (it would contradict the warning about
+	// dropping e2e).
 	if want := []string{baselineFailureWarning("example.com/cross/e2e", "TestZero")}; !slices.Equal(rep.Warnings, want) {
 		t.Errorf("TestZero が落ちる: 警告 = %q, want %q", rep.Warnings, want)
 	}
 }
 
-// TestDefaultLimitPartialBaseline は、起動ごとの既定の上限を確かめます。
+// TestDefaultLimitPartialBaseline checks the default per-launch limits.
 //
-//   - 単独の起動(testLimit)は、そのテストの測った時間(切り替え用のバイナリで変異なしに通った時間のほうが長ければ、
-//     そちら)の 3 倍に 5 秒で、テスト元や全テストの実行によりません。
-//   - ほかのテスト元(判定するミュータントのパッケージ自身のテスト元でない)で全テストを一緒に実行する起動
-//     (togetherLimit)は、測った全テストの時間の合計 S と、全テストの変異なしの実行の時間 T の長いほうから、
-//     3 × max(S, T) + 5 秒です。並列の数によりません。一緒の起動の前には全テストの実行が必ず通っているので、T は
-//     いつもあります(T がなければ S だけ)。自分のテスト元の式(P × T)は当てず、今の 3 × S + 5 秒より短くしません。
-//   - 自分のテスト元で一緒に実行する起動は、3 × min(P × T, max(T, S)) + 5 秒です(T は全テストの変異なしの実行の時間)。
+//   - A launch that runs one test alone (testLimit) gets 3 times the measured time of that test (or
+//     the time in which it passed in the switch binary with no mutant active, if longer) plus 5
+//     seconds, regardless of the test source and of the run of all tests.
+//   - A launch that runs all tests together in another test source (not the test source of the
+//     package of the mutants being evaluated) (togetherLimit) gets 3 × max(S, T) + 5 seconds, from
+//     the longer of S, the sum of the measured times of all tests, and T, the time of the baseline
+//     run of all tests. It does not depend on the parallelism. The run of all tests has always
+//     passed before a launch that runs them together, so T is always available (without T, only S
+//     is used). The formula for the own test source (P × T) is not applied, so that the limit is
+//     not shorter than the current 3 × S + 5 seconds.
+//   - A launch that runs all tests together in the own test source gets 3 × min(P × T, max(T, S)) +
+//     5 seconds (T is the time of the baseline run of all tests).
 func TestDefaultLimitPartialBaseline(t *testing.T) {
 	s := &testSource{cov: &coverage.Map{Tests: []string{"TestA", "TestB", "TestC"},
 		Durations: map[string]time.Duration{"TestA": time.Second, "TestB": 2 * time.Second, "TestC": 4 * time.Second}}}
@@ -748,7 +796,8 @@ func TestDefaultLimitPartialBaseline(t *testing.T) {
 		}
 	}
 	for _, own := range []bool{false, true} {
-		// 自分のテスト元で T(3 秒)があっても、測った時間 2 秒は下げない(T で抑えるのは切り替え用のバイナリの時間だけ)
+		// Even if T (3 seconds) is available in the own test source, the measured time of 2 seconds
+		// is not lowered (T caps only the time in the switch binary).
 		if got, want := testLimit(s, "TestB", own), 3*2*time.Second+5*time.Second; got != want {
 			t.Errorf("単独の起動、全テストの実行あり(own %v): 上限 = %v, want %v", own, got, want)
 		}
@@ -757,22 +806,24 @@ func TestDefaultLimitPartialBaseline(t *testing.T) {
 		parallel int
 		want     time.Duration
 	}{
-		{0, 3*3*time.Second + 5*time.Second}, // 並列の数がなければ 1 とみなす(T)
-		{1, 3*3*time.Second + 5*time.Second}, // P × T = 3 秒
-		{2, 3*6*time.Second + 5*time.Second}, // P × T = 6 秒
-		{6, 3*7*time.Second + 5*time.Second}, // P × T = 18 秒は max(T, S) = 7 秒を超えない
+		{0, 3*3*time.Second + 5*time.Second}, // no parallelism counts as 1 (T)
+		{1, 3*3*time.Second + 5*time.Second}, // P × T = 3 seconds
+		{2, 3*6*time.Second + 5*time.Second}, // P × T = 6 seconds
+		{6, 3*7*time.Second + 5*time.Second}, // P × T = 18 seconds is capped at max(T, S) = 7 seconds
 	} {
 		if got := togetherLimit(s, true, tc.parallel); got != tc.want {
 			t.Errorf("自分のテスト元、並列 %d: 上限 = %v, want %v", tc.parallel, got, tc.want)
 		}
 	}
-	// T が S より長いときは、P × T を T までしか縮めない(3T+5 より短くしない)。
+	// When T is longer than S, P × T is reduced no further than to T (the limit is not shorter than
+	// 3T+5).
 	s.took = 10 * time.Second
 	if got, want := togetherLimit(s, true, 2), 3*10*time.Second+5*time.Second; got != want {
 		t.Errorf("自分のテスト元、T > S: 上限 = %v, want %v(T の 3 倍に 5 秒)", got, want)
 	}
-	// ほかのテスト元でも、T が S より長ければ T を使う(切り替え用のバイナリで全テストが S の 3 倍を超えても、変異なし
-	// の一緒の起動を時間切れにしない)。
+	// For another test source too, T is used if it is longer than S (so that the launch that runs
+	// all tests together with no mutant active does not time out even if they take more than 3
+	// times S in the switch binary).
 	for _, p := range []int{1, 2, 6} {
 		if got, want := togetherLimit(s, false, p), 3*10*time.Second+5*time.Second; got != want {
 			t.Errorf("ほかのテスト元、T > S、並列 %d: 上限 = %v, want %v(T の 3 倍に 5 秒)", p, got, want)
@@ -780,9 +831,9 @@ func TestDefaultLimitPartialBaseline(t *testing.T) {
 	}
 }
 
-// scopeModule は、crossModule の b に、Pos を通る自分のテスト TestPos を足したモジュールです。TestPos は Pos の
-// >→>= を見逃し(a.TestSign も見逃し、e2e.TestZero は検出する)。Unused は、b のテストは通らず、a.TestSign が通って
-// 検出します(偽の世界の決めごと)。
+// scopeModule is crossModule with a test of b's own, TestPos, which covers Pos. TestPos misses Pos
+// >→>= (a.TestSign misses it too, and e2e.TestZero detects it). Unused is not covered by the tests
+// of b; a.TestSign covers and detects it (a convention of the fake world).
 func scopeModule() (map[string]string, map[string][]*fakeTest) {
 	module := maps.Clone(crossModule)
 	module["b/b_test.go"] = "package b\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) {\n\tif !Pos(1) {\n\t\tt.Fatal(\"Pos\")\n\t}\n}\n"
@@ -792,12 +843,13 @@ func scopeModule() (map[string]string, map[string][]*fakeTest) {
 	return module, world
 }
 
-// TestRunCrossPackageScope は、--cross-package の 2 つの範囲を確かめます。全部の範囲(既定)では、自分のテストで
-// 生き残ったものも、ほかのテスト元で判定します。速い範囲(Config.CrossUncovered。--cross-package=uncovered)では、
-// 自分のテストが通るミュータントは自分のテストだけで判定し(生き残ってもほかのテスト元で実行しない)、ほかのテスト元の
-// カバレッジも測りません。
-// 範囲を付け替えたら、前の範囲の結果を黙って使いません(1 段目は範囲ごとに分け、2 段目は判定に使うテストの集合で
-// 確かめ直す)。
+// TestRunCrossPackageScope checks the two modes of --cross-package. In full mode (the default),
+// mutants that survive the tests of their own package are also evaluated with the other test
+// sources. In fast mode (Config.CrossUncovered, --cross-package=uncovered), mutants covered by the
+// tests of their own package are evaluated only with those tests (even if they survive, they are
+// not run in other test sources), and the coverage of the other test sources is not measured for
+// them either. After switching modes, the results of the previous mode are not silently used (stage
+// 1 separates the modes, and stage 2 rechecks with the set of tests used for the verdict).
 func TestRunCrossPackageScope(t *testing.T) {
 	parallelRun(t)
 	module, world := scopeModule()
@@ -806,7 +858,7 @@ func TestRunCrossPackageScope(t *testing.T) {
 	run := func(all bool) *Report {
 		t.Helper()
 		cfg := c.config("./b", "./a", "./e2e")
-		// 全部の範囲は既定(CrossUncovered を付けない)。
+		// Full mode is the default (without CrossUncovered).
 		cfg.Mutators, cfg.CrossPackage, cfg.CrossUncovered = nil, true, !all
 		c.f.takeRuns()
 		rep, _ := c.runConfig(cfg)
@@ -832,8 +884,9 @@ func TestRunCrossPackageScope(t *testing.T) {
 		return out
 	}
 
-	// 速い範囲で、自分のテストが全部を通るとき(ROR だけ。Pos のミュータントだけになる)は、ほかのテスト元の
-	// カバレッジを測らない(e2e は b の判定にしか使わない)。キャッシュは使わない。
+	// In fast mode, when the own tests cover everything (with ROR only, which leaves only the
+	// mutants of Pos), the coverage of the other test sources is not measured (e2e is used only to
+	// evaluate b). The cache is not used.
 	cfg := c.crossConfig(true, "./b", "./e2e")
 	cfg.Mutators, cfg.CrossUncovered = []string{"ROR"}, true
 	c.f.takeRuns()
@@ -842,8 +895,9 @@ func TestRunCrossPackageScope(t *testing.T) {
 		t.Errorf("速い範囲(ROR だけ): e2e のカバレッジを測った(%q)", c.f.coverBuilds)
 	}
 
-	// 速い範囲: >→>= は TestPos だけで判定して Survived。自分のテストが通る Pos のミュータントは、ほかのテスト元で
-	// 実行しない。自分のテストが通らない Unused は、a のテストで判定する。
+	// Fast mode: >→>= is evaluated only with TestPos and is Survived. The mutants of Pos, which the
+	// own tests cover, are not run in other test sources. Unused, which the own tests do not cover,
+	// is evaluated with the tests of a.
 	rep := run(false)
 	checkCross(t, "速い範囲", rep, fast)
 	if got := ranElsewhere(); len(got) != 0 {
@@ -855,14 +909,16 @@ func TestRunCrossPackageScope(t *testing.T) {
 		}
 	}
 
-	// 全部の範囲に付け替える: >→>= を a と e2e で判定し直し、e2e で検出する(速い範囲の Survived を使い回さない)。
+	// Switch to full mode: >→>= is evaluated again with a and e2e, and e2e detects it (the Survived
+	// of fast mode is not reused).
 	rep = run(true)
 	checkCross(t, "全部の範囲", rep, all)
 	if got := ranElsewhere(); !slices.Equal(got, []string{"example.com/cross/a", "example.com/cross/e2e"}) {
 		t.Errorf("全部の範囲: b のミュータントをほかで実行したテスト元 = %q", got)
 	}
 
-	// 速い範囲に戻す: e2e で検出した Killed を使い回さず、TestPos だけで判定し直して Survived。
+	// Back to fast mode: the Killed detected by e2e is not reused; >→>= is evaluated again with
+	// TestPos only and is Survived.
 	rep = run(false)
 	checkCross(t, "速い範囲に戻す", rep, fast)
 	if got := c.f.takeRuns(); !slices.Equal(got, []string{"Pos 3:>→>="}) {
@@ -870,7 +926,8 @@ func TestRunCrossPackageScope(t *testing.T) {
 	}
 }
 
-// orderModule は、テストのない b と c を、テストファイルだけのパッケージ e2e のテストが通るモジュールです。
+// orderModule is a module where b and c have no tests and are covered by the tests of e2e, a
+// package with only test files.
 var orderModule = map[string]string{
 	"go.mod": "module example.com/order\n\ngo 1.22\n",
 	"b/b.go": "package b\n\nfunc Pos(x int) bool { return x > 0 }\n",
@@ -879,11 +936,12 @@ var orderModule = map[string]string{
 		"func TestSetup(t *testing.T) { b.Pos(1); c.Neg(1) }\n\nfunc TestUse(t *testing.T) { c.Neg(1) }\n\nfunc TestOther(t *testing.T) {}\n",
 }
 
-// TestRunCrossPackageOrderAcrossBatches は、ほかのテスト元のテストどうしが順に依存していても、判定はテストを
-// 1 本ずつ単独で実行するので、順の依存で落ちないことを確かめます。e2e の
-// TestUse は、TestSetup のあとに動くと落ちます(どちらも単独では通る)。前の形(一緒に実行する)では、c の束で
-// TestUse が変異と関係なく落ちるので、警告を出して c の判定に e2e を使いませんでした。いまは TestUse を単独で実行し、
-// 変異で落ちたときだけ Killed にします(TestUse は c の変異をどれも検出する)。
+// TestRunCrossPackageOrderAcrossBatches checks that, even if the tests of another test source
+// depend on their order, the order dependency causes no failures, because mutants are evaluated
+// with each test run alone. TestUse in e2e fails if it runs after TestSetup (both pass alone). With
+// the earlier design (running them together), TestUse failed in the batch of c regardless of the
+// mutation, so a warning was emitted and e2e was not used to evaluate c. Now TestUse is run alone,
+// and a mutant is Killed only if the mutation makes it fail (TestUse detects every mutation of c).
 func TestRunCrossPackageOrderAcrossBatches(t *testing.T) {
 	parallelRun(t)
 	world := map[string][]*fakeTest{
@@ -916,12 +974,14 @@ func TestRunCrossPackageOrderAcrossBatches(t *testing.T) {
 	}
 }
 
-// TestRunCrossPackageOrderCacheMatchesNoCache は、テストどうしが順に依存するテスト元があっても、キャッシュありの
-// 判定が --no-cache と同じになることを確かめます。e2e の TestOrder は、
-// TestUnused のあとに動くと落ちます。1 回目は ROR だけ(Pos のミュータントだけで、束は TestZero だけを使う)、
-// 2 回目はファイルを変えずに全部を判定します。同じミュータントの判定が、一緒に判定するミュータントで変わっては
-// いけません(Pos のミュータントは TestZero で、Unused のミュータントは TestOrder と TestUnused を 1 本ずつ単独で
-// 実行して判定する。前の形では、Unused のミュータントは一緒に実行すると落ちるので、警告を出して e2e を使わなかった)。
+// TestRunCrossPackageOrderCacheMatchesNoCache checks that, even with a test source whose tests
+// depend on their order, the verdicts with the cache are the same as with --no-cache. TestOrder in
+// e2e fails if it runs after TestUnused. The first run uses ROR only (only the mutants of Pos, and
+// the batch uses only TestZero), and the second run evaluates everything without changing any file.
+// The verdict of a mutant must not depend on which mutants are evaluated with it (the mutants of
+// Pos are evaluated with TestZero, and those of Unused with TestOrder and TestUnused, each run
+// alone; in the earlier design, the tests failed when run together for the mutants of Unused, so a
+// warning was emitted and e2e was not used).
 func TestRunCrossPackageOrderCacheMatchesNoCache(t *testing.T) {
 	parallelRun(t)
 	world := func() map[string][]*fakeTest {
@@ -941,7 +1001,7 @@ func TestRunCrossPackageOrderCacheMatchesNoCache(t *testing.T) {
 	}
 	c := newFakeEnv(t, crossModule, world())
 	c.f.list = memoList(realToolchain{}.listDeps)
-	cfg := c.config("./b", "./e2e") // ROR だけ
+	cfg := c.config("./b", "./e2e") // ROR only
 	cfg.CrossPackage = true
 	c.runConfig(cfg)
 	cfg.Mutators = nil

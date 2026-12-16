@@ -11,16 +11,19 @@ import (
 	"strings"
 )
 
-// DefaultSkipCalls は、STMT で消さない呼び出しの既定です(CLI の --skip-calls を省いたとき)。log と log/slog の
-// ログだけです。診断のためのログは、消してもテストで見分けにくく、見分けたい振る舞いでもないため、Survived の
-// 雑音になります。受け手か引数の式に副作用を持ち得る文は、合っても外しません(PureOperands)。
+// DefaultSkipCalls is the default set of calls that STMT does not delete (used when --skip-calls is
+// omitted). It covers only logging with log and log/slog. Deleting a diagnostic log call is hard to
+// detect with tests and is not a behavior worth detecting, so it would only add noise as Survived.
+// A statement whose receiver or arguments may have side effects is not left out even if it matches
+// (PureOperands).
 //
-// 次のものは入れません。
-//   - fmt.Print*: CLI(main パッケージ)の出力や、Example の // Output: で見る出力そのものです。
-//     外すときは --skip-calls default,fmt.Print* と書きます。
-//   - fmt.Fprint*: HTTP の応答やファイルへの書き込みなど、本当の出力のことが多い。
-//   - log.Fatal*、log.Panic*(と Logger の同じメソッド): プログラムを止めるので、消すと制御の流れが変わる。
-//   - log.SetOutput、slog.SetDefault などの設定: 出力そのものではない。
+// The following are not included.
+//   - fmt.Print*: this is the actual output of a CLI (package main) or the output that an Example
+//     checks. To leave it out, pass --skip-calls default,fmt.Print*.
+//   - fmt.Fprint*: often real output, such as an HTTP response or a write to a file.
+//   - log.Fatal* and log.Panic* (and the same methods of Logger): they stop the program, so
+//     deleting them changes the control flow.
+//   - Configuration such as log.SetOutput and slog.SetDefault: not output itself.
 var DefaultSkipCalls = []string{
 	"log.Print*",
 	"log.Logger.Print*",
@@ -29,8 +32,8 @@ var DefaultSkipCalls = []string{
 	"log/slog.Warn*",
 	"log/slog.Error*",
 	"log/slog.Log*",
-	// Logger はログを書くメソッドだけです(With、Enabled などは入れない。Logger.* だと、これからの Go で足される
-	// メソッドまで黙って外すため)。
+	// For Logger, only the methods that write logs are listed (not With, Enabled, and so on;
+	// Logger.* would also silently leave out methods added in future versions of Go).
 	"log/slog.Logger.Debug*",
 	"log/slog.Logger.Info*",
 	"log/slog.Logger.Warn*",
@@ -38,14 +41,15 @@ var DefaultSkipCalls = []string{
 	"log/slog.Logger.Log*",
 }
 
-// 呼び出しのパターンの特別な値です。
+// Special values for call patterns.
 const (
 	SkipCallsDefault = "default" // DefaultSkipCalls
-	SkipCallsNone    = "none"    // 何も外さない
+	SkipCallsNone    = "none"    // leave nothing out
 )
 
-// ExpandSkipCalls は、--skip-calls の値(カンマで分けたもの)の default を DefaultSkipCalls に広げ、パターンを
-// 確かめて、重ならないように並べて返します。none だけなら空です。
+// ExpandSkipCalls expands default in the values of --skip-calls (already split at commas) to
+// DefaultSkipCalls, checks the patterns, and returns them without duplicates. The result for none
+// alone is empty.
 func ExpandSkipCalls(values []string) ([]string, error) {
 	out := []string{}
 	none := false
@@ -75,9 +79,9 @@ func ExpandSkipCalls(values []string) ([]string, error) {
 	return out, nil
 }
 
-// checkCallPattern は、呼び出しのパターン p を確かめます。p は、パッケージパスの全体(log/slog)か、
-// 「パッケージパス.名前」(fmt.Print*、log.Logger.Print*)です。名前はメソッドなら「型.メソッド」で、path.Match の
-// パターンを使えます。パッケージパスには使えません。
+// checkCallPattern checks the call pattern p, which is either a whole package path (log/slog) or
+// "package path.name" (fmt.Print*, log.Logger.Print*). For a method, the name is "type.method". The
+// name may be a path.Match pattern, but the package path may not.
 func checkCallPattern(p string) error {
 	if p == "" {
 		return fmt.Errorf("空のパターンがあります(カンマが続いていないか確かめてください)")
@@ -94,9 +98,10 @@ func checkCallPattern(p string) error {
 	return nil
 }
 
-// splitPattern は、パターン p をパッケージパスの部分と、その後ろ(「.名前」。なければ空)に分けます。境目は、最後の / の
-// あとの最初の . です(gopkg.in/yaml.v3 のような、最後の要素に . があるパスは、全体で書けば合います。Match は実際の
-// パッケージパスで比べるので、境目の読み違いは起きない)。
+// splitPattern splits the pattern p into the package path and the rest (".name", or empty if there
+// is none) at the first . after the last / (a path whose last element contains a ., such as
+// gopkg.in/yaml.v3, matches when written as a whole; Match compares with the actual package path,
+// so misreading the boundary does no harm).
 func splitPattern(p string) (pkg, rest string) {
 	slash := strings.LastIndexByte(p, '/') + 1
 	if i := strings.IndexByte(p[slash:], '.'); i >= 0 {
@@ -105,15 +110,15 @@ func splitPattern(p string) (pkg, rest string) {
 	return p, ""
 }
 
-// CallMatcher は、STMT で消さない呼び出し先を選びます。合ったパターンと、見た呼び出し先のパッケージを覚えるので
-// (Unused)、並行には使えません。
+// CallMatcher selects the callees that STMT does not delete. It remembers the patterns that matched
+// and the packages of the callees it has seen (Unused), so it must not be used concurrently.
 type CallMatcher struct {
 	patterns []string
-	used     map[string]bool // 呼び出し先に合ったパターン
-	seen     map[string]bool // Match に渡された呼び出し先のパッケージパス
+	used     map[string]bool // patterns that matched a callee
+	seen     map[string]bool // package paths of the callees passed to Match
 }
 
-// NewCallMatcher は、パターン(ExpandSkipCalls で広げたもの)の CallMatcher を作ります。
+// NewCallMatcher returns a CallMatcher for the patterns (as expanded by ExpandSkipCalls).
 func NewCallMatcher(patterns []string) (*CallMatcher, error) {
 	for _, p := range patterns {
 		if err := checkCallPattern(p); err != nil {
@@ -123,10 +128,11 @@ func NewCallMatcher(patterns []string) (*CallMatcher, error) {
 	return &CallMatcher{patterns: patterns, used: map[string]bool{}, seen: map[string]bool{}}, nil
 }
 
-// Match は、関数 f がパターンのどれかに合うかを返します。パッケージパスは完全に一致するものだけで、名前は、
-// 関数なら「名前」、メソッドなら「受け手の型.名前」(ポインターと型引数は外す)で比べます。名前は . で区切った
-// 要素ごとに path.Match で比べるので、* は . を越えません(Inc* は IncomeReport.Save のメソッドに合わない。
-// メソッドは 型.名前 と書いたときだけ合う)。合ったパターンはすべて覚えます(Unused)。
+// Match reports whether the function f matches any of the patterns. The package path must match
+// exactly. The name compared is "name" for a function and "receiver type.name" for a method
+// (without pointers and type arguments). Names are compared with path.Match one element at a time,
+// split at ., so * does not go past a . (Inc* does not match methods of IncomeReport such as Save;
+// a method matches only if written as type.name). All patterns that match are remembered (Unused).
 func (m *CallMatcher) Match(f *types.Func) bool {
 	if m == nil || f == nil || f.Pkg() == nil {
 		return false
@@ -148,7 +154,7 @@ func (m *CallMatcher) Match(f *types.Func) bool {
 	return matched
 }
 
-// matchName は、パターン p が「pkg.名前」の形で、名前の部分が name に合うかを返します。
+// matchName reports whether the pattern p has the form "pkg.name" and its name part matches name.
 func matchName(p, pkg, name string) bool {
 	rest, ok := strings.CutPrefix(p, pkg+".")
 	if !ok {
@@ -166,9 +172,10 @@ func matchName(p, pkg, name string) bool {
 	return true
 }
 
-// Unused は、Match のどの呼び出し先にも合わなかったパターンの知らせです(既定のリストのパターンは除く。ログを書かない
-// プロジェクトで、毎回知らせないため)。書き誤りに気づけるようにします。パッケージの名前で書いたらしいパターン
-// (slog.Info)には、見た呼び出し先のパッケージパスから、パスで書いた形(log/slog.Info)を勧めます。
+// Unused returns notices for the patterns that matched no callee passed to Match (except those in
+// the default list, so that projects that write no logs do not get notices every time). They help
+// the user spot typos. For a pattern that seems to use the name of a package (slog.Info), it
+// suggests the form with the path (log/slog.Info), based on the package paths of the callees seen.
 func (m *CallMatcher) Unused() []string {
 	if m == nil {
 		return nil
@@ -187,8 +194,9 @@ func (m *CallMatcher) Unused() []string {
 	return out
 }
 
-// suggest は、パッケージの部分に / のないパターン p(slog.Info)について、その名前で終わる、見たパッケージパスで
-// 書き直した形(log/slog.Info)を返します。なければ空です。
+// suggest returns, for a pattern p whose package part has no / (slog.Info), the form rewritten with
+// a package path that was seen and ends with that name (log/slog.Info), or an empty string if there
+// is none.
 func (m *CallMatcher) suggest(p string) string {
 	pkg, rest := splitPattern(p)
 	if strings.Contains(pkg, "/") {
@@ -202,8 +210,9 @@ func (m *CallMatcher) suggest(p string) string {
 	return ""
 }
 
-// CallName は、関数 f をパターンと同じ形(パッケージパス.名前。メソッドは パッケージパス.型.名前)で返します。
-// --skip-calls で外した文を、どの呼び出しで外したか示すのに使います。
+// CallName returns the function f in the same form as the patterns (package path.name, or package
+// path.type.name for a method). It is used to show which call caused a statement to be left out by
+// --skip-calls.
 func CallName(f *types.Func) string {
 	f = f.Origin()
 	name, _ := funcName(f)
@@ -213,7 +222,8 @@ func CallName(f *types.Func) string {
 	return f.Pkg().Path() + "." + name
 }
 
-// funcName は、関数 f の名前(メソッドなら「受け手の型.名前」)を返します。受け手が名前のない型のときは false です。
+// funcName returns the name of the function f ("receiver type.name" for a method). It returns false
+// if the receiver is of an unnamed type.
 func funcName(f *types.Func) (string, bool) {
 	sig, _ := f.Type().(*types.Signature)
 	if sig == nil || sig.Recv() == nil {
@@ -229,11 +239,11 @@ func funcName(f *types.Func) (string, bool) {
 	return "", false
 }
 
-// Callee は、呼び出し call の呼び出し先の関数(メソッドを含む)を返します。関数の値や組み込み、型の変換を呼ぶ
-// ときは nil です。
+// Callee returns the function (or method) called by call. It returns nil when call calls a function
+// value or a builtin, or is a type conversion.
 func Callee(call *ast.CallExpr, info *types.Info) *types.Func {
 	fun := ast.Unparen(call.Fun)
-	// 型引数を明示した呼び出し(F[int](x))。
+	// A call with explicit type arguments (F[int](x)).
 	switch e := fun.(type) {
 	case *ast.IndexExpr:
 		fun = ast.Unparen(e.X)
@@ -253,13 +263,17 @@ func Callee(call *ast.CallExpr, info *types.Info) *types.Func {
 	return f
 }
 
-// PureOperands は、呼び出し call の受け手と引数の式(型引数を含む)に、副作用を持ち得るものがないかを返します。
-// 副作用を持ち得るのは、関数の呼び出し(型の変換と、len などの副作用のない組み込みを除く)と、チャネルの受信と、
-// 関数リテラルです。関数リテラルは、中を見ずに副作用を持ち得るとみなします(ロガーや LogValue から呼ばれ得て、本体の
-// 代入や送信も状態を変えるため)。型の情報がなくて決められないものも、
-// 副作用を持ち得るとみなします。panic し得る式(型アサーション、割り算、範囲外、nil の参照)と、ロガーが中で呼ぶ
-// メソッド(String、Error、LogValue)は見ません(どちらもまれなので、外すほうに倒す)。STMT で消さない呼び出しの文を、この式がすべて純粋なものに限るのに使います
-// (log.Println("drop", q.Pop()) の文を消すと、q.Pop() の状態の変化も消えるので、テストが見分けられる)。
+// PureOperands reports whether nothing in the receiver and argument expressions (including type
+// arguments) of call can have side effects. What can have side effects are function calls (other
+// than type conversions and builtins without side effects such as len), channel receives, and
+// function literals. A function literal is taken to have side effects without looking inside,
+// because the logger or LogValue may call it, and assignments and sends in its body also change
+// state. Anything that cannot be decided for lack of type information is also taken to have side
+// effects. Expressions that may panic (type assertions, division, out-of-range indexes, nil
+// dereferences) and the methods that the logger calls internally (String, Error, LogValue) are not
+// considered (both are rare, so this errs toward leaving the statement out). It is used to leave
+// out call statements from STMT only when all of these expressions are pure (deleting the statement
+// log.Println("drop", q.Pop()) also removes the state change of q.Pop(), which tests can detect).
 func PureOperands(call *ast.CallExpr, info *types.Info) bool {
 	exprs := slices.Clone(call.Args)
 	fun := ast.Unparen(call.Fun)
@@ -274,7 +288,8 @@ func PureOperands(call *ast.CallExpr, info *types.Info) bool {
 	switch e := fun.(type) {
 	case *ast.Ident:
 	case *ast.SelectorExpr:
-		// パッケージの修飾子(log.Println の log)は評価しない。ほかは受け手の式(getLogger().Info の getLogger())。
+		// A package qualifier (log in log.Println) is not evaluated. Anything else is a receiver
+		// expression (getLogger() in getLogger().Info).
 		if id, ok := ast.Unparen(e.X).(*ast.Ident); !ok || !isPkgName(info, id) {
 			exprs = append(exprs, e.X)
 		}
@@ -289,14 +304,16 @@ func PureOperands(call *ast.CallExpr, info *types.Info) bool {
 	return true
 }
 
-// pureBuiltins は、副作用のない組み込み関数です(unsafe の関数を含む)。append(元の配列に書くことがある)、copy、
-// delete、clear、close、panic、print、println、recover は入れません。
+// pureBuiltins holds the builtins without side effects (including the functions of unsafe). It does
+// not include append (which may write to the original array), copy, delete, clear, close, panic,
+// print, println, and recover.
 var pureBuiltins = map[string]bool{
 	"len": true, "cap": true, "min": true, "max": true, "complex": true, "real": true, "imag": true, "new": true, "make": true,
 	"Sizeof": true, "Alignof": true, "Offsetof": true, "Add": true, "Slice": true, "SliceData": true, "String": true, "StringData": true,
 }
 
-// pureExpr は、式 e が、関数の呼び出し(型の変換と副作用のない組み込みを除く)とチャネルの受信を含まないかを返します。
+// pureExpr reports whether the expression e contains no function calls (other than type conversions
+// and builtins without side effects) and no channel receives.
 func pureExpr(e ast.Expr, info *types.Info) bool {
 	pure := true
 	ast.Inspect(e, func(n ast.Node) bool {
@@ -317,7 +334,8 @@ func pureExpr(e ast.Expr, info *types.Info) bool {
 	return pure
 }
 
-// pureCall は、呼び出し call が、型の変換か、副作用のない組み込みの呼び出しかを返します(引数は見ない)。
+// pureCall reports whether call is a type conversion or a call to a builtin without side effects
+// (its arguments are not examined).
 func pureCall(call *ast.CallExpr, info *types.Info) bool {
 	if tv, ok := info.Types[call.Fun]; ok && tv.IsType() {
 		return true
@@ -336,7 +354,7 @@ func pureCall(call *ast.CallExpr, info *types.Info) bool {
 	return ok && pureBuiltins[b.Name()]
 }
 
-// isPkgName は、識別子 id がパッケージの名前(import した名前)かを返します。
+// isPkgName reports whether the identifier id is the name of an (imported) package.
 func isPkgName(info *types.Info, id *ast.Ident) bool {
 	_, ok := info.Uses[id].(*types.PkgName)
 	return ok

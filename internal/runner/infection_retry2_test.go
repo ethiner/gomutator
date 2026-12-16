@@ -7,10 +7,11 @@ import (
 	"time"
 )
 
-// このファイルは、カバレッジの測定で落ちたテストの確かめ直しの細かい場合
-// (確かめ直したテストの上限と、判定を使い回すときの警告)を確かめるテストです。
+// This file tests edge cases of retrying tests that failed during coverage measurement: the limits
+// of retried tests, reused entries, and when the warning is repeated.
 
-// limitsOf は、テスト元 src のテストバイナリで、関数 fn のミュータントを実行した起動の上限を返します。
+// limitsOf returns the limits of the launches that ran mutants of the function fn with the test
+// binary of the test source src.
 func (f *fakeToolchain) limitsOf(src, fn string) []time.Duration {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -23,22 +24,25 @@ func (f *fakeToolchain) limitsOf(src, fn string) []time.Duration {
 	return out
 }
 
-// TestRunCoverRetryLimitQuickFail は、測定の回がすぐ落ちたテスト(落ちた回の時間が短い)でも、上限に負荷の余裕が入る
-// ことを確かめます。確かめ直しの回は負荷がない(同時に 1 つだけ)ので、その時間に測定の並列の数を掛けた値を使います。
-// 2 回の長いほうだけでは、落ちた回が 0.1 秒、確かめ直しが 3 秒なら 3 秒になり、負荷の下で測ったほかのテストより
-// 余裕のない上限になる(偽の Timeout。黙って高く出る)。
+// TestRunCoverRetryLimitQuickFail checks that the limit leaves room for load even for a test that
+// failed quickly during measurement (the failed pass was short). The retry runs without load (one
+// test at a time), so its time is multiplied by the parallelism of the measurement. If only the
+// longer of the two passes were used, a test that failed in 0.1s and took 3s in the retry would
+// count as 3s, and its limit would have less room than those of tests measured under load (false
+// Timeouts, silently inflating the score).
 func TestRunCoverRetryLimitQuickFail(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
 	world["example.com/inf"][0].took = 2 * time.Second // TestA
-	world["example.com/inf"][1].took = 3 * time.Second // TestB の確かめ直しの回
+	world["example.com/inf"][1].took = 3 * time.Second // retry of TestB
 	world["example.com/inf"][1].coverFlaky, world["example.com/inf"][1].coverFlakyTook = true, 100*time.Millisecond
 	c := newFakeEnv(t, infModule, world)
 	c.cacheDir = ""
 	cfg := c.config()
 	cfg.Parallel = 2
 	c.runConfig(cfg)
-	// TestB の起動の上限は 3×(3 秒×2)+5 秒(確かめ直しの回の時間に並列の数 2 を掛ける)、TestA は 3×2 秒+5 秒。
+	// The limit of launches of TestB is 3×(3s×2) + 5s (the time of the retry multiplied by the
+	// parallelism, 2), and that of TestA is 3×2s + 5s.
 	want := map[string]time.Duration{"TestB": 3*(6*time.Second) + 5*time.Second, "TestA": 3*(2*time.Second) + 5*time.Second}
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()
@@ -57,9 +61,10 @@ func TestRunCoverRetryLimitQuickFail(t *testing.T) {
 	}
 }
 
-// TestRunCoverRetryLimitCross は、--cross-package のほかのテスト元(own でない。上限の下限も測った時間の和)でも、
-// 確かめ直したテストの時間に負荷の余裕が入ることを確かめます。e2e の TestZero は測定の回が
-// 0.1 秒で落ち、確かめ直しで 3 秒です。b の Pos の >→>= は a.TestSign を通り抜けて e2e で判定します。
+// TestRunCoverRetryLimitCross checks that the time of a retried test includes room for load in the
+// other test sources of --cross-package too (not own; the floor of the limit is also the sum of the
+// measured times). TestZero of e2e fails after 0.1s during measurement and takes 3s in the retry.
+// Pos >→>= of b survives a.TestSign and is evaluated with e2e.
 func TestRunCoverRetryLimitCross(t *testing.T) {
 	parallelRun(t)
 	c := newCrossEnv(t)
@@ -69,7 +74,8 @@ func TestRunCoverRetryLimitCross(t *testing.T) {
 	cfg.Mutators, cfg.CrossPackage, cfg.Parallel = nil, true, 2
 	rep, _ := c.runConfig(cfg)
 	checkCross(t, "e2e が測定ですぐ落ちた", rep, crossAll)
-	// TestZero の起動の上限は、確かめ直しの回の 3 秒に並列の数 2 を掛けた 6 秒の 3 倍に 5 秒。
+	// The limit of launches of TestZero is 3 times 6s (the 3s of the retry multiplied by the
+	// parallelism, 2), plus 5s.
 	want := 3*(6*time.Second) + 5*time.Second
 	limits := c.f.limitsOf("example.com/cross/e2e", "Pos")
 	if len(limits) == 0 {
@@ -82,9 +88,11 @@ func TestRunCoverRetryLimitCross(t *testing.T) {
 	}
 }
 
-// TestRunCoverRetryWarningStage2 は、確かめ直しで通ったテストで出した判定を、次の回に 2 段目で使い回すとき、その回の
-// 測定でテストが一発で通っても、確かめ直しの警告を出し直すことを確かめます。
-// 使い回す判定は、揺れたテストで出したものだからです。そのあとの 1 段目でも出します。判定し直したときは出しません。
+// TestRunCoverRetryWarningStage2 checks that when the next run reuses in stage 2 a verdict obtained
+// with a test that passed the retry, the retry warning is repeated even if the test passed its
+// measurement on the first try in that run, because the reused verdict was obtained with the flaky
+// test. The warning is given in the stage 1 run after that too, but not once the mutants are
+// evaluated again.
 func TestRunCoverRetryWarningStage2(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -94,7 +102,8 @@ func TestRunCoverRetryWarningStage2(t *testing.T) {
 	if rep, _ := c.run(); !slices.Equal(rep.Warnings, []string{want}) {
 		t.Fatalf("1 回目の警告 = %q, want [%q]", rep.Warnings, want)
 	}
-	// 2 回目: TestB は測定で一発で通る。Neg のファイルだけを変えて 2 段目に入り、Pos の判定は使い回す。
+	// Second run: TestB passes its measurement on the first try. Only Neg in the file changes, so
+	// this is stage 2, and the verdicts of Pos are reused.
 	c.f.test("example.com/inf", "TestB").coverFlaky = false
 	c.edit("inf.go", "func Neg(x int) bool { return x < 0 }", "func Neg(x int) bool { return 0 > x }")
 	rep, got := c.run()
@@ -107,18 +116,22 @@ func TestRunCoverRetryWarningStage2(t *testing.T) {
 	if rep, _ := c.run(); !slices.Equal(rep.Warnings, []string{want}) {
 		t.Errorf("3 回目(1 段目)の警告 = %q, want [%q]", rep.Warnings, want)
 	}
-	// 4 回目: Pos を変えて判定し直す(TestB は一発で通る)。警告は出さない。
+	// Fourth run: change Pos so that it is evaluated again (TestB passes on the first try). No
+	// warning is given.
 	c.edit("inf.go", "func Pos(x int) bool { return x > 0 }", "func Pos(x int) bool { return x > 0 && x < 1000 }")
 	if rep, _ := c.run(); len(rep.Warnings) != 0 {
 		t.Errorf("4 回目(判定し直した)の警告 = %q, want なし", rep.Warnings)
 	}
 }
 
-// TestRunCoverRetryWarningPartial は、一部のミュータントしか判定しない回(partial。注釈で止めたものがある)のあとも、
-// 判定しなかった記録が使ったテストの確かめ直しの警告を、キャッシュに残すことを確かめます。
-// 2 回目に Pos を注釈で止めると、Pos の記録は 1 回目のまま残るのに、警告は 2 回目のもの(TestB は一発で通った)で
-// 上書きして消していました。3 回目に注釈を外すと、Pos の 1 回目の判定を 2 段目で使い回すのに、揺れたテストで出した
-// 判定である警告を出さなかった。判定し直した記録だけが使ったテストの警告は残しません。
+// TestRunCoverRetryWarningPartial checks that after a run that evaluates only some of the mutants
+// (partial, because a directive ignores some), the cache keeps the retry warnings of the tests used
+// by the entries that were not evaluated. When a directive ignored Pos in the second run, the
+// entries of Pos stayed as they were after the first run, but the warnings were overwritten with
+// those of the second run (where TestB passed on the first try) and lost. When the directive was
+// removed in the third run, stage 2 reused the first run's verdicts of Pos without warning that
+// they had been obtained with a flaky test. Warnings for tests used only by entries that were
+// evaluated again are not kept.
 func TestRunCoverRetryWarningPartial(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -128,7 +141,8 @@ func TestRunCoverRetryWarningPartial(t *testing.T) {
 	if rep, _ := c.run(); !slices.Equal(rep.Warnings, []string{want}) {
 		t.Fatalf("1 回目の警告 = %q, want [%q]", rep.Warnings, want)
 	}
-	// 2 回目: TestB は測定で一発で通る。Pos を注釈で止め、Neg を変えて判定する。
+	// Second run: TestB passes its measurement on the first try. Ignore Pos with a directive, and
+	// change Neg so that it is evaluated.
 	c.f.test("example.com/inf", "TestB").coverFlaky = false
 	c.edit("inf.go", "func Pos(x int) bool { return x > 0 }", "//gomutator:ignore all テスト\nfunc Pos(x int) bool { return x > 0 }")
 	c.edit("inf.go", "func Neg(x int) bool { return x < 0 }", "func Neg(x int) bool { return 0 > x }")
@@ -139,12 +153,13 @@ func TestRunCoverRetryWarningPartial(t *testing.T) {
 	if len(rep.Warnings) != 0 {
 		t.Errorf("2 回目(Pos は判定しない)の警告 = %q, want なし", rep.Warnings)
 	}
-	// 何も変えずにもう一度回すと 1 段目で使い回す。出す警告は 2 回目と同じ(残した警告は、2 段目で判定を使い回す
-	// ときだけ出す)。
+	// Running again with no change reuses everything in stage 1. The warnings are the same as in
+	// the second run (the kept warning is given only when stage 2 reuses the verdicts).
 	if rep, _ := c.run(); len(rep.Warnings) != 0 {
 		t.Errorf("2 回目と同じ入力の回(1 段目)の警告 = %q, want なし(2 回目と同じ)", rep.Warnings)
 	}
-	// 3 回目: 注釈を外す。Pos は 1 回目の判定を 2 段目で使い回すので、警告を出し直す。
+	// Third run: remove the directive. Stage 2 reuses the first run's verdicts of Pos, so the
+	// warning is repeated.
 	c.edit("inf.go", "//gomutator:ignore all テスト\n", "")
 	rep, got = c.run()
 	if r := byName(got)["Pos >→<"]; !r.Reused {
@@ -153,10 +168,13 @@ func TestRunCoverRetryWarningPartial(t *testing.T) {
 	if !slices.Equal(rep.Warnings, []string{want}) {
 		t.Errorf("3 回目(注釈を外して 2 段目で使い回す)の警告 = %q, want [%q]", rep.Warnings, want)
 	}
-	// 判定し直した記録だけが使ったテストの警告は残さない。1 回目のあと、Neg を注釈で止めて TestB を変えると、Pos は
-	// 一発で通る TestB で判定し直し(Pos を変えるとミュータントの Key が変わり、前の記録が別の Key で残るので、
-	// テストを変える)、止めた Neg の記録が使うのは TestC だけです。注釈を外して Pos と Neg の記録を 2 段目で使い回す
-	// 回に、TestB の警告を出しません(前回の警告を丸ごと残すと出る)。
+	// Warnings for tests used only by entries that were evaluated again are not kept. If, after the
+	// first run, Neg is ignored with a directive and TestB is changed, Pos is evaluated again with
+	// TestB, which passes on the first try, and the only test used by the entries of the ignored
+	// Neg is TestC. (Changing Pos instead would change the Key of its mutants and leave the
+	// previous entries under the old Keys, so the test is changed.) The run that removes the
+	// directive and reuses the entries of Pos and Neg in stage 2 does not give the warning about
+	// TestB (it would if all previous warnings were kept).
 	world = infWorld()
 	world["example.com/inf"][1].coverFlaky = true
 	c = newFakeEnv(t, infModule, world)

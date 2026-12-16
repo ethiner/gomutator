@@ -1,44 +1,44 @@
 # sample
 
-gomutator の動作確認用の対象モジュールです。親のモジュールとは別の `go.mod` を持っています。Go は `testdata` 配下を `./...` に含めないので、gomutator 本体の `go test ./...` には影響しません。
+A target module for checking how gomutator works. It has its own `go.mod`, separate from the parent module. Go does not include anything under `testdata` in `./...`, so it does not affect `go test ./...` of gomutator itself.
 
 ```bash
 cd testdata/sample
 go test ./...
 ```
 
-## 境界をずらす変異で期待する結果
+## Expected results for mutations that shift a boundary
 
-`<` を `>` に変えるなど、向きを反対にする変異はすべて Killed になるはずです。下の表は、境界を 1 つずらす変異だけを挙げています。
+All mutations that reverse the direction of a comparison, such as `<` to `>`, should be Killed. The table below lists only the mutations that shift a boundary by one.
 
-| 場所 | 変異 | 期待 | 理由 |
+| Place | Mutation | Expected | Reason |
 |---|---|---|---|
-| `Clamp` の `x < lo` | `<` → `<=` | Survived(等価) | `x == lo` のとき、どちらも `lo` を返す |
-| `Clamp` の `x > hi` | `>` → `>=` | Survived(等価) | `x == hi` のとき、どちらも `hi` を返す |
-| `IsAdult` の `age >= 18` | `>=` → `>` | Survived(テストの抜け) | 18 歳ちょうどを試していない |
-| `Discount` の `total >= 10000` | `>=` → `>` | Killed | 10000 円ちょうどを試している |
+| `x < lo` in `Clamp` | `<` → `<=` | Survived (equivalent) | When `x == lo`, both return `lo` |
+| `x > hi` in `Clamp` | `>` → `>=` | Survived (equivalent) | When `x == hi`, both return `hi` |
+| `age >= 18` in `IsAdult` | `>=` → `>` | Survived (gap in the tests) | Exactly 18 is not tested |
+| `total >= 10000` in `Discount` | `>=` → `>` | Killed | Exactly 10000 yen is tested |
 
-`Clamp` の 2 つは、どんなテストを書いても検出できない等価ミュータントです。等価ミュータントの例として残しています(等価ミュータントを除外する仕組みはなく、Survived として数えます)。
+The two in `Clamp` are equivalent mutants, which no test can detect. They are kept as examples of equivalent mutants (gomutator has no mechanism to exclude equivalent mutants and counts them as Survived).
 
-## ほかの変異で期待する結果
+## Expected results for other mutations
 
-比較演算子の置き換え(ROR、20 個)のほかに、次の 14 個ができます。全部で 34 個です。文の削除(STMT)の対象になる文と、`for` の条件と代入演算子(`+=` など)はありません。
+Besides the replacements of comparison operators (ROR, 20 mutants), there are the following 14, for a total of 34. There are no statements that statement deletion (STMT) applies to, no conditions of `for`, and no assignment operators (such as `+=`).
 
-| 場所 | 変異 | 期待 | 理由 |
+| Place | Mutation | Expected | Reason |
 |---|---|---|---|
-| `Clamp` の `if x < lo` | 条件を true | Killed | `Clamp(5, 0, 10)` が 0 になる |
-| `Clamp` の `if x < lo` | 条件を false | Killed | `Clamp(-5, 0, 10)` が -5 になる |
-| `Clamp` の `if x > hi` | 条件を true | Killed | `Clamp(5, 0, 10)` が 10 になる |
-| `Clamp` の `if x > hi` | 条件を false | Killed | `Clamp(15, 0, 10)` が 15 になる |
-| `Discount` の `if total >= 10000` | 条件を true | Killed | `Discount(9999)` が 9000 になる |
-| `Discount` の `if total >= 10000` | 条件を false | Killed | `Discount(10000)` が 10000 になる |
-| `Clamp` の `return lo` | ゼロ値 | Survived(テストの抜け) | テストは `lo` にいつも 0 を渡すので、0 を返しても同じ |
-| `Clamp` の `return hi` | ゼロ値 | Killed | `Clamp(15, 0, 10)` が 0 になる |
-| `Clamp` の `return x` | ゼロ値 | Killed | `Clamp(5, 0, 10)` が 0 になる |
-| `IsAdult` の `return age >= 18` | ゼロ値 | Killed | `IsAdult(20)` が false になる |
-| `Discount` の `return total - total/10` | ゼロ値 | Killed | `Discount(10000)` が 0 になる |
-| `Discount` の `return total` | ゼロ値 | Killed | `Discount(9999)` が 0 になる |
-| `Discount` の `total - total/10` | `-` → `+` | Killed | `Discount(10000)` が 11000 になる |
-| `Discount` の `total/10` | `/` → `*` | Killed | `Discount(10000)` が -90000 になる |
+| `if x < lo` in `Clamp` | condition → true | Killed | `Clamp(5, 0, 10)` becomes 0 |
+| `if x < lo` in `Clamp` | condition → false | Killed | `Clamp(-5, 0, 10)` becomes -5 |
+| `if x > hi` in `Clamp` | condition → true | Killed | `Clamp(5, 0, 10)` becomes 10 |
+| `if x > hi` in `Clamp` | condition → false | Killed | `Clamp(15, 0, 10)` becomes 15 |
+| `if total >= 10000` in `Discount` | condition → true | Killed | `Discount(9999)` becomes 9000 |
+| `if total >= 10000` in `Discount` | condition → false | Killed | `Discount(10000)` becomes 10000 |
+| `return lo` in `Clamp` | zero value | Survived (gap in the tests) | The tests always pass 0 as `lo`, so returning 0 makes no difference |
+| `return hi` in `Clamp` | zero value | Killed | `Clamp(15, 0, 10)` becomes 0 |
+| `return x` in `Clamp` | zero value | Killed | `Clamp(5, 0, 10)` becomes 0 |
+| `return age >= 18` in `IsAdult` | zero value | Killed | `IsAdult(20)` becomes false |
+| `return total - total/10` in `Discount` | zero value | Killed | `Discount(10000)` becomes 0 |
+| `return total` in `Discount` | zero value | Killed | `Discount(9999)` becomes 0 |
+| `total - total/10` in `Discount` | `-` → `+` | Killed | `Discount(10000)` becomes 11000 |
+| `total/10` in `Discount` | `/` → `*` | Killed | `Discount(10000)` becomes -90000 |
 
-全体では Survived が 4 個(ROR の 3 個と `return lo`)、ほかは Killed です。
+In total, 4 mutants are Survived (3 of ROR and `return lo`), and the rest are Killed.

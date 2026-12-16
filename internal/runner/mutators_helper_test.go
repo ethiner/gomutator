@@ -10,22 +10,24 @@ import (
 	"github.com/ethiner/gomutator/internal/mutators"
 )
 
-// rorOnly は、ほかの mutator を足す前に書いたテストで使う mutator です。ミュータントの個数を決め打ちしているので、
-// 比較演算子の置き換えだけに固定します。
+// rorOnly is the list of mutators for tests written before the other mutators were added. They
+// hard-code the number of mutants, so they are limited to replacing comparison operators.
 var rorOnly = []string{mutators.RORName}
 
-// runSlots は、Run を呼ぶテストを同時にいくつまで動かすかです。testParallel は、本物の go を通す
-// テストで、1 回の Run が同時に起動するテストバイナリの数です。
+// runSlots limits how many tests that call Run may run at the same time. testParallel is the number
+// of test binaries that one Run launches at the same time, in tests that go through the real go.
 //
-// gomutator を自分に当てると、このパッケージのテストバイナリが --parallel の数だけ同時に動きます。
-// 上限がないと、1 本の中で数百のプロセスを起こし、2026-11-27 に 20 本同時でページングファイルが
-// 足りなくなって、ほとんどのテストが失敗しました。
+// When gomutator is run on itself, as many test binaries of this package as --parallel run at the
+// same time. Without a limit, each of them starts hundreds of processes. On 2026-11-27, with 20 of
+// them at once, the page file ran out and most of the tests failed.
 //
-// 枠の数は、環境変数 GOMUTATOR_TEST_SLOTS(1 以上の整数)で変えられます。既定は 4 です。
-// gomutator を自分に当てるときは 1 にします。既定の上限の下限は、変異なしの実行を 1 本だけで測った時間から
-// 決まるので、テストを並べて速くするほど下限が縮み、同時に動かしたときに上限を
-// 超えるためです。gomutator は親の環境変数をテストバイナリに渡すので、
-// 変異なしの実行とミュータントの実行の両方に効きます。
+// The number of slots can be changed with the environment variable GOMUTATOR_TEST_SLOTS (an integer
+// of at least 1). The default is 4. Set it to 1 when running gomutator on itself. The floor of the
+// default limit comes from the time of a baseline run measured with only one binary running, so the
+// faster the tests become by running in parallel, the lower the floor gets, and the limit is
+// exceeded when several binaries run at the same time. gomutator passes the environment variables
+// of its parent to the test binaries, so the setting applies both to the baseline run and to the
+// runs with a mutant active.
 var runSlots = make(chan struct{}, slotCount())
 
 func slotCount() int {
@@ -37,14 +39,15 @@ func slotCount() int {
 
 const testParallel = 4
 
-// failed は、parallelRun で動かしたテストのどれかが失敗したことを表します。
+// failed is set when any test started with parallelRun has failed.
 var failed atomic.Bool
 
-// parallelRun は t を t.Parallel にし、Run を呼ぶテストの枠が空くまで待ちます。
+// parallelRun makes t a parallel test (t.Parallel) and waits until a slot for tests that call Run
+// is free.
 //
-// -test.failfast は、t.Parallel で止まっているテストを止めません。gomutator はミュータントを
-// -test.failfast で実行するので、ほかのテストが失敗したあとに枠が空いたテストは飛ばします
-// (飛ばさないと、Killed のミュータントでも全テストを待つ)。
+// -test.failfast does not stop tests that are paused in t.Parallel. gomutator runs mutants with
+// -test.failfast, so tests that get a slot after another test has failed are skipped (otherwise
+// even a Killed mutant would wait for all tests).
 func parallelRun(t *testing.T) {
 	t.Helper()
 	t.Parallel()

@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-// checkPkg は src を型検査して Package を作ります。src は dir/p.go に書き出します。
+// checkPkg type-checks src and returns it as a Package. It writes src to dir/p.go.
 func checkPkg(t *testing.T, dir, src string) *Package {
 	t.Helper()
 	path := filepath.Join(dir, "p.go")
@@ -34,7 +34,7 @@ func checkPkg(t *testing.T, dir, src string) *Package {
 	return &Package{PkgPath: "example.com/p", Name: "p", Dir: dir, Fset: fset, Files: []*ast.File{f}, Types: tp, Info: info}
 }
 
-// typeCheck は変換後のファイルとランタイムファイルを合わせて型検査します。
+// typeCheck type-checks the transformed files together with the runtime file.
 func typeCheck(t *testing.T, files map[string][]byte) {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -69,12 +69,12 @@ func TestInstrumentNested(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 外側の比較が先に ID 0 から 4、内側の比較が ID 5 から 9 を受け取る。
+	// The outer comparison comes first and gets IDs 0 to 4; the inner one gets IDs 5 to 9.
 	const wantLine = "\treturn _gomutator_cmp(0, 0, g(_gomutator_cmp(5, 0, a , b)) , c)\n"
 	if !strings.Contains(string(got), wantLine) {
 		t.Errorf("変換後のソース:\n%s\n次の行を含むはず:\n%s", got, wantLine)
 	}
-	// 行の数が変わらないので、元のソースと行番号が対応する。
+	// The number of lines does not change, so line numbers match the original source.
 	if strings.Count(string(got), "\n") != strings.Count(src, "\n") {
 		t.Errorf("行の数が変わりました")
 	}
@@ -85,7 +85,7 @@ func TestInstrumentNested(t *testing.T) {
 	}
 	typeCheck(t, map[string][]byte{"p.go": got, RuntimeFileName: rtSrc})
 
-	// 元ファイルは書き換えない。
+	// The original file is not modified.
 	if b, _ := os.ReadFile(orig); string(b) != src {
 		t.Errorf("元ファイルが書き換えられました")
 	}
@@ -196,8 +196,8 @@ func TestWriteOverlay(t *testing.T) {
 	}
 }
 
-// TestWriteSubset は、一部の比較だけを埋め込んでも ID が変わらず、ランタイムファイルは
-// 残ることを確かめます。
+// TestWriteSubset checks that embedding only some of the comparisons does not change the IDs, and
+// that the runtime file stays.
 func TestWriteSubset(t *testing.T) {
 	const src = "package p\n\nfunc F(a, b int) bool { return a < b }\n\nfunc G(a, b int) bool { return a > b }\n"
 	dir := t.TempDir()
@@ -217,7 +217,7 @@ func TestWriteSubset(t *testing.T) {
 	orig := filepath.Join(dir, "p.go")
 	rt := filepath.Join(dir, RuntimeFileName)
 
-	// 2 つ目だけ埋め込む。ID は 5 のまま。
+	// Embed only the second one. Its ID is still 5.
 	out, err := in.Write(t.TempDir(), func(s *Site) bool { return s.ID == 5 })
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +230,8 @@ func TestWriteSubset(t *testing.T) {
 		t.Errorf("変換後のソース:\n%s", got)
 	}
 
-	// どれも埋め込まなくても、ランタイムファイルは足す(比較のせいでない失敗を見分けるため)。
+	// The runtime file is added even when nothing is embedded (to identify failures not caused by
+	// the comparisons).
 	out, err = in.Write(t.TempDir(), func(*Site) bool { return false })
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +244,8 @@ func TestWriteSubset(t *testing.T) {
 	}
 }
 
-// TestSiteAt は、変換後のファイルの行と列から、それを含む一番内側の比較を返すことを確かめます。
+// TestSiteAt checks that SiteAt returns the innermost comparison that contains a line and column of
+// the transformed file.
 func TestSiteAt(t *testing.T) {
 	const src = "package p\n\nfunc g(b bool) int {\n\tif b {\n\t\treturn 1\n\t}\n\treturn 0\n}\n\nfunc F(a, b, c int) bool {\n\treturn g(a < b) < c\n}\n"
 	dir := t.TempDir()
@@ -258,14 +260,14 @@ func TestSiteAt(t *testing.T) {
 	}
 	orig := filepath.Join(dir, "p.go")
 	dst := out.Overlay[orig]
-	// 11 行目は「\treturn _gomutator_cmp(0, 0, g(_gomutator_cmp(5, 0, a , b)) , c)」。
+	// Line 11 is "\treturn _gomutator_cmp(0, 0, g(_gomutator_cmp(5, 0, a , b)) , c)".
 	line := "\treturn _gomutator_cmp(0, 0, g(_gomutator_cmp(5, 0, a , b)) , c)"
 	col := func(sub string) int { return strings.Index(line, sub) + 1 }
 	tests := []struct {
 		name string
 		file string
 		col  int
-		want int // Site.ID。-1 は見つからない
+		want int // Site.ID; -1 means not found
 	}{
 		{"外側の呼び出しの始まり", dst, col("_gomutator_cmp(0"), 0},
 		{"内側の呼び出しの始まり", dst, col("_gomutator_cmp(5"), 5},
@@ -307,9 +309,10 @@ func TestNewOldGoVersion(t *testing.T) {
 	}
 }
 
-// TestNamedBoolResult は、結果が名前付きの bool 型として使われる順序のある型の比較を、5 個のまま
-// (_gomutator_cmp(…) == true) で包み、結果を型の決まっていない bool に戻すことを確かめます。
-// 結果が bool の比較(G)は、これまでどおり _gomutator_cmp だけで包みます。
+// TestNamedBoolResult checks that a comparison of an ordered type whose result is used as a named
+// bool type keeps its 5 mutants and is wrapped as (_gomutator_cmp(…) == true), which turns the
+// result back into an untyped bool. A comparison whose result is a bool (G) is still wrapped in
+// _gomutator_cmp alone.
 func TestNamedBoolResult(t *testing.T) {
 	const src = `package p
 
@@ -329,7 +332,7 @@ func J(a, b float64) bool { return bool(MyBool(a >= b)) }
 	if err != nil {
 		t.Fatal(err)
 	}
-	// F、G、H、J が 5 個ずつ(ID 0、5、10、15 から)。
+	// F, G, H and J have 5 each (starting at IDs 0, 5, 10 and 15).
 	if len(in.Sites) != 4 || len(in.Mutants) != 20 {
 		t.Fatalf("比較 %d 個、ミュータント %d 個, want 4 個と 20 個", len(in.Sites), len(in.Mutants))
 	}
@@ -358,9 +361,10 @@ func J(a, b float64) bool { return bool(MyBool(a >= b)) }
 	typeCheck(t, map[string][]byte{"p.go": got, RuntimeFileName: rtSrc})
 }
 
-// TestInstrumentEquality は、順序のある型でない == と != を、元の比較を残して結果を反転する形で包み、
-// 結果が名前付きの bool 型として使われる場所でも同じ形で包むことを確かめます(型検査で確かめる)。
-// 全種類の mutator で、条件や return と同じ範囲を包んでも型検査を通ることも確かめます。
+// TestInstrumentEquality checks that == and != on types that are not ordered are wrapped in a form
+// that keeps the original comparison and inverts its result, and that the same form is used where
+// the result is used as a named bool type (verified by type-checking). It also checks that the
+// source type-checks with every mutator, which wraps the same ranges as conditions and returns.
 func TestInstrumentEquality(t *testing.T) {
 	const src = `package p
 
@@ -385,7 +389,7 @@ func F(p, q *int, err error, a, b int, c bool, s1, s2 S, sl []int) MyBool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// err != nil、p == q、a < b == c、a < b、s1 != s2、sl == nil。順序のある a < b だけが 5 個。
+	// err != nil, p == q, a < b == c, a < b, s1 != s2, sl == nil. Only the ordered a < b has 5.
 	if len(in.Sites) != 6 || len(in.Mutants) != 10 {
 		t.Fatalf("場所 %d 個、ミュータント %d 個, want 6 個と 10 個", len(in.Sites), len(in.Mutants))
 	}
@@ -400,7 +404,8 @@ func F(p, q *int, err error, a, b int, c bool, s1, s2 S, sl []int) MyBool {
 	for _, want := range []string{
 		"\tif ((err != nil) != _gomutator_on(0)) {\n",
 		"\t\treturn h(((p == q) != _gomutator_on(1)))\n",
-		// a < b == c は (a < b) == c。外側の入れ替えが ID 2、内側の順序の比較が ID 3 から 7。
+		// a < b == c is (a < b) == c. The outer swap is ID 2, and the inner ordered comparison is
+		// IDs 3 to 7.
 		"\t_ = ((_gomutator_cmp(3, 0, a , b) == c) != _gomutator_on(2))\n",
 		"\tvar m MyBool = ((s1 != s2) != _gomutator_on(8))\n",
 		"\treturn m || ((sl == nil) != _gomutator_on(9))\n",
@@ -420,7 +425,7 @@ func F(p, q *int, err error, a, b int, c bool, s1, s2 S, sl []int) MyBool {
 	}
 	typeCheck(t, map[string][]byte{"p.go": got, RuntimeFileName: rt})
 
-	// 全種類の mutator(if の条件、return の結果と同じ範囲を包む)。
+	// Every mutator (they wrap the same ranges as the if condition and the return result).
 	all, err := New([]*Package{p}, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -444,8 +449,9 @@ func F(p, q *int, err error, a, b int, c bool, s1, s2 S, sl []int) MyBool {
 	}
 }
 
-// TestInstrumentAllMutators は、全種類の mutator で埋め込んだソースが型検査を通り、行の数が変わらず、
-// 同じ範囲の入れ子(if の条件と比較、return の結果と比較)が正しい順で包まれることを確かめます。
+// TestInstrumentAllMutators checks that source with every mutator embedded type-checks, keeps its
+// number of lines, and nests wraps of the same range (if condition and comparison, return result
+// and comparison) in the right order.
 func TestInstrumentAllMutators(t *testing.T) {
 	const src = `package p
 
@@ -502,30 +508,30 @@ func G(m MyBool, x float64) (float64, error) {
 		t.Errorf("行の数が変わりました:\n%s", got)
 	}
 	for _, want := range []string{
-		// if の条件が外側、比較が内側。
+		// The if condition is outside, the comparison inside.
 		"if _gomutator_cond(1, _gomutator_cmp(3, 0, a , b)) {",
-		// return の結果が外側、比較が内側。
+		// The return result is outside, the comparison inside.
 		"return _gomutator_zero[bool](8, _gomutator_cmp(9, 0, a , b))",
-		// 結果が 2 つの return は、同じ ID で両方を包む。型はシグネチャから取る。
+		// A return with two results wraps both with the same ID. The types come from the signature.
 		"return _gomutator_zero[float64](18, 1), _gomutator_zero[error](18, nil)",
-		// 関数リテラルの中の return は、リテラルのシグネチャを使う。
+		// A return inside a function literal uses the signature of the literal.
 		"return _gomutator_zero[int](",
-		// 文の削除。
+		// Statement deletion.
 		"if _gomutator_on(",
 		"_gomutator_farith(",
-		// 名前付き bool の条件。
+		// A condition of a named bool type.
 		"if _gomutator_cond(16, m) {",
 	} {
 		if !strings.Contains(string(got), want) {
 			t.Errorf("変換後のソースに %q がありません:\n%s", want, got)
 		}
 	}
-	// return false はすでにゼロ値なので包まない。
+	// return false is already the zero value, so it is not wrapped.
 	if strings.Contains(string(got), "_gomutator_zero[bool]") && strings.Contains(string(got), ", false)") || !strings.Contains(string(got), "return false") {
 		t.Errorf("return false を包んでいます:\n%s", got)
 	}
 
-	// 種類ごとの個数と、MutantKey が重ならないこと。
+	// The count per mutator, and no duplicate MutantKey.
 	count := map[string]int{}
 	keys := map[string]bool{}
 	for _, m := range in.Mutants {
@@ -536,11 +542,11 @@ func G(m MyBool, x float64) (float64, error) {
 		keys[m.Key] = true
 	}
 	want := map[string]int{
-		"ROR":  20, // a < b が 2 か所、x > 10、x > 5 の 4 か所 × 5
-		"AOR":  2,  // x * 2、x / 2
-		"COND": 8,  // a < b、m、x > 10、x > 5
-		"STMT": 3,  // sink = f()、x = x * 2、sink++
-		"ZERO": 6,  // return a < b、return 1, nil、return 2、return x, &E{}、return x / 2, nil、Error の return "e"
+		"ROR":  20, // 4 sites (a < b twice, x > 10, x > 5) × 5
+		"AOR":  2,  // x * 2, x / 2
+		"COND": 8,  // a < b, m, x > 10, x > 5
+		"STMT": 3,  // sink = f(), x = x * 2, sink++
+		"ZERO": 6,  // return a < b; return 1, nil; return 2; return x, &E{}; return x / 2, nil; return "e" in Error
 	}
 	for k, n := range want {
 		if count[k] != n {
@@ -549,15 +555,16 @@ func G(m MyBool, x float64) (float64, error) {
 	}
 }
 
-// TestRuntimeSource は、ランタイムファイルだけでも型検査を通ることを確かめます。
-// ここが通らないと、すべてのパッケージがビルドできなくなります。
+// TestRuntimeSource checks that the runtime file type-checks on its own. If it did not, no package
+// would build.
 func TestRuntimeSource(t *testing.T) {
 	typeCheck(t, map[string][]byte{RuntimeFileName: RuntimeSource("p", 0, 10)})
 }
 
-// TestInstrumentLoopAndAssign は、for の条件と代入演算子を包んだソースが型検査を通り、
-// 包み方が期待どおりであることを確かめます。代入演算子は、文の位置(文の削除が外側)、
-// for の後処理、if の初期化の位置に置きます。
+// TestInstrumentLoopAndAssign checks that source with wrapped for conditions and assignment
+// operators type-checks and is wrapped as expected. The assignment operators are in statement
+// position (with the statement deletion outside), in the post statement of a for, and in the
+// initializer of an if.
 func TestInstrumentLoopAndAssign(t *testing.T) {
 	const src = `package p
 
@@ -600,13 +607,14 @@ func Inc(x float64, m map[string]int) bool {
 		t.Errorf("行の数が変わりました:\n%s", got)
 	}
 	for _, want := range []string{
-		// for の条件が外側、比較が内側。後処理の += はアドレスを渡すヘルパーにする。
+		// The for condition is outside, the comparison inside. += in the post statement becomes the
+		// helper that takes an address.
 		"for i := 0; _gomutator_cond(0, _gomutator_cmp(2, 0, i , len(xs))); _gomutator_iassign(7, 0, &i , 1) {",
-		// 文の削除が外側、代入演算子が内側。
+		// The statement deletion is outside, the assignment operator inside.
 		"if _gomutator_on(8) {} else { _gomutator_iassign(9, 0, &s , xs[i]) }",
-		// if の初期化の位置。浮動小数点数のヘルパーを使う。
+		// The initializer of an if. It uses the floating-point helper.
 		"if _gomutator_fassign(",
-		// map の要素は文の削除だけ。
+		// A map element gets only the statement deletion.
 		"} else { m[\"a\"] += 1 }",
 	} {
 		if !strings.Contains(string(got), want) {

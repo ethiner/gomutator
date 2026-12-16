@@ -15,7 +15,7 @@ func TestClamp(t *testing.T) {
 	}
 }
 
-// 18 歳ちょうどを試していないので、>= を > に変えた変異は生き残るはずです。
+// Exactly 18 is not tested, so the mutant that changes >= to > should survive.
 func TestIsAdult(t *testing.T) {
 	if !IsAdult(20) {
 		t.Error("IsAdult(20) = false, want true")
@@ -25,7 +25,7 @@ func TestIsAdult(t *testing.T) {
 	}
 }
 
-// 境界の 10000 円を試しているので、>= を > に変えた変異は検出されるはずです。
+// The boundary of 10000 yen is tested, so the mutant that changes >= to > should be detected.
 func TestDiscount(t *testing.T) {
 	tests := []struct{ total, want int }{
 		{9999, 9999},

@@ -9,11 +9,13 @@ import (
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
-// Progress は、Run の進み具合です(Config.Progress)。Run が書き、表示する側(CLI)が State で読みます。並行に
-// 使えます。nil の *Progress のメソッドは何もしません。判定には効きません。
+// Progress is the progress of Run (Config.Progress). Run writes it, and the side that displays it
+// (the CLI) reads it with State. It can be used concurrently. The methods of a nil *Progress do
+// nothing. It has no effect on verdicts.
 //
-// 段階は、toolchain の呼び出しを progressToolchain で包んで書きます(runner の判定の流れに手を入れないため)。
-// 書き足したのは、パッケージの始まり(Run の繰り返し)と、判定の組の数と終わった数(runMutants)だけです。
+// Phases are written by wrapping the calls to the toolchain in progressToolchain (so that the
+// evaluation flow of the runner is not touched). The only additions to the runner are the start of
+// a package (the loop in Run) and the size and finished count of a batch (runMutants).
 type Progress struct {
 	mu       sync.Mutex
 	start    time.Time
@@ -25,39 +27,41 @@ type Progress struct {
 	runs     int
 	batch    int
 	done     int
-	// active は、始めてまだ終わっていない段階の数です。last は段階ごとに最後に始めた順番で、表示するのは、
-	// まだ終わっていない段階のうち最後に始めたもの(なければ、最後に始めたもの)です。
+	// active is the number of phases that have started and not finished. last is the order in which
+	// each phase was last started. The phase displayed is the most recently started one among those
+	// not finished yet (or, if there is none, the most recently started one).
 	active  map[string]int
 	last    map[string]int
 	entered int
 	phase   string
-	// onChange は、状態が変わるたびに(ロックを持ったまま)呼びます。テスト用です。
+	// onChange is called on every state change (with the lock held). It is for tests.
 	onChange func(ProgressState)
 }
 
-// ProgressState は、Progress のある時点の状態です。
+// ProgressState is the state of a Progress at one point in time.
 type ProgressState struct {
-	Packages int    // 判定するミュータントのあるパッケージの数(--since で選んだあと)
-	Index    int    // 今のパッケージの番号(1 から。まだ始めていなければ 0)
-	Seq      int    // パッケージを始めるたびに増える数(表示する側が、パッケージの変わり目を知るため)
-	Package  string // 今のパッケージのパス
-	Mutants  int    // 今のパッケージの判定するミュータントの数
-	// Phase は今の作業の段階です(読み込み、カバレッジ用のビルド、カバレッジの測定、ビルド、変異なしの実行、
-	// 感染の記録、変異なしの確かめ、判定)。パッケージを始めたときは空で、前回の結果を 1 段目で使い回すパッケージは
-	// 空のままです。
+	Packages int    // number of packages that have mutants to evaluate (after selecting with --since)
+	Index    int    // number of the current package (from 1; 0 if none has started)
+	Seq      int    // incremented each time a package starts (so that the display notices the change of package)
+	Package  string // path of the current package
+	Mutants  int    // number of mutants to evaluate in the current package
+	// Phase is the current phase of the work (loading, building for coverage, measuring coverage,
+	// building, baseline run, recording infection, alone check, or evaluating). It is empty when a
+	// package starts and stays empty for packages whose previous results are reused in stage 1.
 	Phase string
-	// Batch と Done は、今の判定の組(テスト元ごとに、実行するミュータントの数)と、そのうち終わった数です。
+	// Batch and Done are the size of the current batch (for each test source, the number of mutants
+	// to run) and the number of those that have finished.
 	Batch, Done int
-	Runs        int           // ミュータントを有効にしてテストバイナリを起動した回数(全体)
-	Elapsed     time.Duration // NewProgress からの経過時間
+	Runs        int           // number of test binary launches with a mutant active (in total)
+	Elapsed     time.Duration // time elapsed since NewProgress
 }
 
-// NewProgress は、今を始まりとする Progress を作ります。
+// NewProgress returns a Progress that starts now.
 func NewProgress() *Progress {
 	return &Progress{start: time.Now(), active: map[string]int{}, last: map[string]int{}}
 }
 
-// State は、今の状態を返します。
+// State returns the current state.
 func (p *Progress) State() ProgressState {
 	if p == nil {
 		return ProgressState{}
@@ -72,7 +76,7 @@ func (p *Progress) state() ProgressState {
 		Phase: p.phase, Batch: p.batch, Done: p.done, Runs: p.runs, Elapsed: time.Since(p.start)}
 }
 
-// update は、ロックを持って f を実行し、onChange を呼びます。
+// update runs f with the lock held and calls onChange.
 func (p *Progress) update(f func()) {
 	if p == nil {
 		return
@@ -85,12 +89,13 @@ func (p *Progress) update(f func()) {
 	}
 }
 
-// begin は、判定するミュータントのあるパッケージの数を書きます。
+// begin records the number of packages that have mutants to evaluate.
 func (p *Progress) begin(packages int) {
 	p.update(func() { p.packages = packages })
 }
 
-// startPackage は、パッケージ pkg(判定するミュータント mutants 個)を始めたことを書きます。段階と判定の組は空に戻します。
+// startPackage records that the package pkg (with mutants mutants to evaluate) has started. It
+// clears the phase and the batch.
 func (p *Progress) startPackage(pkg string, mutants int) {
 	p.update(func() {
 		p.index++
@@ -101,7 +106,7 @@ func (p *Progress) startPackage(pkg string, mutants int) {
 	})
 }
 
-// enter は、段階 phase を始めたことを書きます。leave と組にします。
+// enter records that the phase phase has started. Each call is paired with leave.
 func (p *Progress) enter(phase string) {
 	p.update(func() {
 		p.active[phase]++
@@ -111,7 +116,8 @@ func (p *Progress) enter(phase string) {
 	})
 }
 
-// leave は、段階 phase を終えたことを書きます。まだ終わっていないほかの段階があれば、そのうち最後に始めたものにします。
+// leave records that the phase phase has finished. If other phases have not finished yet, the most
+// recently started one of them becomes the current phase.
 func (p *Progress) leave(phase string) {
 	p.update(func() {
 		if p.active[phase] > 0 {
@@ -129,7 +135,7 @@ func (p *Progress) leave(phase string) {
 	})
 }
 
-// batchStart は、判定の組(n 個のミュータントを実行する)を始めたことを書きます。
+// batchStart records that a batch (n mutants to run) has started.
 func (p *Progress) batchStart(n int) {
 	p.update(func() {
 		p.batch, p.done = n, 0
@@ -137,17 +143,17 @@ func (p *Progress) batchStart(n int) {
 	})
 }
 
-// mutantDone は、判定の組のミュータントを 1 つ終えたことを書きます。
+// mutantDone records that one mutant of the batch has finished.
 func (p *Progress) mutantDone() {
 	p.update(func() { p.done++ })
 }
 
-// launched は、ミュータントを有効にしてテストバイナリを 1 回起動したことを書きます。
+// launched records one launch of a test binary with a mutant active.
 func (p *Progress) launched() {
 	p.update(func() { p.runs++ })
 }
 
-// 段階の名前です。
+// Names of the phases.
 const (
 	phaseLoad     = "読み込み"
 	phaseCoverBld = "カバレッジ用のビルド"
@@ -159,13 +165,14 @@ const (
 	phaseRun      = "判定"
 )
 
-// progressToolchain は、toolchain の呼び出しの段階を Progress に書きます。呼び出しはそのまま tc に渡します。
+// progressToolchain records the phases of the toolchain calls in Progress. The calls are passed on
+// to tc unchanged.
 type progressToolchain struct {
 	tc toolchain
 	p  *Progress
 }
 
-// withProgress は、p が nil でなければ、tc を progressToolchain で包みます。
+// withProgress wraps tc in progressToolchain unless p is nil.
 func withProgress(tc toolchain, p *Progress) toolchain {
 	if p == nil {
 		return tc

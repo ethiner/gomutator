@@ -23,13 +23,15 @@ import (
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
-// srcLoad は、instrument.Load の代わりに、go コマンドを起こさずにパッケージを読み込み、型検査します
-// (偽の toolchain の load)。モジュールの中のパッケージはソースから、標準ライブラリは source の importer で
-// 型検査します。標準ライブラリの型は、テストバイナリの中で 1 回だけ作り、使い回します。
+// srcLoad loads and type-checks packages without starting the go command, in place of
+// instrument.Load (it is the load of the fake toolchain). Packages in the module are type-checked
+// from source, and the standard library with the source importer. The types of the standard library
+// are built only once per test binary and reused.
 //
-// 扱うのは、偽のテストが使う形だけです。パターンは「.」「./dir」「./...」「./dir/...」、import できるのは
-// 標準ライブラリと同じモジュールのパッケージです。cgo、外部のモジュールの import、ほかのパターンはエラーにします。
-// 本物と同じ結果になることは TestSrcLoadMatchesLoad で確かめます。
+// It supports only what the fake tests use: the patterns ".", "./dir", "./..." and "./dir/...", and
+// imports of the standard library and of packages in the same module. cgo, imports of external
+// modules and other patterns are errors. TestSrcLoadMatchesLoad checks that the results are the
+// same as the real ones.
 func srcLoad(dir string, patterns []string) ([]*instrument.Package, error) {
 	root, modPath, goVersion, err := findModule(dir)
 	if err != nil {
@@ -83,12 +85,13 @@ func srcLoad(dir string, patterns []string) ([]*instrument.Package, error) {
 	return out, nil
 }
 
-// srcFset は、偽の読み込みのすべてのファイルを入れる FileSet です。標準ライブラリの型を使い回すので、
-// 位置は 1 つの FileSet にまとめます(FileSet は同時に使ってよい)。
+// srcFset is the FileSet that holds all files of the fake load. The types of the standard library
+// are reused, so all positions go into one FileSet (a FileSet may be used concurrently).
 var srcFset = token.NewFileSet()
 
-// stdImporter は標準ライブラリをソースから型検査する importer です。結果を覚えているので、2 回目からは
-// 型検査しません。同時に使えないので stdMu で守ります。
+// stdImporter is an importer that type-checks the standard library from source. It remembers the
+// results, so it does not type-check a package a second time. It cannot be used concurrently, so
+// stdMu guards it.
 var (
 	stdMu       sync.Mutex
 	stdImporter = importer.ForCompiler(srcFset, "source", nil).(types.ImporterFrom)
@@ -102,13 +105,13 @@ func importStd(path string) (*types.Package, error) {
 
 type srcLoader struct {
 	root, modPath, goVersion string
-	roots                    map[string]bool // 読み込みを頼まれたパッケージ(関数の本体まで型検査し、Info を作る)
+	roots                    map[string]bool // packages requested for loading (type-checked with function bodies, and given an Info)
 	done                     map[string]*srcPkg
 }
 
 type srcPkg struct {
 	dir     string
-	imports []string // 同じモジュールの import 先(名前の順)
+	imports []string // imports in the same module (in name order)
 	files   []*ast.File
 	types   *types.Package
 	info    *types.Info
@@ -120,7 +123,8 @@ var (
 	goRE     = regexp.MustCompile(`(?m)^go\s+(\S+)\s*$`)
 )
 
-// findModule は dir から上へ go.mod を探し、モジュールのルート、パス、go の値を返します。
+// findModule searches for go.mod from dir upward, and returns the root, the path and the go value
+// of the module.
 func findModule(dir string) (root, modPath, goVersion string, err error) {
 	for d := dir; ; d = filepath.Dir(d) {
 		b, err := os.ReadFile(filepath.Join(d, "go.mod"))
@@ -140,7 +144,7 @@ func findModule(dir string) (root, modPath, goVersion string, err error) {
 	}
 }
 
-// match はパターン pat に当たるディレクトリを返します。
+// match returns the directories that match the pattern pat.
 func (l *srcLoader) match(dir, pat string) ([]string, error) {
 	rest, all := strings.CutSuffix(pat, "/...")
 	if pat == "..." {
@@ -167,7 +171,7 @@ func (l *srcLoader) match(dir, pat string) ([]string, error) {
 				return filepath.SkipDir
 			}
 			if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
-				return filepath.SkipDir // 入れ子のモジュール
+				return filepath.SkipDir // nested module
 			}
 		}
 		if ok, err := hasGoFiles(path); err != nil {
@@ -204,8 +208,9 @@ func (l *srcLoader) pkgPath(dir string) (string, error) {
 	return l.modPath + "/" + filepath.ToSlash(rel), nil
 }
 
-// load はモジュールの中のパッケージ path を読み込み、型検査します。読み込みを頼まれたパッケージでなければ、
-// import 先として、関数の本体を除いて型検査します(go/packages も、頼まれていない依存の本体は見ない)。
+// load loads and type-checks the package path in the module. If the package was not requested, it
+// is type-checked as an import, without function bodies (go/packages does not look at the bodies of
+// dependencies that were not requested either).
 func (l *srcLoader) load(path string) (*srcPkg, error) {
 	if sp, ok := l.done[path]; ok {
 		if sp == nil {
@@ -290,14 +295,15 @@ func (l *srcLoader) inModule(path string) bool {
 	return path == l.modPath || strings.HasPrefix(path, l.modPath+"/")
 }
 
-// order は、頼まれたパッケージを go list -deps と同じ順に並べます。頼まれた順(名前の順)にたどり、
-// import 先を先に置きます。go/packages はこの順で返し、ミュータントの ID はこの順に振られます。
+// order puts the requested packages in the same order as go list -deps: it visits them in the
+// requested order (by name) and puts imports first. go/packages returns packages in this order, and
+// mutant IDs are assigned in this order.
 func (l *srcLoader) order(paths []string) []string {
 	var out []string
 	seen := map[string]bool{}
 	var visit func(p string)
 	visit = func(p string) {
-		if seen[p] || l.done[p] == nil { // 読み込めなかった import 先(エラーは型検査の側で出る)
+		if seen[p] || l.done[p] == nil { // an import that could not be loaded (type checking reports the error)
 			return
 		}
 		seen[p] = true
@@ -318,7 +324,8 @@ type importerFunc func(path string) (*types.Package, error)
 
 func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
 
-// checkedLoad は、本物の instrument.Load と srcLoad の両方で読み込み、結果が食い違えばエラーを返します。
+// checkedLoad loads with both the real instrument.Load and srcLoad, and returns an error if the
+// results differ.
 func checkedLoad(dir string, patterns []string) ([]*instrument.Package, error) {
 	want, wantErr := instrument.Load(dir, patterns)
 	got, gotErr := srcLoad(dir, patterns)
@@ -334,8 +341,9 @@ func checkedLoad(dir string, patterns []string) ([]*instrument.Package, error) {
 	return got, nil
 }
 
-// diffLoads は、runner が読み込みの結果から作るもの(パッケージの項目と並び、全 mutator のミュータント、
-// 埋め込んだファイルの中身、パッケージとテストのハッシュ)が、want と got で同じかを確かめます。
+// diffLoads checks that everything the runner derives from the result of a load (the fields and
+// order of the packages, the mutants of every mutator, the contents of the files with mutants
+// embedded, and the package and test hashes) is the same for want and got.
 func diffLoads(want, got []*instrument.Package) error {
 	type pkgView struct {
 		PkgPath, Name, Dir, GoVersion, GoMod string
@@ -406,7 +414,8 @@ func diffLoads(want, got []*instrument.Package) error {
 	return nil
 }
 
-// edgeModule は、パターンの展開と go/build の規則が本物と同じかを確かめるためのモジュールです。
+// edgeModule is a module for checking that pattern expansion and the go/build rules work the same
+// as in the real load.
 var edgeModule = map[string]string{
 	"go.mod":   "module example.com/edge\n\ngo 1.21\n",
 	"data.txt": "x",
@@ -433,7 +442,7 @@ func Join(xs []string) string {
 	return strings.Join(out, ",") + data
 }
 `,
-	// ファイルごとの版(ループ変数の意味が変わる)。
+	// Per-file version (changes the meaning of loop variables).
 	"v.go":                          "//go:build go1.22\n\npackage edge\n\nfunc Funcs() []func() int {\n\tvar fs []func() int\n\tfor i := 0; i < 3; i++ {\n\t\tfs = append(fs, func() int { return i * 2 })\n\t}\n\treturn fs\n}\n",
 	"gen.go":                        "// Code generated by hand. DO NOT EDIT.\n\npackage edge\n\nfunc Gen(a int) bool { return a > 1 }\n",
 	"ignored.go":                    "//go:build ignore\n\npackage edge\n\nfunc Broken( {\n",
@@ -464,9 +473,10 @@ func (p *Pair) Swap() { p.A, p.B = p.B, p.A }
 	"nested/n.go":        "package nested\n\nfunc N(a int) bool { return a < 1 }\n",
 }
 
-// TestSrcLoadMatchesLoad は、偽の toolchain の読み込み(srcLoad)が、本物の instrument.Load と同じ結果になることを
-// 確かめます(diffLoads)。偽のテストが使うモジュールと、変異の種類の多いモジュール、パターンと go/build の
-// 規則を試すモジュールで比べます。本物の読み込みは、ここで 1 つのパターンにつき 1 回だけ走らせます。
+// TestSrcLoadMatchesLoad checks that the load of the fake toolchain (srcLoad) gives the same result
+// as the real instrument.Load (diffLoads). It compares the modules used by the fake tests, modules
+// with many kinds of mutations, and a module that exercises patterns and the go/build rules. The
+// real load runs here only once per pattern.
 func TestSrcLoadMatchesLoad(t *testing.T) {
 	sample, err := filepath.Abs(filepath.Join("..", "..", "testdata", "sample"))
 	if err != nil {
@@ -474,10 +484,10 @@ func TestSrcLoadMatchesLoad(t *testing.T) {
 	}
 	cases := []struct {
 		name     string
-		module   map[string]string // nil なら dir をそのまま使う
+		module   map[string]string // if nil, use dir as is
 		dir      string
 		patterns []string
-		wantErr  string // 空でなければ、本物も偽もこのエラーになるはず
+		wantErr  string // if not empty, both the real and the fake load should fail with this error
 	}{
 		{"cache", cacheModule, "", nil, ""},
 		{"cache-sub", cacheModule, "", []string{"./sub"}, ""},
@@ -491,7 +501,8 @@ func TestSrcLoadMatchesLoad(t *testing.T) {
 		{"edge", edgeModule, "", []string{"./..."}, ""},
 		{"edge-inner", edgeModule, "", []string{"./inner/..."}, ""},
 		{"edge-missing", edgeModule, "", []string{"./onlytest"}, "対象のパッケージが見つかりません"},
-		// go.mod の版より新しい書き方(整数の range は go1.22 から)は、型検査のエラーになる。
+		// Syntax newer than the version in go.mod (range over an integer requires go1.22) is a
+		// type-checking error.
 		{"newer", map[string]string{
 			"go.mod": "module example.com/nw\n\ngo 1.21\n",
 			"a.go":   "package nw\n\nfunc F() (n int) {\n\tfor i := range 3 {\n\t\tn += i\n\t}\n\treturn\n}\n",

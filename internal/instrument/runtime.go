@@ -7,32 +7,38 @@ import (
 	"github.com/ethiner/gomutator/internal/mutators"
 )
 
-// RuntimeSource は、パッケージ pkgName に追加するランタイムファイルのソースを返します。
+// RuntimeSource returns the source of the runtime file added to package pkgName.
 //
-// どのヘルパーも、引数は呼び出しのときに 1 回だけ、左から順に評価されます。
+// Every helper evaluates its arguments exactly once, from left to right, when it is called.
 //
-//   - _gomutator_cmp(id, op, a, b): 順序のある型の比較に使います。ID が id から始まる 5 つの
-//     ミュータントのどれかが有効なら置き換え先の比較演算子で、そうでなければ元の演算子 op で
-//     a と b を比べます(ROR)。
-//   - _gomutator_iarith と _gomutator_farith(id, op, a, b): ミュータント id が有効なら置き換え先の
-//     算術演算子で計算します(AOR)。% は整数だけなので、整数用と浮動小数点数用に分けます。
-//   - _gomutator_cond(id, c): id が有効なら true、id+1 が有効なら false、それ以外は c を返します(COND)。
-//     名前付きの bool 型の条件でも使えるよう、~bool のジェネリックにします。
-//   - _gomutator_on(id): id が有効かを返します。文の削除(STMT)では
-//     if _gomutator_on(id) {} else { 元の文 } の形で包みます。順序のある型でない == と != の
-//     入れ替え(ROR)では、((a == b) != _gomutator_on(id)) の形で、有効なら比較の結果を反転します。
-//   - _gomutator_zero[T](id, v): id が有効なら T のゼロ値を、そうでなければ v を返します(ZERO)。
-//     T は関数の結果の型を明示します。
-//   - _gomutator_iassign と _gomutator_fassign(id, op, p, v): *p op= v を計算します。ミュータント id が
-//     有効なら置き換え先の演算子を使います(代入演算子の AOR)。p は左辺のアドレスです。
+//   - _gomutator_cmp(id, op, a, b): used for comparisons of ordered types. If one of the five
+//     mutants whose IDs start at id is active, it compares a and b with the replacement operator,
+//     and otherwise with the original operator op (ROR).
+//   - _gomutator_iarith and _gomutator_farith(id, op, a, b): compute with the replacement
+//     arithmetic operator if the mutant id is active (AOR). % is only for integers, so there are
+//     separate versions for integers and floating-point numbers.
+//   - _gomutator_cond(id, c): returns true if id is active, false if id+1 is active, and c
+//     otherwise (COND). It is generic over ~bool so that it also works for conditions of a named
+//     bool type.
+//   - _gomutator_on(id): reports whether id is active. Statement deletion (STMT) wraps the
+//     statement as if _gomutator_on(id) {} else { original statement }. Swapping == and != on types
+//     that are not ordered (ROR) uses the form ((a == b) != _gomutator_on(id)), which inverts the
+//     result of the comparison if the mutant is active.
+//   - _gomutator_zero[T](id, v): returns the zero value of T if id is active, and v otherwise
+//     (ZERO). T is written explicitly as the result type of the function.
+//   - _gomutator_iassign and _gomutator_fassign(id, op, p, v): compute *p op= v, using the
+//     replacement operator if the mutant id is active (AOR for assignment operators). p is the
+//     address of the left-hand side.
 //
-// 環境変数 EnvRecord にファイルのパスがあると、記録のモードになります。ヘルパーは元の値を返したまま、その場所の
-// ミュータントのうち、値が元と変わった(感染した)ものの ID を、初めてのときだけファイルに 1 行ずつ
-// 足します。バッファしないので、os.Exit、panic、時間切れでも書いた分は残ります。
-// 書いたかどうかは、このパッケージのミュータントの ID の範囲 [first, first+n) の配列を atomic で見ます
-// (範囲の外の ID は、毎回書きます)。記録しないときは、どのヘルパーも bool の変数を 1 回見るだけです。
-// 新しい import には _gomutator_ の付いた別名を付けます(対象パッケージの識別子と衝突させないため)。
-// go.mod の go が 1.18 のモジュールでもビルドできる書き方にします。
+// If the environment variable EnvRecord holds the path of a file, the record mode is on. The
+// helpers keep returning the original value and, the first time the value of a mutant at the site
+// differs from the original (the mutant is infected), append its ID to the file, one per line.
+// Writes are not buffered, so what has been written survives os.Exit, a panic, or a timeout.
+// Whether an ID has already been written is checked atomically in an array that covers the range
+// [first, first+n) of the mutant IDs of this package (IDs outside the range are written every
+// time). When not recording, every helper only checks one bool variable. The new imports get
+// aliases that start with _gomutator_ (so that they do not collide with identifiers of the target
+// package). The code is written so that it also builds in modules whose go.mod says go 1.18.
 func RuntimeSource(pkgName string, first, n int) []byte {
 	var table strings.Builder
 	for _, op := range mutators.Comparisons {
@@ -190,33 +196,40 @@ func %[23]s[T %[12]s](id, op int, p *T, v T) {
 		len(mutators.Comparisons), len(mutators.Comparisons)-1, table.String(), cases.String(),
 		identInt, identFloat, identAOR, aor.String(), identIArith, arithCases(true), identFArith, arithCases(false),
 		identCond, identOn, identZero, identIAssign, identFAssign)
-	// _gomutator_iop は結果と panic したかの 2 つを返す。
+	// _gomutator_iop returns two values: the result and whether it panicked.
 	iopCases := strings.ReplaceAll(arithCases(true), " b\n", " b, false\n")
 	src = fmt.Appendf(src, recordSource, EnvRecord, first, n, cases.String(), identTable, len(mutators.Comparisons)-1,
 		identInt, iopCases, identAOR, identFloat, arithCases(false))
 	return fmt.Appendf(src, mapOrderSource, identSeq, EnvMapOrder)
 }
 
-// mapOrderSource は、ランタイムファイルの map の range の包みの
-// 部分です(RuntimeSource)。
+// mapOrderSource is the part of the runtime file that wraps map ranges (RuntimeSource).
 //
-//   - _gomutator_seq(m): range の式の map m を包みます(range _gomutator_seq(m))。環境変数 EnvMapOrder がなければ、m を
-//     そのまま range で回すだけです(判定の起動と、自然の順の記録)。asc か desc なら、キーの昇順か降順に回します
-//     (記録のモードの 2 回)。
-//   - 記録のモード(EnvRecord)では、包んだ range に来たら、記録のファイルに map の行をプロセスごとに 1 回だけ足します
-//     (_gomutator_recMap)。runner は、自然の順の記録の 2 回がどちらも通り、どちらにも map の行がないテストでは、
-//     順を変えた 2 回を省きます(包んだ range に来ないなら、順を変えても値の列は自然の順と同じ)。
-//   - _gomutator_seqSorted: キーと値を写し、キーを並べて回します。回すときにキーを m で引き直し、回すあいだに消された
-//     キーは飛ばし、書き換えられた値はその値にします(map の range の決まりのとおり。足されたキーは回さない)。NaN の
-//     ように自分と等しくないキーは引けないので、写した値を使います。
-//   - _gomutator_keyCmp: reflect でキーを比べます。比べられない種類(関数を含むものはキーにならないので、ふつうは
-//     ない)なら panic し、_gomutator_seqSorted が recover して写した順のまま回します。
+//   - _gomutator_seq(m): wraps the map m in a range expression (range _gomutator_seq(m)). Without
+//     the environment variable EnvMapOrder, it just ranges over m (launches for evaluation, and
+//     recording in the natural order). With asc or desc, it iterates in ascending or descending key
+//     order (the two runs of the record mode that vary the order).
+//   - In the record mode (EnvRecord), reaching a wrapped range appends a map line to the record
+//     file, once per process (_gomutator_recMap). If both natural-order recording runs of a test
+//     pass and neither has a map line, the runner skips the two runs that vary the order (if no
+//     wrapped range is reached, the sequence of values is the same as in the natural order whatever
+//     the order is).
+//   - _gomutator_seqSorted: copies the keys and values and iterates over the sorted keys. While
+//     iterating, it looks up each key in m again. Keys deleted during the iteration are skipped,
+//     and changed values are used as changed (this follows the rules for ranging over a map; added
+//     keys are not visited). A key that is not equal to itself, such as NaN, cannot be looked up,
+//     so the copied value is used.
+//   - _gomutator_keyCmp: compares keys with reflect. It panics for kinds that cannot be compared
+//     (this normally does not happen, because types containing functions cannot be keys), and
+//     _gomutator_seqSorted recovers and iterates in the order in which the keys were copied.
 //
-// 返す関数を 1 つにして、自然の順の分かれ道を小さく保ちます(記録のモードと順を変えるときは、bool の変数 1 つで
-// _gomutator_seqSlow に回す)。_gomutator_seq と返す関数がインライン化され、range の
-// 本体の関数がヒープに逃げないので、包んだ range は自然の順で割り当てを増やしません(go1.27.1 の -gcflags=-m と
-// testing.AllocsPerRun で確かめた。TestMapOrderRuntime)。返す関数を分かれ道ごとに 2 つにすると、どちらを呼ぶかが
-// 決まらず、本体の関数と、本体が書き換える変数がヒープに逃げて、range 1 回に 2 個割り当てます。
+// There is only one returned function, and its path for the natural order is kept small (the record
+// mode and varied orders go to _gomutator_seqSlow after checking a single bool variable).
+// _gomutator_seq and the returned function are inlined, and the function of the range body does not
+// escape to the heap, so a wrapped range adds no allocations in the natural order (checked with
+// -gcflags=-m and testing.AllocsPerRun on go1.27.1; TestMapOrderRuntime). With two returned
+// functions, one per path, the compiler could not tell which one is called. The body function and
+// the variables it changes would then escape to the heap, costing 2 allocations per range.
 const mapOrderSource = `
 var _gomutator_mapOrder = func() int {
 	switch os.Getenv(%[2]q) {
@@ -402,12 +415,16 @@ func _gomutator_keyCmp(a, b _gomutator_reflect.Value) int {
 }
 `
 
-// recordSource は、ランタイムファイルの記録のモードの部分です(RuntimeSource)。
+// recordSource is the part of the runtime file for the record mode (RuntimeSource).
 //
-//   - _gomutator_infect(id): ミュータント id の感染を、初めてのときだけファイルに書きます。
-//   - _gomutator_recDone(id, n): ID が id から n 個のミュータントが、すべて書いてあるかを返します(値を比べる手間を省く)。
-//   - _gomutator_recCmp、_gomutator_recIArith、_gomutator_recFArith、_gomutator_recZero: 元の値と、ミュータントの値を
-//     比べます。比べるときに置き換え先の計算が panic したら(整数の 0 除算)、recover して「違う」に数えます。
+//   - _gomutator_infect(id): writes the infection of the mutant id to the file, only the first
+//     time.
+//   - _gomutator_recDone(id, n): reports whether all n mutants starting at id have already been
+//     written (to save the work of comparing values).
+//   - _gomutator_recCmp, _gomutator_recIArith, _gomutator_recFArith, and _gomutator_recZero:
+//     compare the original value with the value of the mutant. If computing the replacement panics
+//     during the comparison (integer division by zero), they recover and count the values as
+//     different.
 const recordSource = `
 var _gomutator_recPath = os.Getenv(%[1]q)
 

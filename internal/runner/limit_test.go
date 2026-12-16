@@ -11,10 +11,9 @@ import (
 	"github.com/ethiner/gomutator/internal/coverage"
 )
 
-// このファイルは、時間切れの上限を、起動 1 回で
-// 実行するテストから決める形を確かめます。
+// This file tests computing the timeout limit from the tests that one launch runs.
 
-// limModule は、F を通るテストが 2 本(速い TestFast と遅い TestSlow)のモジュールです。
+// limModule is a module in which 2 tests cover F (the fast TestFast and the slow TestSlow).
 var limModule = map[string]string{
 	"go.mod": "module example.com/lim\n\ngo 1.22\n",
 	"lim.go": "package lim\n\nfunc F(x int) bool { return x > 0 }\n",
@@ -22,8 +21,9 @@ var limModule = map[string]string{
 		"func TestFast(t *testing.T) {}\n\nfunc TestSlow(t *testing.T) {}\n",
 }
 
-// limWorld は、TestFast(測った時間 1 秒)と TestSlow(10 秒)の世界です。F >→>= はどちらも通り抜け(Survived)、
-// F >→< は TestFast を通り抜けて TestSlow で止まらなくなり(Timeout)、ほかは TestFast で落ちます。
+// limWorld is the world of TestFast (measured time 1s) and TestSlow (10s). F >→>= survives both
+// tests (Survived), F >→< survives TestFast and hangs in TestSlow (Timeout), and TestFast fails
+// with all the others.
 func limWorld() map[string][]*fakeTest {
 	return map[string][]*fakeTest{
 		"example.com/lim": {
@@ -33,7 +33,8 @@ func limWorld() map[string][]*fakeTest {
 	}
 }
 
-// launchLimits は、ミュータント(「関数名 元→置換」)の起動ごとの「テスト=上限」を、起動の順に返します。
+// launchLimits returns "test=limit" for each launch of a mutant ("function original→replacement"),
+// in launch order.
 func (f *fakeToolchain) launchLimits(name string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -48,9 +49,10 @@ func (f *fakeToolchain) launchLimits(name string) []string {
 	return out
 }
 
-// TestRunLimitPerLaunch は、単独の起動の既定の上限が、その起動で実行するテスト 1 本の測った時間 d の 3 倍に 5 秒を
-// 足した値であることを確かめます(同じミュータントのほかのテストの時間は入らない)。前は、ミュータントが動かす
-// テストの時間の和から決めた 1 つの値(3×(1+10)+5 = 38 秒)を、どの起動にも使っていました。
+// TestRunLimitPerLaunch checks that the default limit of a launch of a single test is 3 times d,
+// the measured time of the one test that the launch runs, plus 5 seconds (the time of the mutant's
+// other tests is not included). Previously a single value computed from the total time of the tests
+// run for the mutant (3×(1+10)+5 = 38s) was used for every launch.
 func TestRunLimitPerLaunch(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, limModule, limWorld())
@@ -71,7 +73,7 @@ func TestRunLimitPerLaunch(t *testing.T) {
 			t.Errorf("%s の起動と上限 %s, want %s(テスト 1 本の時間の 3 倍に 5 秒)", name, l, want)
 		}
 	}
-	// --timeout は、どの起動にも同じ値を使う。
+	// --timeout applies the same value to every launch.
 	c.f.takeRuns()
 	cfg := c.config()
 	cfg.Timeout = 30 * time.Second
@@ -81,11 +83,13 @@ func TestRunLimitPerLaunch(t *testing.T) {
 	}
 }
 
-// TestRunLimitPerLaunchCache は、Timeout の記録の上限(Entry.Limit と DefaultLimit)が、時間切れになった起動のもので
-// あることを、使い回しで確かめます(Entry.WithinLimit は、今回の上限を、記録の起動の上限と比べる)。F >→< は、
-// TestFast(上限 8 秒)を通り抜け、TestSlow(上限 35 秒)で時間切れになります。最初の起動の上限を記録すると、
-// 実際には 35 秒待ったのに 8 秒しか待っていないことになり、--timeout 20s の回に使い回せず、逆に、--timeout 9s で
-// TestSlow を打ち切った記録を、既定の上限(TestSlow には 35 秒で、10 秒で終わる)の回に使い回してしまいます。
+// TestRunLimitPerLaunchCache checks through reuse that the limits in a Timeout entry (Entry.Limit
+// and DefaultLimit) are those of the launch that timed out (Entry.WithinLimit compares this run's
+// limit with the limit of the launch in the entry). F >→< survives TestFast (limit 8s) and times
+// out in TestSlow (limit 35s). If the limit of the first launch were saved, the entry would say
+// that we waited only 8s when we really waited 35s: a --timeout 20s run could not reuse it, and
+// conversely, an entry where --timeout 9s cut TestSlow short would be reused by a run with the
+// default limit (35s for TestSlow, which finishes in 10s).
 func TestRunLimitPerLaunchCache(t *testing.T) {
 	parallelRun(t)
 	run := func(c *fakeEnv, timeout time.Duration) (*Report, map[string]MutantResult) {
@@ -99,13 +103,15 @@ func TestRunLimitPerLaunchCache(t *testing.T) {
 		if _, got := run(c, 0); byName(got)["F >→<"].Status != Timeout {
 			t.Fatalf("1 回目: F >→< は %s, want Timeout", byName(got)["F >→<"].Status)
 		}
-		// 既定どうしは、記録の既定の上限を今回の値とみなして使い回す。
+		// Between default runs, the default limit in the entry is taken as this run's value, and
+		// the entry is reused.
 		rep, _ := run(c, 0)
 		expectRuns(t, "2 回目(既定)", rep, 0, 0, 0)
-		// 35 秒待って終わらなかったので、20 秒の上限でも終わらない。使い回す。
+		// It did not finish in 35s, so it will not finish within a 20s limit either. Reuse it.
 		rep, _ = run(c, 20*time.Second)
 		expectRuns(t, "3 回目(--timeout 20s)", rep, 0, 0, 0)
-		// 40 秒は 35 秒より長いので、使い回さずに実行し直す(F >→< だけ)。
+		// 40s is longer than 35s, so the entry is not reused, and the mutant runs again (only F
+		// >→<).
 		c.f.takeRuns()
 		rep, got := run(c, 40*time.Second)
 		if rep.TestRuns != 2 || byName(got)["F >→<"].Status != Timeout || byName(got)["F >→<"].Reused {
@@ -115,12 +121,13 @@ func TestRunLimitPerLaunchCache(t *testing.T) {
 	})
 	t.Run("--timeoutのあとに既定", func(t *testing.T) {
 		c := newFakeEnv(t, limModule, limWorld())
-		// 9 秒では、TestSlow(10 秒)が終わらないので、F >→>= も Timeout になる。
+		// TestSlow (10s) does not finish in 9s, so F >→>= is Timeout too.
 		if _, got := run(c, 9*time.Second); byName(got)["F >→>="].Status != Timeout {
 			t.Fatalf("1 回目(--timeout 9s): F >→>= は %s, want Timeout", byName(got)["F >→>="].Status)
 		}
-		// 既定の上限では、TestSlow の上限は 35 秒で、10 秒で終わる。記録の既定の上限(35 秒)が 9 秒より長いので、
-		// 使い回さずに実行し直し、Survived になる。
+		// With the default limit, TestSlow gets 35s and finishes in 10s. The default limit in the
+		// entry (35s) is longer than 9s, so the entry is not reused; the mutant runs again and is
+		// Survived.
 		_, got := run(c, 0)
 		if r := byName(got)["F >→>="]; r.Status != Survived || r.Reused {
 			t.Errorf("2 回目(既定): F >→>= は %s(使い回し %v), want 実行し直した Survived", r.Status, r.Reused)
@@ -131,11 +138,12 @@ func TestRunLimitPerLaunchCache(t *testing.T) {
 	})
 }
 
-// TestRunLimitTogether は、自分のテスト元で全テストを一緒に実行する起動の既定の上限が、
-// 3 × min(P × T, max(T, S)) + 5 秒であることを確かめます。T は変異なしの全テストを 1 本だけ実行した時間
-// (偽の世界では fakeBaselineTime の 0.1 秒)、S は測った全テストの時間の和、P は --parallel です。T は負荷のない
-// ときの時間なので、P を掛けて負荷を見込み(同時に P 本動くとき、1 本が使える分は少なくとも 1/P)、前の上限
-// 3 × max(T, S) + 5 秒を超えないようにします。
+// TestRunLimitTogether checks that the default limit of a launch that runs all tests together in
+// the mutant's own test source is 3 × min(P × T, max(T, S)) + 5 seconds. T is the time of one
+// baseline run with nothing else running (in the fake world 0.1s, fakeBaselineTime), S is the sum
+// of the measured times of all tests, and P is --parallel. T is measured without load, so it is
+// multiplied by P to allow for load (with P launches running at once, each gets at least 1/P), and
+// the result is kept from exceeding the previous limit, 3 × max(T, S) + 5 seconds.
 func TestRunLimitTogether(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -147,12 +155,13 @@ func TestRunLimitTogether(t *testing.T) {
 		timeout  time.Duration
 		want     time.Duration
 	}{
-		{2, 0, 3*200*time.Millisecond + 5*time.Second}, // P × T = 0.2 秒
-		{100, 0, 3*5*time.Second + 5*time.Second},      // P × T = 10 秒は S = 5 秒より長いので、前の上限のまま
-		{2, 7 * time.Second, 7 * time.Second},          // --timeout が優先
-		// 並列を指定しないときも、Run が決めた既定の並列で掛ける(0 のまま渡すと 3T+5 になる)。CPU が 3 つ以下の
-		// 機械では既定の並列が 1 になり、0 のまま渡したとき(max(parallel, 1) で 1)と区別できない(CPU が 4 つ以上の
-		// 機械では区別できる)
+		{2, 0, 3*200*time.Millisecond + 5*time.Second}, // P × T = 0.2s
+		{100, 0, 3*5*time.Second + 5*time.Second},      // P × T = 10s exceeds S = 5s, so the limit stays as before
+		{2, 7 * time.Second, 7 * time.Second},          // --timeout takes precedence
+		// When the parallelism is not given, T is multiplied by the default parallelism that Run
+		// chose (passing the 0 through would give 3T+5). On a machine with 3 CPUs or fewer the
+		// default parallelism is 1, which cannot be told apart from passing the 0 through
+		// (max(parallel, 1) is 1); with 4 or more CPUs it can.
 		{0, 0, 3*min(time.Duration(DefaultParallel(runtime.NumCPU()))*100*time.Millisecond, 5*time.Second) + 5*time.Second},
 	} {
 		c := newFakeEnv(t, infModule, world)
@@ -167,19 +176,22 @@ func TestRunLimitTogether(t *testing.T) {
 	}
 }
 
-// heavyModule は、F を通るテストが TestHeavy の 1 本のモジュールです。
+// heavyModule is a module in which a single test, TestHeavy, covers F.
 var heavyModule = map[string]string{
 	"go.mod":      "module example.com/lim\n\ngo 1.22\n",
 	"lim.go":      "package lim\n\nfunc F(x int) bool { return x > 0 }\n",
 	"lim_test.go": "package lim\n\nimport \"testing\"\n\nfunc TestHeavy(t *testing.T) {}\n",
 }
 
-// TestRunLimitSwitchBinary は、テスト 1 本の起動の既定の上限が、カバレッジの測定のバイナリで測った時間 d だけで
-// なく、判定と同じ切り替え用のバイナリで、変異なしにそのテストだけを実行した時間(記録か単独の確かめ)からも
-// 決まることを確かめます。TestHeavy は、測定では 1 秒、計装の入った切り替え用のバイナリ
-// では 10 秒かかります(計装の重いテスト)。d だけで決めると上限は 3×1+5 = 8 秒で、変異なしでも終わる起動が
-// 時間切れになり、確かめが弱くて生き残る F >→>= が Timeout(検出)に化けます。上限は 3×10+5 = 35 秒で、
-// F >→>= は Survived、止まらなくなる F >→< は Timeout、ほかは Killed のままです(前の上限と同じ判定)。
+// TestRunLimitSwitchBinary checks that the default limit of a launch of a single test is computed
+// not only from d, its time measured with the coverage binary, but also from the time of running
+// just that test with no mutant active in the switch binary, the one used for evaluation (recording
+// or the alone check). TestHeavy takes 1s during measurement and 10s in the instrumented switch
+// binary (a test with heavy instrumentation). With d alone the limit would be 3×1+5 = 8s: launches
+// that finish with no mutant active would time out, and F >→>=, which survives because of weak
+// checks, would turn into Timeout (detected). The limit is 3×10+5 = 35s, so F >→>= is Survived, F
+// >→<, which hangs, is Timeout, and the others stay Killed (the same verdicts as with the previous
+// limit).
 func TestRunLimitSwitchBinary(t *testing.T) {
 	parallelRun(t)
 	for _, tc := range []struct {
@@ -190,7 +202,8 @@ func TestRunLimitSwitchBinary(t *testing.T) {
 		{"記録の時間", false, false, 0},
 		{"単独の確かめの時間(記録が落ちた)", false, true, 0},
 		{"単独の確かめの時間(--no-infection)", true, false, 0},
-		// 記録のモードは 40 秒かかるが、自分のテスト元なので、変異なしの全テストの時間 T(10 秒)で抑える
+		// Record mode takes 40s, but this is the mutant's own test source, so the time is capped at
+		// T, the time of the baseline run (10s).
 		{"記録のモードが重い", false, false, 40 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -218,12 +231,14 @@ func TestRunLimitSwitchBinary(t *testing.T) {
 	}
 }
 
-// TestRunLimitSwitchBinaryCross は、ほかのパッケージのテスト元(--cross-package)のテスト 1 本の起動でも、上限の下限に
-// 切り替え用のバイナリの時間を使うことを確かめます。a.TestSign は、測定では 1 秒、切り替え用のバイナリでは 10 秒、
-// 記録のモードでは 40 秒です。b.Pos の >→>= は a.TestSign を通り抜けるので、a の起動が時間切れに化けずに終わり、
-// e2e.TestZero で落ちます(d だけで決めると、a の起動の上限は 8 秒で、Timeout になって e2e まで進まない)。ほかの
-// テスト元では、全テストの変異なしの実行をしたかどうかが Run の組み立てで変わるので、記録の時間を T で抑えず、
-// 上限は 3×40+5 = 125 秒です。
+// TestRunLimitSwitchBinaryCross checks that the time in the switch binary is also the floor of the
+// limit for launches of a single test of another package's test source (--cross-package).
+// a.TestSign takes 1s during measurement, 10s in the switch binary and 40s in record mode. b.Pos
+// >→>= survives a.TestSign, so the launch of a finishes without turning into Timeout, and
+// e2e.TestZero fails (with d alone, the limit of the launch of a would be 8s, and the mutant would
+// be Timeout before reaching e2e). In other test sources, whether the baseline run has taken place
+// depends on how Run is put together, so the recording time is not capped at T, and the limit is
+// 3×40+5 = 125s.
 func TestRunLimitSwitchBinaryCross(t *testing.T) {
 	parallelRun(t)
 	world := crossWorld()
@@ -231,7 +246,7 @@ func TestRunLimitSwitchBinaryCross(t *testing.T) {
 	world["example.com/cross/a"][0].runTook = 10 * time.Second
 	world["example.com/cross/a"][0].recordTook = 40 * time.Second
 	c := newFakeEnv(t, crossModule, world)
-	c.f.list = memoList(realToolchain{}.listDeps) // テスト元とリンク先は go list から決める(newCrossEnv と同じ)
+	c.f.list = memoList(realToolchain{}.listDeps) // derive test sources and what they link from go list (as newCrossEnv does)
 	rep, _ := c.runConfig(c.crossConfig(true, "./..."))
 	var r MutantResult
 	for _, x := range rep.Results {
@@ -247,26 +262,29 @@ func TestRunLimitSwitchBinaryCross(t *testing.T) {
 	}
 }
 
-// TestRunLimitCrossTogether は、ほかのパッケージのテスト元(--cross-package)で全テストを一緒に実行する起動の上限に、
-// 変異なしの全テストの時間 T を使うことを確かめます。e2e(テストファイルだけの
-// パッケージで、自分のテスト元にならない)の TestZero は単独で落ちる(soloBroken)ので、e2e の単位は一緒の起動です。
-// TestZero は、測定では 1 秒、切り替え用のバイナリでは 10 秒です。b.Pos の >→>= はどのテストでも生き残るので、
-// 本当の判定は Survived です。測った全テストの時間の和 S(1.01 秒)だけで決めると、上限は 8.03 秒で、変異なしでも
-// 10 秒かかる一緒の起動が Timeout に化けます。一緒の起動の前には全テストの変異なしの実行が必ず通っているので、
-// 上限は 3 × max(S, T) + 5 = 35 秒です。
+// TestRunLimitCrossTogether checks that the limit of a launch that runs all tests of another
+// package's test source together (--cross-package) uses T, the time of the baseline run. TestZero
+// of e2e (a package with only test files, never a mutant's own test source) fails alone
+// (soloBroken), so the units of e2e run all tests together. TestZero takes 1s during measurement
+// and 10s in the switch binary. b.Pos >→>= survives every test, so the true verdict is Survived.
+// With only S, the sum of the measured times of all tests (1.01s), the limit would be 8.03s, and
+// the launch that runs all tests together, which takes 10s even with no mutant active, would turn
+// into Timeout. A baseline run has always passed before such a launch, so the limit is 3 × max(S,
+// T) + 5 = 35s.
 func TestRunLimitCrossTogether(t *testing.T) {
 	parallelRun(t)
 	world := crossWorld()
 	z := world["example.com/cross/e2e"][0]
 	z.took, z.runTook, z.soloBroken = time.Second, 10*time.Second, true
 	z.survive = []string{"example.com/cross/b.Pos >→>="}
-	// soloBroken は 1 本だけの実行で落ちるので、e2e の全テストの実行が 2 本になるよう、軽いテストを足す
+	// soloBroken fails when only one test runs, so add a light test to make the run of all tests in
+	// e2e run 2 tests.
 	world["example.com/cross/e2e"] = append(world["example.com/cross/e2e"], &fakeTest{name: "TestLight",
 		covers: []string{"example.com/cross/b.Pos"}, took: 10 * time.Millisecond, survive: []string{"example.com/cross/b.Pos >→>="}})
 	mod := maps.Clone(crossModule)
 	mod["e2e/e2e_test.go"] += "\nfunc TestLight(t *testing.T) {}\n"
 	c := newFakeEnv(t, mod, world)
-	c.f.list = memoList(realToolchain{}.listDeps) // テスト元とリンク先は go list から決める(newCrossEnv と同じ)
+	c.f.list = memoList(realToolchain{}.listDeps) // derive test sources and what they link from go list (as newCrossEnv does)
 	rep, _ := c.runConfig(c.crossConfig(true, "./..."))
 	var r MutantResult
 	for _, x := range rep.Results {
@@ -282,12 +300,14 @@ func TestRunLimitCrossTogether(t *testing.T) {
 	}
 }
 
-// TestSwitchTook は、テスト 1 本の起動の上限の下限に使う時間が、切り替え用のバイナリで変異なしに通った回(記録の
-// 通った回と、単独の確かめで通った回)のうち、いちばん短いものであることを確かめます。落ちた回の時間は使いません。
+// TestSwitchTook checks that the time used as the floor of the limit of a launch of a single test
+// is the shortest time in which the test passed with no mutant active in the switch binary (in the
+// recording passes and in the alone check). The time of a recording pass or a check that failed is
+// not used.
 func TestSwitchTook(t *testing.T) {
 	rec := &testRecord{}
 	rec.runs[0], rec.took[0] = recordSet{}, 4*time.Second
-	rec.took[1] = time.Second // 落ちた回(runs は nil)
+	rec.took[1] = time.Second // failed pass (its runs entry is nil)
 	rec.runs[2], rec.took[2] = recordSet{}, 6*time.Second
 	s := &testSource{cov: &coverage.Map{Tests: []string{"TestA"}, Durations: map[string]time.Duration{"TestA": time.Second}},
 		rec: map[string]*testRecord{"TestA": rec}}

@@ -16,7 +16,8 @@ import (
 	"github.com/ethiner/gomutator/internal/mutators"
 )
 
-// checkFiles は、dir に files(ファイル名と中身)を書き、パッケージ example.com/p として型検査します。
+// checkFiles writes files (file name to content) to dir and type-checks them as the package
+// example.com/p.
 func checkFiles(t *testing.T, dir string, files map[string]string) *Package {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -40,7 +41,8 @@ func checkFiles(t *testing.T, dir string, files map[string]string) *Package {
 	return &Package{PkgPath: "example.com/p", Name: "p", Dir: dir, Fset: fset, Files: asts, Types: tp, Info: info}
 }
 
-// skipCallsSrc は、STMT で消さない呼び出し(既定の --skip-calls)と、消す呼び出しを並べたソースです。
+// skipCallsSrc is a source with calls that STMT does not delete (the default --skip-calls) and
+// calls that it does.
 const skipCallsSrc = `package p
 
 import (
@@ -72,7 +74,8 @@ func stmtLines(ms []Mutant) []int {
 	return lines
 }
 
-// skippedCalls は、ignored のうち --skip-calls で外したもの(Call のあるもの)の、行から呼び出し先への対応です。
+// skippedCalls maps lines to callees for the mutants in ignored that --skip-calls skipped (those
+// with a Call).
 func skippedCalls(ignored []IgnoredMutant) map[int]string {
 	out := map[int]string{}
 	for _, m := range ignored {
@@ -83,10 +86,12 @@ func skippedCalls(ignored []IgnoredMutant) map[int]string {
 	return out
 }
 
-// TestSkipCalls は、SkipCall に合う呼び出しの文を STMT で判定せず、呼び出し先と一緒に Ignored にすることと、ほかの
-// ミュータントの ID を変えないことを確かめます(数だけを数えていたので、json などで見えなかった)。
-// 注釈が当たる呼び出しは、注釈で止めたもの(Call なし)にします(何も止めない注釈の警告も出さない)。外しただけの
-// パッケージは Filtered にしません(キャッシュに併合しない)。
+// TestSkipCalls checks that call statements matching SkipCall are not evaluated by STMT but put in
+// Ignored with their callee, and that the IDs of other mutants do not change (only their number was
+// counted, so json and other formats did not show them). A call that a directive applies to counts
+// as ignored by the directive (no Call), and there is no warning about a directive that ignores
+// nothing. A package where calls were only skipped is not Filtered (its results are not merged into
+// the cache).
 func TestSkipCalls(t *testing.T) {
 	dir := t.TempDir()
 	p := checkFiles(t, dir, map[string]string{"p.go": skipCallsSrc})
@@ -121,7 +126,7 @@ func TestSkipCalls(t *testing.T) {
 	if !slices.Equal(annotated, []int{18}) || len(in.Notices) != 0 {
 		t.Errorf("注釈で止めたもの %v、知らせ %v; want 18 行の 1 個と、知らせなし", annotated, in.Notices)
 	}
-	// 外した場所も ID を振るので、残るミュータントの ID は外さないときと同じ。
+	// Skipped sites get IDs too, so the remaining mutants have the same IDs as without skipping.
 	ids := map[string]int{}
 	for _, m := range all.Mutants {
 		ids[m.Key] = m.ID
@@ -131,14 +136,14 @@ func TestSkipCalls(t *testing.T) {
 			t.Errorf("%s の ID = %d, 外さないときは %d", m.Key, m.ID, ids[m.Key])
 		}
 	}
-	// 外した場所は埋め込まない。
+	// Skipped sites are not embedded.
 	for _, s := range in.Sites {
 		if l := s.Mutants[0].Pos.Line; s.Mutants[0].Mutator == mutators.StmtName && l >= 12 && l <= 14 {
 			t.Errorf("外した %d 行の文を埋め込みます", l)
 		}
 	}
 
-	// 注釈のないパッケージは、外しただけでは Filtered にしない。
+	// A package without directives does not become Filtered just because calls were skipped.
 	dir2 := t.TempDir()
 	src := strings.Replace(skipCallsSrc, "\t//gomutator:ignore STMT 注釈が先\n", "", 1)
 	in, err = New([]*Package{checkFiles(t, dir2, map[string]string{"p.go": src})}, Options{SkipCall: m.Match})
@@ -150,9 +155,10 @@ func TestSkipCalls(t *testing.T) {
 	}
 }
 
-// TestSkipFile は、SkipFile に合うファイルのミュータントを作らず、その中の注釈も読まず、ほかのファイルの
-// ミュータントの ID を変えないことを確かめます。SkipFile は、生成されたファイルを含むすべてのファイルについて、
-// 絶対パスで呼びます(当たらないパターンを知らせるため)。
+// TestSkipFile checks that files matching SkipFile get no mutants, that directives in them are not
+// read, and that the IDs of mutants in other files do not change. SkipFile is called with the
+// absolute path of every file, including generated ones (so that patterns matching nothing can be
+// reported).
 func TestSkipFile(t *testing.T) {
 	files := map[string]string{
 		"a_gen.go": "package p\n\nfunc A(x int) bool { return x > 0 } //gomutator:ignore ROR\n",
@@ -203,8 +209,9 @@ func TestSkipFile(t *testing.T) {
 	if len(all.Notices) != 1 {
 		t.Errorf("除外しないときの知らせ = %v, want 理由のない注釈の 1 個", all.Notices)
 	}
-	// 除外したファイルに作るはずだったミュータントは Excluded に残す(数を知らせるため)。
-	// 注釈は読まないので、除外しないときに注釈で止めたものも入る。
+	// Mutants that would have been created in excluded files stay in Excluded (so that their number
+	// can be reported). Directives are not read, so Excluded also has the mutants that a directive
+	// ignores without the exclusion.
 	var wantIDs []int
 	for _, m := range append(slices.Clone(all.Mutants), ignoredOnly(all.Ignored)...) {
 		if filepath.Base(m.File) == "a_gen.go" {
@@ -222,7 +229,7 @@ func TestSkipFile(t *testing.T) {
 	}
 }
 
-// ignoredOnly は、止めたミュータントの Mutant だけを返します。
+// ignoredOnly returns just the Mutant of each ignored mutant.
 func ignoredOnly(ignored []IgnoredMutant) []Mutant {
 	var out []Mutant
 	for _, m := range ignored {
@@ -231,8 +238,9 @@ func ignoredOnly(ignored []IgnoredMutant) []Mutant {
 	return out
 }
 
-// sideEffectSrc は、外す呼び出し先(既定の --skip-calls の log と log/slog)を呼ぶ文のうち、受け手か引数の式に副作用を
-// 持ち得るもの(関数の呼び出しとチャネルの受信)があるものと、ないものを並べたソースです。
+// sideEffectSrc is a source with statements that call skipped callees (log and log/slog in the
+// default --skip-calls), some with and some without something that can have side effects (a
+// function call or a channel receive) in the receiver or argument expressions.
 const sideEffectSrc = `package p
 
 import (
@@ -270,9 +278,10 @@ func G(q *Queue, ch chan int, f *os.File, c *atomic.Int64, b []byte, xs []int, m
 }
 `
 
-// TestSkipCallsSideEffects は、外す呼び出し先を呼ぶ文でも、受け手か引数の式に関数の呼び出し(型の変換と、len などの
-// 副作用のない組み込みを除く)かチャネルの受信があれば、STMT を作ることを確かめます(消すと、
-// テストが見分けられる状態の変化まで消える変異が、既定でなくなっていた)。
+// TestSkipCallsSideEffects checks that a statement calling a skipped callee still gets an STMT
+// mutant if its receiver or argument expressions contain a function call (other than type
+// conversions and builtins without side effects, such as len) or a channel receive (mutations that
+// also delete a state change that tests can observe had disappeared by default).
 func TestSkipCallsSideEffects(t *testing.T) {
 	p := checkFiles(t, t.TempDir(), map[string]string{"p.go": sideEffectSrc})
 	m, err := mutators.NewCallMatcher([]string{"log.Print*", "log/slog.Info*", "log/slog.Logger.*"})
@@ -283,9 +292,10 @@ func TestSkipCallsSideEffects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 20 から 28 行と 32 行は副作用を持ち得る(32 行の c.Load は関数の呼び出し)。29 から 31 行は持たない。33 行と
-	// 34 行の関数リテラルは、呼び出しも受信もないが、ロガーや LogValue から呼ばれ得るので、
-	// 中を見ずに副作用ありとする。
+	// Lines 20 to 28 and 32 can have side effects (c.Load on line 32 is a function call). Lines 29
+	// to 31 cannot. The function literals on lines 33 and 34 contain no call or receive, but a
+	// logger or LogValue may call them, so they count as having side effects without looking
+	// inside.
 	got := map[int]bool{}
 	for _, l := range stmtLines(in.Mutants) {
 		got[l] = true

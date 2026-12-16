@@ -12,7 +12,8 @@ import (
 	"testing"
 )
 
-// ignoreSrc は、注釈の効く範囲(行の末尾、次の行、関数の doc、ファイル)と、書き方の誤りを並べたソースです。
+// ignoreSrc is a source with every scope of a directive (trailing, next line, function doc, file)
+// and with malformed directives.
 const ignoreSrc = `package p
 
 func use(...any) {}
@@ -54,7 +55,8 @@ func NoZero(a, b int) {
 }
 `
 
-// ignoreFileSrc は、file-ignore の注釈がファイル全体に効くことを見るソースです(ROR だけを止める)。
+// ignoreFileSrc is a source for checking that a file-ignore directive applies to the whole file (it
+// ignores only ROR).
 const ignoreFileSrc = `package p
 
 //gomutator:file-ignore ROR 生成に近い表
@@ -86,7 +88,7 @@ func TestIgnoreDirectives(t *testing.T) {
 	for _, repl := range []string{"<=", ">", ">=", "==", "!="} {
 		want["7:ROR:<→"+repl] = "境界は別のテストで見る"
 	}
-	// Guard は関数全体(COND 2、ROR 5、ZERO 2)。
+	// The whole of Guard (2 COND, 5 ROR, 2 ZERO).
 	for _, k := range []string{"18:COND:条件→true", "18:COND:条件→false", "19:ZERO:return→ゼロ値", "21:ZERO:return→ゼロ値"} {
 		want[k] = "防御のためのコード"
 	}
@@ -103,7 +105,8 @@ func TestIgnoreDirectives(t *testing.T) {
 			t.Errorf("%s を止めました(理由 %q)", k, got[k])
 		}
 	}
-	// 止めたものは埋め込まない。止めていないものは残る(x++ の STMT、return x * b の AOR と ZERO、After)。
+	// Ignored mutants are not embedded. The others stay (STMT of x++, AOR and ZERO of return x * b,
+	// After).
 	for _, m := range in.Mutants {
 		if _, ok := got[fmt.Sprintf("%d:%s:%s→%s", m.Pos.Line, m.Mutator, m.Original, m.Replacement)]; ok {
 			t.Errorf("止めた %d:%s を埋め込みます", m.Pos.Line, m.Mutator)
@@ -122,7 +125,7 @@ func TestIgnoreDirectives(t *testing.T) {
 		t.Error("止めたミュータントのあるパッケージが Filtered にありません")
 	}
 
-	// 書き方の誤りと、何も止めない注釈は知らせる(止めない)。
+	// Malformed directives and directives that ignore nothing produce notices (and ignore nothing).
 	var notes []string
 	for _, n := range in.Notices {
 		notes = append(notes, fmt.Sprintf("%d: %s", n.Pos.Line, n.Msg))
@@ -153,8 +156,9 @@ func TestIgnoreDirectives(t *testing.T) {
 	}
 }
 
-// TestIgnoreDirectivesSubset は、--mutators で絞ったときは、何も止めない注釈を知らせないことを確かめます
-// (止める種類のミュータントを作っていないだけかもしれないため)。書き方の誤りは知らせます。
+// TestIgnoreDirectivesSubset checks that directives that ignore nothing produce no notice when
+// --mutators narrows the mutators (the mutants they ignore may simply not have been created).
+// Malformed directives still do.
 func TestIgnoreDirectivesSubset(t *testing.T) {
 	p := checkPkg(t, t.TempDir(), ignoreSrc)
 	in, err := New([]*Package{p}, Options{Mutators: rorOnly})
@@ -204,8 +208,9 @@ func TestIgnoreFileDirective(t *testing.T) {
 	}
 }
 
-// TestIgnoreDirectiveGofmt は、注釈が gofmt で崩れず、doc コメントの本文に入らないことを確かめます(指示の形
-// //名前:… は、go/ast の doc の本文から外れる)。
+// TestIgnoreDirectiveGofmt checks that gofmt leaves directives intact and that they do not end up
+// in the text of doc comments (go/ast excludes comments in directive form, //name:…, from the doc
+// text).
 func TestIgnoreDirectiveGofmt(t *testing.T) {
 	dir := t.TempDir()
 	p := checkPkg(t, dir, ignoreSrc)
@@ -227,7 +232,7 @@ func TestIgnoreDirectiveGofmt(t *testing.T) {
 	}
 }
 
-// docText は、宣言 d の doc コメントの本文(go/ast の CommentGroup.Text)です。
+// docText returns the text of the doc comment of declaration d (CommentGroup.Text of go/ast).
 func docText(d ast.Decl) string {
 	switch d := d.(type) {
 	case *ast.FuncDecl:
@@ -238,7 +243,7 @@ func docText(d ast.Decl) string {
 	return ""
 }
 
-// ignoreReplSrc は、注釈の対象を置換の 1 つに絞る形(ROR:<= など)のソースです。
+// ignoreReplSrc is a source whose directives select a single replacement (such as ROR:<=).
 const ignoreReplSrc = `package p
 
 func Clamp(x, lo int) int {
@@ -264,8 +269,9 @@ func Bad(a, b int) int {
 }
 `
 
-// TestIgnoreReplacement は、置換に絞った注釈が、その置換のミュータントだけを止め、同じ場所のほかの置換は判定に
-// 残す(場所は埋め込む)ことを確かめます。
+// TestIgnoreReplacement checks that a directive narrowed to one replacement ignores only the mutant
+// with that replacement, and that the other replacements at the same site are still evaluated (the
+// site is embedded).
 func TestIgnoreReplacement(t *testing.T) {
 	p := checkPkg(t, t.TempDir(), ignoreReplSrc)
 	in, err := New([]*Package{p}, Options{})
@@ -282,7 +288,8 @@ func TestIgnoreReplacement(t *testing.T) {
 	if !maps.Equal(got, want) {
 		t.Errorf("止めたもの = %v, want %v", got, want)
 	}
-	// 4 行の ROR の場所は埋め込み、止めた <= も Site.Mutants に残す(ID の範囲のため)。判定するのはほかの 4 個。
+	// The ROR site on line 4 is embedded, and the ignored <= also stays in Site.Mutants (for the ID
+	// range). Only the other 4 are evaluated.
 	var site *Site
 	for _, s := range in.Sites {
 		if s.Mutants[0].Pos.Line == 4 && s.Mutants[0].Mutator == "ROR" {
@@ -323,8 +330,9 @@ func TestIgnoreReplacement(t *testing.T) {
 	}
 }
 
-// TestIgnoreLineDirective は、//line で行を付け替えたファイルでも、注釈の範囲を元のファイルの行で決めることを
-// 確かめます(付け替えたあとの行で決めると、行の末尾の注釈と取り違えたり、範囲外の行で panic したりした)。
+// TestIgnoreLineDirective checks that the scope of a directive is decided by the lines of the
+// original file even in a file that remaps lines with //line (deciding by the remapped lines
+// mistook the directive for a trailing one, or panicked on an out-of-range line).
 func TestIgnoreLineDirective(t *testing.T) {
 	for _, target := range []string{"500", "2"} {
 		src := "package p\n\n//line gen.tmpl:" + target + "\nfunc G(a, b int) bool {\n\t//gomutator:ignore ROR 生成元で確かめる\n\treturn a < b\n}\n"
@@ -338,7 +346,7 @@ func TestIgnoreLineDirective(t *testing.T) {
 	}
 }
 
-// TestIgnoreReplacementCase は、置換の大文字と小文字も区別しないことを確かめます(COND:True)。
+// TestIgnoreReplacementCase checks that replacements are case-insensitive too (COND:True).
 func TestIgnoreReplacementCase(t *testing.T) {
 	d, msg := parseDirective("ignore COND:True,ror:<= 理由")
 	if msg != "" || len(d.targets) != 2 || d.targets[0] != (target{mutator: "COND", replacement: "true"}) || d.targets[1] != (target{mutator: "ROR", replacement: "<="}) {
@@ -346,8 +354,9 @@ func TestIgnoreReplacementCase(t *testing.T) {
 	}
 }
 
-// ignoreOrigSrc は、置換の左側(元の演算子)も書いて選ぶ形(AOR:-→+、AOR:%->*)と、置換だけで選ぶ形の取り違えを
-// 見るソースです(AOR:- は元の + を止め、元の - は判定に残していた)。
+// ignoreOrigSrc is a source for the form that also selects by the left-hand side, the original
+// operator (AOR:-→+, AOR:%->*), and for mix-ups with the form that selects by replacement alone
+// (AOR:- ignored the original + and left the original - to be evaluated).
 const ignoreOrigSrc = `package p
 
 func use(...any) {}
@@ -364,8 +373,9 @@ func A(a, b, c int) {
 }
 `
 
-// TestIgnoreOriginal は、「名前:元→置換」で元の演算子も選べることと、置換だけで選んだ注釈が、同じ範囲の元の演算子が
-// その置換と同じミュータントを止めずに残すときに知らせることを確かめます。
+// TestIgnoreOriginal checks that "name:original→replacement" can select the original operator too,
+// and that a directive that selects by replacement alone produces a notice when it leaves, in the
+// same scope, a mutant whose original operator is that replacement.
 func TestIgnoreOriginal(t *testing.T) {
 	in, err := New([]*Package{checkPkg(t, t.TempDir(), ignoreOrigSrc)}, Options{})
 	if err != nil {
@@ -402,10 +412,12 @@ func TestIgnoreOriginal(t *testing.T) {
 	}
 }
 
-// ignoreAmbigSrc は、置換だけで選んだ注釈の取り違えの知らせが、正しく書いた注釈に出ない
-// ことを見るソースです。関数と file の範囲には注釈と関係のない元の演算子がふつうに
-// あるので、置換で当たったものがあれば知らせない。ほかの注釈が止めているミュータントは「止めていない」に数えない。
-// ROR は元 1 つに置換が 5 つあるので、元で選ぶ勧めは ROR:元→*(その元のすべての置換)にする。
+// ignoreAmbigSrc is a source for checking that the notice about mix-ups in directives that select
+// by replacement alone does not appear for correctly written directives. Function and file scopes
+// normally contain original operators unrelated to the directive, so there is no notice if some
+// mutant matched by replacement. Mutants ignored by another directive do not count as "not
+// ignored". An original has 5 replacements in ROR, so the suggestion for selecting by original is
+// ROR:original→* (every replacement of that original).
 const ignoreAmbigSrc = `package p
 
 func use(...any) {}
@@ -472,7 +484,8 @@ func TestIgnoreAmbiguousScope(t *testing.T) {
 	if len(notes) != len(wantNotes) {
 		t.Errorf("知らせが %d 個, want %d:\n%s", len(notes), len(wantNotes), strings.Join(notes, "\n"))
 	}
-	// 勧めは、ROR では元のすべての置換(ROR:元→*)。置換で当たったものがあれば、元も書けば消えることを添える。
+	// For ROR the suggestion covers every replacement of the original (ROR:original→*). If some
+	// mutant matched by replacement, the notice adds that writing the original too silences it.
 	for _, n := range notes {
 		switch {
 		case strings.HasPrefix(n, "13:") && !strings.Contains(n, "元が <= のものを止めるときは ROR:<=→* と書いてください)"),
@@ -483,10 +496,11 @@ func TestIgnoreAmbiguousScope(t *testing.T) {
 	}
 }
 
-// ignoreTrailSrc は、行の末尾の注釈を、複数行の文の最初か最後の行に書いた形です。
-// 行の末尾の注釈は、その行のミュータントと、その行で始まるか終わる文そのものを消す STMT にだけ効き、文のほかの行の
-// 演算子は止めない(書いた行と違う行のものを黙って止めない)。独立した行の注釈がラベルの上にあるときは、ラベルの
-// 次の文に効く。
+// ignoreTrailSrc has trailing directives on the first or the last line of multi-line statements. A
+// trailing directive applies only to the mutants on its line and to the STMT mutant that deletes a
+// statement starting or ending on that line. It does not ignore operators on the other lines of the
+// statement (it never silently ignores mutants on a line other than its own). A directive on its
+// own line above a label applies to the statement after the label.
 const ignoreTrailSrc = `package p
 
 func check(...bool) bool { return true }
@@ -531,8 +545,9 @@ func TestIgnoreTrailingLine(t *testing.T) {
 	}
 }
 
-// TestIgnoreAmbiguousFile は、file の範囲の取り違えの知らせを確かめます。置換で当たる
-// ものがあれば(p != nil → ==)出さず、元で当たるものだけなら出して ROR:元→* を勧めます。ROR:==->* も読みます。
+// TestIgnoreAmbiguousFile checks the mix-up notice at file scope. There is no notice if some mutant
+// matches by replacement (p != nil → ==). If mutants match only by original, there is one, and it
+// suggests ROR:original→*. ROR:==->* is accepted too.
 func TestIgnoreAmbiguousFile(t *testing.T) {
 	p := checkFiles(t, t.TempDir(), map[string]string{
 		"hit.go":  "//gomutator:file-ignore ROR:== nil の見比べは見ない\npackage p\n\nfunc Hit(p *int, a, b int) bool { return p != nil && a == b }\n",
@@ -547,7 +562,8 @@ func TestIgnoreAmbiguousFile(t *testing.T) {
 	for _, m := range in.Ignored {
 		perFile[filepath.Base(m.File)]++
 	}
-	// hit.go は p != nil → == の 1 個(a == b の 5 個は元が ==)、star.go は a == b の 5 個。
+	// hit.go has 1, p != nil → == (the original of the 5 for a == b is ==), and star.go has the 5
+	// for a == b.
 	if want := map[string]int{"hit.go": 1, "star.go": 5}; !maps.Equal(perFile, want) {
 		t.Errorf("ファイルごとに止めた数 = %v, want %v", perFile, want)
 	}
@@ -558,8 +574,9 @@ func TestIgnoreAmbiguousFile(t *testing.T) {
 	}
 }
 
-// ignoreStmtSrc は、複数行の文に書いた注釈の範囲を見るソースです(行で比べていたので、文の
-// 終わりの行の注釈が文の先頭の STMT に当たらず、if の条件の 2 行目の ROR は黙って判定に残っていた)。
+// ignoreStmtSrc is a source for the scope of directives on multi-line statements (lines were
+// compared, so a directive on the last line of a statement did not match the STMT mutant at its
+// start, and ROR mutants on the second line of an if condition were silently left to be evaluated).
 const ignoreStmtSrc = `package p
 
 func use(...any) {}
@@ -593,9 +610,11 @@ func S(a, b, c, d int, f func(func())) {
 }
 `
 
-// TestIgnoreStatement は、行の末尾と独立した行の注釈が、その行で始まる文(行の末尾なら、その行で終わる文も)の
-// 全体に効くことを確かめます。if、for、switch、case は本体の前(条件や式)まで、関数リテラルの本体は除きます。
-// 本体、else、関数リテラルの中、次の文には効きません。
+// TestIgnoreStatement checks that trailing directives and directives on their own line apply to the
+// whole of a statement that starts on that line (for trailing ones, also a statement that ends on
+// it). For if, for, switch and case the scope stops before the body (it covers the condition or the
+// expressions), and the bodies of function literals are excluded. Directives do not apply to the
+// body, else, the inside of function literals or the next statement.
 func TestIgnoreStatement(t *testing.T) {
 	in, err := New([]*Package{checkPkg(t, t.TempDir(), ignoreStmtSrc)}, Options{})
 	if err != nil {
@@ -615,8 +634,8 @@ func TestIgnoreStatement(t *testing.T) {
 	}
 }
 
-// TestIgnoreStatementLineDirective は、//line で行を付け替えたファイルでも、文の範囲を元のファイルの位置で決める
-// ことを確かめます。
+// TestIgnoreStatementLineDirective checks that the range of a statement is decided by positions in
+// the original file even in a file that remaps lines with //line.
 func TestIgnoreStatementLineDirective(t *testing.T) {
 	src := "package p\n\n//line gen.tmpl:2\nfunc G(a, b, c, d int) bool {\n\t//gomutator:ignore ROR 生成元で確かめる\n\treturn a < b &&\n\t\tc > d\n}\n"
 	in, err := New([]*Package{checkPkg(t, t.TempDir(), src)}, Options{})
@@ -628,8 +647,8 @@ func TestIgnoreStatementLineDirective(t *testing.T) {
 	}
 }
 
-// TestIgnoreWideSpace は、全角の空白も区切りとして読むことを確かめます(日本語で理由を書くと
-// 踏みやすい)。
+// TestIgnoreWideSpace checks that a full-width space is read as a separator too (easy to run into
+// when the reason is written in Japanese).
 func TestIgnoreWideSpace(t *testing.T) {
 	d, msg := parseDirective("ignore AOR\u3000桁あふれは見ない")
 	if msg != "" || len(d.targets) != 1 || d.targets[0].mutator != "AOR" || d.reason != "桁あふれは見ない" {
@@ -637,9 +656,11 @@ func TestIgnoreWideSpace(t *testing.T) {
 	}
 }
 
-// TestIgnoreGroupSpec は、var ( ... ) の中の宣言の上に書いた注釈が、その宣言全体に効くことを確かめます
-// (宣言の doc を見ていなかったので、独立した行の注釈として 1 行目にしか効かず、関数リテラルの
-// 中を止めずに「止めるミュータントがありません」と知らせていた)。同じ組のほかの宣言には効きません。
+// TestIgnoreGroupSpec checks that a directive above a declaration inside var ( ... ) applies to
+// that whole declaration (the doc comment of the declaration was not considered, so the directive
+// counted as one on its own line and applied only to the first line, and it reported "ignores no
+// mutants" without ignoring anything inside the function literal). It does not apply to other
+// declarations in the same group.
 func TestIgnoreGroupSpec(t *testing.T) {
 	src := `package p
 

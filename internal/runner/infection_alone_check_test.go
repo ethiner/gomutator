@@ -12,15 +12,16 @@ import (
 	"github.com/ethiner/gomutator/internal/cache"
 )
 
-// 感染で選ぶ方式の細かい場合(判定に残すテスト、警告、時間切れ、一緒に実行した印)を確かめるテストです。
+// These tests cover edge cases of selecting tests by infection: KilledBy of fast tests, the wording
+// and number of warnings, recordings that fail, and the Together mark.
 
-// TestRunAloneTogetherTests は、単独の確かめでも落ちるテストを使う単位(全テストを一緒に実行する)の判定の Tests、
-// AllTests、テストのハッシュが、実際に実行した全テストになることを確かめます(表示と JSON の coveredBy が KilledBy を
-// 含む)。
+// TestRunAloneTogetherTests checks that for a verdict of a unit that uses a test that fails its
+// alone check (all tests run together), Tests, AllTests and the test hashes are those of all the
+// tests that really ran, so that the output and coveredBy in the JSON include KilledBy.
 func TestRunAloneTogetherTests(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
-	world["example.com/inf"][1].soloBroken = true // TestB: 単独でだけ落ちる
+	world["example.com/inf"][1].soloBroken = true // TestB: fails only when run alone
 	c := newFakeEnv(t, infModule, world)
 	_, got := c.run()
 	r := byName(got)["Pos >→<"]
@@ -47,8 +48,9 @@ func TestRunAloneTogetherTests(t *testing.T) {
 	}
 }
 
-// TestRunAloneNoInfectionWarning は、--no-infection で、変異なしの単独の確かめで落ちたテストの警告が、記録していない
-// 「感染の記録」に触れないことを確かめます。
+// TestRunAloneNoInfectionWarning checks that with --no-infection, the warning about a test that
+// failed its alone check with no mutant active does not mention infection recording, which did not
+// take place.
 func TestRunAloneNoInfectionWarning(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -64,8 +66,9 @@ func TestRunAloneNoInfectionWarning(t *testing.T) {
 	}
 }
 
-// TestRunAloneRecheckWarning は、記録のモードで落ちて、変異なしの単独の確かめで通ったテストの名前を警告に出すことを
-// 確かめます(単独でときどき落ちるテストなら、変異と関係なく Killed になりうる)。
+// TestRunAloneRecheckWarning checks that a test that failed in record mode and passed its alone
+// check with no mutant active is named in a warning (if it sometimes fails when run alone, mutants
+// can become Killed regardless of the mutation).
 func TestRunAloneRecheckWarning(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -78,13 +81,14 @@ func TestRunAloneRecheckWarning(t *testing.T) {
 	}
 }
 
-// TestRunAloneCheckTimeout は、変異なしの単独の確かめが時間切れになったテストを、通ったとみなさないことを確かめます
-// (止まらないテストを判定に使わない。一緒に実行する単位にして警告を出す)。
+// TestRunAloneCheckTimeout checks that a test whose alone check with no mutant active timed out is
+// not considered to have passed (a test that hangs is not used to evaluate mutants; its units run
+// all tests together, with a warning).
 func TestRunAloneCheckTimeout(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
-	world["example.com/inf"][1].recordFail = true // TestB: 記録が落ち、
-	world["example.com/inf"][1].aloneHang = true  // 変異なしで単独に実行すると止まらない
+	world["example.com/inf"][1].recordFail = true // TestB: its recording fails, and
+	world["example.com/inf"][1].aloneHang = true  // it hangs when run alone with no mutant active
 	c := newFakeEnv(t, infModule, world)
 	c.cacheDir = ""
 	cfg := c.config()
@@ -98,9 +102,10 @@ func TestRunAloneCheckTimeout(t *testing.T) {
 	}
 }
 
-// TestRunCrossPackageAloneWarningOnce は、ほかのテスト元の、単独の確かめで落ちたテストの警告を、テストごとに 1 回だけ
-// 出すことを確かめます(束ごとに失敗したテストを足していくと、同じテストの警告が 2 回出た)。
-// TestOne は b.Pos を、TestTwo は b.Unused を通り、どちらも単独でだけ落ちます。
+// TestRunCrossPackageAloneWarningOnce checks that the warning about a test of another test source
+// that failed its alone check is given only once per test (when failed tests were added batch by
+// batch, the same test was warned about twice). TestOne covers b.Pos and TestTwo covers b.Unused,
+// and both fail only when run alone.
 func TestRunCrossPackageAloneWarningOnce(t *testing.T) {
 	parallelRun(t)
 	module := map[string]string{}
@@ -134,8 +139,9 @@ func TestTwo(t *testing.T) { _ = b.Unused(1) }
 	}
 }
 
-// TestRunCrossPackageDroppedTogether は、変異なしで落ちて外したテスト元(単独で落ちるテストがある)のために、一緒に
-// 実行していない判定に、一緒に実行した印(Entry.Together)を残さないことを確かめます。
+// TestRunCrossPackageDroppedTogether checks that a test source that was dropped because it fails
+// with no mutant active (it has a test that fails alone) does not leave the mark for tests run
+// together (Entry.Together) on verdicts for which no tests ran together.
 func TestRunCrossPackageDroppedTogether(t *testing.T) {
 	parallelRun(t)
 	c := newCrossEnv(t)
@@ -158,7 +164,7 @@ func TestRunCrossPackageDroppedTogether(t *testing.T) {
 	}
 }
 
-// readSnapshot は、キャッシュのディレクトリ dir のスナップショットを読みます。
+// readSnapshot reads the snapshot in the cache directory dir.
 func readSnapshot(t *testing.T, dir string) cache.Snapshot {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, cache.FileName))
@@ -172,7 +178,7 @@ func readSnapshot(t *testing.T, dir string) cache.Snapshot {
 	return s
 }
 
-// sameStrings は、a と b が順を問わず同じかを返します。
+// sameStrings reports whether a and b are equal, ignoring order.
 func sameStrings(a, b []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }

@@ -1,18 +1,18 @@
 # gomutator
 
-Go 向けの差分駆動ミューテーションテストツール。
+A diff-driven mutation testing tool for Go. Before you start working, read "How mutants are evaluated" in README.md and the package comments (mostly in `doc.go`) of the packages you are going to change.
 
-## コマンド
+## Commands
 
-- ビルド: `go build ./...`
-- 検査: `gofmt -l .` と `go vet ./...`
-- テスト: `go test ./...`
-- 対象サンプル: `cd testdata/sample && go test ./...`(別モジュール)
+- Build: `go build ./...`
+- Checks: `gofmt -l .` and `go vet ./...`
+- Tests: `go test ./...`
+- Sample target: `cd testdata/sample && go test ./...` (a separate module)
 
-## 決まりごと
+## Rules
 
-- コメント、ドキュメント、CLI のメッセージは日本語で書く。識別子は英語。
-- 依存は標準ライブラリと golang.org/x/tools までにする。ほかを足すときは理由を書く。
-- 対象プロジェクトの元ファイルは絶対に書き換えない。変更は overlay で渡す。
-- 開発機は Windows。パス、`.exe`、プロセスの終了処理を Unix 前提で書かない。
-- 他ツールのコードを流用する前にライセンスを確認する(mutest にはライセンスファイルがない)。
+- Write comments, documents, CLI messages, commit messages, and PRs in English.
+- Depend only on the standard library and golang.org/x/tools. If you add anything else, give the reason in the commit message and the PR.
+- Never modify the source files of the target project. Pass changes through an overlay.
+- The development machine runs Windows. Do not assume Unix for paths, `.exe`, or terminating processes.
+- Check the license before reusing code from another tool (mutest has no license file).

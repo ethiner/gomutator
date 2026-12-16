@@ -10,19 +10,20 @@ import (
 	"github.com/ethiner/gomutator/internal/runner"
 )
 
-// GitHub は結果を GitHub Actions のワークフローコマンドで書き出します。
+// GitHub writes the results as GitHub Actions workflow commands.
 //
-// 検出できなかったミュータント(Survived と NoCoverage)を ::warning として、その位置に付けます。
-// 最後にスコアの行を ::notice で出します。GitHub はアノテーションの表示数に上限があるので、
-// 全体の数はこの行で見ます。
-// 範囲が複数の行にわたるときは、列を付けません(GitHub は開始行と終了行が違うと列を受け付けない)。
-// --since で 0 個のときは、その旨の 1 行と、--exclude-files で外した数の行(あれば)だけを出します(変更のたびに 0% の
-// 通知を付けないため。外した数は、変更が外したファイルだけのときに、外れていることに気づけるように出す)。
+// Undetected mutants (Survived and NoCoverage) become ::warning at their position. At the end, the
+// score line is written as ::notice. GitHub limits the number of annotations it shows, so this line
+// is where to see the totals. If a range spans multiple lines, no columns are given (GitHub does
+// not accept columns when the start and end lines differ). If --since selects no mutants, only a
+// line saying so and the line with the number excluded by --exclude-files (if any) are written.
+// This avoids a 0% notice on every change, while the excluded count makes it possible to notice
+// when a change touches only excluded files.
 func GitHub(w io.Writer, dir, dirFromRoot string, rep *runner.Report) error {
 	if rep.Since != "" {
 		if len(rep.Results) == 0 {
 			fmt.Fprintln(w, noneLine(rep))
-			silencedLines(w, rep) // 変更が、外したファイルだけのときも出す
+			silencedLines(w, rep) // so that a change that touches only excluded files is noticed
 			return nil
 		}
 		fmt.Fprintln(w, sinceLine(rep))
@@ -38,7 +39,7 @@ func GitHub(w io.Writer, dir, dirFromRoot string, rep *runner.Report) error {
 			}
 			msg = fmt.Sprintf("%s %s → %s が生き残りました(%sがすべて通りました)", r.Mutator, r.Original, r.Replacement, tests)
 			if r.Narrowed {
-				// 一部のテストは実行していないので、「すべて通った」とは書かない。
+				// Some tests were not run, so do not say that all of them passed.
 				msg = fmt.Sprintf("%s %s → %s が生き残りました(%sのうち、記録で値が変わったものと速いものを実行して、どれも通りました。ほかは記録で値が変わらなかったので実行していません)",
 					r.Mutator, r.Original, r.Replacement, tests)
 			}
@@ -74,12 +75,12 @@ func GitHub(w io.Writer, dir, dirFromRoot string, rep *runner.Report) error {
 	return nil
 }
 
-// escapeData はワークフローコマンドのメッセージをエスケープします。
+// escapeData escapes the message of a workflow command.
 func escapeData(s string) string {
 	return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(s)
 }
 
-// escapeProperty はワークフローコマンドのプロパティの値をエスケープします。
+// escapeProperty escapes a property value of a workflow command.
 func escapeProperty(s string) string {
 	return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A", ":", "%3A", ",", "%2C").Replace(s)
 }

@@ -20,12 +20,13 @@ import (
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
-// このファイルのテストは、宣言の AST の外にあって、パッケージのビルドやテストの結果を変えるもの
-// (go.work、選ばれるモジュールの版、Go 以外のファイル、cgo のファイル、テストだけの依存の testdata)を
-// 変えたとき、前回の結果をそのまま使い回さないことを確かめます。go list は本物です。
+// The tests in this file check that previous results are not reused as they are after a change to
+// something outside the AST of the declarations that affects how a package builds or how its tests
+// behave (go.work, the selected module versions, non-Go files, cgo files, and the testdata of
+// test-only dependencies). go list is the real one.
 
-// expectRedo は、前回の結果を 1 つも使わずに、ビルドとカバレッジの測定を 1 回ずつして runs 個を
-// 実行したことを確かめます(環境のキーかテストのハッシュが変わったとき)。
+// expectRedo checks that no previous result was used, and that there were one build, one coverage
+// measurement and runs mutant runs (after a change to the environment key or the test hashes).
 func expectRedo(t *testing.T, step string, rep *Report, runs int) {
 	t.Helper()
 	expectRuns(t, step, rep, 1, 1, runs)
@@ -34,12 +35,13 @@ func expectRedo(t *testing.T, step string, rep *Report, runs int) {
 	}
 }
 
-// TestRunCacheWorkFile は、go.work の godebug の行を変えたとき、前回の結果をそのまま使い回さないことを
-// 確かめます。モジュールの go.mod は変わりません。godebug はテストの実行時の既定の GODEBUG を変えます。
-// go.work.sum は go list 自身が書き足すことがあるので、変えても使い回します(選ばれる版はパッケージごとに追う)。
+// TestRunCacheWorkFile checks that previous results are not reused as they are after the godebug
+// line of go.work changes. The module's go.mod does not change. godebug changes the default GODEBUG
+// at test run time. go list itself may add lines to go.work.sum, so results are still reused when
+// that file changes (the selected versions are tracked per package).
 //
-// go コマンドは起こしません。偽の go env が GOWORK にこのモジュールの go.work を返します(本物の go env を
-// 読むことは TestRunCacheWorkspaceRequire で通す)。
+// No go command is started. A fake go env returns this module's go.work in GOWORK (reading the real
+// go env is covered by TestRunCacheWorkspaceRequire).
 func TestRunCacheWorkFile(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -57,19 +59,21 @@ func TestRunCacheWorkFile(t *testing.T) {
 	c.edit("go.work", "go 1.22\n", "go 1.22\n\ngodebug panicnil=1\n")
 	rep, _ := c.run()
 	expectRedo(t, "godebug の追加", rep, 5)
-	// やり直した結果を保存していて、go.work.sum を足しても使い回す。
+	// The redone results were saved, so they are reused even after go.work.sum is added.
 	writeModule(t, c.dir, map[string]string{"go.work.sum": "example.com/unused v1.0.0/go.mod h1:6zIE16KqH3CtlJyqhWAYSDWFutmJWl1SJX3ZyKSIbM0=\n"})
 	rep, _ = c.run()
 	expectRuns(t, "godebug のあとで go.work.sum の追加", rep, 0, 0, 0)
 }
 
-// TestRunCacheWorkspacePatterns は、go.work のモジュール m と n を、パターンを替えて交互に回しても、
-// 前回の結果を使い回すことを確かめます。go.mod の go の行(言語の版)を変えたときは、そのモジュールの
-// パッケージだけをやり直し、ほかのモジュールの記録は使い回します。go の行は go.work の go の行を超えて
-// 上げられない(go が読み込みを止める)ので、go.work を 1.24 にしておきます。
+// TestRunCacheWorkspacePatterns checks that previous results are reused when the modules m and n of
+// a go.work are run alternately by switching the pattern. When the go line (the language version)
+// of a go.mod changes, only the packages of that module are redone, and the entries of the other
+// module are reused. The go line cannot be raised above the go line of go.work (go refuses to load
+// the module), so go.work uses 1.24.
 //
-// go コマンドは起こしません。偽の go env が GOWORK を返し、読み込みは「./m/...」を m のモジュールの
-// 「./...」として偽の読み込みに渡します(本物の読み込みも、m のパッケージの go.mod を m/go.mod で返す)。
+// No go command is started. A fake go env returns GOWORK, and the loader passes "./m/..." to the
+// fake load as "./..." in module m (the real load also returns m/go.mod as the go.mod of the
+// packages in m).
 func TestRunCacheWorkspacePatterns(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -119,11 +123,12 @@ func TestRunCacheWorkspacePatterns(t *testing.T) {
 	expectRedo(t, "m の go の行のあとの「./m/...」", rep, 5)
 }
 
-// useProxy は、外部のモジュール x と y の v1.0.0 と v1.1.0 を置いたファイルのプロキシ(GOPROXY=file://)を作り、
-// go がそれを使うように環境変数を変えて、go.sum の中身を返します。環境変数を変えるので、使うテストは
-// ほかのテストと同時には動かしません(t.Parallel を呼ばない)。
-//   - x: Cap が v1.0.0 では 20、v1.1.0 では 200 を返す
-//   - y: テストだけが import する。Want が版ごとに違う値を返す
+// useProxy creates a file proxy (GOPROXY=file://) with v1.0.0 and v1.1.0 of the external modules x
+// and y, changes the environment variables so that go uses it, and returns the contents of go.sum.
+// Because it changes environment variables, tests that use it do not run at the same time as other
+// tests (they do not call t.Parallel).
+//   - x: Cap returns 20 in v1.0.0 and 200 in v1.1.0
+//   - y: imported only by tests; Want returns a different value in each version
 func useProxy(t *testing.T) string {
 	t.Helper()
 	proxy := t.TempDir()
@@ -139,13 +144,13 @@ func useProxy(t *testing.T) string {
 	t.Setenv("GOPROXY", fileURL(proxy))
 	t.Setenv("GOSUMDB", "off")
 	t.Setenv("GOMODCACHE", t.TempDir())
-	t.Setenv("GOFLAGS", "-modcacherw") // 片付けで消せるように
+	t.Setenv("GOFLAGS", "-modcacherw") // so that cleanup can delete it
 	t.Setenv("GOWORK", "")
 	t.Setenv("GOTOOLCHAIN", "local")
 	return strings.Join(sums, "")
 }
 
-// fitUsingX は、Fit が x の Cap を使うパッケージ pkg のソースです。
+// fitUsingX returns the source of a package pkg whose Fit uses Cap of x.
 func fitUsingX(pkg string) string {
 	return "package " + pkg + `
 
@@ -163,18 +168,20 @@ func Other(n int) bool { return n < 1000 }
 `
 }
 
-// TestRunCacheWorkspaceRequire は、go.work のモジュールの require を上げて、外部のモジュールの選ばれる版が
-// 変わったとき、前回の結果をそのまま使い回さないことを確かめます。ワークスペースでは go.mod を環境のキーに
-// 入れないので、読み込んだモジュール(wr)の go.mod でも、版だけで追います。
-//   - パターンを「./sub」(外部のモジュールを使わない)に替えても、使い回す(go list に出るモジュールは
-//     パターンで変わるが、版はパッケージごとに入れる)。
-//   - wr の require で、コードが import する x を上げると、wr はカバレッジを測り直す(コードの依存が
-//     変わったとき)。sub は使い回す。
-//   - ほかのモジュール(b。どのパッケージも import しない)の require で、テストだけが import する y を
-//     上げると、wr のテストがすべて変わったとみなし、全部実行し直す。wr の go.mod も go.sum も、go.work も
-//     変わりません。
+// TestRunCacheWorkspaceRequire checks that previous results are not reused as they are when raising
+// a require in a go.work module changes the selected version of an external module. In a workspace,
+// go.mod is not part of the environment key, so even changes to the go.mod of the loaded module
+// (wr) are tracked by the versions alone.
+//   - Switching the pattern to "./sub" (which uses no external modules) still reuses the results
+//     (the modules that go list prints depend on the pattern, but the versions are recorded per
+//     package).
+//   - Raising x, which the code imports, in the require of wr makes wr measure coverage again (as
+//     when a code dependency changes). sub is reused.
+//   - Raising y, which only the tests import, in the require of another module (b, which no package
+//     imports) counts as a change to all tests of wr, and everything is run again. Neither go.mod
+//     nor go.sum of wr changes, nor does go.work.
 //
-// go env、go list、読み込みは本物です(偽の読み込みはほかのモジュールを import できない)。
+// go env, go list and the load are real (the fake load cannot import other modules).
 func TestRunCacheWorkspaceRequire(t *testing.T) {
 	sum := useProxy(t)
 	c := newFakeEnv(t, map[string]string{
@@ -202,8 +209,8 @@ func TestRunCacheWorkspaceRequire(t *testing.T) {
 	rep, _ := c.run("./sub")
 	expectRuns(t, "「./sub」", rep, 0, 0, 0)
 
-	// x が v1.1.0 になり、Cap が 200 になるので、TestFit は Other まで進む。「./sub」のあとでも、
-	// 測り直すのは wr だけ。
+	// x becomes v1.1.0 and Cap becomes 200, so TestFit reaches Other. Even after "./sub", only wr
+	// is measured again.
 	c.fitToggle("example.com/wr", "wr の require で x を上げる", "go.mod", "example.com/x v1.0.0", "example.com/x v1.1.0", true)
 	c.edit("b/go.mod", "example.com/y v1.0.0", "example.com/y v1.1.0")
 	rep, got := c.run()
@@ -214,7 +221,8 @@ func TestRunCacheWorkspaceRequire(t *testing.T) {
 	c.expectRan("b の require で y を上げる", got, "Fit", "Other")
 }
 
-// writeProxyModule は、GOPROXY のファイルの形でモジュール mod の版 ver を dir に書き、go.sum の 2 行を返します。
+// writeProxyModule writes version ver of module mod to dir in the GOPROXY file layout, and returns
+// the two lines for go.sum.
 func writeProxyModule(t *testing.T, dir, mod, ver string, files map[string]string) []string {
 	t.Helper()
 	gomod := "module " + mod + "\n\ngo 1.21\n"
@@ -246,7 +254,8 @@ func writeProxyModule(t *testing.T, dir, mod, ver string, files map[string]strin
 	}
 }
 
-// dirHash1 は、go.sum の h1: のハッシュです(golang.org/x/mod/sumdb/dirhash の Hash1 と同じ式)。
+// dirHash1 returns the h1: hash used in go.sum (the same formula as Hash1 in
+// golang.org/x/mod/sumdb/dirhash).
 func dirHash1(files map[string]string) string {
 	names := make([]string, 0, len(files))
 	for n := range files {
@@ -260,7 +269,7 @@ func dirHash1(files map[string]string) string {
 	return "h1:" + base64.StdEncoding.EncodeToString(h.Sum(nil))
 }
 
-// fileURL は、ディレクトリ dir を指す file: の URL です(Windows では file:///C:/...)。
+// fileURL returns the file: URL of directory dir (file:///C:/... on Windows).
 func fileURL(dir string) string {
 	p := filepath.ToSlash(dir)
 	if !strings.HasPrefix(p, "/") {
@@ -269,10 +278,12 @@ func fileURL(dir string) string {
 	return "file://" + p
 }
 
-// TestRunCacheOtherFiles は、Go 以外のファイル(アセンブリ、オブジェクト、ヘッダー)を変えたとき、手前の
-// パッケージ(dd)が前回の結果をそのまま使い回さないことを確かめます。
-//   - 「.」で、読み込んだパッケージ自身の stub.s と、読み込んでいない依存(b)の obj.syso を変える。
-//   - 「./...」で、読み込んだ依存(c)の defs.h を変える(import の連鎖で dd に伝わる)。
+// TestRunCacheOtherFiles checks that, after a change to a non-Go file (assembly, object or header),
+// the importing package (dd) does not reuse previous results as they are.
+//   - With ".", change stub.s of the loaded package itself and obj.syso of a dependency that is not
+//     loaded (b).
+//   - With "./...", change defs.h of a loaded dependency (c); the change reaches dd through the
+//     import chain.
 func TestRunCacheOtherFiles(t *testing.T) {
 	parallelRun(t)
 	module := maps.Clone(chainModule)
@@ -295,9 +306,10 @@ func TestRunCacheOtherFiles(t *testing.T) {
 	c.fitToggle("example.com/dd", "「./...」で c/defs.h の変更", "c/defs.h", "CAP 1", "CAP 2", true, "./...")
 }
 
-// TestRunCacheTestdataDep は、テストだけが import するパッケージ(testutil)の testdata を変えたとき、
-// テストがすべて変わったとみなして実行し直すことを確かめます。testutil を読み込まない「.」で回します
-// (読み込む「./...」でも、テストだけの依存は同じ go list の出力から求める)。
+// TestRunCacheTestdataDep checks that a change to the testdata of a package imported only by tests
+// (testutil) counts as a change to all tests, and everything is run again. It uses ".", which does
+// not load testutil (with "./...", which does, test-only dependencies are still taken from the same
+// go list output).
 func TestRunCacheTestdataDep(t *testing.T) {
 	parallelRun(t)
 	module := maps.Clone(depsModule)
@@ -312,9 +324,10 @@ func TestRunCacheTestdataDep(t *testing.T) {
 	expectRedo(t, "testutil/testdata の変更", rep, all)
 }
 
-// TestRunCacheTestdataLink は、testdata の中のディレクトリへのリンク(Windows ではジャンクション、ほかでは
-// シンボリックリンク)で止まらず、リンク先のファイルを変えたらテストを実行し直すことを確かめます。
-// リンク先はパッケージの外(モジュールの fixtures)です。go コマンドは起こしません。
+// TestRunCacheTestdataLink checks that a link to a directory inside testdata (a junction on
+// Windows, a symbolic link elsewhere) does not stop the run, and that the tests are run again after
+// a file in the link target changes. The target is outside the package (fixtures in the module). No
+// go command is started.
 func TestRunCacheTestdataLink(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -334,8 +347,8 @@ func TestRunCacheTestdataLink(t *testing.T) {
 	expectRedo(t, "リンク先の変更", rep, 5)
 }
 
-// linkDir は、ディレクトリ target を指すリンク link を作ります。Windows では、権限の要らないジャンクション
-// (mklink /J)にします。
+// linkDir creates link, a link to directory target. On Windows it creates a junction (mklink /J),
+// which needs no special privileges.
 func linkDir(t *testing.T, link, target string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -349,9 +362,10 @@ func linkDir(t *testing.T, link, target string) {
 	}
 }
 
-// TestRunCacheCgo は、読み込んだパッケージの cgo のファイル(Go のコードと、import "C" の前のコメントに
-// 書いた C のコード)と、C のファイル(.c と .h)を変えたとき、前回の結果をそのまま使い回さないことを
-// 確かめます。C のコンパイラがなければ飛ばします(cgo のパッケージは go list が C のコンパイラを使う)。
+// TestRunCacheCgo checks that previous results are not reused as they are after a change to the cgo
+// files of a loaded package (the Go code, and the C code in the comment before import "C") or to
+// its C files (.c and .h). It is skipped when there is no C compiler (go list uses the C compiler
+// for cgo packages).
 func TestRunCacheCgo(t *testing.T) {
 	if !cgoAvailable() {
 		t.Skip("cgo を使えません(CGO_ENABLED=0 か、C のコンパイラがない)")
@@ -393,15 +407,17 @@ func Other(n int) bool { return n < 1000 }
 		t.Fatalf("ミュータントの数 = %d, want 10", len(got))
 	}
 	c.f.takeRuns()
-	// Other まで進むかどうかは、テストの世界で交互に決める(C のコードの値とは合わせない)。
+	// Whether Fit reaches Other alternates in the test world (it does not follow the values in the
+	// C code).
 	c.fitToggle("example.com/cg", "cgo の Go のコードの変更", "c.go", "+ 0", "+ 1000", true)
 	c.fitToggle("example.com/cg", "cgo のコメントの C のコードの変更", "c.go", "return CAP;", "return 10 * CAP;", false)
 	c.fitToggle("example.com/cg", ".h の変更", "defs.h", "CAP 10", "CAP 1", true)
 	c.fitToggle("example.com/cg", ".c の変更", "twice.c", "2 * x", "200 * x", false)
 }
 
-// cgoAvailable は、go コマンドを起こさずに、cgo を使えそうかを返します。go と同じく、CGO_ENABLED が
-// なければ、C のコンパイラ(CC。既定は gcc、なければ clang)が PATH にあるかで決めます。
+// cgoAvailable reports whether cgo is likely to work, without starting the go command. Like go, if
+// CGO_ENABLED is not set, it goes by whether a C compiler (CC, or by default gcc, then clang) is in
+// PATH.
 func cgoAvailable() bool {
 	switch os.Getenv("CGO_ENABLED") {
 	case "0":

@@ -30,37 +30,45 @@ func statusFromString(s string) (Status, bool) {
 	return 0, false
 }
 
-// fingerprints は、各パッケージが前回と同じかを判定するためのハッシュと、テストのハッシュを返します。
+// fingerprints returns the hashes used to decide whether each package is the same as last time, and
+// the test hashes.
 //
-// パッケージのハッシュには、環境(env)、テストでないソースのトップレベルの宣言すべて(正規化した AST。ミュータントの
-// ない宣言も含む)、テストファイルと testdata、今回読み込んだ import 先のパッケージのハッシュを
-// 含めます。import 先からは、テストを除いたコードの部分だけを使います(import 先のテストを
-// 変えても、import する側の結果は変わらないため)。import 先の code には、その import 先の code も入るので、
-// 奥のパッケージの変更も伝わります。
+// The hash of a package includes the environment (env), all top-level declarations of its non-test
+// sources (normalized AST, including declarations without mutants), its test files and testdata,
+// and the hashes of the imported packages loaded this time. From imported packages, only the code
+// part without tests is used (changing the tests of an imported package does not change the results
+// of the importing one). The code of an imported package includes the code of its own imports, so
+// changes further down propagate as well.
 //
-// import をたどる連鎖は、今回読み込んだパッケージの中しか進めません。連鎖が届かないローカルの依存
-// (読み込んでいないパッケージと、その奥にしかない読み込んだパッケージ)は、go list の推移的な依存から選び、
-// ファイルの中身のハッシュを足します(unreached)。足すものがなければ、ハッシュは足さないときと同じです。
-// 標準ライブラリと外部モジュールのファイルは含めません。外部モジュールは、go が選んだ版を depHashes が入れます。
+// Following imports only goes through the packages loaded this time. Local dependencies that this
+// chain does not reach (packages that were not loaded, and loaded packages that can be reached only
+// through them) are selected from the transitive dependencies in go list, and the hashes of their
+// file contents are added (unreached). If there is nothing to add, the hash is the same as without
+// this step. The files of the standard library and of external modules are not included. For
+// external modules, depHashes includes the version selected by go.
 //
-// ソースの AST だけでは追えないもの(cgo の Go ファイル、go:embed のファイル、Go 以外のソース、モジュールの版、
-// テストだけが import するローカルのパッケージ)は depHashes で求めて足します。パッケージのモジュールの言語の版も足します。
+// What cannot be tracked through the AST of the sources (cgo Go files, go:embed files, non-Go
+// sources, module versions, and local packages imported only by tests) is computed by depHashes and
+// added. The language version of the package's module is added too.
 //
-// --cross-package のとき(sources.cross。sources が nil なら付けないとき)は、印(cross)を足し、B をリンクするほかのテスト元 A があれば、A のコード
-// (読み込んだものは code、読み込んでいないものはファイルのハッシュ)と、A のテストファイルと testdata も足します
-// (A のテストは B の判定に使うため)。読み込んでいないテスト元のテストのハッシュも返します。テスト元 A のコードの
-// ハッシュのうち A 自身の部分(読み込んだものは own、import 先を含めない)は A の testSource にも入れ(code)、
-// testHashesFor が、B の判定に使う A のテストのハッシュに足します。
-// フラグを付けなければ、どちらも足さないので、ハッシュは付けないときのままです。
+// With --cross-package (sources.cross; a nil sources means without it), a marker (cross) is added
+// and, if there are other test sources A that link B, the code of A (code if it was loaded, the
+// hash of its files if not) and the test files and testdata of A are added too (because the tests
+// of A are used to evaluate B). The test hashes of test sources that were not loaded are also
+// returned. The part of the code hash of a test source A that is A's own (own for a loaded one,
+// without imported packages) is also stored in the testSource of A (code), and testHashesFor adds
+// it to the hashes of A's tests used to evaluate B. Without the flag, neither is added, so the
+// hashes are the same as before the flag existed.
 func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources *sourceSet) (map[string]string, map[string]map[string]string, error) {
-	own := map[string]string{}      // テストでないソースだけ
-	testsAll := map[string]string{} // テストファイルと testdata
+	own := map[string]string{}      // only non-test sources
+	testsAll := map[string]string{} // test files and testdata
 	tests := map[string]map[string]string{}
 	byPath := map[string]*instrument.Package{}
 	for _, p := range pkgs {
 		byPath[p.PkgPath] = p
-		// 宣言をどのファイルに置くかによらないよう、トップレベルの宣言のハッシュと import を
-		// 並べ替えてからまとめる。関数を別のファイルへ移しても変わらない。
+		// Sort the hashes of the top-level declarations and the imports before combining them, so
+		// that the result does not depend on which file a declaration is in. Moving a function to
+		// another file changes nothing.
 		var decls []string
 		for _, f := range p.Files {
 			for _, d := range f.Decls {
@@ -74,13 +82,16 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 			}
 		}
 		sort.Strings(decls)
-		// 言語の版(go.mod の go の行)はパッケージのコードの意味を変えるので、import する側に伝わるコードの
-		// 部分と、このパッケージのテストをすべてやり直させるテストの共通部分の両方に入れる。ワークスペースでは
-		// go.mod を環境のキーに入れないので、読み込んだパッケージの言語の版はここでしか追えない。
+		// The language version (the go line of go.mod) changes the meaning of the code of the
+		// package, so it goes both into the code part that propagates to importing packages and
+		// into the shared part of the tests, which makes all tests of this package run again. In a
+		// workspace, go.mod is not part of the environment key, so this is the only place where the
+		// language version of a loaded package is tracked.
 		lang := "go " + p.GoVersion
 		parts := append([]string{env, p.PkgPath, p.Name, lang, "files " + deps.code[p.PkgPath]}, decls...)
-		// テストファイルは、go list の結果があれば、今のビルドの設定で使うものだけを読む(ビルド制約で外れる
-		// ファイルの同じ名前のテストに、使うほうのハッシュを上書きさせない)。なければディレクトリで見る。
+		// If there is a go list result, read only the test files used under the current build
+		// settings (so that a test with the same name in a file excluded by build constraints does
+		// not overwrite the hash of the one in use). Otherwise, look at the directory.
 		var files []string
 		if lp, ok := deps.local[p.PkgPath]; ok {
 			files = lp.testFiles()
@@ -97,7 +108,8 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 	if err != nil {
 		return nil, nil, err
 	}
-	// code は、テストでないソースと、import 先の code と、連鎖が届かない依存をまとめたものです。
+	// code combines the non-test sources, the code of the imported packages, and the dependencies
+	// that the chain does not reach.
 	code := map[string]string{}
 	var codeFP func(p *instrument.Package) string
 	codeFP = func(p *instrument.Package) string {
@@ -116,13 +128,14 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 			}
 		}
 		if u, ok := unreached[p.PkgPath]; ok {
-			// import のパスは空白を含まないので、import 先の組と取り違えない。
+			// An import path contains no spaces, so this cannot be confused with the pairs of
+			// imported packages.
 			parts = append(parts, " unreached", u)
 		}
 		code[p.PkgPath] = identity.Hash(parts...)
 		return code[p.PkgPath]
 	}
-	// srcCode は、テスト元のテストでないコードです(--cross-package)。
+	// srcCode holds the non-test code of the test sources (--cross-package).
 	srcCode := map[string]string{}
 	cross := sources != nil && sources.cross
 	if cross {
@@ -131,7 +144,8 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 				srcCode[s.path] = codeFP(q)
 				continue
 			}
-			// 読み込んでいないテスト元(テストファイルだけのパッケージなど)。言語の版も入れる。
+			// A test source that was not loaded (such as a package that contains only test files).
+			// Include the language version too.
 			lp, ok := deps.local[s.path]
 			if !ok {
 				continue
@@ -150,10 +164,12 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 		}
 	}
 	if cross {
-		// testHashesFor が足すのは、テスト元自身のコードだけです(import 先を入れない)。import 先を入れると、
-		// ファイルを変えずにパターンを替えただけで(import 先を読み込むかどうかで表し方が変わる)、ほかの
-		// テスト元で判定した結果を実行し直すことになるためです。自分のパッケージのテストが呼び出し先の編集を
-		// 追わないのと同じ近似です。読み込んでいないテスト元は、もともと自分のファイルのハッシュです。
+		// testHashesFor adds only the code of the test source itself (without imported packages).
+		// If imported packages were included, just changing the patterns without changing any file
+		// (how an imported package is represented depends on whether it is loaded) would cause
+		// results from other test sources to be evaluated again. This is the same approximation as
+		// for the tests of the package itself, which do not track edits to what they call. For a
+		// test source that was not loaded, it is the hash of its own files to begin with.
 		for _, s := range sources.sorted {
 			if _, ok := byPath[s.path]; ok {
 				s.code = own[s.path]
@@ -166,7 +182,8 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 	for _, p := range pkgs {
 		parts := []string{codeFP(p), testsAll[p.PkgPath]}
 		if cross {
-			// フラグや範囲を付け替えたら、1 段目では使い回さない。全部の範囲の印は、範囲を分ける前と同じ cross。
+			// Changing the flag or the mode must not reuse results in stage 1. The marker for full
+			// mode is cross, the same as before the modes were separated.
 			parts = append(parts, "cross")
 			if !sources.all {
 				parts = append(parts, "uncovered")
@@ -182,14 +199,17 @@ func fingerprints(deps depSums, pkgs []*instrument.Package, env string, sources 
 	return fps, tests, nil
 }
 
-// testHashesFor は、パッケージ pkg のミュータントの判定に使うテスト元 sources のテストのハッシュを、
-// MutantResult.Tests と同じ形(pkg のテストは名前だけ、ほかは「パッケージパス.テスト名」)から引けるようにします。
-// tests が nil(キャッシュを使わない)なら nil です。
+// testHashesFor makes the test hashes of the test sources sources, used to evaluate the mutants of
+// package pkg, available in the same form as in MutantResult.Tests (just the name for tests of pkg,
+// "package path.test name" for others). It returns nil if tests is nil (the cache is not used).
 //
-// ほかのテスト元 A のテストのハッシュには、A 自身のテストでないコードのハッシュ(fingerprints が入れる testSource.code。
-// import 先は含めない)を足します。A のコード(B を呼ぶ A.F など)を変えると、A のテストが B をどう使うかが変わるので、
-// A のテストで判定した B の結果を使い回さないためです(安全な側。自分のパッケージのテストには足さないので、
-// フラグなしでは変わらない)。A の import 先(B 自身を含む)の編集は追いません(自分のパッケージのテストと同じ近似)。
+// The hash of A's own non-test code (testSource.code, set by fingerprints; without imported
+// packages) is added to the hashes of the tests of another test source A. Changing the code of A
+// (such as A.F, which calls B) changes how the tests of A use B, so this keeps the results of B
+// that were evaluated with the tests of A from being reused (this errs on the safe side; it is not
+// added to the tests of the package itself, so nothing changes without the flag). Edits to the
+// packages that A imports (including B itself) are not tracked (the same approximation as for the
+// tests of the package itself).
 func testHashesFor(tests map[string]map[string]string, pkg string, sources []*testSource) map[string]string {
 	if tests == nil {
 		return nil
@@ -209,11 +229,13 @@ func testHashesFor(tests map[string]map[string]string, pkg string, sources []*te
 	return out
 }
 
-// unreachedDeps は、読み込んだパッケージ(loaded)ごとに、import をたどる連鎖が届かないローカルの依存の
-// ファイルのハッシュを返します。足すものがないパッケージは返しません。
+// unreachedDeps returns, for each loaded package (loaded), the file hashes of the local
+// dependencies that following imports does not reach. Packages with nothing to add are not
+// returned.
 //
-// 連鎖が届くのは、読み込んだパッケージの import だけをたどって行けるパッケージです(fingerprints の codeFP と同じ)。
-// local は depHashes が go list から作ったもので、推移的な依存(Deps)を持ちます。空なら何も返しません。
+// The chain reaches the packages that can be reached by following only the imports of loaded
+// packages (the same as codeFP in fingerprints). local is created by depHashes from go list and
+// holds the transitive dependencies (Deps). If it is empty, nothing is returned.
 func unreachedDeps(local map[string]*listedPkg, loaded map[string]*instrument.Package) (map[string]string, error) {
 	reached := map[string]map[string]bool{}
 	var reach func(p *instrument.Package) map[string]bool
@@ -231,7 +253,7 @@ func unreachedDeps(local map[string]*listedPkg, loaded map[string]*instrument.Pa
 		reached[p.PkgPath] = r
 		return r
 	}
-	sums := map[string]string{} // ファイルのハッシュ。読むのは 1 パッケージにつき 1 回
+	sums := map[string]string{} // file hashes; each package is read only once
 	out := map[string]string{}
 	for path, p := range loaded {
 		lp, ok := local[path]
@@ -262,10 +284,12 @@ func unreachedDeps(local map[string]*listedPkg, loaded map[string]*instrument.Pa
 	return out, nil
 }
 
-// reuseAll は、mutants の結果を前回の記録から作ります(1 段目)。どれか 1 つでも、記録がないか、
-// 記録のパッケージのハッシュが今回の fp と違うか、今回の上限 timeout が Timeout の記録の上限より長いか、
-// 感染で選ばない回(noInfection)で記録が感染で絞って出したもの(Narrowed)なら、ok は false です。
-// すでに外した変異の場所(excluded。前のパッケージのビルドで外したもの)は、記録を見ずに CompileError にします。
+// reuseAll creates the results of mutants from the previous entries (stage 1). ok is false if, for
+// any of them, there is no entry, the package hash of the entry differs from the current fp, the
+// current limit timeout is longer than the limit of a Timeout entry, or the run does not select by
+// infection (noInfection) and the entry was narrowed by infection (Narrowed). Mutation sites that
+// are already excluded (excluded; by the build of an earlier package) become CompileError without
+// looking at the entries.
 func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int]string, fp string, timeout time.Duration, noInfection bool) ([]MutantResult, bool) {
 	results := make([]MutantResult, len(mutants))
 	for i, m := range mutants {
@@ -290,20 +314,22 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 	return results, true
 }
 
-// runEnv は、Run の中でパッケージをまたいで使うものです。
+// runEnv holds what is shared across packages within Run.
 type runEnv struct {
 	cfg      Config
 	dir, tmp string
 	rep      *Report
 	b        *builder
 	tc       toolchain
-	patterns []string // 読み込みに使ったパターン(Config.Patterns。空なら ./...)
+	patterns []string // patterns used for loading (Config.Patterns; ./... if empty)
 }
 
-// measure は、テスト元 s のカバレッジ用のバイナリをビルドし、テストを 1 つずつ実行してカバレッジを測ります。
-// 1 回の Run で 1 回だけです。ビルドか、テストの一覧の取得が失敗したら(go かテストバイナリが 0 でない終了コードで
-// 終わった)、s.covErr と s.covWarning に覚え、次からは試さずに同じエラーを返します。取り消されたときと、
-// 起動できなかったときは、覚えずにエラーを返します(baseline と同じ。失敗と取り違えてテスト元を外さないため)。
+// measure builds the coverage binary of the test source s and runs its tests one at a time to
+// measure their coverage. It does so only once per Run. If the build or the listing of the tests
+// fails (go or the test binary exited with a nonzero code), it remembers this in s.covErr and
+// s.covWarning and from then on returns the same error without trying again. If the run was
+// canceled or a process could not be started, it returns the error without remembering it (as in
+// baseline, so that this is not mistaken for a failure and the test source is not dropped).
 func (e *runEnv) measure(ctx context.Context, s *testSource) error {
 	if s.cov != nil {
 		return nil
@@ -327,8 +353,8 @@ func (e *runEnv) measure(ctx context.Context, s *testSource) error {
 	}
 	cov, err := e.tc.measure(ctx, covBin, s.dir, filepath.Join(e.tmp, "cover", strconv.Itoa(s.index)), e.cfg.Parallel)
 	if err != nil {
-		// テストを 1 つずつ実行して落ちたものは Failed に入り、エラーにはならない。0 でない終了コードのエラーは、
-		// テストの一覧の取得(-test.list)の失敗だけ。
+		// Tests that fail when run one at a time go into Failed and are not an error. The only
+		// error with a nonzero exit code is a failure to list the tests (-test.list).
 		return failed(fmt.Errorf("%s: %w", s.path, err), "テストの一覧の取得")
 	}
 	s.cov = cov
@@ -341,11 +367,13 @@ func (e *runEnv) measure(ctx context.Context, s *testSource) error {
 	return nil
 }
 
-// baseline は、テスト元 s の切り替え用のバイナリ(ビルドしておく)で、変異なしで全テストを 1 回実行します。
-// 1 回の Run で 1 回だけです。テストが落ちたら(テストバイナリが 0 でない終了コードで終わった)s.baselineErr と
-// s.baselineWarning に覚え、次からは試さずに同じエラーを返します。取り消されたときと、テストバイナリを起動できな
-// かったときは、覚えずにエラーを返します(テストが落ちたと取り違えて、テスト元を外した結果を保存しないため)。
-// 落ちたときは、map の range の包みのせいでないかを確かめます(unwrapMapRanges)。
+// baseline runs all tests once with no mutant active, using the switch binary of the test source s
+// (which must have been built). It does so only once per Run. If a test fails (the test binary
+// exited with a nonzero code), it remembers this in s.baselineErr and s.baselineWarning and from
+// then on returns the same error without trying again. If the run was canceled or the test binary
+// could not be launched, it returns the error without remembering it (so that this is not mistaken
+// for a test failure and results without the test source are not saved). On a failure, it checks
+// whether the wrappers of map ranges are the cause (unwrapMapRanges).
 func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 	if s.baselined {
 		return nil
@@ -364,22 +392,31 @@ func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 	return nil
 }
 
-// unwrapMapRanges は、テスト元 s の変異なしの実行が落ちたとき(failed)、map の range の包み(記録で map の順を変える
-// ためのもの)のせいかを確かめます。s のパッケージの包みを外して s のバイナリをビルドし直し、もう一度実行します。
-// それでも落ちたら、どのパッケージの包みも外して、もう一度だけ試します(s のバイナリは、s がリンクするほかの
-// パッケージの包みも含む)。外す包みがなくても、s のバイナリが、ほかのテスト元のために包みを外す前のビルドなら
-// (s.mapDrops)、いまの overlay でビルドし直して試します。
+// unwrapMapRanges checks whether the wrappers of map ranges (which vary the map order while
+// recording) are the cause when the baseline run of the test source s failed (failed). It removes
+// the wrappers in the package of s, rebuilds the binary of s, and runs the tests again. If they
+// still fail, it removes the wrappers in all packages and tries once more (the binary of s also
+// contains the wrappers of the other packages that s links). Even if there are no wrappers to
+// remove, if the binary of s was built before wrappers were removed for another test source
+// (s.mapDrops), it is rebuilt with the current overlay and tried again.
 //
-// 外して通ったら、包んだもとのバイナリでもう 1 回実行し、また落ちたときだけ包みのせいとみなして、外したまま警告を
-// 残します。もとのバイナリでも通ったら、包みと関係のない揺れなので、包みとバイナリを戻し、最初の実行のとおり変異なしで
-// 落ちたとして、そのエラーを返します(包みのないパッケージと同じ)。外す包みがないか、外しても落ちたら、落ちた実行のエラーを返します(s.baselineErr と
-// s.baselineWarning は、最後の実行のもの)。外しても落ちたときは、包みのせいではないので、外した包みと s のバイナリを
-// 戻します(あとでビルドするパッケージの包みを、黙って消したままにしないため)。
+// If the tests pass without the wrappers, it runs the original binary with the wrappers once more,
+// and only if that fails again does it take the wrappers to be the cause, leave them removed, and
+// add a warning. If the original binary passes too, the failure was a flake unrelated to the
+// wrappers, so it restores the wrappers and the binary and, in line with the first run, returns the
+// error of that run as a failure with no mutant active (the same as for a package without
+// wrappers). If there are no wrappers to remove, or if the tests fail without them too, it returns
+// the error of the failed run (s.baselineErr and s.baselineWarning are those of the last run). If
+// the tests fail without the wrappers too, the wrappers are not the cause, so it restores the
+// removed wrappers and the binary of s (so that the wrappers of packages built later do not stay
+// silently removed).
 //
-// 取り消し、テストバイナリの起動の失敗、overlay の書き出しやビルドの失敗では、包みとバイナリを戻し、s.baselineErr と
-// s.baselineWarning を消してエラーを返します(テストが落ちたと覚えると、baselineTests が
-// テスト元を外した結果を出す)。包みは、AllocsPerRun のように割り当てを数えるテストや、呼び出し元の関数の名前を
-// 見るテスト(包んだ range の本体は関数になる)を変えることがあります。
+// On cancellation, on failure to launch the test binary, and on failure to write the overlay or to
+// build, it restores the wrappers and the binary, clears s.baselineErr and s.baselineWarning, and
+// returns the error (if this were remembered as a test failure, baselineTests would report results
+// without the test source). The wrappers can affect tests that count allocations, as with
+// AllocsPerRun, and tests that look at the name of the calling function (the body of a wrapped
+// range becomes a function).
 func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed error) (time.Duration, error) {
 	if e.b == nil || e.b.in == nil {
 		return 0, failed
@@ -421,16 +458,18 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 		took, err := e.runBaseline(ctx, s, nil)
 		if err != nil {
 			if s.baselineErr == nil {
-				return abort(err) // 取り消しか、起動の失敗
+				return abort(err) // canceled or failed to launch
 			}
 			failed = err
 			continue
 		}
-		// 揺れでないかを、包んだもとのバイナリで確かめる。
+		// Check with the original, wrapped binary that this is not a flake.
 		s.bin = orig
 		if _, err := e.runBaseline(ctx, s, nil); err == nil {
-			// 包んでも通ったので、包みのせいではなく揺れ。包みとバイナリを戻し、最初の実行のとおり変異なしで落ちたと
-			// 扱う(包みのないパッケージと同じ。揺れを黙って通さず、包みのせいとも取り違えない)。
+			// It passed with the wrappers too, so they are not the cause and it was a flake.
+			// Restore the wrappers and the binary and, in line with the first run, treat it as a
+			// failure with no mutant active (the same as for a package without wrappers; the flake
+			// is neither let through silently nor blamed on the wrappers).
 			if err := undo(); err != nil {
 				return abort(err)
 			}
@@ -439,7 +478,8 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 		} else if s.baselineErr == nil {
 			return abort(err)
 		}
-		// 包んだバイナリでの記録と単独の確かめは、包みのせいで落ちたかもしれないので捨てる(使うときに記録し直す)。
+		// The recordings and alone checks made with the wrapped binary may have failed because of
+		// the wrappers, so discard them (they are made again when needed).
 		s.bin, s.baselineErr, s.baselineWarning, s.rec, s.alone, s.aloneTook = bin, nil, "", nil, nil, nil
 		if restore != nil {
 			e.b.mapDrops++
@@ -454,8 +494,9 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 	return 0, failed
 }
 
-// mapRangeBaselineWarning は、変異なしの実行が map の range を包んだときだけ落ちたので、包みを外したときの警告です。
-// pkg は外したパッケージです(空なら全部)。
+// mapRangeBaselineWarning is the warning for when the baseline run failed only with map ranges
+// wrapped and the wrappers were removed. pkg is the package whose wrappers were removed (all
+// packages if empty).
 func mapRangeBaselineWarning(source, pkg string) string {
 	what := pkg + " の map の range を"
 	if pkg == "" {
@@ -465,32 +506,36 @@ func mapRangeBaselineWarning(source, pkg string) string {
 		"(感染の記録で map の順を変える回は、そこでは自然の順と同じになります)", source, what)
 }
 
-// baselineTests は、ほかのパッケージの判定に使うテスト元 s で、全テストを一緒に実行する単位(単独で落ちるテストの
-// あるテスト元と、単独の確かめでも落ちたテストを使う単位)を使う束 batch(results の添字)のために、s の全テストを
-// 変異なしで一緒に実行し(baseline。1 回の Run で 1 回)、落ちたら batch の全部を、s を使えないミュータントとして
-// 返します。全テストの実行が済んでいれば何もしません。
+// baselineTests runs all tests of s, a test source used to evaluate other packages, together with
+// no mutant active (baseline; once per Run) for the sake of a batch batch (indexes into results)
+// that uses units that run all tests together (a test source with a test that fails alone, or units
+// that use a test that also failed the alone check). If the run fails, it returns all of batch as
+// mutants that cannot use s. It does nothing if all tests have already been run.
 //
-// 単独で実行する単位は、記録と単独の確かめで単独で通ることを裏付けるので、ここでは扱いません(全テストを変異なしで
-// 一緒に実行するのは、一緒に実行して判定する単位の裏付けだけ)。前は、束で使うテストの和集合と、ミュータントごとの
-// 組を一部だけ実行していましたが、判定もテストを単独で実行する形にしてからは、呼ぶのは全テストの単位だけで、一部の組の
-// 道は通らなくなったので消しました(2026-12-07)。
+// Units that run tests alone are backed by the recordings and the alone checks, which show that the
+// tests pass alone, so they are not handled here (running all tests together with no mutant active
+// backs only the units that are evaluated by running tests together). This function used to run the
+// union of the tests used by the batch, and subsets per mutant, but since evaluation also runs
+// tests alone, it is called only for units of all tests. The path for subsets was no longer reached
+// and has been removed.
 //
-// 落ちたときの最初の失敗したテストは、s.baselineWarning に入れます(警告)。取り消しと起動の失敗はエラーで返します。
+// The first test that failed goes into s.baselineWarning (the warning). Cancellation and failure to
+// launch are returned as errors.
 func (e *runEnv) baselineTests(ctx context.Context, s *testSource, batch []int) ([]int, error) {
 	if s.baselined || len(batch) == 0 {
 		return nil, nil
 	}
 	if err := e.baseline(ctx, s); err != nil {
 		if s.baselineErr == nil {
-			return nil, err // 取り消しか、起動の失敗
+			return nil, err // canceled or failed to launch
 		}
 		return slices.Clone(batch), nil
 	}
 	return nil, nil
 }
 
-// runBaseline は、変異なしの実行を 1 回します。テストが落ちたら s.baselineErr と s.baselineWarning に覚えます
-// (取り消しと起動の失敗は覚えない。baseline を見てください)。
+// runBaseline performs one baseline run. If a test fails, it remembers this in s.baselineErr and
+// s.baselineWarning (cancellation and failure to launch are not remembered; see baseline).
 func (e *runEnv) runBaseline(ctx context.Context, s *testSource, args []string) (time.Duration, error) {
 	took, err := e.tc.baseline(ctx, s.bin, s.dir, args)
 	var exitErr *exec.ExitError
@@ -507,51 +552,58 @@ func (e *runEnv) runBaseline(ctx context.Context, s *testSource, args []string) 
 	return took, nil
 }
 
-// pkgRun は、前回と違うパッケージ 1 つを判定します(2 段目)。
+// pkgRun evaluates one package that differs from last time (stage 2).
 type pkgRun struct {
 	env *runEnv
 	p   *instrument.Package
-	// sources は、このパッケージのミュータントの判定に使うテスト元です。パッケージ自身を先にし、残りは
-	// インポートパスの順です(Config.CrossPackage でなければ、パッケージ自身だけ)。
+	// sources holds the test sources used to evaluate the mutants of this package: the package
+	// itself first and the rest in import path order (without Config.CrossPackage, only the package
+	// itself).
 	sources    []*testSource
 	mutants    []instrument.Mutant
-	prev       *cache.Package    // 前回の結果。なければ nil
-	testHashes map[string]string // 今回のテストのハッシュ(Tests と同じ形で引く)。キャッシュを使わないなら nil
-	// dropped は、変異なしで落ちたテスト元を、このパッケージの判定から外したことを表します(run が埋める)。
+	prev       *cache.Package    // previous results; nil if there are none
+	testHashes map[string]string // test hashes of this run (looked up in the same form as in Tests); nil if the cache is not used
+	// dropped means that a test source that failed with no mutant active was dropped from the
+	// evaluation of this package (set by run).
 	dropped bool
 }
 
-// run はカバレッジを測り、前回の結果を使えないミュータントだけを実行します。
-// パッケージ自身の切り替え用のバイナリは、前回の記録がなければ(実行するミュータントがほぼ必ずある)カバレッジの
-// 測定と同時にビルドし、記録があれば実行するミュータントがあるときだけビルドします。
+// run measures the coverage and runs only the mutants whose previous results cannot be used. The
+// switch binary of the package itself is built at the same time as the coverage is measured if
+// there are no previous entries (there will almost certainly be mutants to run). If there are, it
+// is built only if there are mutants to run.
 //
-// 実行は、テスト元を pr.sources の順に 1 つずつ処理します。テスト元 s では、まだ検出されていない(Killed でも
-// Timeout でもない)ミュータントのうち、s に通るテストがあるものだけを集め、s のバイナリをビルドして(1 回の Run で
-// 1 回)、記録と単独の確かめで実行するテストを決め、ミュータントを並べて実行します。1 つもなければ s のバイナリは
-// ビルドしません。すべてのテスト元のあとで残ったものは Survived です。builder は並列に使えないので、ビルドはテスト元の
-// あいだにだけ入ります。
+// The test sources are processed one at a time in the order of pr.sources. For a test source s, it
+// collects the mutants that are not detected yet (neither Killed nor Timeout) and that are covered
+// by tests of s, builds the binary of s (once per Run), decides which tests to run with the
+// recordings and the alone checks, and runs the mutants in parallel. If there are no such mutants,
+// the binary of s is not built. Mutants that remain after all test sources are Survived. builder
+// cannot be used concurrently, so builds happen only between test sources.
 //
-// 変異なしで全テストを実行するのは、自分のテスト元(s がこのパッケージ)と、ほかのテスト元のうち、全テストを一緒に
-// 実行する単位(単独で落ちるテストのあるテスト元と、単独の確かめでも落ちたテストを使う単位)があるときだけです。
-// 単独で実行するテストは、記録と単独の確かめで、単独で通ることを裏付けます。ほかのパッケージのテスト元 s で、
-// その全テストの実行が失敗したら、止めずに警告を出し、一緒に実行する単位を使うミュータントの判定に s を使いません。
-// 集めたミュータントの Tests とテストのハッシュから s のテストを除き(除かないと、s が直ったあとも、実行していない
-// テストで判定した記録を使い回す)、ほかに実行するテスト元がなければ NoCoverage にします。
-// s のカバレッジ用のビルドか測定が失敗したときも、同じく警告を出して、s を初めから使いません。
-// s がこのパッケージなら、どちらもエラーで止めます。外したときは、記録にこのパッケージのハッシュを付けません
-// (pr.dropped。saveSnapshot)。
+// All tests are run with no mutant active only for the package's own test source (s is this
+// package) and for other test sources that have units that run all tests together (test sources
+// with a test that fails alone, and units that use a test that also failed the alone check). For
+// tests that are run alone, the recordings and the alone checks show that they pass alone. If that
+// run of all tests fails for a test source s of another package, it does not stop but adds a
+// warning, and s is not used to evaluate the mutants whose units run tests together. The tests of s
+// are removed from the Tests and test hashes of the collected mutants (otherwise, after s is fixed,
+// entries evaluated with tests that were never run would be reused), and a mutant with no other
+// test source to run becomes NoCoverage. If the coverage build or the measurement of s fails, it
+// also adds a warning and does not use s at all. If s is this package, both cases stop with an
+// error. When a test source was dropped, the entries do not get the hash of this package
+// (pr.dropped; saveSnapshot).
 func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	p, e := pr.p, pr.env
 	results := make([]MutantResult, len(pr.mutants))
 	if len(pr.sources) == 0 {
-		// このパッケージを判定に使うテストがないので、どのミュータントにも通るテストがない。
+		// There are no tests that use this package for evaluation, so no mutant has covering tests.
 		for i, m := range pr.mutants {
 			results[i] = MutantResult{Mutant: m, Status: NoCoverage}
 		}
 		return results, nil, nil
 	}
-	// 実行するミュータントは、先回りしないときと同じく、このビルドの前に外してあった場所で決める
-	// (このビルドが場所を外したあとで失敗したら、エラーにするため)。
+	// Decide the mutants to run by the sites that were excluded before this build, just as without
+	// building ahead (so that if this build fails after excluding sites, it is an error).
 	excludedBeforeBuild := maps.Clone(e.b.excluded)
 	var own *testSource
 	if s := pr.sources[0]; s.path == p.PkgPath {
@@ -561,15 +613,16 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	var earlyErr error
 	if pr.prev == nil && own != nil && own.bin == "" {
 		bin := own.binPath(e.tmp, "")
-		// 終わるまで builder にはこの仕事だけが触る。
+		// Only this job touches builder until it finishes.
 		early = start(ctx, func(ctx context.Context) (struct{}, error) {
 			return struct{}{}, e.b.build(ctx, own.path, bin)
 		})
-		// Windows では、動いている go が一時ディレクトリの片付けを邪魔するので、終わるのを待ってから戻る。
+		// On Windows, a running go command gets in the way of cleaning up the temporary directory,
+		// so wait for it to finish before returning.
 		defer early.stop()
 	}
 	var warnings []string
-	var sources []*testSource // カバレッジを測れたテスト元(pr.sources の順)
+	var sources []*testSource // test sources whose coverage could be measured (in the order of pr.sources)
 	measure := func(ss []*testSource) error {
 		for _, s := range ss {
 			if err := e.measure(ctx, s); err != nil {
@@ -585,8 +638,9 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 		return nil
 	}
-	// 速い範囲(Config.CrossUncovered)では、自分のテストが通るミュータントは、フラグなしと同じく自分のテストだけで
-	// 判定する(byOwn)。ほかのテスト元のカバレッジは、自分のテストが通らないミュータントがあるときだけ測る。
+	// In fast mode (Config.CrossUncovered), mutants covered by tests of their own package are
+	// evaluated with only those tests, as without the flag (byOwn). The coverage of other test
+	// sources is measured only if there are mutants that no test of their own package covers.
 	rest := pr.sources
 	byOwn := make([]*MutantResult, len(pr.mutants))
 	needRest := !e.cfg.CrossUncovered || own == nil
@@ -634,15 +688,21 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			continue
 		}
 		r.testHashes = subset(pr.testHashes, r.Tests)
-		// together は、選んだテスト元のどれかに単独で落ちるテストがあること(そのテスト元では全テストを一緒に実行
-		// する)と、あとで、単独の確かめでも落ちるテストのために一緒に実行したことです(あとで足す。Killed は、検出した
-		// テスト元のものだけにする)。変異なしで落ちて外したテスト元も入れる(次の回も同じテスト元を選ぶので、記録と
-		// 今回が同じ形かを、選んだ時点で比べられる)。
+		// together means that one of the selected test sources has a test that fails alone (all
+		// tests of that test source are run together) or, as added later, that tests were run
+		// together because of a test that also failed the alone check (for Killed, only what
+		// applies to the test source that detected it is kept). It also covers test sources that
+		// were dropped because they failed with no mutant active (the next run selects the same
+		// test sources, so this makes it possible to compare, at selection time, whether the entry
+		// and this run have the same form).
 		r.together = isolatedFailures(r.units)
 		if pr.prev != nil {
-			// 一緒に実行して出した判定(Together)は、今回も単独で落ちるテストのあるテスト元で判定するときだけ使い、
-			// 単独で出した判定は、そうでないときだけ使う(Killed の意味が違うため)。単独の確かめでも落ちるテストで
-			// 一緒に実行した判定は、今回それがわからないので使わずにやり直すことがある(実行しすぎるだけ)。
+			// A verdict from running tests together (Together) is used only if this run also
+			// evaluates with a test source that has a test that fails alone, and a verdict from
+			// running tests alone only if it does not (because Killed means something different). A
+			// verdict from running tests together because of a test that also failed the alone
+			// check may be evaluated again instead of being used, because that is not known at this
+			// point (this only runs more than necessary).
 			if ent, ok := pr.prev.Mutants[m.Key]; ok && ent.ReusableIn(e.cfg.NoInfection) && ent.Together == togetherFor(&r, ent) &&
 				ent.Reusable(m.ScopeHash, r.Tests, r.AllTests, pr.testHashes, e.cfg.Timeout) {
 				if st, ok := statusFromString(ent.Status); ok {
@@ -659,27 +719,31 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		toRun = append(toRun, i)
 	}
 	if len(toRun) == 0 {
-		// 先回りのビルドは使わないので、失敗していても捨てる。
+		// The build made ahead is not used, so discard it even if it failed.
 		return results, warnings, nil
 	}
 
-	// ビルドで外れた変異の場所のミュータントは実行しない(最後に CompileError にする)。
+	// Do not run mutants of mutation sites excluded by the build (they become CompileError at the
+	// end).
 	excluded := func(i int) bool {
 		_, ex := e.b.excluded[results[i].Site]
 		return ex
 	}
-	// pending は toRun と配列を分ける(slices.DeleteFunc が詰めて末尾を 0 にするので、共有すると、最後に toRun を
-	// 見るときに添字 0 のミュータントを触る)。
+	// pending must not share its array with toRun (slices.DeleteFunc moves elements up and zeroes
+	// the tail, so if they shared it, looking at toRun at the end would touch the mutant at index
+	// 0).
 	pending := slices.Clone(toRun)
 	for _, i := range pending {
 		results[i].Status = Survived
 	}
-	// ran は、どこかのテスト元で実行したミュータント、narrowed は、どこかのテスト元で記録で絞ってテストを
-	// 省いたミュータントです(最後に印を決める)。
-	// ranTogether は、どこかのテスト元で、全テストを一緒に実行する単位で実行したミュータントです(印 together)。
+	// ran holds the mutants that were run with some test source, and narrowed those for which some
+	// test source left out tests based on the recordings (the marks are decided at the end).
+	// ranTogether holds the mutants that were run in a unit that runs all tests together with some
+	// test source (the together mark).
 	ran, narrowed, ranTogether := map[int]bool{}, map[int]bool{}, map[int]bool{}
-	// planned は、どこかのテスト元で実行するテストを決めたミュータント、infected は、そのうち、記録で感染したテスト
-	// (か、記録で決められないテスト)がある単位があったミュータントです(Uninfected の印)。
+	// planned holds the mutants for which the tests to run were decided with some test source, and
+	// infected those among them for which some unit had a test that infected the mutant in the
+	// recordings (or a test that the recordings could not decide) (the Uninfected mark).
 	planned, infected := map[int]bool{}, map[int]bool{}
 	for _, s := range sources {
 		var batch []int
@@ -702,7 +766,8 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			s.bin, s.mapDrops = bin, e.b.mapDrops
 		}
 		batch = slices.DeleteFunc(batch, excluded)
-		// drop は、ほかのテスト元 s で、一緒に実行する組が変異なしで落ちるミュータントから、s の単位を外します。
+		// drop removes the units of another test source s from the mutants whose set of tests to
+		// run together fails with no mutant active.
 		drop := func(bad []int) {
 			if len(bad) == 0 {
 				return
@@ -713,15 +778,18 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 				r := &results[i]
 				r.useUnits(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src == s }))
 				r.testHashes = subset(pr.testHashes, r.Tests)
-				// 外したテスト元では一緒に実行しないので、残った単位と、実行した形から決め直す(外したテスト元のために、
-				// 一緒に実行していない判定に印を残さない)。
+				// The dropped test source does not run tests together, so decide again from the
+				// remaining units and from how they were run (so that no mark remains on a verdict
+				// that did not run tests together, on account of a dropped test source).
 				r.together = isolatedFailures(r.units) || ranTogether[i]
 			}
 			batch = slices.DeleteFunc(batch, func(i int) bool { return slices.Contains(bad, i) })
 		}
-		// 変異なしの実行。自分のテスト元は全テストで、落ちたら止める。ほかのテスト元で、単独で落ちるテストがあるもの
-		// (全テストを一緒に実行する)は、使うテストを一緒に実行して、落ちる組を使うミュータントからは s を外す。単独で
-		// 実行するテスト元では、単独で通ることを、記録と単独の確かめで裏付ける(下)。
+		// Baseline run. The package's own test source runs all its tests, and a failure stops the
+		// run. Another test source that has a test that fails alone (and runs all its tests
+		// together) runs the tests it uses together, and s is dropped from the mutants that use a
+		// set that fails. For a test source that runs tests alone, the recordings and the alone
+		// checks (below) show that the tests pass alone.
 		if s == own {
 			if err := e.baseline(ctx, s); err != nil {
 				return nil, nil, err
@@ -737,8 +805,9 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
 			continue
 		}
-		// 感染で選ぶ: 記録し、記録が取れなかったテスト(--no-infection ではすべて)を変異なしで単独に確かめ、
-		// ミュータントごとに実行するテストを決める。上限は下で、外す前の単位で決める。
+		// Select by infection: record, check the tests that could not be recorded (with
+		// --no-infection, all of them) alone with no mutant active, and decide the tests to run for
+		// each mutant. The limits are decided below from the units before any tests are left out.
 		for {
 			if !e.cfg.NoInfection {
 				if err := e.record(ctx, s, results, batch); err != nil {
@@ -748,25 +817,29 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			if err := e.checkAlone(ctx, s, results, batch); err != nil {
 				return nil, nil, err
 			}
-			// ほかのテスト元で、単独で通ることを裏付けられないテストがあれば、それを使う単位は全テストを一緒に実行する
-			// ので、実行するテストを決める前に、全テストを変異なしで実行する(下の baselineTests と同じ 1 回)。その実行が
-			// map の range の包みのせいで落ちて、包みを外してビルドし直したら(unwrapMapRanges が s.rec と s.alone を
-			// 捨てる)、外したバイナリで記録と単独の確かめをやり直す。包んだバイナリの結果で決めると、単独でも落ちると
-			// 取り違えて一緒に実行する。
+			// If another test source has a test for which there is no evidence that it passes
+			// alone, the units that use it run all tests together, so run all tests with no mutant
+			// active before deciding which tests to run (the same single run as baselineTests
+			// below). If that run fails because of the wrappers of map ranges and the binary is
+			// rebuilt without them (unwrapMapRanges discards s.rec and s.alone), do the recordings
+			// and alone checks again with the new binary. Deciding from the results of the wrapped
+			// binary would wrongly conclude that the tests fail alone and run them together.
 			if s == own || len(s.cov.Failed) > 0 || s.baselined || s.baselineErr != nil || !failsAlone(s, results, batch) {
 				break
 			}
 			bin := s.bin
 			if err := e.baseline(ctx, s); err != nil && s.baselineErr == nil {
-				return nil, nil, err // 取り消しか、起動の失敗
+				return nil, nil, err // canceled or failed to launch
 			}
 			if s.bin == bin {
 				break
 			}
 		}
 		var together []int
-		// inf は、実行するテストを決めたミュータントで、感染したテストか、記録で決められないテストがあったかです(外した
-		// テスト元の分を印に入れないよう、外したあとで planned と infected に足す)。
+		// inf holds, for the mutants whose tests to run were decided, whether there was a test that
+		// infected the mutant or a test that the recordings could not decide (it is added to
+		// planned and infected only after test sources have been dropped, so that a dropped test
+		// source does not affect the marks).
 		inf := map[int]bool{}
 		batch = slices.DeleteFunc(batch, func(i int) bool {
 			r := &results[i]
@@ -776,9 +849,11 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			if u.together {
 				together = append(together, i)
 				if len(s.cov.Failed) == 0 {
-					// 単独の確かめでも落ちたテストを使うので、テスト元の全テストを一緒に実行する。Tests、AllTests、
-					// テストのハッシュも、実際に実行する全テストにする(表示の数と JSON の coveredBy が KilledBy を含み、
-					// キャッシュも実行した集合で確かめる)。
+					// The unit uses a test that also failed the alone check, so run all tests of
+					// the test source together. Set Tests, AllTests, and the test hashes to all
+					// tests too, which is what is actually run (so that the number shown and
+					// coveredBy in the JSON include KilledBy, and the cache checks against the set
+					// that was run).
 					u.tests, u.all = s.cov.Tests, true
 					r.useUnits(r.units)
 					r.testHashes = subset(pr.testHashes, r.Tests)
@@ -791,9 +866,10 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			}
 			return false
 		})
-		// ほかのテスト元で、単独の確かめでも落ちるテストを使う単位は、全テストを一緒に実行するので、全テストが
-		// 変異なしで通るかを確かめる(単独で落ちるテストのあるテスト元は、上で確かめてある。自分のテスト元は全テストの
-		// 実行が通っている)。
+		// Units of another test source that use a test that also failed the alone check run all
+		// tests together, so check that all tests pass with no mutant active (test sources with a
+		// test that fails alone have already been checked above, and all tests of the package's own
+		// test source have passed).
 		if s != own && len(s.cov.Failed) == 0 && len(together) > 0 {
 			bad, err := e.baselineTests(ctx, s, together)
 			if err != nil {
@@ -808,7 +884,8 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			}
 		}
 		warnings = appendNew(warnings, aloneWarnings(s, results, batch, e.cfg.NoInfection)...)
-		// 上限は起動ごとに、その起動で実行するテストから決める(runMutants。testLimit と togetherLimit)。
+		// Limits are decided for each launch from the tests it runs (runMutants; testLimit and
+		// togetherLimit).
 		n, err := runMutants(ctx, e.tc, s, results, batch, e.cfg.Parallel, s == own, e.cfg.Timeout, e.cfg.Progress)
 		if err != nil {
 			return nil, nil, err
@@ -816,7 +893,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		e.rep.TestRuns += n
 		for _, i := range batch {
 			if r := &results[i]; r.Status == Killed {
-				r.together = r.unit(s).together // 検出したテスト元の実行の形
+				r.together = r.unit(s).together // how the test source that detected it ran its tests
 			} else {
 				r.together = r.together || r.unit(s).together
 			}
@@ -826,9 +903,10 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 		pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
 	}
-	// 印: Narrowed は、どの判定でも、通るテストの一部を感染しなかったので実行しなかったこと(--no-infection では
-	// 使い回さない)。Uninfected は、Survived で、記録でどのテストも感染しなかったこと(遅いテストは実行せず、速い
-	// テストは実行して通った。fastTestLimit)。
+	// Marks: Narrowed, on any verdict, means that some covering tests were not run because they did
+	// not infect the mutant (not reused with --no-infection). Uninfected, on Survived, means that
+	// no test infected the mutant in the recordings (slow tests were not run; fast tests were run
+	// and passed; fastTestLimit).
 	for _, i := range toRun {
 		if r := &results[i]; !excluded(i) && r.Status != NoCoverage {
 			r.noInfection = e.cfg.NoInfection
@@ -839,8 +917,9 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	return results, warnings, nil
 }
 
-// failsAlone は、テスト元 s で、束 batch(results の添字)の単位のテストに、単独で通ることを記録でも単独の確かめでも
-// 裏付けられなかったものがあるかを返します(plan は、その単位を全テストを一緒に実行する単位にする)。
+// failsAlone reports whether the units of batch (indexes into results) with the test source s
+// include a test for which neither the recordings nor the alone check showed that it passes alone
+// (plan makes such a unit run all tests together).
 func failsAlone(s *testSource, results []MutantResult, batch []int) bool {
 	for _, i := range batch {
 		for _, t := range results[i].unit(s).candidates() {
@@ -852,13 +931,15 @@ func failsAlone(s *testSource, results []MutantResult, batch []int) bool {
 	return false
 }
 
-// aloneWarnings は、テスト元 s で束 batch(外したあとの results の添字)の判定に使う、単独で通ることを記録で
-// 裏付けられなかったテストの警告を、テストごとに返します(名前の順)。
+// aloneWarnings returns, one per test and in name order, the warnings about the tests of the test
+// source s that are used to evaluate batch (indexes into results after dropping) and for which the
+// recordings did not show that they pass alone.
 //
-//   - 単独の確かめでも落ちたテスト(一緒に実行する単位で使う): aloneFailureWarning。外したテスト元のものは出さない
-//     (外す警告と食い違う)。
-//   - 記録のモードでは落ちたが、単独の確かめで通ったので、1 本ずつ単独で実行するテスト: recheckWarning。
-//     --no-infection では記録しないので出しません。
+//   - A test that also failed the alone check (used in a unit that runs tests together):
+//     aloneFailureWarning. Not given for a dropped test source (it would contradict the warning
+//     about dropping it).
+//   - A test that failed in the record mode but passed the alone check and is therefore run alone:
+//     recheckWarning. Not given with --no-infection, which does not record.
 func aloneWarnings(s *testSource, results []MutantResult, batch []int, noInf bool) []string {
 	if len(s.cov.Failed) > 0 {
 		return nil
@@ -893,7 +974,7 @@ func aloneWarnings(s *testSource, results []MutantResult, batch []int, noInf boo
 	return out
 }
 
-// appendNew は、ws にない警告だけを足します。
+// appendNew appends only the warnings that are not in ws yet.
 func appendNew(ws []string, add ...string) []string {
 	for _, w := range add {
 		if !slices.Contains(ws, w) {
@@ -903,10 +984,12 @@ func appendNew(ws []string, add ...string) []string {
 	return ws
 }
 
-// retryWarnings は、前回の警告 prev のうち、units のテストの確かめ直しの警告(coverRetryWarning)を返します。前回の
-// 判定を 2 段目で使い回すとき、その判定を出した回にテストが測定で揺れていたら、今回の測定で一発で通っても、警告を
-// 出し直すためです(使い回す判定は、
-// 揺れたテストで出したもの)。出し直した警告は今回の記録にも残るので、その判定を使い回すあいだは出し続けます。
+// retryWarnings returns those of the previous warnings prev that are retry warnings
+// (coverRetryWarning) about the tests of units. When stage 2 reuses a previous verdict and a test
+// flaked in the measurement of the run that produced it, the warning is given again even if the
+// test passed at the first attempt this time (the reused verdict was produced with the flaky test).
+// The repeated warning is kept in the entries of this run too, so it is given for as long as the
+// verdict is reused.
 func retryWarnings(prev []string, units []runUnit) []string {
 	var out []string
 	for _, u := range units {
@@ -919,53 +1002,62 @@ func retryWarnings(prev []string, units []runUnit) []string {
 	return out
 }
 
-// isolatedFailures は、units のどれかのテスト元に、単独で落ちるテストがあるか(全テストを一緒に実行して判定する
-// テスト元か)を返します。
+// isolatedFailures reports whether a test source of units has a test that fails alone (and is
+// therefore evaluated by running all its tests together).
 func isolatedFailures(units []runUnit) bool {
 	return slices.ContainsFunc(units, func(u runUnit) bool { return len(u.src.cov.Failed) > 0 })
 }
 
-// togetherFor は、前回の記録 ent を使い回すために、記録の Together と一致すべき今回の値を返します。検出した
-// テストのわかる Killed は、そのテストのテスト元に単独で落ちるテストがあるか(検出の意味は、そのテスト元の実行の
-// 形だけで決まる)、それ以外は、選んだテスト元のどれかにあるか(r.together)です。
+// togetherFor returns the value for this run that Together of the previous entry ent must match for
+// the entry to be reused. For Killed with a known test, it is whether the test source of that test
+// has a test that fails alone (what the detection means depends only on how that test source ran
+// its tests). Otherwise, it is whether any of the selected test sources has one (r.together).
 func togetherFor(r *MutantResult, ent cache.Entry) bool {
 	if ent.Status != Killed.String() || ent.KilledBy == "" {
 		return r.together
 	}
 	path := r.PkgPath
 	if i := strings.LastIndex(ent.KilledBy, "."); i >= 0 {
-		path = ent.KilledBy[:i] // ほかのテスト元のテストは「パッケージパス.テスト名」(テスト名にドットはない)
+		path = ent.KilledBy[:i] // a test of another test source is "package path.test name" (test names contain no dots)
 	}
 	return isolatedFailures(slices.DeleteFunc(slices.Clone(r.units), func(u runUnit) bool { return u.src.path != path }))
 }
 
-// testLimit は、テスト元 s のテスト t だけを単独で実行する起動 1 回の既定の上限です。
-// 3 × max(d, w) + 5 秒です。own は、s が判定するミュータントのパッケージ自身の
-// テスト元であることです。
+// testLimit returns the default limit of one launch that runs only the test t of the test source s
+// alone: 3 × max(d, w) + 5 seconds. own means that s is the test source of the package of the
+// mutant being evaluated.
 //
-// d は t をカバレッジの測定で測った時間です。測定はミュータントの実行と同じ数を同時に動かすので、d には並列の負荷に
-// よる遅れが入ります。確かめ直したテスト(coverage.Map.Retried)は、測定の回の時間と、確かめ直しの回の時間に並列の
-// 数を掛けた値の長いほうです(LimitDuration)。
+// d is the time of t in the coverage measurement. The measurement runs as many tests at once as
+// when running mutants, so d includes the slowdown under parallel load. For a retried test
+// (coverage.Map.Retried), it is the longer of the time in the measurement and the time of the retry
+// multiplied by the parallelism (LimitDuration).
 //
-// w は、判定と同じ切り替え用のバイナリで、変異なしに t だけを実行して通った時間です(switchTook。記録の起動か単独の
-// 確かめ)。d はカバレッジ用のバイナリで測るので、全ミュータントの計装が入った切り替え用のバイナリの遅さが入りません。
-// 通り道のループに計装が多いテストでは、切り替え用のバイナリが 3 倍を超えて遅くなり、d だけで決めると、変異と
-// 関係なくそのテストの起動がすべて時間切れになって、生き残るはずのミュータントが
-// Timeout に化けます。
+// w is the time in which t passed when run alone with no mutant active, using the same switch
+// binary as for evaluation (switchTook; from a recording launch or the alone check). d is measured
+// with the coverage binary, so it does not include the slowness of the switch binary, which
+// contains the instrumentation of all mutants. For a test with a lot of instrumentation in the
+// loops it goes through, the switch binary can be more than 3 times slower. If only d were used,
+// every launch of that test would time out regardless of the mutation, and mutants that should
+// survive would turn into Timeout.
 //
-// 既定の道の w は記録のモードの時間で、記録のモードは場所ごとにミュータントの値も計算するので、計装の重いテストでは
-// 素の切り替え用のバイナリより何倍も遅くなります(模型で測って 3.9 倍)。自分のテスト元では、w を T(s.took。同じ
-// 切り替え用のバイナリで変異なしの全テストを 1 本だけ実行した時間)で抑えます。素のテスト 1 本の時間は、負荷が
-// なければ T を超えないからです。これで、前の上限 3 × max(T, S) + 5 秒より
-// 長くなりません。T は負荷のないときの値なので、前の形と同じ近似を持ちます。ほかのテスト元では、テスト 1 本の起動の前に
-// 全テストの変異なしの実行をしているとは限らず、したかどうかが Run の組み立て(先に処理したパッケージ、一緒に実行
-// する単位があったか)で変わるので、T で抑えません(同じミュータントの上限を、一緒に判定するミュータントで変えない
-// ため)。記録のモードの重さのぶん上限が長くなりますが、判定は変わらず、止まらない
-// ミュータントの待ちが延びるだけです。
+// In the default path, w is the time in the record mode, which also computes the value of the
+// mutants at each site, so for tests with heavy instrumentation it is many times longer than with
+// the plain switch binary (3.9 times in one measurement). For the package's own test source, w is
+// capped at T (s.took, the time of running all tests once with the same switch binary, no mutant
+// active, and nothing else running), because without load, the time of a single test does not
+// exceed T. This keeps the limit from being longer than the previous limit, 3 × max(T, S) + 5
+// seconds. T is a value without load, so this has the same approximation as before. For other test
+// sources, all tests have not necessarily been run with no mutant active before a launch with a
+// single test, and whether they have depends on how Run is put together (which packages were
+// processed earlier, whether there were units that run tests together), so w is not capped at T
+// (the limit of a mutant must not depend on which other mutants are evaluated with it). The limit
+// is longer by the overhead of the record mode, but verdicts do not change; only the wait for
+// mutants that never stop gets longer.
 //
-// 同じミュータントのほかのテストの時間は入れません。起動 1 回で実行するのは t だけなので、ほかのテストの時間で
-// 延ばしても、止まらないミュータントを待つ時間が延びるだけです(2026-12-12 まではミュータントの全テストの和と、
-// 変異なしの全テストの時間の長いほうから決めた 1 つの値を、どの起動にも使っていた)。
+// The times of the other tests of the same mutant are not included. One launch runs only t, so
+// extending the limit by the times of other tests would only make the wait for mutants that never
+// stop longer (until 2026-12-12, a single value decided from the longer of the sum over all tests
+// of the mutant and the time of the baseline run was used for every launch).
 func testLimit(s *testSource, t string, own bool) time.Duration {
 	w := s.switchTook(t)
 	if own && s.baselined {
@@ -974,23 +1066,31 @@ func testLimit(s *testSource, t string, own bool) time.Duration {
 	return 3*max(s.cov.LimitDuration(t), w) + 5*time.Second
 }
 
-// togetherLimit は、テスト元 s の全テストを 1 つのプロセスで一緒に実行する起動 1 回の既定の上限です。S は測った
-// 全テストの時間の和(LimitDuration の和)です。
+// togetherLimit returns the default limit of one launch that runs all tests of the test source s
+// together in one process. S is the sum of the measured times of all tests (the sum of
+// LimitDuration).
 //
-// 判定するミュータントのパッケージ自身のテスト元(own。全テストの変異なしの実行を、上限を決める前に必ずしている)
-// では、3 × min(P × T, max(T, S)) + 5 秒です。T(s.took)は変異なしの全テストを 1 本だけ実行した時間で、負荷の
-// ないときの値なので、並列の数 P(parallel)を掛けて負荷を見込みます(同時に P 本動くとき、1 本が使える分は
-// 少なくとも 1/P とみなす。確かめ直したテストの LimitDuration と同じ考え)。T だけでは、並列 6 で runner の
-// 全テストが T の 3 倍を超え、偽の Timeout が出ました。min で、
-// 前の上限 3 × max(T, S) + 5 秒(S には起動ごとの固定費がテストの数だけ入り、大きく出る)を超えないようにします。
+// For the test source of the package of the mutants being evaluated (own; its baseline run of all
+// tests always happens before limits are decided), it is 3 × min(P × T, max(T, S)) + 5 seconds. T
+// (s.took) is the time of running all tests once with no mutant active and nothing else running. It
+// is a value without load, so it is multiplied by the parallelism P (parallel) to allow for load
+// (with P processes running at once, each is assumed to get at least 1/P of the machine, the same
+// idea as in LimitDuration for retried tests). With T alone, all tests of the runner took more than
+// 3 times T at a parallelism of 6, which caused false Timeouts. The min keeps it from exceeding the
+// previous limit, 3 × max(T, S) + 5 seconds (S includes the fixed cost per launch once for every
+// test, so it comes out large).
 //
-// ほかのテスト元では、3 × max(S, T) + 5 秒です。S はカバレッジ用のバイナリで測った時間なので、計装の重いテストが
-// あると、切り替え用のバイナリでは変異なしの全テストが 3S+5 を超え、その起動を使うミュータントが全部 Timeout に化け
-// ます(テスト 1 本の起動の上限を、カバレッジの測定の時間だけで決めたときと同じ形)。一緒の起動の前には、そのテスト元の全テストの
-// 変異なしの実行が必ず通っているので(pkgRun.run の baselineTests。落ちたら s を外す)、T はいつもあり、あるかないかが
-// Run の組み立てで変わりません(2026-12-12 まで T を使わなかった理由は、上限をミュータントごとに 1 つ決めていた
-// ころのもの)。自分のテスト元の式(P × T)は当てません。S は並列の負荷の下で測った時間の和なので、P × T < S の
-// ときに、今までの 3 × S + 5 秒より短くしないためです。T がなければ(s.took が 0)、今までどおり 3 × S + 5 秒です。
+// For other test sources, it is 3 × max(S, T) + 5 seconds. S is measured with the coverage binary,
+// so if there are tests with heavy instrumentation, running all tests with the switch binary and no
+// mutant active can take more than 3S+5, and every mutant that uses such a launch would turn into
+// Timeout (the same problem as with d for launches with a single test; see testLimit). Before a
+// launch that runs tests together, the baseline run of all tests of that test source has always
+// passed (baselineTests in pkgRun.run; if it fails, s is dropped), so T always exists, and whether
+// it does is independent of how Run is put together (the reason for not using T until 2026-12-12
+// dates from when one limit was decided per mutant). The formula for the package's own test source
+// (P × T) is not applied, because S is a sum of times measured under parallel load, and the limit
+// must not become shorter than the previous 3 × S + 5 seconds when P × T < S. If there is no T
+// (s.took is 0), it is 3 × S + 5 seconds as before.
 func togetherLimit(s *testSource, own bool, parallel int) time.Duration {
 	var sum time.Duration
 	for _, t := range s.cov.Tests {
@@ -1002,9 +1102,11 @@ func togetherLimit(s *testSource, own bool, parallel int) time.Duration {
 	return 3*min(time.Duration(max(parallel, 1))*s.took, max(s.took, sum)) + 5*time.Second
 }
 
-// keptRetryWarnings は、パッケージ pkg の前回の記録 prev のうち、今回判定しなかった(entries にない)記録が使った
-// テストの確かめ直しの警告(coverRetryWarning)を、prev.Warnings と prev.Kept の順で返します。記録のテストは
-// MutantResult.Tests の形です(pkg のテストは名前だけ、ほかのテスト元は「パッケージパス.テスト名」。テスト名にドットはない)。
+// keptRetryWarnings returns the retry warnings (coverRetryWarning) about tests used by those
+// previous entries prev of package pkg that were not evaluated this time (not in entries), in the
+// order of prev.Warnings and then prev.Kept. The tests of an entry have the form used in
+// MutantResult.Tests (just the name for tests of pkg, "package path.test name" for other test
+// sources; test names contain no dots).
 func keptRetryWarnings(pkg string, prev *cache.Package, entries map[string]cache.Entry) []string {
 	used := map[string]bool{}
 	for k, e := range prev.Mutants {
@@ -1041,20 +1143,25 @@ func subset(m map[string]string, keys []string) map[string]string {
 	return out
 }
 
-// saveSnapshot は、今回結果を出したパッケージの記録を snap に入れます。
-// 今回対象にしなかったパッケージの記録は残します。
+// saveSnapshot puts the entries of the packages with results from this run into snap. The entries
+// of packages that were not targets of this run are kept.
 //
-// unstamped にあるパッケージ(変異なしで落ちたテスト元を外して判定した)の記録には、今回のパッケージのハッシュを
-// 付けません。テスト元が落ちたのは、ファイルの変更でなく環境のせいかもしれず、直ったあとにファイルが同じだからと
-// 1 段目で使い回すと、外したまま判定した結果が残るためです。2 段目では、テスト元が直れば通るテストの集合が
-// 変わるので、実行し直します。
+// The entries of packages in unstamped (evaluated without a test source that failed with no mutant
+// active) do not get the current package hash. The test source may have failed because of the
+// environment and not because of a change to the files. If the entries were reused in stage 1 after
+// it is fixed, because the files are the same, the results evaluated without it would remain. In
+// stage 2, once the test source is fixed, the set of covering tests changes, so the mutants are run
+// again.
 //
-// partial にあるパッケージ(--since で一部のミュータントしか判定していない)は、前回の記録に
-// キーごとに併合します。判定しなかったミュータントの記録は、前のパッケージのハッシュのまま残るので、
-// それらを含む次の実行は 1 段目に入らず、2 段目の条件で確かめ直します。警告は今回のものを Warnings に入れ、前回の
-// 警告のうち、判定しなかった記録が使ったテストの確かめ直しの警告(coverRetryWarning)を Kept に残します
-// (keptRetryWarnings。その記録を 2 段目で使い回すとき、retryWarnings が出し直すため)。
-// Warnings に足すと、何も変えずにもう一度回した 1 段目で出し、その回の警告と食い違うので、分けて持ちます。
+// The entries of packages in partial (only some of the mutants were evaluated, because of --since)
+// are merged into the previous entries by key. The entries of mutants that were not evaluated keep
+// their old package hash, so the next run that includes them does not qualify for stage 1 and
+// checks them against the conditions of stage 2. This run's warnings go into Warnings, and, of the
+// previous warnings, the retry warnings (coverRetryWarning) about tests used by the entries that
+// were not evaluated stay in Kept (keptRetryWarnings; so that retryWarnings gives them again when
+// stage 2 reuses those entries). If they were added to Warnings, repeating the run without any
+// change would print them in stage 1, and its warnings would differ from those of this run, so they
+// are kept separately.
 func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, partial, unstamped map[string]bool) {
 	byPkg := map[string]map[string]cache.Entry{}
 	for _, r := range results {
@@ -1062,7 +1169,8 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 			byPkg[r.PkgPath] = map[string]cache.Entry{}
 		}
 		e := cache.Entry{
-			// 今回判定した結果も、今回確かめ直して使い回した結果も、今回のハッシュで判定済みとする。
+			// Both the results evaluated this time and the results revalidated and reused this time
+			// count as evaluated with the current hash.
 			Fingerprint: fps[r.PkgPath],
 			ScopeHash:   r.ScopeHash,
 			Status:      r.Status.String(),
@@ -1077,7 +1185,8 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 			Together:    r.together,
 		}
 		if r.Status == Timeout {
-			// 使い回した Timeout も、前の記録の上限を引き継ぐ(0 にすると、次の実行で上限を比べられない)。
+			// A reused Timeout also inherits the limit of its previous entry (if it were set to 0,
+			// the next run could not compare limits).
 			e.Limit, e.DefaultLimit = r.limit, r.defaultLimit
 		}
 		if unstamped[r.PkgPath] {

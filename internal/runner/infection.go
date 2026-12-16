@@ -1,9 +1,10 @@
 package runner
 
-// 感染で選ぶ方式です。テスト元の切り替え用のバイナリで、通るテストを 1 つずつ
-// 記録のモード(instrument.EnvRecord)で 4 回(map の range を自然の順で 2 回と、キーの昇順と降順で 1 回ずつ)実行し、
-// ミュータントごとに、値が元と変わった(感染した)テストだけを、1 本ずつ単独で実行します(「判定もテストを単独で
-// 実行する」)。
+// This file selects tests by infection. Each covering test is run alone in the record mode
+// (instrument.EnvRecord) with the switch binary of the test source, 4 times (twice with map ranges
+// in the natural order, and once each in ascending and descending key order). For each mutant, only
+// the tests for which the value differed from the original (the tests that infect it) are then run
+// alone, one at a time.
 
 import (
 	"cmp"
@@ -25,7 +26,7 @@ import (
 	"github.com/ethiner/gomutator/internal/proctree"
 )
 
-// idSet は、感染したミュータントの ID の集合です(本物の記録 1 回分)。
+// idSet is a set of IDs of infected mutants (from one real recording run).
 type idSet []uint64
 
 func (s *idSet) add(id int) {
@@ -39,10 +40,11 @@ func (s idSet) infects(m instrument.Mutant) bool {
 	return m.ID/64 < len(s) && s[m.ID/64]&(1<<(m.ID%64)) != 0
 }
 
-// recordTest は、切り替え用のバイナリ bin で、テスト test だけを記録のモードで 1 回実行し、感染したミュータントと、
-// かかった時間(起動から終わるまでの壁時計)を返します(toolchain.record の本物)。order が空でなければ、map の range を
-// その順(asc か desc)で回します(instrument.EnvMapOrder)。テストが落ちたとき、上限 timeout を過ぎたとき、記録を
-// 読めないときは nil です。
+// recordTest runs only the test test once in the record mode with the switch binary bin and returns
+// the infected mutants and the time taken (wall-clock time from launch to exit) (the real
+// implementation of toolchain.record). If order is not empty, map ranges iterate in that order (asc
+// or desc) (instrument.EnvMapOrder). It returns nil if the test fails, if it takes longer than the
+// limit timeout, or if the recording cannot be read.
 func recordTest(ctx context.Context, bin, dir, test, file, order string, timeout time.Duration) (infections, time.Duration, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
@@ -68,15 +70,15 @@ func recordTest(ctx context.Context, bin, dir, test, file, order string, timeout
 	case ctx.Err() != nil:
 		return nil, 0, ctx.Err()
 	case tctx.Err() != nil, errors.As(err, &exitErr):
-		return nil, took, nil // 時間切れか、落ちた
+		return nil, took, nil // timed out or failed
 	case err != nil:
 		return nil, 0, fmt.Errorf("テストバイナリを実行できませんでした: %w", err)
 	}
 	return readRecord(file), took, nil
 }
 
-// recordSet は、本物の記録 1 回分です。ids は感染したミュータントの ID、maps は包んだ map の range に来たか
-// (記録のファイルの map の行)です。
+// recordSet is the result of one real recording run. ids holds the IDs of the infected mutants, and
+// maps reports whether a wrapped map range was reached (the map line in the record file).
 type recordSet struct {
 	ids  idSet
 	maps bool
@@ -86,9 +88,11 @@ func (r recordSet) infects(m instrument.Mutant) bool { return r.ids.infects(m) }
 
 func (r recordSet) reachedMap() bool { return r.maps }
 
-// readRecord は、記録のファイル(感染したミュータントの ID が 1 行に 1 つと、包んだ map の range に来たら map の行)を
-// 読みます。ファイルがなければ、どのミュータントにも感染せず、包んだ range にも来ていません。読めないときと、行が
-// 壊れているとき(書きかけで止まった最後の行は、改行で終わらない。短い数として読むと、本当の ID を落とす)は nil です。
+// readRecord reads a record file (one ID of an infected mutant per line, and a map line if a
+// wrapped map range was reached). If the file does not exist, no mutant was infected and no wrapped
+// range was reached. It returns nil if the file cannot be read or if a line is broken (a last line
+// cut off in the middle of a write does not end with a newline; reading it as a shorter number
+// would lose the real ID).
 func readRecord(file string) infections {
 	data, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
@@ -115,27 +119,31 @@ func readRecord(file string) infections {
 	return set
 }
 
-// recordPasses は、テスト 1 つを記録する回数です。passOrders は回ごとの map の range の順です(空は自然の順)。
+// recordPasses is the number of recording runs (passes) of one test. passOrders holds the order of
+// map ranges for each of them (empty for the natural order).
 //
-// 自然の順の 2 回は、時刻やゴルーチンで分かれる場所の守りです(2 回で食い違ったら絞らない)。小さな map の range は
-// 入れた順の輪をどこから始めるかだけが乱数で決まるので、自然の順の 2 回はほとんど同じ順しか見ません。昇順と降順の
-// 2 回で、2 要素の順で決まる感染は
-// 必ず見えます。判定の起動は自然の順のままです。
+// The two natural-order runs guard against sites that depend on time or goroutines (if the two
+// disagree, nothing is narrowed). For a small map, only the starting point in the cycle of
+// insertion order is random, so the two natural-order runs see almost the same order. The runs in
+// ascending and descending order make sure that any infection that depends on the order of 2
+// elements is seen. Launches for evaluation keep the natural order.
 const recordPasses = 4
 
 var passOrders = [recordPasses]string{"", "", "asc", "desc"}
 
-// testRecord は、テスト元のテスト 1 つの記録です(記録のモードで recordPasses 回実行した結果)。runs のどれかが
-// nil なら、その回は落ちたか、時間切れか、記録を読めませんでした。orderSkipped なら、map の順を変えた回を省きました
-// (自然の順の 2 回がどちらも通り、どちらも包んだ map の range に来なかった。runs[2:] は nil)。took は回ごとの
-// かかった時間です(runs が nil でない回だけ使う)。
+// testRecord is the recording of one test of a test source (the results of running it recordPasses
+// times in the record mode). If an element of runs is nil, that run failed or timed out, or its
+// recording could not be read. If orderSkipped is set, the runs that vary the map order were
+// skipped (both natural-order runs passed, and neither reached a wrapped map range; runs[2:] is
+// nil). took holds the time of each run (used only where runs is not nil).
 type testRecord struct {
 	runs         [recordPasses]infections
 	took         [recordPasses]time.Duration
 	orderSkipped bool
 }
 
-// passes は、判定に使う回の記録です(順を変えた回を省いたなら、自然の順の 2 回だけ)。
+// passes returns the recordings used for evaluation (only the two natural-order runs if the runs
+// that vary the order were skipped).
 func (rec *testRecord) passes() []infections {
 	if rec.orderSkipped {
 		return rec.runs[:2]
@@ -143,15 +151,17 @@ func (rec *testRecord) passes() []infections {
 	return rec.runs[:]
 }
 
-// skipOrder は、map の順を変えた回を省いてよいかを返します。自然の順の 2 回 a、b がどちらも通り、どちらも包んだ
-// map の range に来なかったときだけです。包んだ range に来ないなら、順を変えても値の列は自然の順と同じです。
-// 自然の順の回が落ちたら(来たかがわからない)、2 回のどちらかだけ来たら(来なかった回がたまたまかもしれない)省きません。
+// skipOrder reports whether the runs that vary the map order can be skipped: only if both
+// natural-order runs, a and b, passed and neither reached a wrapped map range. If no wrapped range
+// is reached, the sequence of values is the same as in the natural order even when the order is
+// varied. They are not skipped if a natural-order run failed (it is unknown whether it reached one)
+// or if only one of the two did (the other may have missed it by chance).
 func skipOrder(a, b infections) bool {
 	return a != nil && b != nil && !a.reachedMap() && !b.reachedMap()
 }
 
-// clean は、使う回の記録がそろっていて(落ちていない)、どの回もミュータント m に感染しなかったかを返します
-// (テストを外してよい)。
+// clean reports whether all the recordings to use are present (no run failed) and none of them
+// infected the mutant m (so the test can be left out).
 func (rec *testRecord) clean(m instrument.Mutant) bool {
 	for _, r := range rec.passes() {
 		if r == nil || r.infects(m) {
@@ -161,7 +171,8 @@ func (rec *testRecord) clean(m instrument.Mutant) bool {
 	return true
 }
 
-// mixed は、そろった回の記録のあいだで、m に感染したかが食い違うかを返します(plan の守り)。
+// mixed reports whether the recordings that are present disagree about whether m was infected (the
+// guard in plan).
 func (rec *testRecord) mixed(m instrument.Mutant) bool {
 	seen, inf := false, false
 	for _, r := range rec.passes() {
@@ -177,13 +188,15 @@ func (rec *testRecord) mixed(m instrument.Mutant) bool {
 	return false
 }
 
-// recordTimeout は、テスト 1 つの記録の上限です。カバレッジの測定で測った時間 took から決めます。超えたら、
-// そのテストはどのミュータントにも感染したとみなす(絞らない)だけなので、長めにとります。
+// recordTimeout returns the limit for recording one test, based on took, its time in the coverage
+// measurement. Exceeding it only means that the test is assumed to infect every mutant (nothing is
+// narrowed), so the limit is generous.
 func recordTimeout(took time.Duration) time.Duration {
 	return 20*took + 60*time.Second
 }
 
-// candidates は、テスト元 u.src での単位 u の、絞る前のテストです(全テストの単位なら全テスト)。
+// candidates returns the tests of the unit u of the test source u.src before any are left out (all
+// tests if the unit runs all tests).
 func (u *runUnit) candidates() []string {
 	if u.all {
 		return u.src.cov.Tests
@@ -191,10 +204,12 @@ func (u *runUnit) candidates() []string {
 	return u.tests
 }
 
-// record は、テスト元 s で束 batch(results の添字)のミュータントを絞るために、単位の和集合のテストのうち、まだ
-// 記録していないものを 1 つずつ記録のモードで recordPasses 回実行します(テストごとに 1 回の Run で 1 回。自然の順の
-// 1 回目を全部終えてから、残りの回を始める。自然の順の 2 回がどちらも通り、包んだ map の range に来なかったテストは、
-// 順を変えた 2 回を省く。skipOrder)。s に単独で落ちるテストがあるなら絞らないので、記録しません。
+// record narrows the tests for the mutants in batch (indexes into results) with the test source s.
+// It takes the union of the tests of their units and runs each test that has not been recorded yet
+// recordPasses times in the record mode (once per test per Run; the first natural-order run of all
+// tests finishes before the remaining runs start; for a test that passed both natural-order runs
+// without reaching a wrapped map range, the two runs that vary the order are skipped; skipOrder).
+// If s has a test that fails alone, nothing will be narrowed, so it records nothing.
 func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
 	if len(s.cov.Failed) > 0 {
 		return nil
@@ -220,7 +235,7 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 	errs := make([]error, recordPasses*len(tests))
 	sem := make(chan struct{}, e.cfg.Parallel)
 	runs := 0
-	// wave は、テストの添字と回の組を、並べて記録します。
+	// wave records pairs of a test index and a run in parallel.
 	type job struct{ i, pass int }
 	wave := func(jobs []job) {
 		var wg sync.WaitGroup
@@ -238,10 +253,13 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 		wg.Wait()
 		runs += len(jobs)
 	}
-	// 自然の順の 1 回目を全部終えてから、残りの回を始める。同じテストの自然の順の 2 回を同時に走らせると、時刻で
-	// 分かれるテストが 2 回とも同じ向きにそろいやすく、守りが効かない。順を変えた 2 回は、
-	// 自然の順の回が落ちたか、包んだ map の range に来たテストだけです。1 回目でそうなったテストは 2 回目と一緒に、
-	// そうでないテストは 2 回目を見てから記録し、2 回とも通って来なかったテストでは省きます(skipOrder)。
+	// Finish the first natural-order run of all tests before starting the remaining runs. If the
+	// two natural-order runs of a test ran at the same time, a test that branches on time would
+	// tend to go the same way in both, and the guard would not work. The two runs that vary the
+	// order are only for tests whose natural-order run failed or reached a wrapped map range. A
+	// test for which that is already so after the first run gets them together with the second run.
+	// For any other test, they wait for the second run and are skipped if both runs passed without
+	// reaching one (skipOrder).
 	var first, second, third []job
 	for i := range tests {
 		first = append(first, job{i, 0})
@@ -280,19 +298,23 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 	return nil
 }
 
-// recordedAlone は、テスト元 s のテスト t の自然の順の 2 回の記録が、どちらも通ったかを返します(記録は、切り替え用の
-// バイナリで変異なしに t だけを実行するので、単独で通ることの裏付けになる。順を変えた回は、判定の起動と同じ実行では
-// ないので使わない)。
+// recordedAlone reports whether both natural-order recording runs of the test t of the test source
+// s passed (a recording runs only t with the switch binary and no mutant active, so it is evidence
+// that t passes alone; the runs that vary the order are not used, because they do not execute the
+// same way as launches for evaluation).
 func (s *testSource) recordedAlone(t string) bool {
 	rec := s.rec[t]
 	return rec != nil && rec.runs[0] != nil && rec.runs[1] != nil
 }
 
-// checkAlone は、テスト元 s で、束 batch(results の添字)の単位のテストのうち、単独で通ることがまだ裏付けられて
-// いないもの(記録が落ちたか、時間切れか、読めなかったテストと、記録しない --no-infection ではすべて)を、切り替え用の
-// バイナリで変異なしに 1 本ずつ単独で実行して確かめ、s.alone に覚えます
-// (テストごとに 1 回の Run で 1 回)。単独で落ちるテストのあるテスト元では、一緒に実行するので何もしません。
-// 上限は記録と同じで(recordTimeout)、超えたら落ちたとみなします。取り消しと起動の失敗はエラーです。
+// checkAlone checks the tests, among those in the units of batch (indexes into results) with the
+// test source s, for which there is no evidence yet that they pass alone (tests whose recording
+// failed, timed out, or could not be read; with --no-infection, which does not record, all tests).
+// It runs each of them alone with the switch binary and no mutant active and remembers the result
+// in s.alone (once per test per Run). It does nothing for a test source with a test that fails
+// alone, because that one runs all its tests together. The limit is the same as for recording
+// (recordTimeout), and exceeding it counts as a failure. Cancellation and failure to launch are
+// errors.
 func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
 	if len(s.cov.Failed) > 0 {
 		return nil
@@ -333,7 +355,7 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 			case err == nil:
 				ok[j] = true
 			case tctx.Err() != nil, errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr):
-				// 時間切れか、落ちた。
+				// Timed out or failed.
 			default:
 				errs[j] = fmt.Errorf("%s: テスト %s の単独の確かめ: %w", s.path, t, err)
 			}
@@ -356,15 +378,20 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 	return nil
 }
 
-// switchTook は、テスト元 s のテスト t を、切り替え用のバイナリ(判定の起動と同じバイナリ)で変異なしに単独で実行して
-// 通った回の時間のうち、いちばん短いものです(記録の通った回と単独の確かめ。どちらもなければ 0)。カバレッジの測定は
-// 計装のない(-cover の)バイナリなので、計装の重いテストでは、判定のバイナリのほうが何倍も遅くなります。テスト 1 本の
-// 起動の上限は、この時間を下限にします(testLimit)。記録のモードは判定の起動より重い(場所ごとに
-// ミュータントの値も計算する)ので、記録の時間は判定の起動の時間より長めに出ます(上限を延ばす向き)。
+// switchTook returns the shortest time in which the test t of the test source s passed when run
+// alone with the switch binary (the same binary as in launches for evaluation) and no mutant active
+// (from the recording runs that passed and the alone check; 0 if there is neither). The coverage
+// measurement uses a binary without the instrumentation (built with -cover), so for tests with
+// heavy instrumentation the binary for evaluation is many times slower. The limit of a launch with
+// a single test has this time as its lower bound (testLimit). The record mode is slower than a
+// launch for evaluation (it also computes the value of the mutants at each site), so recording
+// times are longer than evaluation times (which makes the limit longer, not shorter).
 //
-// 単独で実行するテストは、記録の自然の順の 2 回が通ったか(recordedAlone)、単独の確かめで通ったもの(plan)なので、
-// 判定の起動の前に、どちらかの時間が必ずあります。記録と単独の確かめは、包みを外してビルドし直すと捨てて取り直すので
-// (unwrapMapRanges)、時間もいまのバイナリのものです。
+// A test that is run alone has either passed both natural-order recording runs (recordedAlone) or
+// passed the alone check (plan), so one of the two times always exists before a launch for
+// evaluation. The recordings and alone checks are discarded and taken again when the wrappers are
+// removed and the binary is rebuilt (unwrapMapRanges), so the times always come from the current
+// binary.
 func (s *testSource) switchTook(t string) time.Duration {
 	var best time.Duration
 	use := func(d time.Duration) {
@@ -385,20 +412,26 @@ func (s *testSource) switchTook(t string) time.Duration {
 	return best
 }
 
-// plan は、テスト元 s でのミュータント r の単位で、実行するテストを決めます(u.pick、u.picked、u.together)。
+// plan decides which tests to run in the unit of the mutant r with the test source s (u.pick,
+// u.picked, and u.together).
 //
-//   - 単独で落ちるテストのあるテスト元か、単独で通ることを裏付けられないテスト(記録も単独の確かめも落ちた)を
-//     使う単位は、together(テスト元の全テストを 1 つのプロセスで一緒に実行する。テストを単独で実行する前と同じ実行)にします。
-//   - それ以外は、通るテストのうち、記録の 4 回がそろっていて、どの回も r に感染しなかったものを外し(noInf なら
-//     外さない。速いテストは外さずに後ろに回す)、残りをカバレッジの測定で測った時間の短い順に(同じなら名前の順に)
-//     pick に並べます。外したものがあれば picked です。
-//   - 守り: 単位のどれかのテストで、そろった回の記録が r について食い違ったら、その単位では何も外しません。食い違いは、
-//     その位置の値が map の順や時刻で変わる印で、どの回も感染しなかったテストも、判定の起動では感染して落ちることが
-//     あるためです(2026-12-06 の計測で、そのテストだけを残す形では、map の順で決まる sort の変異を、テストを
-//     外した回に取りこぼすことがあった)。
+//   - The unit becomes together (all tests of the test source run together in one process, the same
+//     as before tests were run alone) if the test source has a test that fails alone, or if the
+//     unit uses a test for which there is no evidence that it passes alone (both its recording and
+//     its alone check failed).
+//   - Otherwise, the covering tests whose 4 recordings are all present and never infected r are
+//     left out (not with noInf; fast tests are not left out but moved to the end), and the rest go
+//     into pick in order of their time in the coverage measurement, shortest first (by name if
+//     equal). picked is set if any were left out.
+//   - Guard: if the recordings that are present disagree about r for some test of the unit, nothing
+//     is left out of that unit. A disagreement is a sign that the value at the position depends on
+//     the map order or on time, so a test that never infected r while recording may still infect it
+//     and fail in a launch for evaluation (in measurements in which only the test that disagreed
+//     was kept, a mutation of a sort that depends on the map order was sometimes missed in the runs
+//     in which a test was left out).
 //
-// 外すかどうかは、単位のテストの記録と確かめだけで決めます(同じミュータントの判定が、一緒に判定するミュータントで
-// 変わらないように)。
+// Whether tests are left out depends only on the recordings and checks of the tests of the unit (so
+// that the verdict of a mutant does not depend on which other mutants are evaluated with it).
 func plan(s *testSource, r *MutantResult, noInf bool, keepFast time.Duration) {
 	u := r.unit(s)
 	u.pick, u.picked, u.together = nil, false, false
@@ -421,7 +454,8 @@ func plan(s *testSource, r *MutantResult, noInf bool, keepFast time.Duration) {
 	var pick, kept []string
 	for _, t := range cands {
 		if !noInf && !mixed && s.recordedAlone(t) && s.rec[t].clean(r.Mutant) {
-			// 記録でどの回も感染しなかった。速いテストは外さずに、感染したテストのあとで実行する(fastTestLimit)。
+			// No recording run infected it. A fast test is not left out but runs after the tests
+			// that infect the mutant (fastTestLimit).
 			if d := s.cov.Durations[t]; d > 0 && d < keepFast {
 				kept = append(kept, t)
 			}
@@ -434,16 +468,21 @@ func plan(s *testSource, r *MutantResult, noInf bool, keepFast time.Duration) {
 	}
 	slices.SortStableFunc(pick, byTime)
 	slices.SortStableFunc(kept, byTime)
-	// 記録で感染したテストがない(noInf でも、守りで外さなかったのでもない)なら uninfected。
+	// uninfected if no test infected it in the recordings (and neither noInf nor the guard is the
+	// reason why nothing was left out).
 	u.uninfected = !noInf && len(pick) == 0
 	pick = append(pick, kept...)
 	u.pick, u.picked = pick, len(pick) < len(cands)
 }
 
-// fastTestLimit は、記録で感染しなくても外さないテストの、カバレッジの測定で測った時間の上限です(これより短い
-// テストは、感染したテストのあとに 1 本ずつ実行する)。map の順や時刻で決まる場所では、記録がどの回も感染を
-// 見落とし、判定の起動では感染して落ちることがあるので、起動 1 回の費用が小さいテストは、
-// 外さずに確かめます。0.5 秒にした根拠は、gomutator 自身のテストの時間です
-// (テストの中の時間が 50 ミリ秒未満か 1 秒以上かに分かれ、測った時間には起動の
-// 費用も入る)。測っていない時間(0。偽の世界と verify の模型)は速いとみなしません。
+// fastTestLimit is the limit, in terms of the time in the coverage measurement, below which a test
+// is not left out even if it did not infect the mutant in the recordings (such tests run alone, one
+// at a time, after the tests that infect it). At sites that depend on the map order or on time, all
+// recordings may miss an infection that then happens, and makes a test fail, in a launch for
+// evaluation. Tests whose launch costs little are therefore checked rather than left out. The value
+// of 0.5 seconds comes from gomutator's own tests: the time spent inside a test is either below 50
+// milliseconds or above 1 second, and the measured time also includes the cost of the launch (tens
+// to hundreds of milliseconds), so 0.5 seconds leaves room for light tests under load and stays
+// below the heavy ones. A time that was not measured (0; in the fake world and the verify model)
+// does not count as fast.
 const fastTestLimit = 500 * time.Millisecond

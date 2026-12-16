@@ -17,14 +17,14 @@ import (
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
-// このファイルのテストは、判断のロジックを偽の toolchain(fake_test.go)で確かめます。
-// go コマンドもテストバイナリも起動しません(git は本物です。パッケージの読み込みは srcload_test.go)。
+// The tests in this file check the decision logic with a fake toolchain (fake_test.go). They launch
+// neither the go command nor test binaries (git is real; package loading is in srcload_test.go).
 
-// fakeEnv は、偽の toolchain でモジュールを判定する環境です。
+// fakeEnv is an environment that evaluates a module with the fake toolchain.
 type fakeEnv struct {
 	t        *testing.T
 	dir      string
-	cacheDir string // 空ならキャッシュを使わない
+	cacheDir string // no cache if empty
 	f        *fakeToolchain
 }
 
@@ -35,7 +35,7 @@ func newFakeEnv(t *testing.T, module map[string]string, world map[string][]*fake
 	return c
 }
 
-// config は、この環境で Run に渡す設定です(ROR だけ)。
+// config returns the configuration to pass to Run in this environment (ROR only).
 func (c *fakeEnv) config(patterns ...string) Config {
 	return Config{Mutators: rorOnly, Dir: c.dir, Patterns: patterns, CacheDir: c.cacheDir, ToolVersion: "test", tools: c.f}
 }
@@ -63,8 +63,9 @@ func (c *fakeEnv) edit(name, old, new string) {
 	editFile(c.t, c.dir, name, old, new)
 }
 
-// expectRan は、前回からあとに実行したミュータントが、results のうち関数 funcs にあって
-// NoCoverage と CompileError でないものとちょうど同じであることを確かめます。funcs が空なら何も実行していないはずです。
+// expectRan checks that the mutants run since the last check are exactly those in results that
+// belong to one of the functions funcs and are neither NoCoverage nor CompileError. With no funcs,
+// nothing should have run.
 func (c *fakeEnv) expectRan(step string, results map[string]MutantResult, funcs ...string) {
 	c.t.Helper()
 	var want []string
@@ -84,13 +85,14 @@ func fakeRunName(r MutantResult) string {
 	return r.Scope[strings.LastIndex(r.Scope, " ")+1:] + " " + key(r)
 }
 
-// cacheWorld は cacheModule のテストの世界です。判定は、本物のテストで手で導いたものと同じにしています。
+// cacheWorld is the world of cacheModule's tests. The verdicts are the same as those derived by
+// hand for the real tests.
 func cacheWorld() map[string][]*fakeTest {
 	return map[string][]*fakeTest{
 		"example.com/cm": {
 			{name: "TestIsAdult", covers: []string{"IsAdult"}, survive: []string{"IsAdult >=→>"}},
 			{name: "TestDiscount", covers: []string{"Discount"}, survive: []string{"Discount >=→=="}},
-			// Steps(5): i <= n でも 3 のまま。i != n は止まらない。
+			// Steps(5): i <= n still gives 3. i != n does not terminate.
 			{name: "TestSteps", covers: []string{"Steps"}, survive: []string{"Steps <→<="}, hang: []string{"Steps <→!="}},
 		},
 		"example.com/cm/sub": {
@@ -99,14 +101,15 @@ func cacheWorld() map[string][]*fakeTest {
 	}
 }
 
-// TestRunCache は、前回の結果をどこまで使い回すかを、編集を重ねながら確かめます。
-// go list は本物です(sub は cm を import するので、cm がテストだけの依存でないことを、本物の出力で確かめる)。
+// TestRunCache checks how much of the previous results is reused, over a series of edits. go list
+// is real (sub imports cm, so the real output is used to check that cm is not a test-only
+// dependency).
 func TestRunCache(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, cacheModule, cacheWorld())
 	c.f.list = realToolchain{}.listDeps
 
-	// 1 回目: 全部を判定する。
+	// First run: evaluate everything.
 	rep1, first := c.run()
 	if len(first) != 30 {
 		t.Fatalf("ミュータントの数 = %d, want 30(cm 5 か所、sub 1 か所)", len(first))
@@ -127,7 +130,7 @@ func TestRunCache(t *testing.T) {
 		t.Errorf("キャッシュの .gitignore がありません: %v", err)
 	}
 
-	// 2 回目: 何も変えなければ、何もビルドも実行もしない。
+	// Second run: with no changes, nothing is built or run.
 	rep, got := c.run()
 	expectRuns(t, "2 回目", rep, 0, 0, 0)
 	c.expectRan("2 回目", got)
@@ -136,7 +139,8 @@ func TestRunCache(t *testing.T) {
 		t.Errorf("2 回目: 使い回し = %d、1 回目の CompileError = %d, want %d と 0", rep.Reused, rep1.Count(CompileError), len(first))
 	}
 
-	// コメントと空行を足し、IsAdult を別のファイルへ移しても、何も実行しない。行番号は新しくなる。
+	// Adding comments and blank lines and moving IsAdult to another file runs nothing. The line
+	// numbers are updated.
 	c.edit("a.go", "package cm\n", "// Package cm はテスト用です。\npackage cm\n\n\n")
 	c.edit("a.go", "func IsAdult(age int) bool { return age >= 18 }\n", "")
 	if err := os.WriteFile(filepath.Join(c.dir, "b.go"), []byte("package cm\n\n// IsAdult は移しました。\nfunc IsAdult(age int) bool {\n\treturn age >= 18\n}\n"), 0o644); err != nil {
@@ -152,8 +156,8 @@ func TestRunCache(t *testing.T) {
 		}
 	}
 
-	// 関数を 1 つ編集すると、その関数の 5 個だけを実行する。sub は cm を import しているので
-	// カバレッジは測り直すが、結果は使い回す。
+	// Editing one function runs only its 5 mutants. sub imports cm, so its coverage is measured
+	// again, but its results are reused.
 	c.edit("a.go", "return total - total/10\n", "return total - total/10 + 0\n")
 	rep, got = c.run()
 	expectRuns(t, "Discount の編集", rep, 1, 2, 5)
@@ -163,9 +167,9 @@ func TestRunCache(t *testing.T) {
 		t.Errorf("Discount の編集: Discount の使い回し %d / %d, want 0 / 5", r, n)
 	}
 
-	// テストを編集すると、そのテストが通るミュータントだけを実行する。
+	// Editing a test runs only the mutants that the test covers.
 	c.edit("a_test.go", "if !IsAdult(20) || IsAdult(10) {", "if !IsAdult(20) || IsAdult(10) || !IsAdult(18) {")
-	c.f.test("example.com/cm", "TestIsAdult").survive = nil // 18 歳を試したので全部殺す
+	c.f.test("example.com/cm", "TestIsAdult").survive = nil // kills all of them, now that age 18 is tested
 	rep, got = c.run()
 	expectRuns(t, "TestIsAdult の編集", rep, 1, 1, 5)
 	c.expectRan("TestIsAdult の編集", got, "IsAdult")
@@ -177,7 +181,8 @@ func TestRunCache(t *testing.T) {
 	}
 	afterTestEdit := got
 
-	// テストを足すと、新しいテストが通る位置(NoCoverage だった Unused)だけを実行する。
+	// Adding a test runs only the positions that the new test covers (Unused, which was
+	// NoCoverage).
 	c.edit("a_test.go", "func TestSteps(", "func TestUnused(t *testing.T) {\n\tif !Unused(2, 1) || Unused(1, 2) || Unused(1, 1) {\n\t\tt.Error(\"Unused\")\n\t}\n}\n\nfunc TestSteps(")
 	cm := c.f.pkgs["example.com/cm"]
 	cm.tests = slices.Insert(cm.tests, 2, &fakeTest{name: "TestUnused", covers: []string{"Unused"}})
@@ -192,13 +197,14 @@ func TestRunCache(t *testing.T) {
 	}
 	afterAdd := got
 
-	// 一部のパッケージだけを実行しても、ほかのパッケージの記録は消えない。
+	// Running only some of the packages does not lose the entries of the other packages.
 	_, got = c.run("./sub")
 	if len(got) != 5 {
 		t.Errorf("sub だけ: ミュータントの数 = %d, want 5", len(got))
 	}
 	c.expectRan("sub だけ", got)
-	// sub だけのときは cm を読み込まないので、sub のパッケージのハッシュが変わり、カバレッジは測り直す。
+	// With sub only, cm is not loaded, so the package hash of sub changes and its coverage is
+	// measured again.
 	rep, got = c.run()
 	if rep.Builds != 0 || rep.TestRuns != 0 {
 		t.Errorf("sub だけのあと: ビルド %d 回、実行 %d 回, want どちらも 0", rep.Builds, rep.TestRuns)
@@ -206,7 +212,8 @@ func TestRunCache(t *testing.T) {
 	c.expectRan("sub だけのあと", got)
 	sameStatus(t, "sub だけのあと", afterAdd, got)
 
-	// go.mod を変えると、全部を無効にする。実行しないのは、どのテストも通らない F の 5 個(NoCoverage)だけ。
+	// Changing go.mod invalidates everything. The only mutants not run are the 5 of F (NoCoverage),
+	// which no test covers.
 	c.edit("go.mod", "go 1.22\n", "go 1.22\n\n// 変更\n")
 	rep, got = c.run()
 	if rep.Reused != 0 || rep.Count(NoCoverage) != 5 {
@@ -215,7 +222,7 @@ func TestRunCache(t *testing.T) {
 	c.expectRan("go.mod の変更", got, "IsAdult", "Discount", "Unused", "Steps", "Adult")
 }
 
-// TestRunCacheBroken は、壊れたスナップショットを空として扱うことを確かめます。
+// TestRunCacheBroken checks that a broken snapshot is treated as empty.
 func TestRunCacheBroken(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -239,9 +246,9 @@ func TestRunCacheBroken(t *testing.T) {
 	}
 }
 
-// TestRunCachePosOnlyEdit は、違いが AST の位置のフィールドがあるかないかにしか出ない書き換え
-// (f(xs...) と f(xs)、type T int と type T = int)で、前回の結果を使い回さないことを確かめます。
-// どちらの書き換えでもテストが失敗するようになるので、2 回目は変異なしの実行で止まるはずです。
+// TestRunCachePosOnlyEdit checks that the previous results are not reused after an edit whose only
+// difference in the AST is whether a position field is set (f(xs...) and f(xs), type T int and type
+// T = int). Both edits make a test fail, so the second run should stop at the baseline run.
 func TestRunCachePosOnlyEdit(t *testing.T) {
 	t.Parallel()
 	module := map[string]string{
@@ -282,7 +289,7 @@ func TestName(t *testing.T) {
 	}
 	for name, edit := range map[string]struct {
 		old, new string
-		broken   string // 書き換えで失敗するようになるテスト
+		broken   string // the test that fails after the edit
 	}{
 		"可変長の引数の展開": {"count(xs...)", "count(xs)", "TestCount"},
 		"定義と別名":     {"type T int", "type T = int", "TestName"},
@@ -290,8 +297,9 @@ func TestName(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			parallelRun(t)
 			c := newFakeEnv(t, module, map[string][]*fakeTest{"example.com/po": {
-				// len(xs) <= 0 は、Count() と Count(1, 2) では結果が同じ。Survived があるので、
-				// 実行するテストが変わると使い回さない(Killed は、殺したテストが同じなら使い回す)。
+				// len(xs) <= 0 gives the same result for Count() and Count(1, 2). That leaves a
+				// Survived result, which is not reused when the tests to run change (Killed is
+				// reused if the test that killed the mutant is the same).
 				{name: "TestCount", covers: []string{"Count", "count"}, survive: []string{"Count ==→<="}},
 				{name: "TestName", covers: []string{"Name"}},
 			}})
@@ -309,7 +317,7 @@ func TestName(t *testing.T) {
 	}
 }
 
-// depsWorld は depsModule のテストの世界です。
+// depsWorld is the world of depsModule's tests.
 func depsWorld() map[string][]*fakeTest {
 	return map[string][]*fakeTest{"example.com/dl": {
 		{name: "TestOver", covers: []string{"Over"}},
@@ -317,20 +325,22 @@ func depsWorld() map[string][]*fakeTest {
 	}}
 }
 
-// TestRunCacheDeps は、テストだけが import するパッケージや go:embed のファイルを変えたら、
-// 前回の結果を使わずに実行し直すこと、NoReuse で全部やり直すことを確かめます。go list は本物です。
+// TestRunCacheDeps checks that changing a package that only the tests import, or a go:embed file,
+// runs everything again without using the previous results, and that NoReuse redoes everything. go
+// list is real.
 func TestRunCacheDeps(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, depsModule, depsWorld())
 	c.f.list = realToolchain{}.listDeps
-	const all = 10 // Over と Under の 2 か所 × 5
+	const all = 10 // 2 sites, Over and Under, × 5
 
 	rep, _ := c.run()
 	expectRuns(t, "1 回目", rep, 1, 1, all)
 	rep, _ = c.run()
 	expectRuns(t, "2 回目", rep, 0, 0, 0)
 
-	// テストだけが import する testutil を変えると、テストがすべて変わったとみなして実行し直す。
+	// Changing testutil, which only the tests import, counts as changing every test, so everything
+	// is run again.
 	c.edit("testutil/u.go", "\tt.Helper()\n", "\tt.Helper()\n\t_ = 1\n")
 	rep, _ = c.run()
 	expectRuns(t, "testutil の変更", rep, 1, 1, all)
@@ -340,7 +350,7 @@ func TestRunCacheDeps(t *testing.T) {
 	rep, _ = c.run()
 	expectRuns(t, "testutil の変更のあと", rep, 0, 0, 0)
 
-	// go:embed で埋め込むファイルを変えても、実行し直す。
+	// Changing a file embedded with go:embed also runs everything again.
 	c.edit("limit.txt", "abc", "abcd")
 	rep, _ = c.run()
 	expectRuns(t, "limit.txt の変更", rep, 1, 1, all)
@@ -348,7 +358,7 @@ func TestRunCacheDeps(t *testing.T) {
 		t.Errorf("limit.txt の変更: 使い回し = %d, want 0", rep.Reused)
 	}
 
-	// NoReuse では、前回の結果を使わずに全部やり直し、結果は保存し直す。
+	// NoReuse redoes everything without using the previous results, and saves the new results.
 	cfg := c.config()
 	cfg.NoReuse = true
 	rep, _ = c.runConfig(cfg)
@@ -357,9 +367,9 @@ func TestRunCacheDeps(t *testing.T) {
 	expectRuns(t, "NoReuse のあと", rep, 0, 0, 0)
 }
 
-// TestRunCacheDepsVariant は、testutil が対象のパッケージを import し、外部テストから使われる場合
-// (go list が「testutil [p.test]」という変種しか出さない場合)でも、testutil の変更を追うことを
-// 確かめます。testutil を含まないパターン(.)で実行します。go list は本物です。
+// TestRunCacheDepsVariant checks that changes to testutil are tracked even when testutil imports
+// the target package and is used by external tests (go list then prints only the variant "testutil
+// [p.test]"). It runs with a pattern that does not include testutil (.). go list is real.
 func TestRunCacheDepsVariant(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -378,7 +388,8 @@ func TestRunCacheDepsVariant(t *testing.T) {
 	rep, _ = c.run(".")
 	expectRuns(t, "testutil の変更", rep, 1, 1, 5)
 
-	// NoReuse で一部のパッケージ(vr)だけをやり直しても、ほかのパッケージ(testutil)の記録は消えない。
+	// Redoing only some of the packages (vr) with NoReuse does not lose the entries of the other
+	// packages (testutil).
 	c.run("./...")
 	cfg := c.config(".")
 	cfg.NoReuse = true
@@ -390,17 +401,19 @@ func TestRunCacheDepsVariant(t *testing.T) {
 	}
 }
 
-// TestRunCacheChain は、import が 2 段以上つながる奥のパッケージを変えたとき、手前のパッケージ(dd)が
-// 1 段目で前回の結果を使い回さないことを確かめます(chainModule)。
-//   - 奥のコード(d)を変えると、dd はカバレッジを測り直す。判定は、通るテストが変わったものだけを実行する
-//     (直接 import する先を変えたときと同じ)。d をテストだけの依存に数えないので、ほかは使い回す。
-//   - 奥のテストだけの依存(helper/base)を変えると、dd のテストがすべて変わったとみなし、全部実行し直す。
-//   - 奥のテスト(d_test.go)だけを変えても、dd は何もしない。
-//   - 奥のコードが go:embed で埋め込むファイル(d/unit.txt)を変えると、奥のコードを変えたときと同じく、
-//     dd はカバレッジを測り直す。
+// TestRunCacheChain checks that, when a package two or more imports away changes, the package at
+// the near end (dd) does not reuse the previous results in stage 1 (chainModule).
+//   - Changing the far code (d) makes dd measure coverage again. Only the mutants whose covering
+//     tests changed are run (the same as when a directly imported package changes). d does not
+//     count as a test-only dependency, so the rest is reused.
+//   - Changing the far test-only dependency (helper/base) counts as changing every test of dd, so
+//     everything is run again.
+//   - Changing only the far test (d_test.go) does nothing for dd.
+//   - Changing a file that the far code embeds with go:embed (d/unit.txt) makes dd measure coverage
+//     again, the same as changing the far code.
 //
-// go list は本物です(テストだけの依存を go list -deps の推移的な Deps から、go:embed のファイルを
-// EmbedFiles から見つけるため)。
+// go list is real (to find test-only dependencies from the transitive Deps of go list -deps, and
+// go:embed files from EmbedFiles).
 func TestRunCacheChain(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, chainModule, map[string][]*fakeTest{
@@ -420,19 +433,19 @@ func TestRunCacheChain(t *testing.T) {
 
 	c.edit("d/d_test.go", "Limit() <= 0", "Limit() < 1")
 	rep, got = c.run()
-	expectRuns(t, "d のテストの変更", rep, 0, 0, 0) // d にはミュータントがない
+	expectRuns(t, "d のテストの変更", rep, 0, 0, 0) // d has no mutants
 	c.expectRan("d のテストの変更", got)
 
-	// d の上限を上げると、TestFit が Other まで進むようになる。dd は d を直接 import しないが、
-	// カバレッジを測り直して、NoCoverage だった Other を実行する。
+	// Raising the limit of d makes TestFit reach Other. dd does not import d directly, but it
+	// measures coverage again and runs Other, which was NoCoverage.
 	c.edit("d/d.go", "return 10", "return 100")
 	c.f.test("example.com/dd", "TestFit").covers = []string{"Fit", "Other"}
 	rep, got = c.run()
 	expectRuns(t, "d の変更", rep, 1, 1, 5)
 	c.expectRan("d の変更", got, "Other")
 
-	// 埋め込むファイルを変えると、TestFit が Other まで進まなくなる。dd はカバレッジを測り直し、Other は
-	// NoCoverage に戻る(実行はしない)。
+	// Changing the embedded file makes TestFit no longer reach Other. dd measures coverage again,
+	// and Other goes back to NoCoverage (nothing is run).
 	c.edit("d/unit.txt", "個", "本")
 	c.f.test("example.com/dd", "TestFit").covers = []string{"Fit"}
 	rep, got = c.run()
@@ -451,10 +464,12 @@ func TestRunCacheChain(t *testing.T) {
 	}
 }
 
-// fitToggle は、chainModule と replaceModule で、奥のパッケージを編集して TestFit が Other まで進むかを
-// 切り替え、手前の dd(rp)がカバレッジを測り直したことを確かめます。Other まで進むようになったら Other の
-// 5 個だけを実行し、進まなくなったら実行せずに Other を NoCoverage に戻します。どちらでも Fit は使い回します。
-// 測り直さずに前回の結果を使い回すと、ビルドもカバレッジの測定もしません(0、0、0)。
+// fitToggle edits a far package in chainModule or replaceModule to toggle whether TestFit reaches
+// Other, and checks that the package at the near end, dd (rp), measured coverage again. If Other is
+// now reached, only its 5 mutants are run; if it is no longer reached, Other goes back to
+// NoCoverage without running anything. Fit is reused in both cases. If the previous results were
+// reused without measuring again, there would be neither a build nor a coverage measurement (0, 0,
+// 0).
 func (c *fakeEnv) fitToggle(pkg, step, file, old, new string, reachOther bool, patterns ...string) {
 	c.t.Helper()
 	c.edit(file, old, new)
@@ -477,10 +492,12 @@ func (c *fakeEnv) fitToggle(pkg, step, file, old, new string, reachOther bool, p
 	}
 }
 
-// TestRunCacheUnloaded は、今回読み込んでいない import 先(対象にしなかったメインモジュールのパッケージ)を
-// 変えたとき、手前のパッケージが前回の結果をそのまま使い回さないことを確かめます。
-//   - 「.」だけ: dd が直接 import する b、その奥の c と d は、どれも読み込まない。
-//   - 「. ./c」: c は読み込むが、読み込んでいない b の奥にあるので、import をたどる連鎖では届かない。
+// TestRunCacheUnloaded checks that, when an imported package that this run does not load (a package
+// of the main module that is not a target) changes, the package at the near end does not reuse the
+// previous results as they are.
+//   - "." only: none of b, which dd imports directly, and c and d behind it are loaded.
+//   - ". ./c": c is loaded, but it is behind b, which is not loaded, so the chain that follows the
+//     imports does not reach it.
 func TestRunCacheUnloaded(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, chainModule, map[string][]*fakeTest{
@@ -494,7 +511,8 @@ func TestRunCacheUnloaded(t *testing.T) {
 	c.fitToggle("example.com/dd", "「.」で c の変更", "c/c.go", "2 * d.Limit()", "d.Limit()", false, ".")
 	c.fitToggle("example.com/dd", "「.」で d の変更", "d/d.go", "return 10", "return 100", true, ".")
 
-	// 読み込むパッケージを変えても、ファイルが同じなら使い回す(c にはミュータントがない)。
+	// Loading different packages still reuses the results if the files are the same (c has no
+	// mutants).
 	rep, got := c.run(".", "./c")
 	expectRuns(t, "「. ./c」の 1 回目", rep, 0, 0, 0)
 	c.expectRan("「. ./c」の 1 回目", got)
@@ -502,9 +520,10 @@ func TestRunCacheUnloaded(t *testing.T) {
 	c.fitToggle("example.com/dd", "「. ./c」で b の変更", "b/b.go", "10*c.Cap()", "1000*c.Cap()", true, ".", "./c")
 }
 
-// TestRunCacheReplace は、replace で指すローカルのモジュールを変えたとき、手前のパッケージが前回の結果を
-// そのまま使い回さないことを確かめます。go.sum は変わらず、./... にも入らないモジュールです。
-// 偽の読み込みはほかのモジュールを import できないので、本物の読み込みを使います。
+// TestRunCacheReplace checks that, when a local module that replace points to changes, the package
+// at the near end does not reuse the previous results as they are. go.sum does not change, and the
+// module is not part of ./... either. The fake loader cannot import other modules, so the real
+// loader is used.
 func TestRunCacheReplace(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, replaceModule, map[string][]*fakeTest{
@@ -523,9 +542,11 @@ func TestRunCacheReplace(t *testing.T) {
 	c.expectRan("2 回目", got)
 
 	c.fitToggle("example.com/rp", "lib/inner の変更", "lib/inner/inner.go", "return 20", "return 200", true)
-	// go の行を下げると、lib のコードの言語の版が変わる(for の変数の扱いなど)。メインの go.mod は変わらない
-	// (メインの go の行を超えて上げるときは、メインの go.mod も上げないと go list が失敗するので、go.mod で追える)。
-	// テストだけが import する lib/check も同じモジュールなので、テストも変わったとみなし、Fit も実行し直す。
+	// Lowering the go line changes the language version of lib's code (such as how for variables
+	// behave). The main go.mod does not change (raising the line above the go line of the main
+	// module requires raising the main go.mod too, because go list fails otherwise, so go.mod
+	// tracks that case). lib/check, which only the test imports, is in the same module, so the test
+	// also counts as changed, and Fit is run again as well.
 	c.edit("lib/go.mod", "go 1.22", "go 1.21")
 	c.f.test("example.com/rp", "TestFit").covers = []string{"Fit"}
 	rep, got = c.run()
@@ -540,9 +561,10 @@ func TestRunCacheReplace(t *testing.T) {
 	}
 }
 
-// TestRunCacheReplaceVendor は、replace で指すローカルのモジュールを vendor に入れたモジュールで、キャッシュを
-// 使えることを確かめます。vendor ではビルドが vendor の写しを使うので、写しの変更で測り直し、元のディレクトリの
-// 変更では使い回します。go list は vendor のとき Module.GoMod を空にします(読むと止まる)。
+// TestRunCacheReplaceVendor checks that the cache works in a module that vendors a local module
+// that replace points to. With vendor, the build uses the vendored copy, so changing the copy
+// measures again, and changing the original directory reuses the results. With vendor, go list
+// leaves Module.GoMod empty (trying to read it would stop the run).
 func TestRunCacheReplaceVendor(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, replaceModule, map[string][]*fakeTest{
@@ -567,10 +589,11 @@ func TestRunCacheReplaceVendor(t *testing.T) {
 	c.fitToggle("example.com/rp", "vendor の lib/inner の変更", "vendor/example.com/lib/inner/inner.go", "return 20", "return 200", true)
 }
 
-// TestRunCacheWorkspace は、go.work で使うもう 1 つのモジュール b のコードと、その go.mod の go の行を
-// 変えたとき、前回の結果をそのまま使い回さないことを確かめます。メインの go.mod は変わりません。
-// b を読み込まないときは、連鎖が届かない依存として、読み込むときは、import 先のコードの部分として伝わります
-// (ワークスペースでは go.mod を環境のキーに入れない)。
+// TestRunCacheWorkspace checks that the previous results are not reused as they are when the code
+// of b, another module used through go.work, or the go line of its go.mod changes. The main go.mod
+// does not change. When b is not loaded, the change is noticed through the dependencies that the
+// chain does not reach; when it is loaded, through the part for the code of the imported packages
+// (in a workspace, go.mod is not part of the environment key).
 func TestRunCacheWorkspace(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, workspaceModule, map[string][]*fakeTest{
@@ -594,9 +617,10 @@ func TestRunCacheWorkspace(t *testing.T) {
 	c.fitToggle("example.com/ws", "b も読み込んで b/go.mod の変更", "b/go.mod", "go 1.22", "go 1.21", false, ".", "./b")
 }
 
-// TestRunCacheImportPath は、import のパスだけを変えたとき(宣言の AST は同じ)、前回の結果を
-// 使い回さないことを確かめます。math/rand と math/rand/v2 はどちらもパッケージ名が rand で、Float64 を持ちます。
-// 標準ライブラリは import 先のハッシュに入らないので、import の行のハッシュだけが変化を拾います。
+// TestRunCacheImportPath checks that the previous results are not reused when only the path of an
+// import changes (the AST of the declarations is the same). math/rand and math/rand/v2 both have
+// the package name rand and both have Float64. The standard library is not part of the hash of the
+// imported packages, so only the hash of the import lines picks up the change.
 func TestRunCacheImportPath(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -624,7 +648,8 @@ func Flip(n int) int {
 
 	c.run()
 	c.f.takeRuns()
-	// v2 に替えると乱数の列が変わり、TestDraw が Flip まで進む(テストの世界でそう決める)。
+	// Switching to v2 changes the random number sequence, so TestDraw reaches Flip (the world of
+	// the tests decides so).
 	c.edit("a.go", `import "math/rand"`, `import "math/rand/v2"`)
 	c.f.test("example.com/ip", "TestDraw").covers = []string{"Draw", "Flip"}
 	rep, got := c.run()
@@ -632,8 +657,9 @@ func Flip(n int) int {
 	c.expectRan("import の変更", got, "Flip")
 }
 
-// TestRunStopsPrefetch は、Run がキャッシュの準備の前にエラーで戻るとき、読み込みと同時に走らせた
-// go list を取り消してから戻ることを確かめます(取り消さないと、終わらない go list を待ち続ける)。
+// TestRunStopsPrefetch checks that, when Run returns with an error before the cache is prepared, it
+// first cancels the go list that it started together with loading (without canceling, it would keep
+// waiting for a go list that never ends).
 func TestRunStopsPrefetch(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, cacheModule, cacheWorld())
@@ -658,9 +684,9 @@ func TestRunStopsPrefetch(t *testing.T) {
 	}
 }
 
-// TestRunCacheToolUnreadable は、gomutator の実行ファイルを読めないときに、警告を出して、
-// 前回の結果を使わず保存もせずに、判定は最後まで続けることを確かめます。
-// cache.ToolID を差し替えるので、t.Parallel にしません。
+// TestRunCacheToolUnreadable checks that, when the gomutator executable cannot be read, Run emits a
+// warning and still evaluates everything to the end, neither using the previous results nor saving
+// new ones. It replaces cache.ToolID, so it does not use t.Parallel.
 func TestRunCacheToolUnreadable(t *testing.T) {
 	orig := cache.ToolID
 	cache.ToolID = func() (string, error) { return "", errors.New("読めない") }
@@ -685,8 +711,9 @@ func TestRunCacheToolUnreadable(t *testing.T) {
 	}
 }
 
-// TestRunCacheTimeoutLimit は、Timeout の結果を、今回の上限のほうが長ければ使い回さないことを確かめます。
-// 上限を 1ns にすると、偽のテストバイナリはどれも上限までに終わらないので、実行したものはすべて Timeout になります。
+// TestRunCacheTimeoutLimit checks that a Timeout result is not reused if the current limit is
+// longer. With a limit of 1ns, no fake test binary finishes in time, so everything that is run
+// becomes Timeout.
 func TestRunCacheTimeoutLimit(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -704,7 +731,8 @@ func TestRunCacheTimeoutLimit(t *testing.T) {
 	if rep := run(time.Nanosecond); rep.Count(Timeout) != 5 {
 		t.Fatalf("1 回目: Timeout %d 個, want 5", rep.Count(Timeout))
 	}
-	// 同じ上限なら、使い回す。3 回目は、2 回目に使い回して保存し直した記録にも上限が残っていることを確かめる。
+	// With the same limit, the results are reused. The third run checks that the limit also remains
+	// in the entries that the second run reused and saved again.
 	for _, step := range []string{"2 回目(1ns)", "3 回目(1ns)"} {
 		rep := run(time.Nanosecond)
 		expectRuns(t, step, rep, 0, 0, 0)
@@ -712,18 +740,21 @@ func TestRunCacheTimeoutLimit(t *testing.T) {
 			t.Errorf("%s: 使い回し %d, want 5", step, rep.Reused)
 		}
 	}
-	// 既定の上限(変異なしの実行時間の 3 倍 + 5 秒)は 1ns より長いので、使い回さずに実行し直す。
+	// The default limit (3 times the time of the baseline run + 5 seconds) is longer than 1ns, so
+	// the results are not reused and the mutants are run again.
 	rep := run(0)
 	if rep.TestRuns != 5 || rep.Count(Timeout) != 0 {
 		t.Errorf("4 回目: 実行 %d 回、Timeout %d 個, want 5 と 0", rep.TestRuns, rep.Count(Timeout))
 	}
 }
 
-// TestRunLimitFromTestTimes は、既定の上限が、カバレッジの測定で測ったテストごとの時間から決まることを
-// 確かめます。並列の負荷で遅くなったテストは、変異なしの実行を 1 本だけで測った時間の 3 倍に 5 秒を
-// 足した値を超えても、測定の時間の 3 倍に 5 秒を足した上限までは待ちます。上限は起動ごとで(2026-12-12 からは、
-// 起動で実行するテスト 1 本の時間から決める)、遅いテストを動かさないミュータントの上限は延びません。--timeout は、
-// それより優先します。
+// TestRunLimitFromTestTimes checks that the default limit is derived from the per-test times
+// measured during coverage measurement. A test slowed down by parallel load is waited for up to the
+// limit of 3 times its measured time plus 5 seconds, even beyond 3 times the time of the baseline
+// run, which is measured with nothing else running, plus 5 seconds. Limits are per launch (since
+// 2026-12-12, they are derived from the time of the one test that the launch runs), so the limits
+// of mutants that do not run the slow test do not grow. --timeout takes precedence over all of
+// this.
 func TestRunLimitFromTestTimes(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -731,8 +762,8 @@ func TestRunLimitFromTestTimes(t *testing.T) {
 		"a.go":      "package lt\n\nfunc Less(a, b int) bool { return a < b }\n\nfunc More(a, b int) bool { return a > b }\n",
 		"a_test.go": "package lt\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {}\n\nfunc TestMore(t *testing.T) {}\n",
 	}, map[string][]*fakeTest{"example.com/lt": {
-		// TestLess は 6 秒かかる(起動の上限は 23 秒。変異なしの実行の fakeBaselineTime からは決めない)。TestMore の
-		// 起動の上限は 5 秒。
+		// TestLess takes 6 seconds (the per-launch limit is 23 seconds; it is not derived from
+		// fakeBaselineTime of the baseline run). The per-launch limit of TestMore is 5 seconds.
 		{name: "TestLess", covers: []string{"Less"}, survive: []string{"Less <→<="}, took: 6 * time.Second},
 		{name: "TestMore", covers: []string{"More"}, survive: []string{"More >→>="}, hang: []string{"More >→<"}},
 	}})
@@ -761,8 +792,9 @@ func TestRunLimitFromTestTimes(t *testing.T) {
 		}
 	}
 	c.f.takeRuns()
-	// More >→< の Timeout は、上限 5 秒で出た。10 秒の --timeout のほうが長いので、使い回さずに実行し直す
-	// (上限がパッケージで 1 つの 23 秒なら、使い回してしまう)。ほかは Timeout でないので使い回す。
+	// The Timeout of More >→< came from a limit of 5 seconds. The 10 seconds of --timeout are
+	// longer, so it is not reused but run again (with one limit of 23 seconds for the whole
+	// package, it would be reused). The others are not Timeout, so they are reused.
 	run("--timeout 10s", 10*time.Second, false)
 	if runs := c.f.takeRuns(); len(runs) != 1 || !strings.HasPrefix(runs[0], "More ") || !strings.HasSuffix(runs[0], ">→<") {
 		t.Errorf("--timeout 10s で実行したミュータント = %q, More >→< だけのはず", runs)
@@ -778,16 +810,18 @@ func TestRunLimitFromTestTimes(t *testing.T) {
 	}
 }
 
-// TestRunLimitLongPattern は、-test.run の正規表現が長すぎて全テストを動かすミュータントの上限が、
-// 選んだテストではなく全テストの時間から決まることを確かめます。
+// TestRunLimitLongPattern checks that the limit of a mutant that runs all tests because the
+// -test.run regular expression is too long is derived from the times of all tests, not of the
+// selected ones.
 func TestRunLimitLongPattern(t *testing.T) {
 	parallelRun(t)
-	// Less を通るテストを、名前の合計が maxRunPattern を超えるだけ作る。どれも速い。
+	// Create as many tests that cover Less as it takes for the total length of their names to
+	// exceed maxRunPattern. All of them are fast.
 	var tests []*fakeTest
 	for i := 0; len(tests)*100 <= maxRunPattern; i++ {
 		tests = append(tests, &fakeTest{name: fmt.Sprintf("TestLess%095d", i), covers: []string{"Less"}, survive: []string{"Less <→<="}})
 	}
-	// Less を通らない遅いテスト。全テストを動かすと、これも動く。
+	// A slow test that does not cover Less. It also runs when all tests are run.
 	tests = append(tests, &fakeTest{name: "TestSlow", took: 6 * time.Second})
 	c := newFakeEnv(t, map[string]string{
 		"go.mod":    "module example.com/lp\n\ngo 1.22\n",
@@ -810,7 +844,8 @@ func TestRunLimitLongPattern(t *testing.T) {
 	}
 }
 
-// sampleWorld は testdata/sample のテストの世界です(testdata/sample/README.md の表と同じ判定)。
+// sampleWorld is the world of the tests of testdata/sample (the same verdicts as the table in
+// testdata/sample/README.md).
 func sampleWorld() map[string][]*fakeTest {
 	return map[string][]*fakeTest{"example.com/sample": {
 		{name: "TestClamp", covers: []string{"Clamp"}, survive: []string{"Clamp <→<=", "Clamp >→>=", "Clamp return→ゼロ値"}},
@@ -819,10 +854,11 @@ func sampleWorld() map[string][]*fakeTest {
 	}}
 }
 
-// TestRunMutatorsSubsetCache は、一部の mutator だけの実行と全体の実行を交互にしても、
-// 判定済みのミュータントの記録が消えないことを確かめます(一部だけの実行は、前回の記録に併合する)。
-// ROR だけ → 全体 → ROR だけ → 全体で、2 回目は ROR 以外の 14 個だけを実行し、3 回目と 4 回目は
-// ビルドもテストもしません。
+// TestRunMutatorsSubsetCache checks that alternating between runs with only some mutators and full
+// runs does not lose the entries of mutants that have already been evaluated (a run with only some
+// mutators is merged into the previous entries). In the sequence ROR only → all → ROR only → all,
+// the second run runs only the 14 mutants other than ROR, and the third and fourth runs neither
+// build nor test anything.
 func TestRunMutatorsSubsetCache(t *testing.T) {
 	parallelRun(t)
 	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "sample"))
@@ -837,7 +873,7 @@ func TestRunMutatorsSubsetCache(t *testing.T) {
 		rep, _ := c.runConfig(cfg)
 		return rep
 	}
-	// 小文字と重複も受け付ける。
+	// Lower case and duplicates are accepted too.
 	if rep := run([]string{"ror", "ROR"}); len(rep.Results) != 20 || rep.TestRuns != 20 {
 		t.Fatalf("1 回目(ROR だけ): 結果 %d 個、実行 %d 回, want 20 と 20", len(rep.Results), rep.TestRuns)
 	}
@@ -867,7 +903,8 @@ func TestRunMutatorsSubsetCache(t *testing.T) {
 	}
 }
 
-// fakeSinceRepo は、testdata/sample の中身で git のリポジトリを作り、IsAdult をコミットせずに編集した環境です。
+// fakeSinceRepo returns an environment with a git repository made from the contents of
+// testdata/sample, where IsAdult has an uncommitted edit.
 func fakeSinceRepo(t *testing.T) *fakeEnv {
 	t.Helper()
 	c := &fakeEnv{t: t, dir: gitRepo(t), cacheDir: t.TempDir(), f: newFake(sampleWorld())}
@@ -883,8 +920,8 @@ func (c *fakeEnv) since(since string) *Report {
 	return rep
 }
 
-// TestRunSinceCache は、--since のあとの全体の実行で、判定していなかったミュータントを判定し、
-// 判定したものは使い回すことを確かめます。git は本物です。
+// TestRunSinceCache checks that a full run after --since evaluates the mutants that had not been
+// evaluated and reuses those that had. git is real.
 func TestRunSinceCache(t *testing.T) {
 	parallelRun(t)
 	c := fakeSinceRepo(t)
@@ -897,13 +934,13 @@ func TestRunSinceCache(t *testing.T) {
 			t.Errorf("--since: 変更していない %s を実行しました", name)
 		}
 	}
-	// 同じ --since をもう一度: 何も変えていなければ、ビルドもテストもしない。
+	// The same --since again: if nothing changed, nothing is built or tested.
 	rep = c.since("HEAD")
 	if len(rep.Results) != 5 || rep.Reused != 5 || rep.TestRuns != 0 || rep.CoverBuilds != 0 || rep.Builds != 0 {
 		t.Errorf("--since の 2 回目: 結果 %d 個、使い回し %d、実行 %d 回、ビルド %d 回(カバレッジ用 %d 回); want 5、5、0、0、0",
 			len(rep.Results), rep.Reused, rep.TestRuns, rep.Builds, rep.CoverBuilds)
 	}
-	// 全体の実行: --since で判定した 5 個は使い回し、残りの 15 個を判定する。
+	// Full run: reuse the 5 mutants evaluated with --since and evaluate the remaining 15.
 	rep = c.since("")
 	if len(rep.Results) != 20 || rep.Reused != 5 || rep.TestRuns != 15 {
 		t.Errorf("全体: 結果 %d 個、使い回し %d、実行 %d 回; want 20、5、15", len(rep.Results), rep.Reused, rep.TestRuns)
@@ -916,7 +953,7 @@ func TestRunSinceCache(t *testing.T) {
 	if rep.Count(Survived) != 3 {
 		t.Errorf("全体: Survived = %d, want 3(testdata/sample/README.md の表)", rep.Count(Survived))
 	}
-	// もう一度全体を実行すると、何もしない。
+	// Another full run does nothing.
 	rep = c.since("")
 	if rep.Builds != 0 || rep.CoverBuilds != 0 || rep.TestRuns != 0 || rep.Reused != 20 {
 		t.Errorf("全体の 2 回目: ビルド %d 回(カバレッジ用 %d 回)、実行 %d 回、使い回し %d; want 0、0、0、20",
@@ -924,8 +961,8 @@ func TestRunSinceCache(t *testing.T) {
 	}
 }
 
-// TestRunSinceAfterFull は、全体の実行 → --since → --since → 全体の実行を、何も変えずに続けたとき、
-// 最初の 1 回のあとはビルドもテストもしないことを確かめます(README の記述どおり)。git は本物です。
+// TestRunSinceAfterFull checks that, in the sequence full run → --since → --since → full run with
+// no changes, nothing is built or tested after the first run (as the README says). git is real.
 func TestRunSinceAfterFull(t *testing.T) {
 	parallelRun(t)
 	c := fakeSinceRepo(t)
@@ -945,8 +982,8 @@ func TestRunSinceAfterFull(t *testing.T) {
 	}
 }
 
-// TestRunIsolatedFailure は、単独で実行すると失敗するテストがあるとき、止めずに警告を出し、
-// そのパッケージのミュータントをすべて全テストで判定することを確かめます。
+// TestRunIsolatedFailure checks that, when a test fails when run alone, Run emits a warning instead
+// of stopping and evaluates every mutant of that package with all tests.
 func TestRunIsolatedFailure(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -1014,7 +1051,8 @@ func TestNeedsSet(t *testing.T) {
 	}
 }
 
-// TestRunBaselineFails は、変異なしの実行が失敗したら、ミュータントを実行せずにエラーで止めることを確かめます。
+// TestRunBaselineFails checks that, if the baseline run fails, Run stops with an error without
+// running any mutant.
 func TestRunBaselineFails(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -1032,13 +1070,13 @@ func TestRunBaselineFails(t *testing.T) {
 	}
 }
 
-// namedBoolWorld は namedBoolModule のテストの世界です。
+// namedBoolWorld is the world of namedBoolModule's tests.
 func namedBoolWorld() map[string][]*fakeTest {
 	return map[string][]*fakeTest{"example.com/nb": {{name: "TestAll", covers: []string{"F", "G", "H", "K"}}}}
 }
 
-// badNamedBool は、namedBoolModule の F の a < b と K の a == b の変異の場所を、
-// ビルドを失敗させる場所にした偽の環境を返します。場所の ID は、一度判定して調べます。
+// badNamedBool returns a fake environment where the mutation sites a < b in F and a == b in K of
+// namedBoolModule break the build. It finds the site IDs by evaluating the module once.
 func badNamedBool(t *testing.T) *fakeEnv {
 	t.Helper()
 	c := newFakeEnv(t, namedBoolModule, namedBoolWorld())
@@ -1057,22 +1095,22 @@ func badNamedBool(t *testing.T) *fakeEnv {
 	return c
 }
 
-// TestRunCompileErrorAttribute は、ビルドが失敗したら、エラーの位置から原因の変異の場所を特定して外し、
-// ビルドし直すことを確かめます。
+// TestRunCompileErrorAttribute checks that, when the build fails, the mutation sites that cause it
+// are identified from the error positions and excluded, and the binary is built again.
 func TestRunCompileErrorAttribute(t *testing.T) {
 	parallelRun(t)
 	c := badNamedBool(t)
 	rep, got := c.run()
 	checkCompileErrors(t, rep, byLine(got), "MyBool")
-	// 2 か所とも 1 回目のエラーで見つかるので、ビルドは 2 回。
+	// Both sites are found from the errors of the first build, so there are 2 builds.
 	if rep.Builds != 2 {
 		t.Errorf("ビルドの回数 = %d, want 2", rep.Builds)
 	}
 	c.expectRan("外したあと", got, "F", "G", "H", "K")
 }
 
-// TestRunCompileErrorBisect は、エラーの位置から特定できないときに、二分探索で原因の変異の場所を
-// 見つけることを確かめます。
+// TestRunCompileErrorBisect checks that, when the error positions do not identify the cause, the
+// mutation sites that cause the failure are found by bisection.
 func TestRunCompileErrorBisect(t *testing.T) {
 	parallelRun(t)
 	c := badNamedBool(t)
@@ -1085,7 +1123,8 @@ func TestRunCompileErrorBisect(t *testing.T) {
 	c.expectRan("外したあと", got, "F", "G", "H", "K")
 }
 
-// TestRunCompileErrorNotMutant は、変異の場所を埋め込まなくてもビルドが失敗するなら、探さずにエラーで止めることを確かめます。
+// TestRunCompileErrorNotMutant checks that, if the build fails even with no mutation sites
+// embedded, Run stops with an error without searching.
 func TestRunCompileErrorNotMutant(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, namedBoolModule, namedBoolWorld())
@@ -1100,8 +1139,9 @@ func TestRunCompileErrorNotMutant(t *testing.T) {
 	}
 }
 
-// TestRunCompileErrorNothingToRun は、実行するミュータントがないパッケージでは、切り替え用のビルドが
-// 失敗してもエラーにしないことを確かめます(前回の記録がないときは、カバレッジの測定と同時に先にビルドする)。
+// TestRunCompileErrorNothingToRun checks that a failure of the switch build is not an error in a
+// package with no mutants to run (when there is no previous entry, the switch binary is built ahead
+// of time, in parallel with the coverage measurement).
 func TestRunCompileErrorNothingToRun(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, namedBoolModule, map[string][]*fakeTest{"example.com/nb": {{name: "TestNone"}}})
@@ -1119,9 +1159,10 @@ func TestRunCompileErrorNothingToRun(t *testing.T) {
 	}
 }
 
-// TestRunCompileErrorAfterExclude は、先回りのビルドが変異の場所を外したあとで、ミュータントのせいでない
-// 理由で失敗したら、その場所のミュータントしか実行するものがなくても、エラーで止めることを確かめます
-// (先回りしないときと同じく、実行するミュータントは、このビルドで外す前の場所で決める)。
+// TestRunCompileErrorAfterExclude checks that, if the build made ahead of time excludes mutation
+// sites and then fails for a reason other than mutants, Run stops with an error even if the mutants
+// of those sites are the only ones to run (as without building ahead of time, the mutants to run
+// are decided from the sites before this build excludes any).
 func TestRunCompileErrorAfterExclude(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, namedBoolModule, map[string][]*fakeTest{"example.com/nb": {{name: "TestF", covers: []string{"F"}}}})
@@ -1144,7 +1185,7 @@ func TestRunCompileErrorAfterExclude(t *testing.T) {
 	}
 }
 
-// byLine は、Key から結果への対応を、「行:元→置換」から結果への対応にします。
+// byLine turns a map from Key to result into a map from "line:original→replacement" to result.
 func byLine(results map[string]MutantResult) map[string]MutantResult {
 	out := map[string]MutantResult{}
 	for _, r := range results {
@@ -1153,8 +1194,9 @@ func byLine(results map[string]MutantResult) map[string]MutantResult {
 	return out
 }
 
-// TestRunParallelDefault は、Config.Parallel が 0 なら DefaultParallel を、指定すればその数を、カバレッジの
-// 測定に渡すことを確かめます(ミュータントの実行にも同じ値が渡る)。0 のまま渡ると、どちらも 1 本も起動できません。
+// TestRunParallelDefault checks that Run passes DefaultParallel to the coverage measurement if
+// Config.Parallel is 0, and the given number if it is set (the same value is also passed to the
+// mutant runs). If 0 were passed on as is, neither could launch a single test.
 func TestRunParallelDefault(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{

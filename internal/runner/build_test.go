@@ -47,7 +47,8 @@ func TestBisect(t *testing.T) {
 }
 
 func TestBisectInteraction(t *testing.T) {
-	// 3 と 4 がそろったときだけ失敗する。半分ずつでは通るので、その範囲をまとめて返す。
+	// It fails only when both 3 and 4 are present. Each half passes on its own, so bisect returns
+	// the whole range.
 	ok := func(set []int) (bool, error) {
 		return !(slices.Contains(set, 3) && slices.Contains(set, 4)), nil
 	}
@@ -84,8 +85,9 @@ func TestErrorLineRE(t *testing.T) {
 	}
 }
 
-// namedBoolModule は、比較の結果を名前付きの bool 型として使う場所を含むモジュールです。
-// 11 行目には、_gomutator_cmp だけで包むとビルドできない比較(a == b)と、包める比較(a < b)が並んでいます。
+// namedBoolModule is a module with places that use the result of a comparison as a named bool type.
+// Line 11 has a comparison that does not build if it is wrapped only in _gomutator_cmp (a == b)
+// next to one that can be wrapped (a < b).
 var namedBoolModule = map[string]string{
 	"go.mod": "module example.com/nb\n\ngo 1.22\n",
 	"a.go": `package nb
@@ -118,7 +120,8 @@ func TestAll(t *testing.T) {
 `,
 }
 
-// runNamedBool は namedBoolModule を cfg で実行し、「行:元→置換」から判定への対応を返します。
+// runNamedBool runs namedBoolModule with cfg and returns a map from "line:original→replacement" to
+// the result.
 func runNamedBool(t *testing.T, cfg Config) (*Report, map[string]MutantResult) {
 	t.Helper()
 	if testing.Short() {
@@ -138,9 +141,10 @@ func runNamedBool(t *testing.T, cfg Config) (*Report, map[string]MutantResult) {
 	return rep, got
 }
 
-// TestRunNamedBoolDefault は、結果を名前付きの bool 型として使う比較(F の a < b と K の a == b)も、
-// (_gomutator_cmp(…) == true) で包んで 5 個ずつ判定し、CompileError がなく、ビルドが 1 回で済むことを
-// 確かめます(2026-11-25 までは 2 か所の 10 個が CompileError でした)。
+// TestRunNamedBoolDefault checks that comparisons whose result is used as a named bool type (a < b
+// in F and a == b in K) are also wrapped in (_gomutator_cmp(...) == true) and evaluated with 5
+// mutants each, with no CompileError and a single build (before that, the 10 mutants of these 2
+// sites were CompileError).
 func TestRunNamedBoolDefault(t *testing.T) {
 	parallelRun(t)
 	rep, got := runNamedBool(t, Config{Mutators: rorOnly})
@@ -150,13 +154,15 @@ func TestRunNamedBoolDefault(t *testing.T) {
 	if rep.Builds != 1 {
 		t.Errorf("ビルドの回数 = %d, want 1", rep.Builds)
 	}
-	// 感染で選ぶので、どのテストでも値が変わらない Survived は、遅いテストを実行しない(前の方式なら 20 回)。
+	// Tests are selected by infection, so a Survived mutant whose value changes in no test does not
+	// run slow tests (20 runs with the earlier method).
 	expectUninfected(t, rep, 20)
-	// テストは F(1, 2) だけ、K は (1, 2)、(2, 1)、(2, 2)。手で導いた Survived は次の 4 個で、ほかは Killed。
+	// F is tested only with F(1, 2), and K with (1, 2), (2, 1) and (2, 2). The Survived mutants
+	// derived by hand are the following 4; the others are Killed.
 	survived := map[string]bool{
-		"5:<→<=": true, "5:<→!=": true, // F(1, 2) では結果が同じ
-		"11:==→<=": true, // K の H(a == b): (2, 2) でも true のまま
-		"11:<→<=":  true, // K の a < b: (2, 2) は H(a == b) が true にする
+		"5:<→<=": true, "5:<→!=": true, // same result for F(1, 2)
+		"11:==→<=": true, // H(a == b) in K: still true for (2, 2)
+		"11:<→<=":  true, // a < b in K: H(a == b) makes it true for (2, 2)
 	}
 	for k, r := range got {
 		want := Killed
@@ -172,9 +178,9 @@ func TestRunNamedBoolDefault(t *testing.T) {
 	}
 }
 
-// checkCompileErrors は、ビルドの失敗の処理で、F の a < b と K の a == b の比較だけが CompileError に
-// なったことを確かめます(偽の toolchain で、この 2 か所をビルドを失敗させる場所にしたとき)。
-// ビルドの回数は呼び出し側で確かめます。
+// checkCompileErrors checks that, when build failures were handled, only the comparisons a < b in F
+// and a == b in K became CompileError (when the fake toolchain makes these 2 sites break the
+// build). The caller checks the number of builds.
 func checkCompileErrors(t *testing.T, rep *Report, got map[string]MutantResult, reason string) {
 	t.Helper()
 	if len(rep.Results) != 20 {
@@ -192,7 +198,7 @@ func checkCompileErrors(t *testing.T, rep *Report, got map[string]MutantResult, 
 			t.Errorf("%s: 理由 = %q, %q を含むはず", key(r), r.Reason, reason)
 		}
 	}
-	// 同じ行の包める比較は判定されている。
+	// The comparison on the same line that can be wrapped was evaluated.
 	if r := got["11:<→>"]; r.Status != Killed {
 		t.Errorf("11:<→>: %s, want Killed", r.Status)
 	}

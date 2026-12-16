@@ -62,9 +62,9 @@ func TestParseDiff(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]Range{
-		"sub/日本語.go": {{4, 4}},                                     // 件数の省略は 1 行
-		"x.go":       {{2, 2}, {3, 4}, {5, 6}, {10, 10}, {12, 12}}, // 削除だけ(+3,0)は前後の行
-		"a\tb.go":    {{1, 1}},                                     // 引用されたパス
+		"sub/日本語.go": {{4, 4}},                                     // an omitted count means 1 line
+		"x.go":       {{2, 2}, {3, 4}, {5, 6}, {10, 10}, {12, 12}}, // a pure deletion (+3,0) touches the lines before and after
+		"a\tb.go":    {{1, 1}},                                     // quoted path
 		"new.go":     {{1, 3}},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -102,7 +102,7 @@ func TestIntersects(t *testing.T) {
 	}
 }
 
-// gitRepo は dir に git のリポジトリを作り、files を書いてコミットします。
+// gitRepo creates a git repository in dir, writes files and commits them.
 func gitRepo(t *testing.T, dir string, files map[string]string) func(args ...string) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -154,7 +154,7 @@ func TestChanged(t *testing.T) {
 		t.Error("未追跡の sub/new.go は変更のはず")
 	}
 
-	// サブディレクトリから呼んでも、パスがずれない。
+	// Calling from a subdirectory does not shift the paths.
 	c, err = Changed(context.Background(), filepath.Join(dir, "sub"), "HEAD")
 	if err != nil {
 		t.Fatal(err)

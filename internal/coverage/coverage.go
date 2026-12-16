@@ -22,16 +22,16 @@ import (
 	"github.com/ethiner/gomutator/internal/proctree"
 )
 
-// Block はカバレッジプロファイルの 1 行(1 つのブロック)です。行と列は 1 から数えます。
+// Block is one line (one block) of a coverage profile. Lines and columns are counted from 1.
 type Block struct {
-	File                string // プロファイルに書かれた名前(通常は「インポートパス/ファイル名」)
+	File                string // name in the profile (usually "import path/file name")
 	StartLine, StartCol int
 	EndLine, EndCol     int
 	NumStmt             int
 	Count               int
 }
 
-// contains は (line, col) がブロックの範囲に入っているかを返します。
+// contains reports whether (line, col) is inside the range of the block.
 func (b Block) contains(line, col int) bool {
 	if line < b.StartLine || line > b.EndLine {
 		return false
@@ -45,7 +45,7 @@ func (b Block) contains(line, col int) bool {
 	return true
 }
 
-// ParseProfile は go test -coverprofile が書き出すテキスト形式のプロファイルを読みます。
+// ParseProfile reads a profile in the text format written by go test -coverprofile.
 func ParseProfile(r io.Reader) ([]Block, error) {
 	var blocks []Block
 	sc := bufio.NewScanner(r)
@@ -70,8 +70,8 @@ func ParseProfile(r io.Reader) ([]Block, error) {
 	return blocks, sc.Err()
 }
 
-// parseLine は「name.go:8.2,8.12 1 1」の形の行を読みます。
-// Windows の絶対パスにはコロンが含まれるので、最後のコロンで分けます。
+// parseLine reads a line of the form "name.go:8.2,8.12 1 1". It splits at the last colon, because
+// absolute paths on Windows contain a colon.
 func parseLine(line string) (Block, error) {
 	i := strings.LastIndex(line, ":")
 	if i < 0 {
@@ -87,38 +87,43 @@ func parseLine(line string) (Block, error) {
 	return b, nil
 }
 
-// Map は、1 つのテストバイナリのテストごとのカバレッジです。-coverpkg に複数のパッケージを渡したときは、
-// それらのブロックをすべて含みます。
+// Map is the per-test coverage of one test binary. If several packages were passed to -coverpkg, it
+// contains all of their blocks.
 type Map struct {
-	Tests []string // テストバイナリのトップレベルのテスト(Test、Example、Fuzz)
-	// Failed は、単独で実行すると、測定でも、測定のあとの確かめ直しでも失敗したテストです(Measure の順)。確かめ直し
-	// でも落ちたテストが出たあとは確かめ直さないので、測定で落ちただけのテストも入ります(どのみちテスト元は全テストを
-	// 一緒に実行するため)。空でなければ、テストどうしが依存しているかもしれず、カバレッジから選んだテストだけで判定すると結果を誤る
-	// おそれがあります。
+	Tests []string // top-level tests of the test binary (Test, Example, and Fuzz)
+	// Failed holds the tests that failed when run alone, both in the measurement and in the retry
+	// after it (in the order of Measure). Once a test fails its retry, the rest are not retried, so
+	// tests that failed only in the measurement are included too (the test source runs all its
+	// tests together in any case). If it is not empty, the tests may depend on each other, and
+	// evaluating with only the tests selected from the coverage could give wrong results.
 	Failed []string
-	// Retried は、測定では失敗したが、測定のあとで単独にもう一度だけ実行すると通ったテストです(Measure の順)。
-	// カバレッジと時間は、その確かめ直しの回のものです。負荷で揺れたテストの代わりで、
-	// Failed には入れません。
+	// Retried holds the tests that failed in the measurement but passed when run alone once more
+	// after it (in the order of Measure). Their coverage and times are those of the retry. They are
+	// treated as tests that flaked under load and are not added to Failed.
 	Retried []string
-	// RetriedFirst は、Retried のテストの、測定の回(落ちた回)の時間です。上限には、この時間と、確かめ直しの回の時間
-	// (Durations)に Parallel を掛けた値の長いほうを使います(LimitDuration)。
+	// RetriedFirst holds the times of the Retried tests in the measurement itself (the run that
+	// failed). For the limit, the longer of this time and the time of the retry (Durations)
+	// multiplied by Parallel is used (LimitDuration).
 	RetriedFirst map[string]time.Duration
-	// Parallel は、測定で同時に動かしたテストの数です(LimitDuration で、負荷のない確かめ直しの回の時間に掛ける)。
+	// Parallel is the number of tests run at once during the measurement (LimitDuration multiplies
+	// the time of a retry, which runs without load, by it).
 	Parallel int
-	// Durations は、テストを 1 つずつ実行して測ったときの、テストごとの時間です。Measure は、同時に
-	// parallel 個まで動かした負荷の下で測ります(起動の時間と、カバレッジの計測の分も入る)。
+	// Durations holds the time of each test, measured while running the tests one at a time.
+	// Measure takes them under the load of up to parallel tests running at once (launch time and
+	// the cost of coverage instrumentation are included).
 	Durations map[string]time.Duration
-	blocks    []Block // 全ブロック(どのテストにも通られなかったものも含む)
+	blocks    []Block // all blocks (including those not covered by any test)
 	covered   map[int][]string
-	// byName と byPath は、ブロックの添字を、プロファイルのファイル名と、その名前を絶対パスとして比べるときの
-	// キー(pathKey)で引く表です。TestsFor が、照合するファイルのブロックだけを見るためのものです
-	// (--cross-package では、1 つのマップにリンク先の全パッケージのブロックが入る)。
+	// byName and byPath look up block indexes by the file name in the profile and by the key used
+	// to compare that name as an absolute path (pathKey). They let TestsFor look only at the blocks
+	// of the file in question (with --cross-package, one map holds the blocks of every linked
+	// package).
 	byName map[string][]int
 	byPath map[string][]int
 }
 
-// NewMap は、テスト名からそのテストのプロファイルへの対応から Map を作ります。
-// tests の順に、各ブロックを通るテストを並べます。
+// NewMap builds a Map from the profiles of the tests, keyed by test name. For each block, the tests
+// that cover it are listed in the order of tests.
 func NewMap(tests []string, profiles map[string][]Block) *Map {
 	m := &Map{Tests: tests, covered: map[int][]string{}, byName: map[string][]int{}, byPath: map[string][]int{}}
 	index := map[Block]int{}
@@ -143,15 +148,16 @@ func NewMap(tests []string, profiles map[string][]Block) *Map {
 	return m
 }
 
-// TestsFor は、パッケージ pkgPath のファイル file の (line, col) を通るテストを返します。
-// プロファイルのファイル名は「インポートパス/ファイル名」なので、file のパッケージのパスで照合します。
+// TestsFor returns the tests that cover (line, col) of file in package pkgPath. File names in the
+// profile are "import path/file name", so they are matched using the path of the package of file.
 //
-// その位置を含むブロックがプロファイルに 1 つもなければ、known は false です。
-// パッケージ変数の初期化式や switch の case の式は、カバレッジの計測対象になりません。
-// そうした位置では、どのテストが通るかわからないので、呼び出し側で全テストを実行します。
+// known is false if no block in the profile contains the position. Coverage does not measure
+// initializers of package variables or the expressions of switch cases. For such positions there is
+// no way to tell which tests cover them, so the caller runs all tests.
 //
-// 見るのは、照合する名前(sameFile の 2 通り)のブロックだけです。マップの全ブロックを順に見ると、
-// --cross-package で対象の大きさの 2 乗に近く増えるためです。
+// Only the blocks whose name matches (in either of the two ways of sameFile) are examined. Going
+// through all blocks of the map would grow nearly with the square of the size of the target with
+// --cross-package.
 func (m *Map) TestsFor(pkgPath, file string, line, col int) (tests []string, known bool) {
 	seen := map[string]bool{}
 	check := func(idx []int) {
@@ -165,10 +171,11 @@ func (m *Map) TestsFor(pkgPath, file string, line, col int) (tests []string, kno
 			}
 		}
 	}
-	// 1 つのブロックが両方の表に出ても、同じテストを seen に入れるだけなので、二重に数えない。
+	// If a block appears in both tables, the same tests are just put into seen again, so nothing is
+	// counted twice.
 	check(m.byName[path.Join(pkgPath, filepath.Base(file))])
 	check(m.byPath[pathKey(file)])
-	// 順番を Tests にそろえる。
+	// Put them in the order of Tests.
 	for _, t := range m.Tests {
 		if seen[t] {
 			tests = append(tests, t)
@@ -177,19 +184,20 @@ func (m *Map) TestsFor(pkgPath, file string, line, col int) (tests []string, kno
 	return tests, known
 }
 
-// sameFile は、プロファイルのファイル名 name が、パッケージ pkgPath の元ファイルの絶対パス file を指すかを返します。
-// TestsFor は、同じ照合を、表(byName と byPath)で引いて行います。
+// sameFile reports whether the file name name in a profile refers to file, the absolute path of a
+// source file of package pkgPath. TestsFor does the same matching by looking up the tables (byName
+// and byPath).
 func sameFile(pkgPath, name, file string) bool {
 	if name == path.Join(pkgPath, filepath.Base(file)) {
 		return true
 	}
-	// モジュールの外などでは、絶対パスが書かれることがある。
+	// Outside a module, for example, an absolute path may be written.
 	return pathKey(name) == pathKey(file)
 }
 
-// pathKey は、ファイル名を絶対パスとして比べるときのキーです。filepath.Clean したもので、Windows では
-// 大文字と小文字を区別しない(strings.EqualFold と同じく、各文字を単純な大文字小文字の変換の輪の中で
-// いちばん小さい文字にそろえる)。
+// pathKey returns the key used to compare a file name as an absolute path: the result of
+// filepath.Clean and, on Windows, case-insensitive (like strings.EqualFold, each character is
+// replaced by the smallest character in its simple case-folding orbit).
 func pathKey(name string) string {
 	p := filepath.Clean(name)
 	if runtime.GOOS != "windows" {
@@ -204,9 +212,9 @@ func pathKey(name string) string {
 	}, p)
 }
 
-// Build は、パッケージ pkgPath のカバレッジ付きテストバイナリを out に作ります。計測するのは
-// coverPkgs のパッケージです(-coverpkg。空にはしない)。
-// overlay は使わず、変換していない元のソースから作ります。
+// Build builds the test binary of package pkgPath with coverage into out. It measures the packages
+// in coverPkgs (-coverpkg; must not be empty). It does not use an overlay and builds from the
+// original, untransformed sources.
 func Build(ctx context.Context, dir, pkgPath string, coverPkgs []string, out string, env []string) error {
 	cmd := exec.CommandContext(ctx, "go", "test", "-c", "-cover", "-covermode=set",
 		"-coverpkg="+strings.Join(coverPkgs, ","), "-o", out, pkgPath)
@@ -226,8 +234,8 @@ func Build(ctx context.Context, dir, pkgPath string, coverPkgs []string, out str
 
 var testNameRE = regexp.MustCompile(`^(Test|Example|Fuzz)[\p{L}\p{N}_]*$`)
 
-// ParseTestList は -test.list の出力からテストの名前を取り出します。
-// ベンチマークは -test.run では実行されないので外します。TestMain が書いた行などは無視します。
+// ParseTestList extracts test names from the output of -test.list. Benchmarks are dropped because
+// -test.run does not run them. Other lines, such as those printed by TestMain, are ignored.
 func ParseTestList(out []byte) []string {
 	var tests []string
 	for _, line := range strings.Split(string(out), "\n") {
@@ -239,7 +247,7 @@ func ParseTestList(out []byte) []string {
 	return tests
 }
 
-// ListTests は、テストバイナリ bin が持つトップレベルのテストの名前を返します。
+// ListTests returns the names of the top-level tests in the test binary bin.
 func ListTests(ctx context.Context, bin, pkgDir string, env []string) ([]string, error) {
 	cmd := exec.CommandContext(ctx, bin, "-test.list", ".")
 	cmd.Dir = pkgDir
@@ -251,10 +259,10 @@ func ListTests(ctx context.Context, bin, pkgDir string, env []string) ([]string,
 	return ParseTestList(out), nil
 }
 
-// Measure は、テストを 1 つずつ実行してカバレッジを測り、Map を返します。
-// プロファイルは workDir に書き出します。同時に parallel(1 以上)個まで実行します。
-// 落ちたテストは、全部の測定のあとで、1 本ずつ単独にもう一度だけ実行し、通ったものは Retried、もう一度でも
-// 落ちたものは Failed に入れます。もう一度でも落ちたテストが出たら、残りは確かめ直さずに Failed に入れます。
+// Measure runs the tests one at a time to measure their coverage and returns a Map. Profiles are
+// written to workDir. Up to parallel (at least 1) tests run at once. After all measurements, each
+// test that failed is run alone once more; those that pass go to Retried and those that fail again
+// go to Failed. Once a test fails again, the rest go to Failed without being retried.
 func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, parallel int) (*Map, error) {
 	tests, err := ListTests(ctx, bin, pkgDir, env)
 	if err != nil {
@@ -281,12 +289,13 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	// 落ちたテストは、全部の測定のあとで、1 本ずつ(同時に 1 つだけ)単独にもう一度だけ実行し、通ったら、その回の
-	// カバレッジと時間を使います(並列の測定の負荷で揺れたテストを、
-	// 単独で落ちるテストとみなさないため)。
-	// 確かめ直しでも落ちたテストが 1 本出たら、残りは確かめ直さずに Failed に入れます。テスト元は、どのみち全テストを
-	// 一緒に実行する道に入り、残りを確かめ直しても判定は変わらないためです(全部のテストが落ちるテスト元で、全部を
-	// 1 本ずつ流し直さない)。確かめ直しの 1 回は retryTimeout で止め、止めたら落ちたとみなします。
+	// After all measurements, run each test that failed alone once more (one at a time), and if it
+	// passes, use the coverage and time of that run, so that a test that flaked under the load of
+	// the parallel measurement is not taken for a test that fails alone. Once a test fails its
+	// retry, put the rest into Failed without retrying them: the test source will run all its tests
+	// together in any case, so retrying the rest would not change any verdict (and a test source
+	// whose tests all fail does not rerun every one of them). One retry is stopped after
+	// retryTimeout, and a stopped retry counts as a failure.
 	var longest time.Duration
 	for _, d := range took {
 		longest = max(longest, d)
@@ -335,8 +344,8 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 	return m, nil
 }
 
-// measureOne はテスト test を単独で実行してカバレッジを測ります。テストが失敗したら failed を
-// true にして返します(エラーにはしません)。そのときのカバレッジは使いません。
+// measureOne runs the test test alone and measures its coverage. If the test fails, it returns
+// failed as true (this is not an error), and the coverage of that run is not used.
 func measureOne(ctx context.Context, bin, pkgDir, work, test string, env []string) (blocks []Block, failed bool, err error) {
 	covDir := filepath.Join(work, "covdata")
 	if err := os.MkdirAll(covDir, 0o755); err != nil {
@@ -366,18 +375,21 @@ func measureOne(ctx context.Context, bin, pkgDir, work, test string, env []strin
 	return blocks, false, err
 }
 
-// RunPattern は、tests だけを実行する -test.run の正規表現を返します。
+// RunPattern returns the regular expression for -test.run that runs only tests.
 func RunPattern(tests []string) string {
 	return "^(" + strings.Join(tests, "|") + ")$"
 }
 
-// LimitDuration は、テスト test の時間のうち、上限を決めるのに使うものです。確かめ直したテスト(RetriedFirst にある)
-// では、測定の回(落ちた回)の時間と、確かめ直しの回の時間(Durations)に測定の並列の数(Parallel)を掛けた値の長い
-// ほうで、それ以外は Durations です。確かめ直しの回は同時に 1 つだけで負荷がないので、そのままでは、並列の負荷の下で
-// 測ったほかのテストより上限の余裕が小さくなり、終わるはずのものが Timeout になって検出に数えられる(黙って高く出る)
-// ためです。並列の数を掛けるのは、同時に Parallel 個のプロセスが動くとき、1 つのプロセスが使える分は少なくとも
-// 1/Parallel とみなすためです(落ちた回がすぐ落ちて、その時間が短いときも、余裕が入る)。実行の順と速いテストの
-// 線引きには Durations を使います。
+// LimitDuration returns the time of the test test to be used for deciding limits. For a retried
+// test (one in RetriedFirst), it is the longer of the time in the measurement (the run that failed)
+// and the time of the retry (Durations) multiplied by the parallelism of the measurement
+// (Parallel). For any other test, it is Durations. A retry runs one at a time without load, so
+// using its time as is would leave less slack in the limit than for the tests measured under
+// parallel load. A run that would have finished would then become a Timeout and count as detected
+// (silently raising the score). The time is multiplied by the parallelism on the assumption that,
+// with Parallel processes running at once, each process gets at least 1/Parallel of the machine
+// (this leaves slack even if the failed run failed right away and took little time). The order of
+// execution and the threshold for fast tests use Durations.
 func (m *Map) LimitDuration(test string) time.Duration {
 	first, ok := m.RetriedFirst[test]
 	if !ok {
@@ -386,7 +398,8 @@ func (m *Map) LimitDuration(test string) time.Duration {
 	return max(first, m.Durations[test]*time.Duration(max(m.Parallel, 1)))
 }
 
-// retryTimeout は、確かめ直し 1 回の上限です。longest は、測定で測ったテストの時間のうち最も長いものです。
-// 確かめ直しを止めて落ちたとみなすと、テスト元は前と同じく全テストを一緒に実行する道に入るだけなので、判定を高く
-// 出す向きにはなりません。ゆとりを大きくとります(テストでは短くする)。
+// retryTimeout returns the limit of one retry. longest is the longest of the test times in the
+// measurement. Stopping a retry and counting it as a failure only makes the test source run all its
+// tests together as before, so it does not push verdicts toward a higher score. The slack is large
+// (tests shorten it).
 var retryTimeout = func(longest time.Duration) time.Duration { return 20*longest + time.Minute }

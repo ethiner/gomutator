@@ -1,13 +1,13 @@
-// Package coverage は、テストごとのカバレッジを測り、各ミュータントを通るテストを求めます。
+// Package coverage measures per-test coverage and finds the tests that cover each mutant.
 //
-// 標準のツールチェーンでテスト単位のカバレッジを取るには、1 テストずつ実行するしかありません。
-// そこで go test -c -cover -covermode=set -coverpkg=... でバイナリを 1 回だけ作り、
-// -test.list で取ったテストごとに -test.run=^Name$ -test.coverprofile を実行します。
-// 落ちたテストは、全部の測定のあとで、1 本ずつ単独にもう一度だけ実行し、通ったら、その回のカバレッジと時間を
-// 使います(Map.Retried。もう一度でも落ちたものは Map.Failed で、それが出たら
-// 残りは確かめ直さない)。
+// With the standard toolchain, the only way to get per-test coverage is to run one test at a time.
+// The binary is built only once with go test -c -cover -covermode=set -coverpkg=..., and then each
+// test listed by -test.list is run with -test.run=^Name$ -test.coverprofile. After all
+// measurements, each test that failed is run alone once more, and if it passes, the coverage and
+// time of that run are used (Map.Retried; a test that fails again goes to Map.Failed, and once
+// there is one, the rest are not retried).
 //
-// カバレッジ用のバイナリは、変換していない元のソースから作り、切り替え用のバイナリと分けます。
-// go test -cover は、計測するパッケージのテスト以外のファイルに
-// overlay を当てないためです。
+// The coverage binary is built from the original, untransformed sources and is separate from the
+// switch binary, because go test -cover does not apply the overlay to the non-test files of the
+// packages being measured.
 package coverage

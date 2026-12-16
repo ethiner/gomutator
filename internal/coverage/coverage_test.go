@@ -37,7 +37,7 @@ func TestParseProfile(t *testing.T) {
 	if len(got) != 3 || got[1] != want {
 		t.Errorf("ParseProfile = %+v, 2 つ目は %+v のはず", got, want)
 	}
-	// Windows の絶対パスにはコロンが含まれる。
+	// A Windows absolute path contains a colon.
 	got = mustParse(t, "mode: set\nC:\\src\\a.go:1.2,3.4 5 6\n")
 	if len(got) != 1 || got[0].File != `C:\src\a.go` || got[0].Count != 6 {
 		t.Errorf("絶対パスの行 = %+v", got)
@@ -78,14 +78,15 @@ func TestTestsFor(t *testing.T) {
 			}
 		})
 	}
-	// -coverpkg に複数のパッケージを渡したマップでは、同じ名前のファイルでも、別のパッケージのブロックとは照合しない。
+	// In a map made with several packages in -coverpkg, a file does not match the blocks of another
+	// package, even if the file names are the same.
 	if got, known := m.TestsFor("example.com/other", file, 8, 7); got != nil || known {
 		t.Errorf("別のパッケージ: TestsFor = %v, %v; want [], false", got, known)
 	}
 }
 
 func TestTestsForNoTestCovers(t *testing.T) {
-	// どのテストも通らないブロックにある位置は、known が true で、テストは空になる。
+	// For a position in a block that no test covers, known is true and the tests are empty.
 	m := NewMap([]string{"TestA"}, map[string][]Block{"TestA": mustParse(t, profA)})
 	got, known := m.TestsFor("example.com/sample", "sample.go", 19, 13)
 	if len(got) != 0 || !known {
@@ -127,7 +128,8 @@ func TestRunPattern(t *testing.T) {
 	}
 }
 
-// testsForScan は、TestsFor を表で引かずに、マップの全ブロックを sameFile で順に見て求めます(表で引く形と比べるため)。
+// testsForScan computes the result of TestsFor without the lookup tables, by checking every block
+// of the map with sameFile (for comparison with the table lookup).
 func testsForScan(m *Map, pkgPath, file string, line, col int) (tests []string, known bool) {
 	seen := map[string]bool{}
 	for i, b := range m.blocks {
@@ -147,8 +149,9 @@ func testsForScan(m *Map, pkgPath, file string, line, col int) (tests []string, 
 	return tests, known
 }
 
-// TestTestsForMatchesScan は、TestsFor が、全ブロックを順に見る形と同じ答えを返すことを、パッケージとファイルと
-// 絶対パス(Windows では大文字と小文字の違いも)の混ざったマップで確かめます。
+// TestTestsForMatchesScan checks that TestsFor gives the same answers as scanning all the blocks,
+// on a map that mixes packages, files and absolute paths (on Windows, also paths that differ in
+// case).
 func TestTestsForMatchesScan(t *testing.T) {
 	abs := func(parts ...string) string {
 		if runtime.GOOS == "windows" {
@@ -168,7 +171,7 @@ func TestTestsForMatchesScan(t *testing.T) {
 	for ti, test := range tests {
 		for ni, name := range names {
 			for line := 1; line <= 6; line++ {
-				// テストとファイルごとに、通るかどうかと、ブロックの形を少しずつ変える。
+				// Vary slightly, per test and file, what is covered and the shape of the blocks.
 				count := (ti + ni + line) % 3 % 2
 				profiles[test] = append(profiles[test], Block{File: name, StartLine: line, StartCol: 2, EndLine: line + ni%2, EndCol: 10, NumStmt: 1, Count: count})
 			}
@@ -201,8 +204,9 @@ func TestTestsForMatchesScan(t *testing.T) {
 	}
 }
 
-// BenchmarkTestsFor は、ブロックの多いマップ(--cross-package で、リンク先の全パッケージのブロックが入るもの)で
-// TestsFor を 1 回引く時間です。全ブロックを順に見るなら、ファイルの数に比例して延びます。
+// BenchmarkTestsFor measures the time of one TestsFor lookup in a map with many blocks (as with
+// --cross-package, where it holds the blocks of every linked package). If it scanned all the
+// blocks, the time would grow in proportion to the number of files.
 func BenchmarkTestsFor(b *testing.B) {
 	for _, files := range []int{10, 1000} {
 		profile := map[string][]Block{}

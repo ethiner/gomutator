@@ -17,9 +17,9 @@ import (
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
-// このファイルは、感染で選ぶ方式を、偽の toolchain の記録で確かめます。
+// This file tests selecting tests by infection, using what the fake toolchain records.
 
-// infModule は、Pos と Neg の 2 つの関数のモジュールです(ROR だけで 10 個)。
+// infModule is a module with two functions, Pos and Neg (10 mutants from ROR alone).
 var infModule = map[string]string{
 	"go.mod": "module example.com/inf\n\ngo 1.22\n",
 	"inf.go": `package inf
@@ -40,8 +40,9 @@ func TestC(t *testing.T) {}
 `,
 }
 
-// infWorld は、TestA と TestB が Pos を、TestC が Neg を通る世界です。TestA は Pos のどのミュータントも検出せず、
-// TestB と TestC は通る関数のミュータントをすべて検出します。感染の指定はテストが足します。
+// infWorld is a world where TestA and TestB cover Pos and TestC covers Neg. TestA detects no mutant
+// of Pos; TestB and TestC detect every mutant of the function they cover. Each test adds its own
+// infection settings.
 func infWorld() map[string][]*fakeTest {
 	return map[string][]*fakeTest{
 		"example.com/inf": {
@@ -52,9 +53,10 @@ func infWorld() map[string][]*fakeTest {
 	}
 }
 
-// runsOf は、takeRuns の前に、実行したミュータントの「関数名 元→置換」→ 実行したテストを返します。起動ごとの
-// テストを起動の順に空白でつなぎます(1 回の起動で一緒に実行したテストはカンマでつなぐ)。ミュータント 1 個の起動は
-// 順に起こすので、順は決まります。
+// runsOf maps each mutant that was run, as "function original→replacement", to the tests that ran.
+// Call it before takeRuns. The tests of each launch are joined with spaces in launch order (tests
+// run together in one launch are joined with commas). The launches of one mutant happen one after
+// another, so the order is deterministic.
 func (f *fakeToolchain) runsOf() map[string]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -79,14 +81,16 @@ func byName(results map[string]MutantResult) map[string]MutantResult {
 	return out
 }
 
-// TestRunInfectionSelect は、感染したテストだけを実行し、どのテストも感染しなければ実行せずに Survived にして
-// 印を付けることと、--no-infection では通るテストをすべて実行することを確かめます。
+// TestRunInfectionSelect checks that only infected tests run, that a mutant that infects no test
+// becomes Survived without running and gets the mark, and that --no-infection runs all covering
+// tests.
 func TestRunInfectionSelect(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
-	// TestB は Pos >→>= を実行すれば検出するが、感染しない(記録では値が変わらない)。TestA も感染しない。
-	// Pos >→< は TestA だけが感染しない。
-	// Pos >→!= は TestA だけが感染せず、TestB は感染するが検出しない(TestB だけを実行して Survived)。
+	// TestB would detect Pos >→>= if it ran, but is not infected by it (value unchanged while
+	// recording). TestA is not infected by it either. Only TestA is not infected by Pos >→<. Only
+	// TestA is not infected by Pos >→!=; TestB is infected by it but does not detect it (only TestB
+	// runs, and the mutant is Survived).
 	world["example.com/inf"][0].uninfected = []string{"Pos >→>=", "Pos >→<", "Pos >→!="}
 	world["example.com/inf"][1].uninfected = []string{"Pos >→>="}
 	world["example.com/inf"][1].survive = []string{"Pos >→!="}
@@ -116,11 +120,13 @@ func TestRunInfectionSelect(t *testing.T) {
 	if r := res["Neg <→>"]; r.Status != Killed || runs["Neg <→>"] != "TestC" {
 		t.Errorf("Neg <→>: %s、実行したテスト %q; want Killed、TestC", r.Status, runs["Neg <→>"])
 	}
-	// 起動はテスト 1 本ずつ: Pos >→< と >→!= が 1 回ずつ、>→<= と >→== が 2 回ずつ、Neg の 5 個が 1 回ずつ。
+	// One launch per test: one each for Pos >→< and >→!=, two each for >→<= and >→==, and one each
+	// for the 5 mutants of Neg.
 	if rep.TestRuns != 11 {
 		t.Errorf("ミュータントを有効にした実行 %d 回, want 11", rep.TestRuns)
 	}
-	// 記録は、テストごとに 4 回だけ(自然の順 2 回と、昇順と降順)。
+	// Each test is recorded exactly 4 times (twice in natural order, then ascending and
+	// descending).
 	for _, test := range []string{"TestA", "TestB", "TestC"} {
 		if n := c.f.recordCalls["example.com/inf "+test]; n != recordPasses {
 			t.Errorf("%s の記録 %d 回, want %d", test, n, recordPasses)
@@ -128,7 +134,8 @@ func TestRunInfectionSelect(t *testing.T) {
 	}
 	c.f.takeRuns()
 
-	// --no-infection: 通るテストをすべて、1 本ずつ実行する。記録はせず、テストごとに変異なしの単独の確かめをする。
+	// --no-infection: all covering tests run, one at a time. Nothing is recorded, and each test
+	// gets an alone check with no mutant active.
 	c.f.records = nil
 	cfg := c.config()
 	cfg.NoInfection = true
@@ -142,42 +149,49 @@ func TestRunInfectionSelect(t *testing.T) {
 	}
 }
 
-// TestRunInfectionUnnarrowed は、感染しなかったテストを外さない場合(記録の回どうしで食い違ったテストのある単位、
-// 記録が落ちたテスト、単独で落ちるテストのあるテスト元)を確かめます。食い違ったテストのある単位では全部のテストを、記録が
-// 落ちて単独の確かめで通ったテストはそのテストを単独で実行し、単独で落ちるテストのあるテスト元では全テストを一緒に
-// 実行します。TestA と TestB は Pos >→>= に
-// 感染しないと記録され(TestB は実行すれば検出する)、TestA はどれも検出しません。
+// TestRunInfectionUnnarrowed checks the cases where uninfected tests are not dropped: a unit with a
+// test whose recording passes disagree, a test whose recording failed, and a test source with a
+// test that fails alone. A unit with a disagreeing test runs all of its tests, a test whose
+// recording failed but whose alone check passed is run alone, and a test source with a test that
+// fails alone runs all of its tests together. TestA and TestB are recorded as not infected by Pos
+// >→>= (TestB would detect it if it ran), and TestA detects nothing.
 func TestRunInfectionUnnarrowed(t *testing.T) {
 	parallelRun(t)
 	for _, tc := range []struct {
 		name     string
 		set      func(a, b *fakeTest)
-		want     string // Pos >→>= の実行したテスト(起動ごとに空白で区切る)。空なら実行しない
+		want     string // tests run for Pos >→>= (launches separated by spaces); empty if it is not run
 		status   Status
 		narrowed bool
-		records  bool // 記録するか
-		// checks は、変異なしの単独の確かめの起動の回数です(-1 なら確かめない)。自然の順の記録が 1 回でも落ちた
-		// テストは、単独で通ることを確かめる(順を変えた回だけが落ちたテストは確かめない)。
+		records  bool // whether tests are recorded
+		// checks is the number of alone check launches with no mutant active (-1 means the count is
+		// not checked). A test that failed at least one natural-order recording must be shown to
+		// pass alone (a test that failed only in the passes with a varied order is not checked).
 		checks int
 	}{
 		{"絞る", func(a, b *fakeTest) {}, "", Survived, true, true, 0},
-		// 食い違ったテストがあれば、単位では何も外さない(2 回とも感染しなかった TestA も実行する)。
+		// If a test disagrees between passes, nothing is dropped from the unit (TestA runs too,
+		// although it was not infected in either pass).
 		{"1 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.firstOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
 		{"2 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.secondOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
-		// 単位のどれかのテストの記録が食い違えば、その位置は決定的でないかもしれないので、単位では何も外さない
-		// (2 回とも感染しなかった TestB も実行する。map の順で決まる位置で、2 回とも感染しなかったテストが判定の
-		// 起動では落ちることがある。2026-12-06 の計測)。
+		// If the recordings of any test of the unit disagree, the site may not be deterministic, so
+		// nothing is dropped from the unit (TestB runs too, although it was not infected in either
+		// pass; at a site that depends on map order, a test that was not infected in either pass
+		// can fail in an evaluation launch).
 		{"別のテストの記録が食い違う", func(a, b *fakeTest) { a.uninfected = nil; a.firstOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
 		{"記録が落ちる", func(a, b *fakeTest) { a.recordFail = true }, "TestA", Survived, true, true, 1},
-		// 2 回の記録の片方だけが落ちたテストは、通ったほうの 1 回で「感染しない」とみなさない(単独の確かめをして
-		// 実行する)。
+		// A test that failed only one of the two recordings is not considered uninfected on the
+		// strength of the one that passed (it gets an alone check and runs).
 		{"1 回目の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 1 }, "TestB", Killed, true, true, 1},
 		{"2 回目の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 2 }, "TestB", Killed, true, true, 1},
-		// map の順を変えた回(昇順と降順)だけで感染したテストがあれば、自然の順の 2 回がそろっていても、その位置は
-		// map の順で決まるので、単位では何も外さない。
+		// If a test is infected only in the passes that vary the map order (ascending and
+		// descending), the site depends on map order even though the two natural-order passes
+		// agree, so nothing is dropped from the unit.
 		{"順を変えた回だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.orderOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
 		{"別のテストが順を変えた回だけ感染", func(a, b *fakeTest) { a.uninfected = nil; a.orderOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
-		// 順を変えた回の記録が落ちたテストは、そろっていないので外さない(自然の順の 2 回で単独で通ることは裏付けた)。
+		// A test that failed a recording with a varied order does not have a complete set of
+		// recordings, so it is not dropped (the two natural-order passes are the evidence that it
+		// passes alone).
 		{"昇順の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 3 }, "TestB", Killed, true, true, 0},
 		{"降順の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 4 }, "TestB", Killed, true, true, 0},
 		{"単独で落ちるテストがある", func(a, b *fakeTest) { a.alone = true }, "*", Killed, false, false, -1},
@@ -211,9 +225,10 @@ func TestRunInfectionUnnarrowed(t *testing.T) {
 	}
 }
 
-// TestRunInfectionLimit は、起動の上限を、その起動で実行するテスト 1 本の時間から決め、感染しなかったので外した
-// テストの時間を入れないことを確かめます(2026-12-12 までは、
-// 絞る前の単位で決めていた。外した TestA の 10 秒が入って 3×(10 秒 + 1 秒)+5 秒 = 38 秒)。
+// TestRunInfectionLimit checks that the limit of a launch is computed from the time of the one test
+// it runs, without the time of tests dropped because they were not infected. Until 2026-12-12 it
+// was computed from the unit before narrowing, so the 10s of the dropped TestA were included:
+// 3×(10s + 1s) + 5s = 38s.
 func TestRunInfectionLimit(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -241,8 +256,8 @@ func TestRunInfectionLimit(t *testing.T) {
 	}
 }
 
-// TestRunInfectionCache は、印を使い回した結果にも付けて保存し直すことと、--no-infection では絞って出した記録を
-// 1 段目でも 2 段目でも使わないことを確かめます。
+// TestRunInfectionCache checks that reused results are marked too and saved again with the mark,
+// and that --no-infection uses narrowed entries in neither stage 1 nor stage 2.
 func TestRunInfectionCache(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -286,7 +301,7 @@ func TestRunInfectionCache(t *testing.T) {
 	}
 	c.f.takeRuns()
 
-	// 何も変えない: 1 段目で全部を使い回し、印も残す。
+	// Nothing changed: stage 1 reuses everything and keeps the mark.
 	rep, got := c.run()
 	check("2 回目", got, true)
 	saved("2 回目")
@@ -294,7 +309,8 @@ func TestRunInfectionCache(t *testing.T) {
 		t.Errorf("2 回目: 実行 %d 回, want 0", rep.TestRuns)
 	}
 
-	// Neg を書き換える: パッケージのハッシュが変わるので 2 段目。Pos の記録は 2 段目で使い回し、印も残す。
+	// Rewrite Neg: the package hash changes, so this is stage 2. The entries of Pos are reused in
+	// stage 2 and keep the mark.
 	c.edit("inf.go", "x < 0", "x < 0 && true")
 	_, got = c.run()
 	check("Neg の書き換えのあと", got, true)
@@ -304,7 +320,8 @@ func TestRunInfectionCache(t *testing.T) {
 	}
 	c.f.takeRuns()
 
-	// --no-infection: 1 段目も 2 段目も、絞って出した Pos >→>= の記録を使わずに、通るテストをすべて実行する。
+	// --no-infection: neither stage 1 nor stage 2 uses the narrowed entry of Pos >→>=, and all
+	// covering tests run.
 	cfg := c.config()
 	cfg.NoInfection = true
 	rep, got = c.runConfig(cfg)
@@ -315,23 +332,26 @@ func TestRunInfectionCache(t *testing.T) {
 	if runs := c.f.takeRuns(); len(runs) != 1 || rep.Reused != 9 {
 		t.Errorf("--no-infection: 実行 %v、使い回し %d; want Pos >→>= の 1 回と 9", runs, rep.Reused)
 	}
-	// 同じ --no-infection をもう一度: 全部を実行して出した記録なので、1 段目で使い回す。
+	// The same --no-infection again: the entries come from running everything, so stage 1 reuses
+	// them.
 	if rep, _ = c.runConfig(cfg); rep.TestRuns != 0 || rep.Reused != 10 {
 		t.Errorf("--no-infection の 2 回目: 実行 %d 回、使い回し %d; want 0 と 10", rep.TestRuns, rep.Reused)
 	}
-	// 既定に戻す: 全部を実行して出した記録は使ってよい(印は付かない)。
+	// Back to the default: entries that come from running everything may be used (without the
+	// mark).
 	if rep, _ = c.run(); rep.TestRuns != 0 || rep.Reused != 10 {
 		t.Errorf("既定に戻した回: 実行 %d 回、使い回し %d; want 0 と 10", rep.TestRuns, rep.Reused)
 	}
 }
 
-// TestRunInfectionCrossPackage は、ほかのテスト元でも感染で絞ることと、印はどのテスト元でも感染しなかったときだけ
-// 付くことを確かめます(--cross-package=all)。記録はテスト元のテストごとに 1 回の Run で 2 回だけです。
+// TestRunInfectionCrossPackage checks that tests are narrowed by infection for other test sources
+// too, and that the mark is set only if the mutant infected no test in any test source
+// (--cross-package=all). Each test of a test source is recorded only twice per Run.
 func TestRunInfectionCrossPackage(t *testing.T) {
 	parallelRun(t)
 	for _, tc := range []struct {
 		name       string
-		zeroInfect bool // e2e.TestZero が b.Pos >→>= に感染する
+		zeroInfect bool // e2e.TestZero is infected by b.Pos >→>=
 		want       Status
 		uninfected bool
 	}{
@@ -349,7 +369,7 @@ func TestRunInfectionCrossPackage(t *testing.T) {
 			c.f.list = realToolchain{}.listDeps
 			cfg := c.config()
 			cfg.Mutators = nil
-			cfg.CrossPackage = true // 全部の範囲(既定)
+			cfg.CrossPackage = true // full mode (the default)
 			_, got := c.runConfig(cfg)
 			var r MutantResult
 			for _, x := range got {
@@ -374,7 +394,8 @@ func TestRunInfectionCrossPackage(t *testing.T) {
 	}
 }
 
-// infVarModule は、位置を含むブロックがない場所(パッケージ変数の初期化)のミュータントのあるモジュールです。
+// infVarModule is a module with mutants at a site that is in no block (the initializer of a package
+// variable).
 var infVarModule = map[string]string{
 	"go.mod": "module example.com/infvar\n\ngo 1.22\n",
 	"v.go": `package infvar
@@ -393,8 +414,9 @@ func TestB(t *testing.T) {}
 `,
 }
 
-// TestRunInfectionUnknownPosition は、位置を含むブロックがない単位(全テストの u.all)も感染で絞ることを確かめます
-// (記録は位置によらないので)。Tests と AllTests は絞る前のままです。
+// TestRunInfectionUnknownPosition checks that a unit whose position is in no block (u.all, all
+// tests) is narrowed by infection too, because recording does not depend on the position. Tests and
+// AllTests stay as they were before narrowing.
 func TestRunInfectionUnknownPosition(t *testing.T) {
 	parallelRun(t)
 	world := map[string][]*fakeTest{
@@ -424,15 +446,17 @@ func TestRunInfectionUnknownPosition(t *testing.T) {
 	if _, ran := runs["limit >→>="]; ran {
 		t.Error("limit >→>= を実行しました")
 	}
-	// ほかの位置のないミュータントは、両方のテストが感染するので、1 本ずつ両方を実行する(どちらも検出しない)。
+	// Both tests are infected by the other mutants without a position, so both run, one at a time
+	// (neither detects them).
 	if got := runs["limit >→<"]; got != "TestA TestB" {
 		t.Errorf("limit >→<: 実行したテスト %q, want TestA と TestB を 1 本ずつ", got)
 	}
 }
 
-// TestEnvironRecord は、gomutator が起動するテストバイナリの環境から、記録の環境変数(記録のファイルと map の順)を
-// 除くことを確かめます(gomutator を自分に当てたとき、runner のテストの中の gomutator が起動するテストバイナリが、
-// 外側の記録のファイルに違う ID を書かず、外側の順を継がないため)。
+// TestEnvironRecord checks that the environment variables for recording (the recording file and the
+// map order) are removed from the environment of the test binaries that gomutator launches. When
+// gomutator runs on itself, the test binaries launched by the gomutator inside the runner tests
+// must neither write wrong IDs to the outer recording file nor inherit the outer order.
 func TestEnvironRecord(t *testing.T) {
 	t.Setenv("GOMUTATOR_RECORD", "x.txt")
 	t.Setenv("GOMUTATOR_MAPORDER", "asc")
@@ -443,10 +467,11 @@ func TestEnvironRecord(t *testing.T) {
 	}
 }
 
-// expectUninfected は、感染で選ぶ前に実行していたミュータントの数 before(テスト元が 1 つのとき)に対して、印のない
-// 実行したミュータントと、印の付いた(記録でどのテストも感染しなかった。速いテストは実行したかもしれない)ミュータントの
-// 和が before で、印の付いたものはどれも Survived であることを確かめます。起動の回数(TestRuns)はテスト 1 本ずつ
-// なので、ミュータントの数とは別です。
+// expectUninfected takes before, the number of mutants that used to run when tests were not yet
+// selected by infection (with one test source). It checks that the unmarked mutants that ran and
+// the marked mutants (no test was infected while recording; fast tests may still have run) add up
+// to before, and that every marked mutant is Survived. The number of launches (TestRuns) counts
+// each test, so it is not the number of mutants.
 func expectUninfected(t *testing.T, rep *Report, before int) {
 	t.Helper()
 	n, ran := 0, 0
@@ -454,7 +479,7 @@ func expectUninfected(t *testing.T, rep *Report, before int) {
 		switch {
 		case r.Uninfected:
 			n++
-			// 速いテストは感染しなくても実行するので、Narrowed とは限らない(plan)。
+			// Fast tests run even when they are not infected, so Narrowed is not always set (plan).
 			if r.Status != Survived {
 				t.Errorf("%s %s: 印が付いているのに %s", r.Scope, key(r), r.Status)
 			}
@@ -470,9 +495,11 @@ func expectUninfected(t *testing.T, rep *Report, before int) {
 	}
 }
 
-// infRealModule は、本物の go で感染の記録を確かめるモジュールです。パッケージ変数の初期化(位置を含むブロックが
-// ない)、tag のない switch の case の式、短絡評価、テストが自分を再実行した子プロセスの中だけで値が変わる場所
-// (Half。親は Half(0) で通るだけで、子が Half(9) を計算する)を含みます。
+// infRealModule is a module for verifying infection recording with the real go command. It has the
+// initializer of a package variable (in no block), the case expressions of a switch without a tag,
+// short-circuit evaluation, and a site whose value changes only in the child process in which a
+// test re-executes itself (Half: the parent only covers it with Half(0), and the child computes
+// Half(9)).
 var infRealModule = map[string]string{
 	"go.mod": "module example.com/rinf\n\ngo 1.22\n",
 	"rinf.go": `package rinf
@@ -551,8 +578,9 @@ func TestChild(t *testing.T) {
 `,
 }
 
-// TestRunInfectionReal は、本物の go で、感染で選んだ判定が、通るテストをすべて実行した判定(--no-infection)と
-// すべてのミュータントで同じになることと、印が手で導いたミュータントにだけ付くことを確かめます。
+// TestRunInfectionReal checks with the real go command that the verdicts with tests selected by
+// infection equal those with all covering tests run (--no-infection) for every mutant, and that
+// exactly the mutants derived by hand have the mark.
 func TestRunInfectionReal(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -560,9 +588,11 @@ func TestRunInfectionReal(t *testing.T) {
 	parallelRun(t)
 	dir := t.TempDir()
 	writeModule(t, dir, infRealModule)
-	// 速いテストを外さない線引き(fastTestLimit)は切る。切らないと、テストの時間が線引きの前後のどちらになるかで、
-	// 下の「実行が減る」が機械の速さと負荷で揺れる(2026-12-07 に、gomutator 自身に当てた実行で、カバレッジの
-	// 測定と記録の中でこのテストが落ち、runner の全ミュータントを一緒の実行にした)。
+	// Turn off the threshold that keeps fast tests (fastTestLimit). With it, "fewer runs" below
+	// would be flaky: it would depend on which side of the threshold the test times fall, and so on
+	// machine speed and load (when gomutator ran on itself on a small machine, this test failed
+	// during coverage measurement and recording, and every mutant of runner was evaluated with all
+	// tests run together).
 	run := func(noInf bool) *Report {
 		t.Helper()
 		rep, err := Run(context.Background(), Config{Parallel: testParallel, Dir: dir, NoInfection: noInf, keepFast: -1})
@@ -590,14 +620,18 @@ func TestRunInfectionReal(t *testing.T) {
 		}
 	}
 	slices.Sort(uninfected)
-	// 手で導いた、どのテストでも値が変わらないもの(「スコープ 行:元→置換」)。
-	//   - Limit(3 行目): threshold() は 4 なので、>= と != は > と同じ true。
-	//   - Classify: -5、500、50 は境界(0 と 100)を通らないので、x < 0 の <→<= と x > 100 の >→>= は同じ。
-	//     <→!= は 500 と 50 で、>→!= は 50 で値が変わる(-5 では x > 100 は評価されない)。
-	//   - Both(17 行目): a > 0 は a = -1、3 で >→>= が同じ(>→!= は -1 で違う)。b > 0 は a = 3 のときの b = 4 でしか
-	//     評価されない(-1 のときは短絡)ので、>→>= と >→!= が同じ。
-	//   - Add: s := a + b の + → - は 2-3 = -1 で違い、return s のゼロ値も 5 で違う。
-	//   - Half: 親の Half(0) では / → * は同じだが、子の Half(9) で違う(子の感染も同じファイルに足す)。
+	// Derived by hand: the mutants whose value no test changes ("scope line:original→replacement").
+	//   - Limit (line 3): threshold() is 4, so >= and != are true, just like >.
+	//   - Classify: -5, 500 and 50 do not hit the boundaries (0 and 100), so <→<= in x < 0 and >→>=
+	//     in x > 100 give the same value. <→!= changes the value for 500 and 50, and >→!= for 50 (x
+	//     > 100 is not evaluated for -5).
+	//   - Both (line 17): for a > 0, >→>= gives the same value for a = -1 and 3 (>→!= differs for
+	//     -1). b > 0 is evaluated only with b = 4 when a = 3 (-1 short-circuits), so >→>= and >→!=
+	//     give the same value.
+	//   - Add: + → - in s := a + b differs (2-3 = -1), and the zero value for return s differs from
+	//     5.
+	//   - Half: / → * gives the same value for the parent's Half(0) but differs for the child's
+	//     Half(9) (the child's infections are added to the same file).
 	want := []string{
 		"Both 17:>→!=", "Both 17:>→>=", "Both 17:>→>=", "Classify 11:>→>=", "Classify 9:<→<=",
 		"var Limit 3:>→!=", "var Limit 3:>→>=",
@@ -615,14 +649,15 @@ func TestRunInfectionReal(t *testing.T) {
 	}
 }
 
-// TestRunInfectionMarkFirst は、パッケージの先頭のミュータントの印を、2 段目で使い回したあとも保つことと、
-// 感染で絞って出した Killed も --no-infection では使い回さないことを確かめます(実行の添字の配列を
-// 共有していて、ほかのミュータントが検出されると、先頭の印が消えていた)。
+// TestRunInfectionMarkFirst checks that the mark of the first mutant of a package is kept after it
+// is reused in stage 2, and that a Killed obtained with tests narrowed by infection is not reused
+// by --no-infection either (the array of indexes to run was shared, so the mark of the first mutant
+// disappeared when another mutant was detected).
 func TestRunInfectionMarkFirst(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
-	// Pos >→< は Pos の最初のミュータントで、どちらのテストも感染しない。Pos >→<= は TestA だけが感染しない
-	// (TestB だけで実行して検出する)。
+	// Pos >→< is the first mutant of Pos, and neither test is infected by it. Only TestA is not
+	// infected by Pos >→<= (only TestB runs, and it detects the mutant).
 	world["example.com/inf"][0].uninfected = []string{"Pos >→<", "Pos >→<="}
 	world["example.com/inf"][1].uninfected = []string{"Pos >→<"}
 	c := newFakeEnv(t, infModule, world)
@@ -633,7 +668,8 @@ func TestRunInfectionMarkFirst(t *testing.T) {
 	if r := byName(got)["Pos >→<="]; r.Status != Killed || !r.Narrowed || r.Uninfected {
 		t.Errorf("1 回目: Pos >→<= は %s、Narrowed %v、Uninfected %v; want Killed、true、false", r.Status, r.Narrowed, r.Uninfected)
 	}
-	// Neg を書き換えると、Neg のミュータントを実行して検出し、Pos は 2 段目で使い回す。
+	// After Neg is rewritten, the mutants of Neg run and are detected, and Pos is reused in stage
+	// 2.
 	c.edit("inf.go", "x < 0", "x < 0 && true")
 	_, got = c.run()
 	if r := byName(got)["Pos >→<"]; r.Status != Survived || !r.Reused || !r.Uninfected || !r.Narrowed {
@@ -653,16 +689,17 @@ func TestRunInfectionMarkFirst(t *testing.T) {
 	}
 }
 
-// TestRunInfectionLongPattern は、単位のテストが多く、感染したテストを並べた -test.run が長すぎる場合も、1 本ずつ
-// 実行するので、感染しないテストを外せる(印を付ける)ことを確かめます(前の形では、組の正規表現が長すぎると全テストを
-// 実行することになるので、絞らなかった)。
+// TestRunInfectionLongPattern checks that uninfected tests can be dropped (and the mutant marked as
+// narrowed) even when a unit has so many tests that a -test.run listing the infected ones would be
+// too long, because tests run one at a time. In the previous design, a set whose regular expression
+// was too long meant running all tests, so the tests were not narrowed.
 func TestRunInfectionLongPattern(t *testing.T) {
 	parallelRun(t)
 	var tests []*fakeTest
 	for i := 0; len(tests)*100 <= maxRunPattern+100; i++ {
 		tests = append(tests, &fakeTest{name: fmt.Sprintf("TestLess%095d", i), covers: []string{"Less"}, survive: []string{"Less <→<="}})
 	}
-	// 最初のテストだけが Less <→<= に感染しない。残りの組も長すぎる。
+	// Only the first test is not infected by Less <→<=. The remaining set is too long as well.
 	tests[0].uninfected = []string{"Less <→<="}
 	c := newFakeEnv(t, map[string]string{
 		"go.mod":    "module example.com/lp\n\ngo 1.22\n",
@@ -682,8 +719,9 @@ func TestRunInfectionLongPattern(t *testing.T) {
 	}
 }
 
-// TestReadRecord は、記録のファイルの読み方を確かめます。ファイルがなければ、どのミュータントにも感染していない
-// (空の集合)。壊れた行と負の ID は読めない(nil。呼び出し側は絞らない)。
+// TestReadRecord checks how recording files are read. If there is no file, the test was infected by
+// no mutant (empty set). A file with a broken line or a negative ID cannot be read (nil; the caller
+// does not narrow).
 func TestReadRecord(t *testing.T) {
 	dir := t.TempDir()
 	if r := readRecord(filepath.Join(dir, "none.txt")); r == nil || r.infects(instrumentMutant(0)) {
@@ -696,11 +734,11 @@ func TestReadRecord(t *testing.T) {
 	}{
 		{"ok.txt", "3\n130\n64\n", true, []int{3, 64, 130}},
 		{"empty.txt", "", true, nil},
-		{"torn.txt", "3\n13", false, nil}, // 最後の行が改行で終わらない(書きかけ)
+		{"torn.txt", "3\n13", false, nil}, // last line does not end with a newline (partial write)
 		{"broken.txt", "3\n1x\n", false, nil},
 		{"neg.txt", "-1\n", false, nil},
 		{"blank.txt", "3\n\n", false, nil},
-		{"map.txt", "3\nmap\n64\n", true, []int{3, 64}}, // map の行は、包んだ map の range に来たこと
+		{"map.txt", "3\nmap\n64\n", true, []int{3, 64}}, // a map line means a wrapped map range was reached
 		{"maptorn.txt", "3\nma", false, nil},
 	} {
 		p := filepath.Join(dir, tc.name)
@@ -728,9 +766,10 @@ func TestReadRecord(t *testing.T) {
 
 func instrumentMutant(id int) instrument.Mutant { return instrument.Mutant{ID: id} }
 
-// TestRecordTestReal は、本物のテストバイナリで、記録の実行が落ちたときと時間切れのときに nil(どのミュータントにも
-// 感染したとみなす)を返し、通ったときは記録を読む(なければ空の集合)ことを確かめます。map の順(order)は、
-// GOMUTATOR_MAPORDER で渡します(TestOrder は、それを見て書く)。
+// TestRecordTestReal checks with a real test binary that a recording run that fails or times out
+// returns nil (the test is assumed to be infected by every mutant), and that a run that passes
+// returns its recording (an empty set if there is none). The map order (order) is passed in
+// GOMUTATOR_MAPORDER (TestOrder writes depending on it).
 func TestRecordTestReal(t *testing.T) {
 	if testing.Short() {
 		t.Skip("go test -c を実行するので -short では飛ばす")
@@ -780,7 +819,7 @@ func TestHang(t *testing.T) { time.Sleep(time.Hour) }
 		test  string
 		order string
 		ok    bool
-		id    int // 感染したはずの ID(-1 ならなし)
+		id    int // ID that should have infected the test (-1 for none)
 	}{
 		{"TestWrite", "", true, 5},
 		{"TestNone", "", true, -1},
@@ -819,9 +858,10 @@ func TestHang(t *testing.T) { time.Sleep(time.Hour) }
 	}
 }
 
-// TestRunInfectionMarkAfterNoInfection は、--no-infection の回に出した Survived を、既定の回で使い回さずに判定し直し、
-// 「記録では値が変わらない」の印を出すことを確かめます(使い回すと、既定の回なのに印が消えた)。
-// Killed は、どちらの回の記録も使い回します(落ちたテストで裏付けられ、印もない)。
+// TestRunInfectionMarkAfterNoInfection checks that a Survived from a --no-infection run is not
+// reused by a default run but evaluated again, so that the "value unchanged while recording" mark
+// appears (when it was reused, the mark was missing even in a default run). Entries with Killed are
+// reused from either kind of run (they are backed by the failing test and have no mark).
 func TestRunInfectionMarkAfterNoInfection(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()

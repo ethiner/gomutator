@@ -1,5 +1,5 @@
-// Package proctreetest は、テストバイナリを「孫を起こして止まらない子」として起動し、孫が残らないことを
-// 確かめるための手伝いです。テストからだけ使います。
+// Package proctreetest helps tests start the test binary as a child that starts a grandchild and
+// never stops, and check that the grandchild does not survive. It is used only from tests.
 package proctreetest
 
 import (
@@ -16,16 +16,19 @@ const (
 	envPIDFile = "PROCTREETEST_PIDFILE"
 )
 
-// Env は、テストバイナリを子として起動するための環境変数を返します。孫の PID は pidFile に書かれます。
+// Env returns the environment variables for starting the test binary as the child. The PID of the
+// grandchild is written to pidFile.
 func Env(pidFile string) []string {
 	return []string{envRole + "=child", envPIDFile + "=" + pidFile}
 }
 
-// Act は、Env を付けて起動されたテストバイナリの中で呼びます。
-//   - 孫として起こされたなら、自分の PID を書いて止まりません(戻らない)
-//   - 子として起こされたなら、同じ引数で孫を起こし(孫は出力のパイプを引き継ぐ)、孫の PID が書かれてから
-//     true を返します
-//   - どちらでもなければ false を返します
+// Act is called in a test binary started with Env.
+//   - If it was started as the grandchild, it writes its own PID and never stops (it does not
+//     return)
+//   - If it was started as the child, it starts the grandchild with the same arguments (the
+//     grandchild inherits the output pipes) and returns true once the PID of the grandchild has
+//     been written
+//   - Otherwise, it returns false
 func Act() bool {
 	pidFile := os.Getenv(envPIDFile)
 	switch os.Getenv(envRole) {
@@ -53,17 +56,19 @@ func Act() bool {
 	return false
 }
 
-// Grandchild は、孫の PID が書かれるのを見張り、書かれたらすぐ孫のハンドルを取ります。孫が生きているうちに
-// ハンドルを持つので、孫が終わって PID が使い回されても、別のプロセスを孫と取り違えません。
+// Grandchild watches for the PID of the grandchild to be written and opens a handle to the
+// grandchild as soon as it is. Holding a handle while the grandchild is still alive means that
+// another process is not mistaken for it if it exits and its PID is reused.
 type Grandchild struct {
 	ready chan struct{}
 	pid   int
-	proc  *proc // 取れなかったら nil
-	gone  bool  // ハンドルを取る前に、孫がもういなかった
+	proc  *proc // nil if it could not be opened
+	gone  bool  // the grandchild was already gone before the handle was opened
 	err   error
 }
 
-// Watch は pidFile の見張りを始めます。テストの終わりに見張りをやめ、孫が残っていれば止めます。
+// Watch starts watching pidFile. At the end of the test, it stops watching and kills the grandchild
+// if it is still alive.
 func Watch(t testing.TB, pidFile string) *Grandchild {
 	g := &Grandchild{ready: make(chan struct{})}
 	stop := make(chan struct{})
@@ -97,12 +102,14 @@ func Watch(t testing.TB, pidFile string) *Grandchild {
 	return g
 }
 
-// Ready は、孫のハンドルを取ったら(取れなかったときも)閉じます。
+// Ready returns a channel that is closed once the handle to the grandchild has been opened (or
+// could not be opened).
 func (g *Grandchild) Ready() <-chan struct{} {
 	return g.ready
 }
 
-// Gone は、孫が wait までに終わったかを返します。孫の PID が書かれていなければ、テストを止めます。
+// Gone reports whether the grandchild exited within wait. It stops the test if the PID of the
+// grandchild was never written.
 func (g *Grandchild) Gone(t testing.TB, wait time.Duration) bool {
 	t.Helper()
 	select {
@@ -116,7 +123,7 @@ func (g *Grandchild) Gone(t testing.TB, wait time.Duration) bool {
 	return g.gone || g.proc.wait(wait)
 }
 
-// PID は孫の PID です。Ready のあとで使います。
+// PID returns the PID of the grandchild. Use it after Ready.
 func (g *Grandchild) PID() int {
 	return g.pid
 }

@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// TestRunDryRun は、DryRun で、ミュータントの一覧だけを Pending で返し、go env も go list も、ビルドもテストも
-// 起こさず、スナップショットも書かないことを確かめます。
+// TestRunDryRun checks that DryRun only returns the list of mutants, as Pending: it starts no go
+// env, go list, builds or tests, and writes no snapshot.
 func TestRunDryRun(t *testing.T) {
 	parallelRun(t)
 	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "sample"))
@@ -56,11 +56,11 @@ func TestRunDryRun(t *testing.T) {
 	}
 }
 
-// TestRunDryRunSince は、DryRun でも --since で選ぶことを確かめます。git は本物です。
+// TestRunDryRunSince checks that DryRun also selects mutants with --since. It uses the real git.
 func TestRunDryRunSince(t *testing.T) {
 	parallelRun(t)
 	c := fakeSinceRepo(t)
-	cfg := c.config() // ROR だけ
+	cfg := c.config() // ROR only
 	cfg.DryRun, cfg.Since = true, "HEAD"
 	rep, _ := c.runConfig(cfg)
 	if len(rep.Results) != 5 || rep.Total != 20 || rep.Since != "HEAD" {
