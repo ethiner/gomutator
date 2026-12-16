@@ -92,6 +92,10 @@ type MutantResult struct {
 	// noInfection means that the mutant was evaluated in a run that does not select by infection
 	// (Config.NoInfection) (saved to the cache for Survived).
 	noInfection bool
+	// unchecked means, for Survived, that the verdict rests on passes of contended tests that other
+	// tests may have caused, because making them again would have taken too long
+	// (evaluator.recheck).
+	unchecked bool
 	// together means, for Killed, that the test failed when all tests of its test source were run
 	// together in one process, and not when it was run alone. For any other verdict, it means that
 	// for some test source, running all its tests together is part of the evaluation

@@ -169,12 +169,14 @@ type fakeTest struct {
 	// (fakeToolchain.crowd), with or without a mutant active. It stands in for a test that uses a
 	// fixed port. crowdPasses makes it pass with any mutant active in such a launch (a test that
 	// connects to the server that a test in the other launch has started on that port). With both, a
-	// mutant that it detects makes it pass, and it fails otherwise.
-	crowdFails, crowdPasses bool
-	// litters lists the mutants under which a launch of the test leaves something behind, such as a
-	// socket file: the next launch that runs the test, with any mutant, fails and cleans up. It
-	// stands in for a test that cleans up at its end and is killed before that.
-	litters  []string
+	// mutant that it detects makes it pass, and it fails otherwise. crowdWaits makes it wait until the
+	// limit without using the CPU in such a launch with a mutant active (a test that waits for a
+	// request that reached the server of the other launch).
+	crowdFails, crowdPasses, crowdWaits bool
+	// litters makes each launch of the test that is stopped at its limit leave something behind, such
+	// as a file: the next launch that runs the test, with any mutant or none, fails and cleans up.
+	// It stands in for a test that cleans up at its end.
+	litters  bool
 	littered bool // something is left behind now
 	// script gives, for a mutant, what the test does in the first launches with it, one letter for
 	// each: P (passes), F (fails), or S (waits until the limit without using the CPU). After that, the
@@ -829,8 +831,12 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 		}
 		calls := src + " " + t.name + " " + name
 		f.mutantCalls[calls]++
+		littered := t.littered
+		t.littered = false
 		switch n, script := f.mutantCalls[calls], t.script[name]; {
-		case n <= len(script) && script[n-1] == 'S':
+		case littered: // below
+		case n <= len(script) && script[n-1] == 'S', n > len(script) && crowded && t.crowdWaits:
+			t.littered = t.litters
 			return launchResult{status: Timeout, took: timeout}, nil
 		case n <= len(script):
 			v = map[byte]fakeVerdict{'P': fakePass, 'F': fakeFail}[script[n-1]]
@@ -839,10 +845,9 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 		case crowded && t.crowdFails:
 			v = fakeFail
 		}
-		if t.littered {
+		if littered {
 			v = fakeFail
 		}
-		t.littered = slices.Contains(t.litters, name)
 		if t.after != "" && ran[t.after] || t.failsIfDirty && dirty || (t.soloBroken || t.alone) && len(selected) == 1 || t.wrapBroken && f.wrapped[bin] {
 			v = fakeFail // fails regardless of the mutation: order dependency, dirty state, flaky when alone, or wrapping
 		}
@@ -850,6 +855,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 		dirty = (dirty || t.dirties || slices.Contains(t.dirtiesUnder, name)) && !t.cleans
 		switch v {
 		case fakeHang:
+			t.littered = t.litters
 			return launchResult{status: Timeout, took: timeout, cpu: timeout}, nil
 		case fakeFail:
 			if killedBy == "" {

@@ -43,15 +43,15 @@
 //
 // Launches that disturb each other (evaluate.go): tests that use the same fixed port or file, or
 // that depend on timing, can fail, hang, or pass because of another test that is running, and a
-// launch that was killed can leave something behind that makes the next one fail. So a failure
-// counts only if it happens again in a launch with nothing else running, and is discarded if the
-// test passes confirmRuns times instead. This is the same at any parallelism. The passes of a test
-// with such a failure (contention) that happened while others were running are made again for the
-// mutants that survived it, as far as the time allows. A launch that reaches its limit almost
-// without using the CPU is made again once. Alone checks that fail, and recordings that fail while
-// others are running, are made again too, because they decide which tests are run for a mutant and
-// how. Launches that run all tests together always have nothing else running. Warnings name the
-// tests (contentionWarnings).
+// launch that was stopped can leave something behind that makes the next one fail. So a failure, or
+// a launch that reaches its limit almost without using the CPU, counts only if it happens again
+// with nothing else running, and is discarded if the test passes confirmRuns times instead
+// (evaluator.decide). This is the same at any parallelism. The passes of such a test (behavior)
+// that happened while others were running are made again for the mutants that survived it, as far as
+// the time allows. Alone checks that fail, and recordings that fail while others are running, are
+// made again too, because they decide which tests are run for a mutant and how. Launches that run
+// all tests together always have nothing else running. Warnings name the tests
+// (contentionWarnings).
 //
 // Verdicts:
 //   - No covering tests: NoCoverage (nothing is run)
@@ -60,9 +60,9 @@
 //     on reused verdicts)
 //   - A test failed twice, the second time with nothing else running, either alone or when all tests
 //     were run together: Killed
-//   - All launches passed, or their failures were discarded: Survived
-//   - A launch reached its limit (twice, if it hardly used the CPU): Timeout (the whole process
-//     tree is killed)
+//   - All launches passed, or what else they did was discarded: Survived
+//   - A launch reached its limit (if it hardly used the CPU, twice, the second time with nothing else
+//     running): Timeout (the whole process tree is killed)
 //   - The build fails with the mutant embedded: CompileError (not run, and not part of the score)
 //
 // If the switch build fails, the offending mutation site (Site; a comparison, arithmetic, a

@@ -258,7 +258,7 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 			errs = append(errs, one(n))
 			e.rep.RecordRuns++
 			if rec.runs[j.pass] != nil {
-				s.contend(t)
+				s.behavior(t).discarded++
 			}
 		}
 	}
@@ -366,7 +366,7 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 		}
 		e.rep.AloneChecks++
 		if ok[j] {
-			s.contend(t)
+			s.behavior(t).discarded++
 		}
 	}
 	if s.alone == nil {

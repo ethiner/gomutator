@@ -3,6 +3,7 @@ package runner
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -216,7 +217,7 @@ func TestRunLimitSwitchBinary(t *testing.T) {
 				}
 			}
 			for _, name := range []string{"F >→>=", "F >→<", "F >→<="} {
-				if l := fmt.Sprint(c.f.launchLimits(name)); l != "[TestHeavy=35s]" {
+				if l := fmt.Sprint(slices.Compact(c.f.launchLimits(name))); l != "[TestHeavy=35s]" {
 					t.Errorf("%s: launches and limits %s, want [TestHeavy=35s] (3 times the 10s in the switch binary, plus 5 seconds; even if record mode is slow, the mutant's own test source caps it at T, 10s)", name, l)
 				}
 			}

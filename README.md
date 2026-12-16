@@ -236,22 +236,24 @@ Tests that do not pass reliably are handled as follows.
 
 ### Tests that disturb each other
 
-gomutator runs several test binaries at once (`--parallel`). Tests that use the same fixed port or file can then make each other fail, and tests that depend on timing can fail under load. A test that is stopped at its time limit cannot clean up, and what it leaves behind, such as a socket file, can make the next test fail. Such failures say nothing about the mutation, so they do not count. "With nothing else running" below means that gomutator runs no other test binary at that time.
+gomutator runs several test binaries at once (`--parallel`). Tests that use the same fixed port or file can then make each other fail, or wait for each other forever, and tests that depend on timing can fail under load. A test that is stopped at its time limit cannot clean up, and what it leaves behind can make the next test fail. Such failures and timeouts say nothing about the mutation, so gomutator goes to some lengths not to count them. "With nothing else running" below means that gomutator runs no other test binary at that time.
 
 - Each test binary gets an empty temporary directory of its own (`TMPDIR`, or `TMP` and `TEMP` on Windows), which is removed when it exits or is stopped. So tests that use a fixed name there do not collide, and nothing that a test leaves there affects the next one.
 - If a test fails, it is run again with nothing else running. If it fails again, the mutant is Killed. If it passes 3 times in a row, the failure is discarded, and the evaluation of the mutant goes on with the next test.
-- A test whose failure was discarded may also pass only because of others, for example by connecting to a server that another test has started on the same port. For the mutants that survived, the passes of such a test are therefore repeated with nothing else running. This takes at most 10 seconds plus 10% of the time spent on these mutants so far. A warning names the tests for which it would take longer.
-- If a test binary reaches its limit but has used the CPU for less than half of that time, something outside the mutated code may have held it up. It is run again, and only a second timeout counts.
+- The same goes for a test that reaches its limit but has used the CPU for less than half of that time, because something outside the mutated code may have held it up. Only a second such timeout, with nothing else running, counts. A test that used the CPU until its limit is in a loop, which counts at once.
+- If a test is stopped at its limit and fails the next time it is run, this failure does not count. What the test left behind outside its temporary directory may be the reason.
+- A test for which a failure or timeout was discarded may also pass only because of others, for example by connecting to a server that another test has started on the same port. For the mutants that survived, the passes of such a test are therefore repeated with nothing else running. This takes at most 10 seconds plus 10% of the time spent on these mutants so far. A warning names the tests for which it would take longer.
 - Checks with no mutant active that fail are also repeated with nothing else running. A recording that fails is repeated only if other tests were running. Otherwise, the test is simply run for every mutant that it covers.
 
 Failures and timeouts count in the same way with any `--parallel`. Warnings name the tests whose failures or timeouts did not count.
 
 Some cases remain:
 
-- A test that passes because of another one, but never fails because of one, is not noticed. `--parallel 1` avoids this.
+- A test that passes because of another one, but never fails or waits because of one, is not noticed. `--parallel 1` avoids this.
 - gomutator does not know about other programs, such as a development server that uses the same port.
-- If something that a test left behind makes it fail every time from then on, and not just once, the failure happens again. Mutants evaluated after that are then Killed regardless of the mutation.
+- If something that a test left behind outside its temporary directory makes it fail every time from then on, and not just once, mutants evaluated after that are Killed regardless of the mutation.
 - If a mutation makes a test fail only sometimes, the mutant can survive although the test failed once, because the failure has to happen twice.
+- Tests that keep something in the temporary directory for later runs, such as a downloaded file, have to make it again in each launch. The path of the directory is also about 13 characters longer than without gomutator. If a test then fails because the path of a Unix socket has become too long (the limit is about 100 characters), set `TMPDIR` to a directory with a shorter path, such as `/tmp`.
 
 ### Turning off the selection
 
@@ -265,7 +267,7 @@ gomutator itself became faster, because its TestMain is light, but packages with
 
 ### Timeouts and parallelism
 
-The limit applies to one launch of a test binary and is decided from the tests that the launch runs. Because tests are launched one at a time, a single mutant can wait as many times as it has tests to run. A launch that exceeds its limit results in Timeout (counted as detected), except that one that hardly used the CPU is [made again first](#tests-that-disturb-each-other).
+The limit applies to one launch of a test binary and is decided from the tests that the launch runs. Because tests are launched one at a time, a single mutant can wait as many times as it has tests to run. A launch that exceeds its limit results in Timeout (counted as detected), except that one that hardly used the CPU has to [happen twice](#tests-that-disturb-each-other).
 
 - **A launch with a single test:** 3 times the time of that test in the coverage measurement, plus 5 seconds.
   - The measurement runs as many tests at once as when running mutants, so the slowdown under parallel load is included. For a test that failed in the measurement and passed when run alone once more, the longer of the following is used: the time of the failed run, and the time of the retry (which ran without load) multiplied by the number of tests run at once.

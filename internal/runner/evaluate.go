@@ -3,18 +3,18 @@ package runner
 // This file runs the mutants of a batch with the tests of one test source and settles their
 // verdicts.
 //
-// Test binaries that run at the same time can disturb each other: tests that use the same fixed
-// port or file fail, wait for each other, or pass because they reach the server that another one
-// has started, and tests that depend on timing fail under load. A launch that is killed at its limit
-// can also leave something behind, such as a socket file, that makes the next launch of the test
-// fail, even if launches never overlap. None of this has anything to do with the mutation. So a
-// failure only makes a mutant a suspect, at any parallelism. The verdict comes from another launch
-// that has the machine to itself, as far as this run is concerned (a quiet launch).
+// Test binaries that run at the same time can disturb each other: tests that use the same fixed port
+// or file fail, wait for each other, or pass because they reach the server that another one has
+// started, and tests that depend on timing fail under load. A launch that was stopped at its limit
+// can also leave something behind that makes the next launch of the test fail, even if launches
+// never overlap. None of this has anything to do with the mutation. So a launch that fails, or that
+// waits until its limit, only makes a mutant a suspect, at any parallelism. The verdict comes from
+// launches that have the machine to themselves, as far as this run is concerned (quiet launches).
+// The rules are all in decide.
 
 import (
 	"cmp"
 	"context"
-	"errors"
 	"maps"
 	"slices"
 	"sync"
@@ -24,9 +24,9 @@ import (
 	"github.com/ethiner/gomutator/internal/coverage"
 )
 
-// confirmRuns is how many times a test that failed must pass with nothing else running before the
-// failure is discarded. A mutant that makes a test fail with the probability p is then detected with
-// the probability p × (1 − (1 − p)³) instead of p × p.
+// confirmRuns is how many times a test that did not pass must then pass with nothing else running
+// before what happened is discarded. A mutant that makes a test fail with the probability p is then
+// detected with the probability p × (1 − (1 − p)³) instead of p × p.
 const confirmRuns = 3
 
 // recheckFloor and recheckShare limit the time spent on running contended tests again for the
@@ -52,10 +52,9 @@ type evaluation struct {
 	u *runUnit
 	// passes holds the launches that passed, of the first tests of u.pick.
 	passes []testPass
-	// suspect means that the next test of u.pick failed, which has to be confirmed.
-	suspect bool
-	// stall is the launch of the next test that stalled, or nil (evaluator.launch).
-	stall *launch
+	// odd is what the launch of the next test of u.pick did instead of passing, if that does not
+	// settle the verdict by itself (decide). It is Survived if there was no such launch.
+	odd Status
 	// counted means that the mutant was recorded as finished (Progress.mutantDone).
 	counted bool
 }
@@ -70,20 +69,22 @@ type testPass struct {
 // them passed.
 func (e *evaluation) done() bool { return e.r.Status != Survived || len(e.passes) == len(e.u.pick) }
 
+// next returns the first test of u.pick that has not passed yet.
+func (e *evaluation) next() string { return e.u.pick[len(e.passes)] }
+
 // launch is one launch of the test binary with a mutant active.
 type launch struct {
 	launchResult
 	test       string // the test that was run alone, or empty if all tests were run together
 	limit, def time.Duration
-	// again means that the launch does not count and must be made again because it stalled.
-	again bool
 }
 
-// stalled reports whether the launch reached its limit almost without using the CPU. A mutation that
-// makes the code wait forever does that, but so does anything that holds up the process from
-// outside, such as a lock held by another test or a machine that stands still for a moment. (A
-// mutation that loops forever uses the CPU.)
-func (l *launch) stalled() bool { return l.status == Timeout && l.cpu < l.limit/2 }
+// loops reports whether the launch used the CPU until it was stopped at its limit, as a mutation
+// that loops forever does. If it hardly used the CPU, it waited for something. A mutation that makes
+// the code wait forever does that, but so does anything that holds up the process from outside, such
+// as a server that another test has started on the same port, or a machine that stands still for a
+// moment.
+func (l *launch) loops() bool { return l.status == Timeout && l.cpu >= l.limit/2 }
 
 // runMutants runs the elements of results whose indexes are in toRun with the binary of the test
 // source s, fills in Status and KilledBy (and together, for Killed), and returns the number of test
@@ -97,15 +98,12 @@ func (l *launch) stalled() bool { return l.status == Timeout && l.cpu < l.limit/
 // The default limit of a launch is decided from the time of its test (testLimit). This happens in
 // rounds:
 //
-//  1. Up to parallel mutants run at once, each until its tests have passed, one has timed out, or
-//     one has failed.
-//  2. Each failure is then confirmed with nothing else running (confirm). If it does not happen
-//     again, the rest of the tests of the mutant go into the next round.
+//  1. Up to parallel mutants run at once, each until its tests have passed or one has not.
+//  2. Each test that did not pass is then run again with nothing else running (decide), unless it
+//     looped until its limit, which counts by itself (launch.loops). If it does not detect the
+//     mutant after all, the rest of the tests of the mutant go into the next round.
 //
-// A launch that stalled (launch.stalled) is made again in the next round, and only a second timeout
-// counts.
-//
-// The mutants that survived these rounds are then run again, with nothing else running (again):
+// The mutants that survived these rounds are then run again, with nothing else running (decide):
 //
 //   - With the tests that are known by now to be affected by other tests, if other tests were
 //     running when they passed (recheck).
@@ -127,7 +125,7 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 	for j, i := range toRun {
 		r := &results[i]
 		r.Status, r.KilledBy = Survived, ""
-		all[j] = &evaluation{r: r, u: r.unit(s)}
+		all[j] = &evaluation{r: r, u: r.unit(s), odd: Survived}
 	}
 	finished := func(e *evaluation) {
 		if !e.counted {
@@ -152,16 +150,19 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 		if err != nil {
 			return 0, err
 		}
+		for _, e := range todo {
+			if e.odd == Timeout || e.r.Status == Timeout {
+				s.behavior(e.next()).stopped = true
+			}
+		}
 		var next []*evaluation
 		for _, e := range todo {
-			if e.suspect {
-				e.suspect = false
-				t := e.u.pick[len(e.passes)]
-				if err := v.confirm(ctx, e, t); err != nil {
+			if e.odd != Survived {
+				if err := v.decide(ctx, e, e.next(), e.odd); err != nil {
 					return 0, err
 				}
 				if e.r.Status == Survived {
-					e.passes = append(e.passes, testPass{quiet: true})
+					e.passes, e.odd = append(e.passes, testPass{quiet: true}), Survived
 				}
 				settled(e)
 			}
@@ -176,7 +177,7 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 	}
 	for _, e := range all {
 		if e.r.Status == Survived && e.u.together {
-			if err := v.again(ctx, e, ""); err != nil {
+			if err := v.decide(ctx, e, "", Survived); err != nil {
 				return 0, err
 			}
 		}
@@ -186,118 +187,120 @@ func runMutants(ctx context.Context, tc toolchain, s *testSource, results []Muta
 }
 
 // advance runs the tests of e that are left, one at a time, until the verdict is settled, all of
-// them have passed, or something has to wait for the end of the round: a test that failed
-// (e.suspect), or one whose launch has to be made again. quiet means that nothing else is running.
+// them have passed, or one did something that has to be looked at again with nothing else running
+// (e.odd). quiet means that nothing else is running now.
 func (v *evaluator) advance(ctx context.Context, e *evaluation, quiet bool) error {
 	for !e.done() {
-		l, err := v.launch(ctx, e, e.u.pick[len(e.passes)])
+		l, err := v.launch(ctx, e, e.next())
 		switch {
 		case err != nil:
 			return err
-		case l.again:
-			return nil
 		case l.status == Survived:
 			e.passes = append(e.passes, testPass{took: l.took, quiet: quiet})
-		case l.status == Killed:
-			e.suspect = true
-			return nil
-		default:
+		case l.loops():
 			e.settle(v.s, l)
+		default:
+			e.odd = l.status
+			return nil
 		}
 	}
 	return nil
 }
 
-// confirm settles the verdict of e, for which test has failed (or all tests together if test is
-// empty), by running it again with nothing else running. If it passes confirmRuns times, the failure
-// is discarded, the verdict stays open, and the test is remembered as contended.
-func (v *evaluator) confirm(ctx context.Context, e *evaluation, test string) error {
-	for range confirmRuns {
-		l, err := v.quietly(ctx, e, test)
+// decide runs test for e (or all tests together if test is empty), with nothing else running, until
+// it is clear whether it detects the mutant, and settles the verdict of e if it does. odd is what an
+// earlier launch did instead of passing (evaluation.odd), or Survived if there was none.
+//
+//   - A launch that loops until its limit (launch.loops) detects the mutant.
+//   - A launch that fails, or that waits until its limit, detects the mutant if an earlier launch has
+//     done the same.
+//   - However, a failure right after a launch of the same test was stopped does not count. The stopped
+//     launch could not clean up, and what it left behind may be the reason.
+//   - Otherwise, the test does not detect the mutant once it has passed: confirmRuns times since the
+//     last launch that did not pass, or once if there was none. If there was one, the test is
+//     remembered as contended.
+func (v *evaluator) decide(ctx context.Context, e *evaluation, test string, odd Status) error {
+	b := v.s.behavior(test)
+	seen := map[Status]bool{odd: true}
+	suspect := odd != Survived
+	for passes := 0; passes == 0 || suspect && passes < confirmRuns; {
+		l, err := v.launch(ctx, e, test)
 		if err != nil {
 			return err
 		}
-		if l.status != Survived {
+		littered := b.stopped
+		b.stopped = l.status == Timeout
+		switch {
+		case l.status == Survived:
+			passes++
+			continue
+		case l.status == Killed && littered:
+		case seen[l.status], l.loops():
 			e.settle(v.s, l)
 			return nil
+		default:
+			seen[l.status] = true
 		}
+		suspect, passes = true, 0
 	}
-	v.s.contend(test)
-	return nil
-}
-
-// again runs test (or all tests together if test is empty) for e with nothing else running, and
-// settles the verdict of e unless it passes. A failure is confirmed like any other.
-func (v *evaluator) again(ctx context.Context, e *evaluation, test string) error {
-	l, err := v.quietly(ctx, e, test)
-	if err != nil {
-		return err
+	if suspect {
+		b.discarded++
 	}
-	if l.status == Killed {
-		return v.confirm(ctx, e, test)
-	}
-	e.settle(v.s, l)
 	return nil
 }
 
 // recheck runs, for the mutants that survived, the contended tests again that passed while other
-// tests were running (again). A test that fails only because of other tests may also pass only
-// because of them (for example, if it connects to the server that another one has started on the
-// same port).
+// tests were running (decide). A test that fails or waits only because of other tests may also pass
+// only because of them (for example, if it connects to the server that another one has started on
+// the same port).
 //
 // This runs one test binary at a time, so it stops being worth it for slow tests that cover many
 // mutants. The tests are taken from the shortest to the longest total time of these passes, as long
 // as the total fits into budget. For the rest, a warning says that mutants may have been missed
-// (testSource.unchecked).
+// (behavior.unchecked), and these mutants are marked (MutantResult.unchecked).
 func (v *evaluator) recheck(ctx context.Context, all []*evaluation, budget time.Duration) error {
-	passed := map[string][]*evaluation{}
-	cost := map[string]time.Duration{}
-	for _, e := range all {
-		if e.r.Status != Survived {
-			continue
-		}
-		for i, p := range e.passes {
-			if t := e.u.pick[i]; !p.quiet && v.s.isContended(t) {
-				passed[t] = append(passed[t], e)
-				cost[t] += p.took
-			}
-		}
+	type loudPass struct {
+		e *evaluation
+		p *testPass
 	}
-	tests := slices.SortedFunc(maps.Keys(passed), func(a, b string) int {
-		return cmp.Or(cmp.Compare(cost[a], cost[b]), cmp.Compare(a, b))
-	})
-	for _, t := range tests {
-		if budget -= cost[t]; budget < 0 {
-			if v.s.unchecked == nil {
-				v.s.unchecked = map[string]bool{}
+	for {
+		// This is worked out again for each test, because running the one before may have settled
+		// some of the mutants.
+		passes, cost := map[string][]loudPass{}, map[string]time.Duration{}
+		for _, e := range all {
+			for i, t := range e.u.pick[:len(e.passes)] {
+				if p := &e.passes[i]; e.r.Status == Survived && !p.quiet && v.s.isContended(t) {
+					passes[t] = append(passes[t], loudPass{e, p})
+					cost[t] += p.took
+				}
 			}
-			v.s.unchecked[t] = true
-			continue
 		}
-		for _, e := range passed[t] {
-			if e.r.Status != Survived {
-				continue // settled by another test
+		if len(passes) == 0 {
+			return nil
+		}
+		test := slices.MinFunc(slices.Collect(maps.Keys(passes)), func(a, b string) int {
+			return cmp.Or(cmp.Compare(cost[a], cost[b]), cmp.Compare(a, b))
+		})
+		if budget -= cost[test]; budget < 0 {
+			for t, ps := range passes {
+				v.s.behavior(t).unchecked = true
+				for _, p := range ps {
+					p.e.r.unchecked = true
+				}
 			}
-			if err := v.again(ctx, e, t); err != nil {
+			return nil
+		}
+		for _, p := range passes[test] {
+			if err := v.decide(ctx, p.e, test, Survived); err != nil {
 				return err
 			}
+			p.p.quiet = true
 		}
 	}
-	return nil
-}
-
-// quietly is launch for when nothing else is running. It makes a launch that stalled again at once.
-func (v *evaluator) quietly(ctx context.Context, e *evaluation, test string) (launch, error) {
-	l, err := v.launch(ctx, e, test)
-	if err == nil && l.again {
-		l, err = v.launch(ctx, e, test)
-	}
-	return l, err
 }
 
 // launch runs the test binary once with the mutant of e active, with only the test test, or with
-// all tests together if test is empty. If the launch is the first one with these tests to stall, it
-// has to be made again. If that one passes, the stall is remembered for a warning.
+// all tests together if test is empty.
 func (v *evaluator) launch(ctx context.Context, e *evaluation, test string) (launch, error) {
 	v.launches.Add(1)
 	args, def := []string{"-test.failfast"}, togetherLimit(v.s)
@@ -306,18 +309,8 @@ func (v *evaluator) launch(ctx context.Context, e *evaluation, test string) (lau
 	}
 	l := launch{test: test, limit: cmp.Or(v.timeout, def), def: def}
 	var err error
-	if l.launchResult, err = v.tc.runMutant(ctx, v.s.bin, v.s.dir, e.r.Mutant, args, l.limit); err != nil {
-		return launch{}, err
-	}
-	switch {
-	case l.stalled() && e.stall == nil:
-		l.again = true
-		e.stall = &l
-	case l.status == Survived && e.stall != nil:
-		v.s.recovered(*e.stall)
-		e.stall = nil
-	}
-	return l, nil
+	l.launchResult, err = v.tc.runMutant(ctx, v.s.bin, v.s.dir, e.r.Mutant, args, l.limit)
+	return l, err
 }
 
 // settle makes the result of l, a launch with the test source s, the verdict of e.
@@ -342,19 +335,27 @@ func (e *evaluation) settle(s *testSource, l launch) {
 // time.
 func isQuiet(parallel, n int) bool { return min(parallel, n) <= 1 }
 
-// forEach calls f with 0 to n-1, at most parallel of them at once, waits for all of them, and
-// returns their errors.
+// forEach calls f with 0 to n-1, at most parallel of them at once, and waits for them. After an
+// error, it does not start any more of them. It returns the first error.
 func forEach(parallel, n int, f func(i int) error) error {
-	errs := make([]error, n)
+	var failed atomic.Pointer[error]
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	for i := range n {
 		sem <- struct{}{}
+		if failed.Load() != nil {
+			break
+		}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			errs[i] = f(i)
+			if err := f(i); err != nil {
+				failed.CompareAndSwap(nil, &err)
+			}
 		})
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	if err := failed.Load(); err != nil {
+		return *err
+	}
+	return nil
 }
