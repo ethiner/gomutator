@@ -218,7 +218,7 @@ func (f *fakeToolchain) test(pkg, name string) *fakeTest {
 			return t
 		}
 	}
-	panic("偽のテストがありません: " + pkg + " " + name)
+	panic("no such fake test: " + pkg + " " + name)
 }
 
 // takeRuns returns the mutants run since the previous call as a sorted list of "function
@@ -291,13 +291,13 @@ func (f *fakeToolchain) buildCover(ctx context.Context, _, pkgPath string, cover
 	f.coverBuilds = append(f.coverBuilds, pkgPath)
 	if err := ctx.Err(); err != nil {
 		// The real one kills go, so it ends with a nonzero exit code.
-		return fmt.Errorf("%s のカバレッジ用テストバイナリをビルドできませんでした: %w", pkgPath, fakeExit{})
+		return fmt.Errorf("could not build the coverage test binary of %s: %w", pkgPath, fakeExit{})
 	}
 	switch f.coverFail[pkgPath] {
 	case "build":
-		return fmt.Errorf("%s のカバレッジ用テストバイナリをビルドできませんでした: %w", pkgPath, fakeExit{})
+		return fmt.Errorf("could not build the coverage test binary of %s: %w", pkgPath, fakeExit{})
 	case "build-start":
-		return fmt.Errorf("%s のカバレッジ用テストバイナリをビルドできませんでした: go を起動できません", pkgPath)
+		return fmt.Errorf("could not build the coverage test binary of %s: could not start go", pkgPath)
 	}
 	f.covPkgs[out] = pkgPath
 	f.covLinks[out] = slices.Clone(coverPkgs)
@@ -347,7 +347,7 @@ func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out 
 		}
 	}
 	if f.brokenRuntime {
-		errs = append(errs, "ランタイムファイルとテストファイルの識別子が衝突しています")
+		errs = append(errs, "identifiers of the runtime file and a test file collide")
 	}
 	if len(errs) == 0 {
 		f.bins[out] = pkgPath
@@ -358,7 +358,7 @@ func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out 
 		return "", nil
 	}
 	if f.noPos {
-		errs = []string{"位置のないエラー"}
+		errs = []string{"error without a position"}
 	}
 	return "# " + pkgPath + "\n" + strings.Join(errs, "\n") + "\n", fmt.Errorf("%s: %w", pkgPath, errBuildFailed)
 }
@@ -370,18 +370,18 @@ func (f *fakeToolchain) measure(_ context.Context, bin, pkgDir, _ string, parall
 	if parallel < 1 {
 		// The real one would wait on a semaphore of capacity 0 and never launch anything, so fail
 		// here to make it visible.
-		return nil, fmt.Errorf("同時に実行する数が %d です", parallel)
+		return nil, fmt.Errorf("parallelism is %d", parallel)
 	}
 	pkgPath := f.covPkgs[bin]
 	p := f.pkgs[pkgPath]
 	if p == nil {
-		return nil, fmt.Errorf("偽のパッケージがありません: %s", pkgPath)
+		return nil, fmt.Errorf("no such fake package: %s", pkgPath)
 	}
 	switch f.coverFail[pkgPath] {
 	case "list":
-		return nil, fmt.Errorf("テストの一覧を取れませんでした: %w", fakeExit{})
+		return nil, fmt.Errorf("could not list the tests: %w", fakeExit{})
 	case "list-start":
-		return nil, fmt.Errorf("テストの一覧を取れませんでした: テストバイナリを起動できません")
+		return nil, fmt.Errorf("could not list the tests: could not start the test binary")
 	}
 	// If -coverpkg contains a pattern (coverPkgs passes one when joining the linked packages would
 	// be too long), measure every loaded package, like the real one (fake tests only use the
@@ -393,7 +393,7 @@ func (f *fakeToolchain) measure(_ context.Context, bin, pkgDir, _ string, parall
 			continue
 		}
 		if q != "./..." {
-			return nil, fmt.Errorf("偽の -coverpkg に知らないパターンが来ました: %s", q)
+			return nil, fmt.Errorf("unknown pattern for the fake -coverpkg: %s", q)
 		}
 		links = append(links, slices.Sorted(maps.Keys(f.dirs))...)
 	}
@@ -615,11 +615,11 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 		return nil, 0, err
 	}
 	if file == "" {
-		return nil, 0, fmt.Errorf("記録のファイルがありません")
+		return nil, 0, fmt.Errorf("no record file")
 	}
 	src, ok := f.bins[bin]
 	if !ok {
-		return nil, 0, fmt.Errorf("ビルドしていない切り替え用のバイナリです: %s", bin)
+		return nil, 0, fmt.Errorf("switch binary was never built: %s", bin)
 	}
 	key := src + " " + test
 	f.records = append(f.records, key)
@@ -642,7 +642,7 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 		f.naturalCalls[key]++
 		pass = (f.naturalCalls[key]-1)%2 + 1
 	default:
-		return nil, 0, fmt.Errorf("不明な map の順 %q です", order)
+		return nil, 0, fmt.Errorf("unknown map order %q", order)
 	}
 	for _, t := range f.pkgs[src].tests {
 		if t.name != test {
@@ -653,7 +653,7 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 		}
 		return fakeInfections{t: t, src: src, pass: pass}, t.recordTime(), nil
 	}
-	return nil, 0, fmt.Errorf("偽のテストがありません: %s", key)
+	return nil, 0, fmt.Errorf("no such fake test: %s", key)
 }
 
 // mutantName returns "function original→replacement", as written in the rules.
@@ -689,11 +689,11 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 	defer f.mu.Unlock()
 	src, ok := f.bins[bin]
 	if !ok {
-		return 0, "", fmt.Errorf("ビルドしていない切り替え用のバイナリです: %s", bin)
+		return 0, "", fmt.Errorf("switch binary was never built: %s", bin)
 	}
 	p := f.pkgs[src]
 	if p == nil {
-		return 0, "", fmt.Errorf("偽のパッケージがありません: %s", src)
+		return 0, "", fmt.Errorf("no such fake package: %s", src)
 	}
 	var run *regexp.Regexp
 	failfast := false
@@ -704,7 +704,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 		case strings.HasPrefix(a, "-test.run="):
 			run = regexp.MustCompile(strings.TrimPrefix(a, "-test.run="))
 		default:
-			return 0, "", fmt.Errorf("偽のテストバイナリが知らない引数です: %s", a)
+			return 0, "", fmt.Errorf("unknown argument for the fake test binary: %s", a)
 		}
 	}
 	var selected []*fakeTest

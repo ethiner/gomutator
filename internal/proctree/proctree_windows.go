@@ -76,7 +76,7 @@ func start(cmd *exec.Cmd) (*tree, error) {
 		cmd.Process.Kill()
 		cmd.Wait()
 		syscall.CloseHandle(job)
-		return nil, fmt.Errorf("テストのプロセスを Job Object に入れられませんでした: %w", err)
+		return nil, fmt.Errorf("could not assign the test process to a Job Object: %w", err)
 	}
 	return &tree{job: job}, nil
 }
@@ -90,7 +90,7 @@ func (t *tree) stop() {
 func newJob() (syscall.Handle, error) {
 	h, _, err := procCreateJobObjectW.Call(0, 0)
 	if h == 0 {
-		return 0, fmt.Errorf("Job Object を作れませんでした: %w", err)
+		return 0, fmt.Errorf("could not create a Job Object: %w", err)
 	}
 	job := syscall.Handle(h)
 	info := jobExtendedLimit{LimitFlags: jobObjectLimitKillOnJobClose}
@@ -98,7 +98,7 @@ func newJob() (syscall.Handle, error) {
 		uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info))
 	if r == 0 {
 		syscall.CloseHandle(job)
-		return 0, fmt.Errorf("Job Object を設定できませんでした: %w", err)
+		return 0, fmt.Errorf("could not configure the Job Object: %w", err)
 	}
 	return job, nil
 }
@@ -114,7 +114,7 @@ func attach(job syscall.Handle, pid int) error {
 		return err
 	}
 	if status, _, _ := procNtResumeProcess.Call(uintptr(h)); status != 0 {
-		return fmt.Errorf("NtResumeProcess が NTSTATUS 0x%08x を返しました", status)
+		return fmt.Errorf("NtResumeProcess returned NTSTATUS 0x%08x", status)
 	}
 	return nil
 }

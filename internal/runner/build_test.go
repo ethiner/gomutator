@@ -14,11 +14,11 @@ func TestBisect(t *testing.T) {
 		name string
 		bad  []int
 	}{
-		{"原因なし", nil},
-		{"1 つ", []int{6}},
-		{"先頭と末尾", []int{0, 9}},
-		{"複数", []int{2, 3, 7}},
-		{"全部", items},
+		{"no cause", nil},
+		{"one", []int{6}},
+		{"first and last", []int{0, 9}},
+		{"several", []int{2, 3, 7}},
+		{"all", items},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -40,7 +40,7 @@ func TestBisect(t *testing.T) {
 				t.Errorf("bisect = %v, want %v", got, tt.bad)
 			}
 			if calls > 2*len(items)+1 {
-				t.Errorf("ビルドの回数 = %d、多すぎる", calls)
+				t.Errorf("got %d builds, too many", calls)
 			}
 		})
 	}
@@ -57,12 +57,12 @@ func TestBisectInteraction(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Contains(got, 3) || !slices.Contains(got, 4) {
-		t.Errorf("bisect = %v, 3 と 4 を含むはず", got)
+		t.Errorf("bisect = %v, want it to contain 3 and 4", got)
 	}
 }
 
 func TestBisectError(t *testing.T) {
-	want := errors.New("go がない")
+	want := errors.New("go not found")
 	_, err := bisect([]int{1, 2}, func([]int) (bool, error) { return false, want })
 	if !errors.Is(err, want) {
 		t.Errorf("err = %v, want %v", err, want)
@@ -81,7 +81,7 @@ func TestErrorLineRE(t *testing.T) {
 		}
 	}
 	if errorLineRE.MatchString("# example.com/nb [example.com/nb.test]") {
-		t.Error("見出しの行に一致した")
+		t.Error("matched the header line")
 	}
 }
 
@@ -125,7 +125,7 @@ func TestAll(t *testing.T) {
 func runNamedBool(t *testing.T, cfg Config) (*Report, map[string]MutantResult) {
 	t.Helper()
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	dir := t.TempDir()
 	writeModule(t, dir, namedBoolModule)
@@ -149,10 +149,10 @@ func TestRunNamedBoolDefault(t *testing.T) {
 	parallelRun(t)
 	rep, got := runNamedBool(t, Config{Mutators: rorOnly})
 	if len(rep.Results) != 20 || rep.Count(CompileError) != 0 {
-		t.Errorf("ミュータント %d 個、CompileError %d 個, want 20 個と 0 個", len(rep.Results), rep.Count(CompileError))
+		t.Errorf("got %d mutants and %d CompileError, want 20 and 0", len(rep.Results), rep.Count(CompileError))
 	}
 	if rep.Builds != 1 {
-		t.Errorf("ビルドの回数 = %d, want 1", rep.Builds)
+		t.Errorf("got %d builds, want 1", rep.Builds)
 	}
 	// Tests are selected by infection, so a Survived mutant whose value changes in no test does not
 	// run slow tests (20 runs with the earlier method).
@@ -174,7 +174,7 @@ func TestRunNamedBoolDefault(t *testing.T) {
 		}
 	}
 	if k, s := rep.Count(Killed), rep.Count(Survived); k != 16 || s != 4 {
-		t.Errorf("Killed %d、Survived %d, want 16 と 4(スコア 80.0%%)", k, s)
+		t.Errorf("Killed %d, Survived %d, want 16 and 4 (score 80.0%%)", k, s)
 	}
 }
 
@@ -184,18 +184,18 @@ func TestRunNamedBoolDefault(t *testing.T) {
 func checkCompileErrors(t *testing.T, rep *Report, got map[string]MutantResult, reason string) {
 	t.Helper()
 	if len(rep.Results) != 20 {
-		t.Errorf("ミュータントの数 = %d, want 20(4 か所)", len(rep.Results))
+		t.Errorf("got %d mutants, want 20 (4 sites)", len(rep.Results))
 	}
 	if n := rep.Count(CompileError); n != 10 {
-		t.Errorf("CompileError = %d, want 10(2 か所 × 5)", n)
+		t.Errorf("got %d CompileError, want 10 (2 sites × 5)", n)
 	}
 	for _, r := range rep.Results {
 		bad := r.Pos.Line == 5 || (r.Pos.Line == 11 && r.Original == "==")
 		if bad != (r.Status == CompileError) {
-			t.Errorf("%s: %s, CompileError になるのは F と K の a == b だけのはず", key(r), r.Status)
+			t.Errorf("%s: %s, want CompileError only for F and for a == b in K", key(r), r.Status)
 		}
 		if bad && !strings.Contains(r.Reason, reason) {
-			t.Errorf("%s: 理由 = %q, %q を含むはず", key(r), r.Reason, reason)
+			t.Errorf("%s: reason = %q, want it to contain %q", key(r), r.Reason, reason)
 		}
 	}
 	// The comparison on the same line that can be wrapped was evaluated.

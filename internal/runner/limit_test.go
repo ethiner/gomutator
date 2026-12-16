@@ -70,7 +70,7 @@ func TestRunLimitPerLaunch(t *testing.T) {
 		"F >→<=": "[TestFast=8s]",
 	} {
 		if l := fmt.Sprint(c.f.launchLimits(name)); l != want {
-			t.Errorf("%s の起動と上限 %s, want %s(テスト 1 本の時間の 3 倍に 5 秒)", name, l, want)
+			t.Errorf("%s: launches and limits %s, want %s (3 times the time of one test, plus 5 seconds)", name, l, want)
 		}
 	}
 	// --timeout applies the same value to every launch.
@@ -79,7 +79,7 @@ func TestRunLimitPerLaunch(t *testing.T) {
 	cfg.Timeout = 30 * time.Second
 	c.runConfig(cfg)
 	if l := fmt.Sprint(c.f.launchLimits("F >→>=")); l != "[TestFast=30s TestSlow=30s]" {
-		t.Errorf("--timeout 30s: F >→>= の起動と上限 %s, want [TestFast=30s TestSlow=30s]", l)
+		t.Errorf("--timeout 30s: F >→>=: launches and limits %s, want [TestFast=30s TestSlow=30s]", l)
 	}
 }
 
@@ -98,42 +98,42 @@ func TestRunLimitPerLaunchCache(t *testing.T) {
 		cfg.Timeout = timeout
 		return c.runConfig(cfg)
 	}
-	t.Run("既定のあとに既定と--timeout", func(t *testing.T) {
+	t.Run("default, then default and --timeout", func(t *testing.T) {
 		c := newFakeEnv(t, limModule, limWorld())
 		if _, got := run(c, 0); byName(got)["F >→<"].Status != Timeout {
-			t.Fatalf("1 回目: F >→< は %s, want Timeout", byName(got)["F >→<"].Status)
+			t.Fatalf("first run: F >→<: %s, want Timeout", byName(got)["F >→<"].Status)
 		}
 		// Between default runs, the default limit in the entry is taken as this run's value, and
 		// the entry is reused.
 		rep, _ := run(c, 0)
-		expectRuns(t, "2 回目(既定)", rep, 0, 0, 0)
+		expectRuns(t, "second run (default)", rep, 0, 0, 0)
 		// It did not finish in 35s, so it will not finish within a 20s limit either. Reuse it.
 		rep, _ = run(c, 20*time.Second)
-		expectRuns(t, "3 回目(--timeout 20s)", rep, 0, 0, 0)
+		expectRuns(t, "third run (--timeout 20s)", rep, 0, 0, 0)
 		// 40s is longer than 35s, so the entry is not reused, and the mutant runs again (only F
 		// >→<).
 		c.f.takeRuns()
 		rep, got := run(c, 40*time.Second)
 		if rep.TestRuns != 2 || byName(got)["F >→<"].Status != Timeout || byName(got)["F >→<"].Reused {
-			t.Errorf("4 回目(--timeout 40s): 起動 %d 回、F >→< は %s(使い回し %v), want 2 回、実行し直した Timeout",
+			t.Errorf("fourth run (--timeout 40s): %d launches, F >→<: %s (reused %v), want 2 launches and Timeout, run again",
 				rep.TestRuns, byName(got)["F >→<"].Status, byName(got)["F >→<"].Reused)
 		}
 	})
-	t.Run("--timeoutのあとに既定", func(t *testing.T) {
+	t.Run("--timeout, then default", func(t *testing.T) {
 		c := newFakeEnv(t, limModule, limWorld())
 		// TestSlow (10s) does not finish in 9s, so F >→>= is Timeout too.
 		if _, got := run(c, 9*time.Second); byName(got)["F >→>="].Status != Timeout {
-			t.Fatalf("1 回目(--timeout 9s): F >→>= は %s, want Timeout", byName(got)["F >→>="].Status)
+			t.Fatalf("first run (--timeout 9s): F >→>=: %s, want Timeout", byName(got)["F >→>="].Status)
 		}
 		// With the default limit, TestSlow gets 35s and finishes in 10s. The default limit in the
 		// entry (35s) is longer than 9s, so the entry is not reused; the mutant runs again and is
 		// Survived.
 		_, got := run(c, 0)
 		if r := byName(got)["F >→>="]; r.Status != Survived || r.Reused {
-			t.Errorf("2 回目(既定): F >→>= は %s(使い回し %v), want 実行し直した Survived", r.Status, r.Reused)
+			t.Errorf("second run (default): F >→>=: %s (reused %v), want Survived, run again", r.Status, r.Reused)
 		}
 		if r := byName(got)["F >→<"]; r.Status != Timeout || r.Reused {
-			t.Errorf("2 回目(既定): F >→< は %s(使い回し %v), want 実行し直した Timeout", r.Status, r.Reused)
+			t.Errorf("second run (default): F >→<: %s (reused %v), want Timeout, run again", r.Status, r.Reused)
 		}
 	})
 }
@@ -171,7 +171,7 @@ func TestRunLimitTogether(t *testing.T) {
 		c.runConfig(cfg)
 		want := fmt.Sprintf("[*=%v]", tc.want)
 		if l := fmt.Sprint(c.f.launchLimits("Pos >→<")); l != want {
-			t.Errorf("並列 %d、--timeout %v: Pos >→< の起動と上限 %s, want %s", tc.parallel, tc.timeout, l, want)
+			t.Errorf("parallel %d, --timeout %v: Pos >→<: launches and limits %s, want %s", tc.parallel, tc.timeout, l, want)
 		}
 	}
 }
@@ -199,12 +199,12 @@ func TestRunLimitSwitchBinary(t *testing.T) {
 		noInf, recordFail bool
 		recordTook        time.Duration
 	}{
-		{"記録の時間", false, false, 0},
-		{"単独の確かめの時間(記録が落ちた)", false, true, 0},
-		{"単独の確かめの時間(--no-infection)", true, false, 0},
+		{"recording time", false, false, 0},
+		{"alone check time (recording failed)", false, true, 0},
+		{"alone check time (--no-infection)", true, false, 0},
 		// Record mode takes 40s, but this is the mutant's own test source, so the time is capped at
 		// T, the time of the baseline run (10s).
-		{"記録のモードが重い", false, false, 40 * time.Second},
+		{"slow record mode", false, false, 40 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			world := map[string][]*fakeTest{"example.com/lim": {
@@ -224,7 +224,7 @@ func TestRunLimitSwitchBinary(t *testing.T) {
 			}
 			for _, name := range []string{"F >→>=", "F >→<", "F >→<="} {
 				if l := fmt.Sprint(c.f.launchLimits(name)); l != "[TestHeavy=35s]" {
-					t.Errorf("%s の起動と上限 %s, want [TestHeavy=35s](切り替え用のバイナリの 10 秒の 3 倍に 5 秒。記録のモードが重くても、自分のテスト元では T の 10 秒で抑える)", name, l)
+					t.Errorf("%s: launches and limits %s, want [TestHeavy=35s] (3 times the 10s in the switch binary, plus 5 seconds; even if record mode is slow, the mutant's own test source caps it at T, 10s)", name, l)
 				}
 			}
 		})
@@ -258,7 +258,7 @@ func TestRunLimitSwitchBinaryCross(t *testing.T) {
 		t.Errorf("b.Pos >→>=: %s(%s), want Killed(e2e.TestZero)", r.Status, r.KilledBy)
 	}
 	if l := fmt.Sprint(c.f.launchLimits("Pos >→>=")); !strings.HasPrefix(l, "[TestSign=2m5s ") {
-		t.Errorf("Pos >→>= の起動と上限 %s, want a.TestSign は 125 秒(記録のモードの 40 秒の 3 倍に 5 秒。ほかのテスト元は T で抑えない)", l)
+		t.Errorf("Pos >→>=: launches and limits %s, want 125s for a.TestSign (3 times the 40s in record mode, plus 5 seconds; other test sources are not capped at T)", l)
 	}
 }
 
@@ -293,10 +293,10 @@ func TestRunLimitCrossTogether(t *testing.T) {
 		}
 	}
 	if r.Status != Survived {
-		t.Errorf("b.Pos >→>=: %s(%s), want Survived(e2e の一緒の起動が時間切れに化けない)", r.Status, r.KilledBy)
+		t.Errorf("b.Pos >→>=: %s(%s), want Survived (the launch that runs all e2e tests together must not turn into Timeout)", r.Status, r.KilledBy)
 	}
 	if l := fmt.Sprint(c.f.launchLimits("Pos >→>=")); !strings.HasSuffix(l, " *=35s]") {
-		t.Errorf("Pos >→>= の起動と上限 %s, want e2e の一緒の起動は 35 秒(T の 10 秒の 3 倍に 5 秒)", l)
+		t.Errorf("Pos >→>=: launches and limits %s, want 35s for the launch that runs all e2e tests together (3 times T, 10s, plus 5 seconds)", l)
 	}
 }
 
@@ -312,35 +312,35 @@ func TestSwitchTook(t *testing.T) {
 	s := &testSource{cov: &coverage.Map{Tests: []string{"TestA"}, Durations: map[string]time.Duration{"TestA": time.Second}},
 		rec: map[string]*testRecord{"TestA": rec}}
 	if got, want := s.switchTook("TestA"), 4*time.Second; got != want {
-		t.Errorf("記録だけ: %v, want %v(通った回のいちばん短いもの)", got, want)
+		t.Errorf("recording only: %v, want %v (the shortest one that succeeded)", got, want)
 	}
 	if got, want := testLimit(s, "TestA", false), 3*4*time.Second+5*time.Second; got != want {
-		t.Errorf("上限: %v, want %v(測った 1 秒より長い 4 秒の 3 倍に 5 秒)", got, want)
+		t.Errorf("limit: %v, want %v (3 times 4s, which is longer than the measured 1s, plus 5 seconds)", got, want)
 	}
 	if got, want := testLimit(s, "TestA", true), 3*4*time.Second+5*time.Second; got != want {
-		t.Errorf("自分のテスト元で T がない: %v, want %v(T で抑えない)", got, want)
+		t.Errorf("own test source without T: %v, want %v (not capped at T)", got, want)
 	}
 	s.baselined, s.took = true, 3*time.Second
 	if got, want := testLimit(s, "TestA", true), 3*3*time.Second+5*time.Second; got != want {
-		t.Errorf("自分のテスト元で T が 3 秒: %v, want %v(4 秒を T の 3 秒で抑える)", got, want)
+		t.Errorf("own test source with T = 3s: %v, want %v (4s capped at T, 3s)", got, want)
 	}
 	if got, want := testLimit(s, "TestA", false), 3*4*time.Second+5*time.Second; got != want {
-		t.Errorf("ほかのテスト元で T が 3 秒: %v, want %v(ほかのテスト元は T で抑えない)", got, want)
+		t.Errorf("other test source with T = 3s: %v, want %v (other test sources are not capped at T)", got, want)
 	}
 	s.took = 500 * time.Millisecond
 	if got, want := testLimit(s, "TestA", true), 3*time.Second+5*time.Second; got != want {
-		t.Errorf("自分のテスト元で T が測った時間より短い: %v, want %v(測った 1 秒は下回らない)", got, want)
+		t.Errorf("own test source with T shorter than the measured time: %v, want %v (not below the measured 1s)", got, want)
 	}
 	s.baselined, s.took = false, 0
 	s.alone, s.aloneTook = map[string]bool{"TestA": false}, map[string]time.Duration{"TestA": 2 * time.Second}
 	if got, want := s.switchTook("TestA"), 4*time.Second; got != want {
-		t.Errorf("単独の確かめが落ちた: %v, want %v(落ちた確かめは使わない)", got, want)
+		t.Errorf("alone check failed: %v, want %v (a failed check is not used)", got, want)
 	}
 	s.alone["TestA"] = true
 	if got, want := s.switchTook("TestA"), 2*time.Second; got != want {
-		t.Errorf("単独の確かめも通った: %v, want %v", got, want)
+		t.Errorf("alone check passed too: %v, want %v", got, want)
 	}
 	if got, want := (&testSource{cov: s.cov}).switchTook("TestA"), time.Duration(0); got != want {
-		t.Errorf("記録も確かめもない: %v, want 0", got)
+		t.Errorf("neither recording nor alone check: %v, want 0", got)
 	}
 }

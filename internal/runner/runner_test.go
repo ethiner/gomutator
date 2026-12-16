@@ -46,7 +46,7 @@ func snapshot(t *testing.T, dir string) map[string][32]byte {
 // testdata/sample/README.md.
 func TestRunSample(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	parallelRun(t)
 	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "sample"))
@@ -61,7 +61,7 @@ func TestRunSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rep.Builds != 1 || rep.CoverBuilds != 1 {
-		t.Errorf("ビルドの回数 = %d(カバレッジ用 %d), want どちらも 1(パッケージは 1 つ)", rep.Builds, rep.CoverBuilds)
+		t.Errorf("got %d builds and %d coverage builds, want 1 of each (there is one package)", rep.Builds, rep.CoverBuilds)
 	}
 	// Even when the cache environment and the hashes come from the real go env and go list, nothing
 	// runs if nothing changed.
@@ -70,17 +70,17 @@ func TestRunSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	if again.Builds != 0 || again.CoverBuilds != 0 || again.TestRuns != 0 || again.Reused != len(rep.Results) {
-		t.Errorf("2 回目: ビルド %d 回(カバレッジ用 %d 回)、実行 %d 回、使い回し %d; want 0、0、0、%d",
+		t.Errorf("second run: %d builds, %d coverage builds, %d test runs, %d reused; want 0, 0, 0, %d",
 			again.Builds, again.CoverBuilds, again.TestRuns, again.Reused, len(rep.Results))
 	}
 	if len(rep.Results) != 20 {
-		t.Errorf("ミュータントの数 = %d, want 20(比較 4 か所 × 置換 5 種類)", len(rep.Results))
+		t.Errorf("got %d mutants, want 20 (4 comparisons × 5 replacements)", len(rep.Results))
 	}
 	// Each mutant is evaluated only with the tests that cover its function.
 	testsByLine := map[int]string{8: "TestClamp", 11: "TestClamp", 19: "TestIsAdult", 24: "TestDiscount"}
 	for _, r := range rep.Results {
 		if got := strings.Join(r.Tests, ","); r.AllTests || got != testsByLine[r.Pos.Line] {
-			t.Errorf("%s: 実行したテスト = %q (全テスト=%v), want %q", key(r), got, r.AllTests, testsByLine[r.Pos.Line])
+			t.Errorf("%s: tests run = %q (all tests = %v), want %q", key(r), got, r.AllTests, testsByLine[r.Pos.Line])
 		}
 	}
 	// The mutations listed in the README table.
@@ -105,17 +105,17 @@ func TestRunSample(t *testing.T) {
 	}
 	for k := range want {
 		if !seen[k] {
-			t.Errorf("ミュータント %s がありません", k)
+			t.Errorf("mutant %s is missing", k)
 		}
 	}
 
 	after := snapshot(t, dir)
 	if len(before) != len(after) {
-		t.Errorf("ファイルの数が変わりました: %d → %d", len(before), len(after))
+		t.Errorf("the number of files changed: %d -> %d", len(before), len(after))
 	}
 	for path, h := range before {
 		if after[path] != h {
-			t.Errorf("%s が書き換えられたか、消えました", path)
+			t.Errorf("%s was modified or removed", path)
 		}
 	}
 }
@@ -129,7 +129,7 @@ func TestRunSample(t *testing.T) {
 // TestRunLoopsAndAssign (it waits until the limit, so there is none here).
 func TestRunTricky(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	parallelRun(t)
 	dir := t.TempDir()
@@ -141,7 +141,7 @@ type Name string
 
 type Box struct{ N int }
 
-// Big はパッケージ変数の初期化で比較を使う。
+// Big uses a comparison in a package variable initializer.
 var Big = limit > 100
 
 var limit = 1000
@@ -153,14 +153,14 @@ func b2i(b bool) int {
 	return 0
 }
 
-// Nested は入れ子の比較。
+// Nested is a nested comparison.
 func Nested(a, b, c int) bool { return b2i(a < b) < c }
 
 func (x Box) Less(y Box) bool { return x.N < y.N }
 
 func Before(a, b Name) bool { return a < b }
 
-// Steps は i < n を i != n にすると、n が奇数のとき止まらない(テストは偶数で呼ぶ)。
+// Steps never finishes for an odd n if i < n becomes i != n (the test calls it with an even n).
 func Steps(n int) int {
 	k := 0
 	for i := 0; i < n; i += 2 {
@@ -169,10 +169,10 @@ func Steps(n int) int {
 	return k
 }
 
-// Unused はどのテストからも呼ばれない。
+// Unused is not called by any test.
 func Unused(a, b int) bool { return a < b }
 
-// Sign は switch の case で比較を使う。
+// Sign uses a comparison in a switch case.
 func Sign(x int) int {
 	switch {
 	case x < 0:
@@ -237,12 +237,12 @@ func BenchmarkSteps(b *testing.B) {
 	}
 	// notest has no test files, so it is not built.
 	if rep.Builds != 1 || rep.CoverBuilds != 1 {
-		t.Errorf("ビルドの回数 = %d(カバレッジ用 %d), want どちらも 1", rep.Builds, rep.CoverBuilds)
+		t.Errorf("got %d builds and %d coverage builds, want 1 of each", rep.Builds, rep.CoverBuilds)
 	}
 	// tricky has 8 comparisons (Big, 2 in Nested, Less, Before, Steps, Unused, Sign), and notest
 	// has 1.
 	if len(rep.Results) != 45 {
-		t.Errorf("ミュータントの数 = %d, want 45", len(rep.Results))
+		t.Errorf("got %d mutants, want 45", len(rep.Results))
 	}
 	// NoCoverage is the 5 mutants of Unused and the 5 of notest; the others run.
 	if n := rep.Count(NoCoverage); n != 10 {
@@ -306,11 +306,11 @@ func TestHelperProcess(t *testing.T) {
 	proctreetest.Act()
 	switch os.Getenv("GOMUTATOR_HELPER") {
 	case "":
-		t.Skip("子プロセスとして起動されたときだけ動く")
+		t.Skip("only runs when launched as a child process")
 	case "sleep":
 		time.Sleep(time.Minute)
 	case "fail":
-		t.Fatal("わざと失敗")
+		t.Fatal("failing on purpose")
 	case "pass":
 	}
 }
@@ -337,10 +337,10 @@ func TestExecTest(t *testing.T) {
 				t.Fatal(err)
 			}
 			if got != tt.want || killer != tt.wantKiller {
-				t.Errorf("判定 = %s(%q), want %s(%q)", got, killer, tt.want, tt.wantKiller)
+				t.Errorf("verdict = %s(%q), want %s(%q)", got, killer, tt.want, tt.wantKiller)
 			}
 			if d := time.Since(start); d > 30*time.Second {
-				t.Errorf("%v かかりました。時間切れでプロセスが終了していないかもしれません", d)
+				t.Errorf("took %v; the process may not have been killed on timeout", d)
 			}
 		})
 	}
@@ -372,15 +372,15 @@ func TestExecTestStopsGrandchild(t *testing.T) {
 			got, _, err := execTest(ctx, os.Args[0], t.TempDir(), []string{"-test.run=^TestHelperProcess$"}, env, 2*time.Minute)
 			switch {
 			case mode == "pass" && (err != nil || got != Survived):
-				t.Errorf("判定 = %s, err = %v, want Survived", got, err)
+				t.Errorf("verdict = %s, err = %v, want Survived", got, err)
 			case mode == "sleep" && !errors.Is(err, context.Canceled):
 				t.Errorf("err = %v, want context.Canceled", err)
 			}
 			if d := time.Since(start); d > time.Minute {
-				t.Errorf("%v かかりました。孫を止めずに出力を待っています", d)
+				t.Errorf("took %v; waiting for the output without killing the grandchild", d)
 			}
 			if !g.Gone(t, 5*time.Second) {
-				t.Errorf("孫(PID %d)が残っています", g.PID())
+				t.Errorf("the grandchild (PID %d) is still running", g.PID())
 			}
 		})
 	}
@@ -397,11 +397,11 @@ func TestEnviron(t *testing.T) {
 		return false
 	}
 	if env := environ(-1); has(env, instrument.EnvActive+"=7") {
-		t.Errorf("親の %s が残っています", instrument.EnvActive)
+		t.Errorf("the parent's %s is still set", instrument.EnvActive)
 	}
 	env := environ(3)
 	if !has(env, instrument.EnvActive+"=3") || has(env, instrument.EnvActive+"=7") {
-		t.Errorf("%s=3 だけが入っているはず", instrument.EnvActive)
+		t.Errorf("want only %s=3 to be set", instrument.EnvActive)
 	}
 }
 

@@ -65,7 +65,7 @@ func TestPos(t *testing.T) {
 // recording passes for TestFirstBig, 2 for TestPos).
 func TestRunMapOrderFirstBig(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go build を使う")
+		t.Skip("runs go build")
 	}
 	parallelRun(t)
 	dir := t.TempDir()
@@ -82,14 +82,14 @@ func TestRunMapOrderFirstBig(t *testing.T) {
 			}
 			found = true
 			if r.Uninfected || r.Status != Killed && r.Status != Survived {
-				t.Errorf("%d 回目: v > 10 → v != 10 が %s、Uninfected %v; want 実行した Survived か Killed", i+1, r.Status, r.Uninfected)
+				t.Errorf("run %d: v > 10 → v != 10 is %s, Uninfected %v; want Survived or Killed from actual runs", i+1, r.Status, r.Uninfected)
 			}
 		}
 		if !found {
-			t.Fatalf("v > 10 → v != 10 がありません")
+			t.Fatalf("no mutant v > 10 → v != 10")
 		}
 		if rep.RecordRuns != recordPasses+2 || rep.RecordSkips != 2 {
-			t.Errorf("記録 %d 回、省いた回 %d, want %d と 2(TestFirstBig を 4 回、TestPos を 2 回)", rep.RecordRuns, rep.RecordSkips, recordPasses+2)
+			t.Errorf("recording runs %d, skipped %d; want %d and 2 (4 for TestFirstBig, 2 for TestPos)", rep.RecordRuns, rep.RecordSkips, recordPasses+2)
 		}
 	}
 }
@@ -120,7 +120,7 @@ func TestCaller(t *testing.T) {
 	each(map[string]int{"a": 1}, func(string) {
 		pc, _, _, _ := runtime.Caller(1)
 		if name := runtime.FuncForPC(pc).Name(); name != "example.com/caller.each" {
-			t.Fatalf("呼び出し元 = %s", name)
+			t.Fatalf("caller = %s", name)
 		}
 	})
 }
@@ -137,7 +137,7 @@ func TestPos(t *testing.T) {
 // the package is unwrapped and rebuilt, and evaluation goes on with a warning instead of stopping.
 func TestRunMapRangeFallback(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go build を使う")
+		t.Skip("runs go build")
 	}
 	parallelRun(t)
 	dir := t.TempDir()
@@ -147,11 +147,11 @@ func TestRunMapRangeFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rep.Count(Killed) == 0 {
-		t.Errorf("Pos のミュータントを 1 つも検出していません: %+v", rep.Results)
+		t.Errorf("no mutant of Pos was detected: %+v", rep.Results)
 	}
-	want := "example.com/caller のテストは、map の range を包むと変異なしの実行で落ちたので、example.com/caller の map の range を包まずにビルドし直しました"
+	want := "example.com/caller: the tests failed with no mutant active when map ranges were wrapped, so the test binary was rebuilt without wrapping example.com/caller's map ranges"
 	if len(rep.Warnings) != 1 || !strings.HasPrefix(rep.Warnings[0], want) {
-		t.Errorf("警告 = %q, want %q で始まる 1 つ", rep.Warnings, want)
+		t.Errorf("warnings = %q, want one that starts with %q", rep.Warnings, want)
 	}
 }
 
@@ -174,7 +174,7 @@ type unwrapTC struct {
 
 func (u *unwrapTC) buildSwitch(_ context.Context, _, _, overlay, out string) (string, error) {
 	if u.failBuild {
-		return "", fmt.Errorf("偽のビルドの失敗")
+		return "", fmt.Errorf("fake build failure")
 	}
 	b, err := os.ReadFile(overlay)
 	if err != nil {
@@ -217,7 +217,7 @@ func (u *unwrapTC) baseline(_ context.Context, bin, _ string, _ []string) (time.
 // are restored, so that packages built later do not silently lose their wrapping.
 func TestUnwrapMapRanges(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go list を使う")
+		t.Skip("runs go list")
 	}
 	parallelRun(t)
 	dir := t.TempDir()
@@ -246,19 +246,19 @@ func TestUnwrapMapRanges(t *testing.T) {
 		err = e.baseline(context.Background(), s)
 		if !always {
 			if err != nil || !s.baselined || !strings.Contains(s.bin, "nomap0") || in.MapRanges() != 0 || len(b.mapWarnings) != 1 {
-				t.Errorf("包みのせいで落ちる: err %v、bin %s、残りの包み %d、警告 %q", err, s.bin, in.MapRanges(), b.mapWarnings)
+				t.Errorf("fails because of wrapping: err %v, bin %s, remaining wrapped ranges %d, warnings %q", err, s.bin, in.MapRanges(), b.mapWarnings)
 			}
 			continue
 		}
 		if err == nil || s.baselineErr == nil || s.bin != "orig" || in.MapRanges() != 1 || len(b.mapWarnings) != 0 {
-			t.Errorf("包みと関係なく落ちる: err %v、bin %s、残りの包み %d、警告 %q", err, s.bin, in.MapRanges(), b.mapWarnings)
+			t.Errorf("fails regardless of wrapping: err %v, bin %s, remaining wrapped ranges %d, warnings %q", err, s.bin, in.MapRanges(), b.mapWarnings)
 		}
 		// The rebuild is unwrapped, and the overlay wraps again after the wrapping is restored.
 		if !slices.Equal(tc.builds, []bool{false}) {
-			t.Errorf("ビルドの包み = %v, want [false]", tc.builds)
+			t.Errorf("wrapping of the builds = %v, want [false]", tc.builds)
 		}
 		if _, err := tc.buildSwitch(context.Background(), dir, s.path, b.overlay, "after"); err != nil || !tc.wrapped["after"] {
-			t.Errorf("戻したあとの overlay が包んでいません(err %v)", err)
+			t.Errorf("the restored overlay does not wrap (err %v)", err)
 		}
 	}
 }
@@ -297,7 +297,7 @@ var unwrapModule = map[string]string{
 // showed (the same as for a package with nothing wrapped; flakiness does not pass silently).
 func TestUnwrapMapRangesFlaky(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go list を使う")
+		t.Skip("runs go list")
 	}
 	parallelRun(t)
 	tc := &unwrapTC{flaky: 1, wrapped: map[string]bool{"orig": false}}
@@ -305,7 +305,7 @@ func TestUnwrapMapRangesFlaky(t *testing.T) {
 	s := &testSource{path: "example.com/unwrap", dir: dir, bin: "orig"}
 	err := e.baseline(context.Background(), s)
 	if err == nil || s.baselined || s.baselineErr == nil || s.bin != "orig" || in.MapRanges() != 1 || len(e.b.mapWarnings) != 0 {
-		t.Errorf("揺れ: err %v、通った %v、bin %s、残りの包み %d、警告 %q", err, s.baselined, s.bin, in.MapRanges(), e.b.mapWarnings)
+		t.Errorf("flaky: err %v, passed %v, bin %s, remaining wrapped ranges %d, warnings %q", err, s.baselined, s.bin, in.MapRanges(), e.b.mapWarnings)
 	}
 }
 
@@ -316,7 +316,7 @@ func TestUnwrapMapRangesFlaky(t *testing.T) {
 // active, and produce results with the test source dropped.
 func TestUnwrapMapRangesBuildFails(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go list を使う")
+		t.Skip("runs go list")
 	}
 	parallelRun(t)
 	tc := &unwrapTC{failBuild: true, wrapped: map[string]bool{"orig": true}}
@@ -324,7 +324,7 @@ func TestUnwrapMapRangesBuildFails(t *testing.T) {
 	s := &testSource{path: "example.com/unwrap", dir: dir, bin: "orig"}
 	bad, err := e.baselineTests(context.Background(), s, []int{0})
 	if err == nil || bad != nil || s.baselineErr != nil || s.baselineWarning != "" || s.bin != "orig" || in.MapRanges() != 1 {
-		t.Errorf("ビルドの失敗: bad %v、err %v、覚えたエラー %v、bin %s、残りの包み %d", bad, err, s.baselineErr, s.bin, in.MapRanges())
+		t.Errorf("build failure: bad %v, err %v, remembered error %v, bin %s, remaining wrapped ranges %d", bad, err, s.baselineErr, s.bin, in.MapRanges())
 	}
 }
 
@@ -334,7 +334,7 @@ func TestUnwrapMapRangesBuildFails(t *testing.T) {
 // nothing left to unwrap, so the source used to be dropped as one that fails with no mutant active.
 func TestUnwrapMapRangesStaleBin(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go list を使う")
+		t.Skip("runs go list")
 	}
 	parallelRun(t)
 	files := map[string]string{
@@ -350,10 +350,10 @@ func TestUnwrapMapRangesStaleBin(t *testing.T) {
 	a := &testSource{path: "example.com/stale/a", dir: dir, bin: "binA", index: 1}
 	b := &testSource{path: "example.com/stale/b", dir: dir, bin: "binB", index: 2}
 	if err := e.baseline(context.Background(), a); err != nil || !a.baselined || in.MapRanges() != 0 {
-		t.Fatalf("a: err %v、通った %v、残りの包み %d", err, a.baselined, in.MapRanges())
+		t.Fatalf("a: err %v, passed %v, remaining wrapped ranges %d", err, a.baselined, in.MapRanges())
 	}
 	if err := e.baseline(context.Background(), b); err != nil || !b.baselined || b.bin == "binB" {
-		t.Errorf("b: err %v、通った %v、bin %s", err, b.baselined, b.bin)
+		t.Errorf("b: err %v, passed %v, bin %s", err, b.baselined, b.bin)
 	}
 }
 
@@ -397,7 +397,7 @@ func TestSafe(t *testing.T) {
 // baseline run).
 func TestRunMapRangeRecover(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go build を使う")
+		t.Skip("runs go build")
 	}
 	parallelRun(t)
 	dir := t.TempDir()
@@ -413,11 +413,11 @@ func TestRunMapRangeRecover(t *testing.T) {
 		}
 		n++
 		if r.Status != Survived {
-			t.Errorf("b != 0 → b %s 0 = %s, want Survived(recover して -1 を返す)", r.Replacement, r.Status)
+			t.Errorf("b != 0 → b %s 0 = %s, want Survived (recovers and returns -1)", r.Replacement, r.Status)
 		}
 	}
 	if n == 0 {
-		t.Fatalf("b != 0 のミュータントがありません(%d 個)", len(rep.Results))
+		t.Fatalf("no mutants of b != 0 (%d in total)", len(rep.Results))
 	}
 }
 
@@ -426,7 +426,7 @@ func TestRunMapRangeRecover(t *testing.T) {
 // remembered as a test failure (s.baselineErr is not kept).
 func TestUnwrapMapRangesUndoFails(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go list を使う")
+		t.Skip("runs go list")
 	}
 	parallelRun(t)
 	tc := &unwrapTC{always: true, wrapped: map[string]bool{"orig": true}}
@@ -445,6 +445,6 @@ func TestUnwrapMapRangesUndoFails(t *testing.T) {
 	s := &testSource{path: "example.com/unwrap", dir: dir, bin: "orig"}
 	bad, err := e.baselineTests(context.Background(), s, []int{0})
 	if err == nil || bad != nil || s.baselineErr != nil || s.baselineWarning != "" || s.bin != "orig" {
-		t.Errorf("戻すときの失敗: bad %v、err %v、覚えたエラー %v、bin %s", bad, err, s.baselineErr, s.bin)
+		t.Errorf("failure while restoring: bad %v, err %v, remembered error %v, bin %s", bad, err, s.baselineErr, s.bin)
 	}
 }

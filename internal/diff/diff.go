@@ -48,19 +48,19 @@ func (c *Changes) Intersects(file string, start, end int) bool {
 // not depend on the user's git configuration.
 func Changed(ctx context.Context, dir, ref string) (*Changes, error) {
 	if ref == "" || strings.HasPrefix(ref, "-") {
-		return nil, fmt.Errorf("--since の値が正しくありません: %q", ref)
+		return nil, fmt.Errorf("invalid --since value: %q", ref)
 	}
 	if _, err := git(ctx, dir, "rev-parse", "--is-inside-work-tree"); err != nil {
-		return nil, fmt.Errorf("%s は git のリポジトリの中ではありません: %w", dir, err)
+		return nil, fmt.Errorf("%s is not inside a git repository: %w", dir, err)
 	}
 	commit, err := git(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 	if err != nil {
-		return nil, fmt.Errorf("--since の %q をコミットとして解決できません: %w", ref, err)
+		return nil, fmt.Errorf("could not resolve --since %q to a commit: %w", ref, err)
 	}
 	commit = strings.TrimSpace(commit)
 	base, err := git(ctx, dir, "merge-base", commit, "HEAD")
 	if err != nil {
-		return nil, fmt.Errorf("%q と HEAD の共通の祖先が見つかりません: %w", ref, err)
+		return nil, fmt.Errorf("no common ancestor of %q and HEAD: %w", ref, err)
 	}
 	base = strings.TrimSpace(base)
 	out, err := git(ctx, dir, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames",
@@ -100,9 +100,9 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			return "", fmt.Errorf("git %s が失敗しました: %s", strings.Join(args, " "), strings.TrimSpace(stderr.String()))
+			return "", fmt.Errorf("git %s failed: %s", strings.Join(args, " "), strings.TrimSpace(stderr.String()))
 		}
-		return "", fmt.Errorf("git を実行できませんでした: %w", err)
+		return "", fmt.Errorf("could not run git: %w", err)
 	}
 	return string(out), nil
 }
@@ -134,7 +134,7 @@ func ParseDiff(out string) (map[string][]Range, error) {
 			if strings.HasPrefix(name, `"`) {
 				u, err := strconv.Unquote(name)
 				if err != nil {
-					return nil, fmt.Errorf("diff のパスを読めません: %s", line)
+					return nil, fmt.Errorf("malformed path in the diff: %s", line)
 				}
 				name = u
 			}
@@ -147,7 +147,7 @@ func ParseDiff(out string) (map[string][]Range, error) {
 			inHeader = false
 			m := hunkRE.FindStringSubmatch(line)
 			if m == nil {
-				return nil, fmt.Errorf("diff の hunk の見出しを読めません: %s", line)
+				return nil, fmt.Errorf("malformed hunk header in the diff: %s", line)
 			}
 			start, _ := strconv.Atoi(m[1])
 			count := 1

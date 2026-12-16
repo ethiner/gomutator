@@ -42,13 +42,13 @@ func typeCheck(t *testing.T, files map[string][]byte) {
 	for name, src := range files {
 		f, err := parser.ParseFile(fset, name, src, 0)
 		if err != nil {
-			t.Fatalf("%s をパースできません: %v\n%s", name, err, src)
+			t.Fatalf("could not parse %s: %v\n%s", name, err, src)
 		}
 		asts = append(asts, f)
 	}
 	conf := &types.Config{Importer: importer.Default()}
 	if _, err := conf.Check("example.com/p", fset, asts, nil); err != nil {
-		t.Fatalf("変換後のソースが型検査を通りません: %v", err)
+		t.Fatalf("the transformed source does not type-check: %v", err)
 	}
 }
 
@@ -62,7 +62,7 @@ func TestInstrumentNested(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(res.Mutants) != 10 {
-		t.Fatalf("ミュータントの数 = %d, want 10", len(res.Mutants))
+		t.Fatalf("got %d mutants, want 10", len(res.Mutants))
 	}
 	orig := filepath.Join(dir, "p.go")
 	got, err := os.ReadFile(res.Overlay[orig])
@@ -72,25 +72,25 @@ func TestInstrumentNested(t *testing.T) {
 	// The outer comparison comes first and gets IDs 0 to 4; the inner one gets IDs 5 to 9.
 	const wantLine = "\treturn _gomutator_cmp(0, 0, g(_gomutator_cmp(5, 0, a , b)) , c)\n"
 	if !strings.Contains(string(got), wantLine) {
-		t.Errorf("変換後のソース:\n%s\n次の行を含むはず:\n%s", got, wantLine)
+		t.Errorf("transformed source:\n%s\nwant it to contain the line:\n%s", got, wantLine)
 	}
 	// The number of lines does not change, so line numbers match the original source.
 	if strings.Count(string(got), "\n") != strings.Count(src, "\n") {
-		t.Errorf("行の数が変わりました")
+		t.Errorf("the number of lines changed")
 	}
 	rt := filepath.Join(dir, RuntimeFileName)
 	rtSrc, err := os.ReadFile(res.Overlay[rt])
 	if err != nil {
-		t.Fatalf("ランタイムファイルが overlay にありません: %v", err)
+		t.Fatalf("the runtime file is not in the overlay: %v", err)
 	}
 	typeCheck(t, map[string][]byte{"p.go": got, RuntimeFileName: rtSrc})
 
 	// The original file is not modified.
 	if b, _ := os.ReadFile(orig); string(b) != src {
-		t.Errorf("元ファイルが書き換えられました")
+		t.Errorf("the original file was modified")
 	}
 	if _, err := os.Stat(rt); err == nil {
-		t.Errorf("元のディレクトリにランタイムファイルが作られました")
+		t.Errorf("the runtime file was created in the original directory")
 	}
 }
 
@@ -108,10 +108,10 @@ func TestInstrumentCRLFAndMultiline(t *testing.T) {
 	}
 	want := "\treturn _gomutator_cmp(0, 3, a ,\r\n\t\tb)\r\n"
 	if !strings.Contains(string(got), want) {
-		t.Errorf("変換後のソース:\n%q\n次を含むはず: %q", got, want)
+		t.Errorf("transformed source:\n%q\nwant it to contain: %q", got, want)
 	}
 	if m := res.Mutants[0]; m.Pos.Line != 4 || m.Original != ">=" {
-		t.Errorf("ミュータントの位置 = %v %s, want 4 行目の >=", m.Pos, m.Original)
+		t.Errorf("mutant position = %v %s, want >= on line 4", m.Pos, m.Original)
 	}
 }
 
@@ -126,7 +126,7 @@ func TestInstrumentLineDirective(t *testing.T) {
 				t.Fatal(err)
 			}
 			if len(res.Mutants) == 0 {
-				t.Fatal("ミュータントがありません")
+				t.Fatal("no mutants")
 			}
 			op := strings.Index(src, "<")
 			line := strings.Count(src[:op], "\n") + 1
@@ -152,19 +152,19 @@ func TestInstrumentNoMutants(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(res.Mutants) != 0 || len(res.Overlay) != 0 {
-		t.Errorf("ミュータント %d 個、overlay %d 件, want どちらも 0", len(res.Mutants), len(res.Overlay))
+		t.Errorf("got %d mutants and %d overlay entries, want 0 of both", len(res.Mutants), len(res.Overlay))
 	}
 }
 
 func TestInstrumentCollisions(t *testing.T) {
-	t.Run("識別子", func(t *testing.T) {
+	t.Run("identifier", func(t *testing.T) {
 		p := checkPkg(t, t.TempDir(), "package p\n\nvar _gomutator_cmp = 1\n\nfunc F(a, b int) bool { return a < b }\n")
 		_, err := Instrument([]*Package{p}, t.TempDir(), Options{Mutators: rorOnly})
 		if err == nil || !strings.Contains(err.Error(), "_gomutator_cmp") {
-			t.Errorf("err = %v, 識別子の衝突のエラーになるはず", err)
+			t.Errorf("err = %v, want an identifier collision error", err)
 		}
 	})
-	t.Run("ファイル名", func(t *testing.T) {
+	t.Run("file name", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, RuntimeFileName), []byte("package p\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -172,7 +172,7 @@ func TestInstrumentCollisions(t *testing.T) {
 		p := checkPkg(t, dir, "package p\n\nfunc F(a, b int) bool { return a < b }\n")
 		_, err := Instrument([]*Package{p}, t.TempDir(), Options{Mutators: rorOnly})
 		if err == nil || !strings.Contains(err.Error(), RuntimeFileName) {
-			t.Errorf("err = %v, ファイル名の衝突のエラーになるはず", err)
+			t.Errorf("err = %v, want a file name collision error", err)
 		}
 	})
 }
@@ -207,11 +207,11 @@ func TestWriteSubset(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(in.Sites) != 2 || in.Sites[0].ID != 0 || in.Sites[1].ID != 5 {
-		t.Fatalf("比較 = %d 個(ID %v), want 2 個(ID 0 と 5)", len(in.Sites), in.Sites)
+		t.Fatalf("got %d comparisons (IDs %v), want 2 (IDs 0 and 5)", len(in.Sites), in.Sites)
 	}
 	for _, m := range in.Mutants {
 		if m.Site != m.ID/5*5 {
-			t.Errorf("ミュータント %d の Site = %d", m.ID, m.Site)
+			t.Errorf("Site of mutant %d = %d", m.ID, m.Site)
 		}
 	}
 	orig := filepath.Join(dir, "p.go")
@@ -227,7 +227,7 @@ func TestWriteSubset(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(got), "return a < b }") || !strings.Contains(string(got), "_gomutator_cmp(5, 2, a , b)") {
-		t.Errorf("変換後のソース:\n%s", got)
+		t.Errorf("transformed source:\n%s", got)
 	}
 
 	// The runtime file is added even when nothing is embedded (to identify failures not caused by
@@ -237,10 +237,10 @@ func TestWriteSubset(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, ok := out.Overlay[orig]; ok {
-		t.Errorf("比較を埋め込まないのに、元ファイルが overlay にあります")
+		t.Errorf("the original file is in the overlay although no comparison is embedded")
 	}
 	if _, ok := out.Overlay[rt]; !ok {
-		t.Errorf("ランタイムファイルが overlay にありません")
+		t.Errorf("the runtime file is not in the overlay")
 	}
 }
 
@@ -269,18 +269,18 @@ func TestSiteAt(t *testing.T) {
 		col  int
 		want int // Site.ID; -1 means not found
 	}{
-		{"外側の呼び出しの始まり", dst, col("_gomutator_cmp(0"), 0},
-		{"内側の呼び出しの始まり", dst, col("_gomutator_cmp(5"), 5},
-		{"内側の引数", dst, col("a , b"), 5},
-		{"外側の 2 つ目の引数", dst, col(", c)") + 2, 0},
+		{"start of the outer call", dst, col("_gomutator_cmp(0"), 0},
+		{"start of the inner call", dst, col("_gomutator_cmp(5"), 5},
+		{"inner argument", dst, col("a , b"), 5},
+		{"second argument of the outer call", dst, col(", c)") + 2, 0},
 		{"return", dst, col("return"), -1},
-		{"元ファイルのパスでも引ける", orig, col("_gomutator_cmp(5"), 5},
-		{"大文字小文字の違うパス", strings.ToUpper(dst), col("_gomutator_cmp(5"), 5},
+		{"path of the original file", orig, col("_gomutator_cmp(5"), 5},
+		{"path in different case", strings.ToUpper(dst), col("_gomutator_cmp(5"), 5},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.name == "大文字小文字の違うパス" && runtime.GOOS != "windows" {
-				t.Skip("Windows だけ")
+			if tt.name == "path in different case" && runtime.GOOS != "windows" {
+				t.Skip("Windows only")
 			}
 			s := out.SiteAt(tt.file, 11, tt.col)
 			got := -1
@@ -293,19 +293,19 @@ func TestSiteAt(t *testing.T) {
 		})
 	}
 	if s := out.SiteAt(dst, 99, 1); s != nil {
-		t.Errorf("範囲の外で %v が返りました", s.ID)
+		t.Errorf("got %v for a position out of range", s.ID)
 	}
 }
 
 func TestNewOldGoVersion(t *testing.T) {
 	p := checkPkg(t, t.TempDir(), "package p\n\nfunc F(a, b int) bool { return a < b }\n")
 	p.GoVersion = "1.17"
-	if _, err := New([]*Package{p}, Options{Mutators: rorOnly}); err == nil || !strings.Contains(err.Error(), "1.18 以上") {
-		t.Errorf("err = %v, go 1.17 のエラーになるはず", err)
+	if _, err := New([]*Package{p}, Options{Mutators: rorOnly}); err == nil || !strings.Contains(err.Error(), "requires 1.18 or later") {
+		t.Errorf("err = %v, want an error for go 1.17", err)
 	}
 	p.GoVersion = "1.18"
 	if _, err := New([]*Package{p}, Options{Mutators: rorOnly}); err != nil {
-		t.Errorf("go 1.18 でエラー: %v", err)
+		t.Errorf("error with go 1.18: %v", err)
 	}
 }
 
@@ -334,7 +334,7 @@ func J(a, b float64) bool { return bool(MyBool(a >= b)) }
 	}
 	// F, G, H and J have 5 each (starting at IDs 0, 5, 10 and 15).
 	if len(in.Sites) != 4 || len(in.Mutants) != 20 {
-		t.Fatalf("比較 %d 個、ミュータント %d 個, want 4 個と 20 個", len(in.Sites), len(in.Mutants))
+		t.Fatalf("got %d comparisons and %d mutants, want 4 and 20", len(in.Sites), len(in.Mutants))
 	}
 	out, err := in.Write(t.TempDir(), nil)
 	if err != nil {
@@ -351,7 +351,7 @@ func J(a, b float64) bool { return bool(MyBool(a >= b)) }
 		"return bool(MyBool((_gomutator_cmp(15, 3, a , b) == true))) }",
 	} {
 		if !strings.Contains(string(got), want) {
-			t.Errorf("変換後のソースに %q がありません:\n%s", want, got)
+			t.Errorf("the transformed source does not contain %q:\n%s", want, got)
 		}
 	}
 	rtSrc, err := os.ReadFile(out.Overlay[filepath.Join(dir, RuntimeFileName)])
@@ -391,7 +391,7 @@ func F(p, q *int, err error, a, b int, c bool, s1, s2 S, sl []int) MyBool {
 	}
 	// err != nil, p == q, a < b == c, a < b, s1 != s2, sl == nil. Only the ordered a < b has 5.
 	if len(in.Sites) != 6 || len(in.Mutants) != 10 {
-		t.Fatalf("場所 %d 個、ミュータント %d 個, want 6 個と 10 個", len(in.Sites), len(in.Mutants))
+		t.Fatalf("got %d sites and %d mutants, want 6 and 10", len(in.Sites), len(in.Mutants))
 	}
 	out, err := in.Write(t.TempDir(), nil)
 	if err != nil {
@@ -411,12 +411,12 @@ func F(p, q *int, err error, a, b int, c bool, s1, s2 S, sl []int) MyBool {
 		"\treturn m || ((sl == nil) != _gomutator_on(9))\n",
 	} {
 		if !strings.Contains(string(got), want) {
-			t.Errorf("変換後のソースに %q がありません:\n%s", want, got)
+			t.Errorf("the transformed source does not contain %q:\n%s", want, got)
 		}
 	}
 	for _, m := range in.Mutants {
 		if m.Site != 3 && !(m.Original == "==" && m.Replacement == "!=" || m.Original == "!=" && m.Replacement == "==") {
-			t.Errorf("ミュータント %d: %s → %s, == と != の入れ替えのはず", m.ID, m.Original, m.Replacement)
+			t.Errorf("mutant %d: %s → %s, want a swap of == and !=", m.ID, m.Original, m.Replacement)
 		}
 	}
 	rt, err := os.ReadFile(out.Overlay[filepath.Join(dir, RuntimeFileName)])
@@ -440,11 +440,11 @@ func F(p, q *int, err error, a, b int, c bool, s1, s2 S, sl []int) MyBool {
 	}
 	typeCheck(t, map[string][]byte{"p.go": got, RuntimeFileName: rt})
 	if strings.Count(string(got), "\n") != strings.Count(src, "\n") {
-		t.Errorf("行の数が変わりました:\n%s", got)
+		t.Errorf("the number of lines changed:\n%s", got)
 	}
 	for _, want := range []string{"if _gomutator_cond(", ", ((err != nil) != _gomutator_on(", "return _gomutator_zero[MyBool]("} {
 		if !strings.Contains(string(got), want) {
-			t.Errorf("変換後のソースに %q がありません:\n%s", want, got)
+			t.Errorf("the transformed source does not contain %q:\n%s", want, got)
 		}
 	}
 }
@@ -505,7 +505,7 @@ func G(m MyBool, x float64) (float64, error) {
 	}
 	typeCheck(t, map[string][]byte{"p.go": got, RuntimeFileName: rt})
 	if strings.Count(string(got), "\n") != strings.Count(src, "\n") {
-		t.Errorf("行の数が変わりました:\n%s", got)
+		t.Errorf("the number of lines changed:\n%s", got)
 	}
 	for _, want := range []string{
 		// The if condition is outside, the comparison inside.
@@ -523,12 +523,12 @@ func G(m MyBool, x float64) (float64, error) {
 		"if _gomutator_cond(16, m) {",
 	} {
 		if !strings.Contains(string(got), want) {
-			t.Errorf("変換後のソースに %q がありません:\n%s", want, got)
+			t.Errorf("the transformed source does not contain %q:\n%s", want, got)
 		}
 	}
 	// return false is already the zero value, so it is not wrapped.
 	if strings.Contains(string(got), "_gomutator_zero[bool]") && strings.Contains(string(got), ", false)") || !strings.Contains(string(got), "return false") {
-		t.Errorf("return false を包んでいます:\n%s", got)
+		t.Errorf("return false is wrapped:\n%s", got)
 	}
 
 	// The count per mutator, and no duplicate MutantKey.
@@ -537,7 +537,7 @@ func G(m MyBool, x float64) (float64, error) {
 	for _, m := range in.Mutants {
 		count[m.Mutator]++
 		if keys[m.Key] {
-			t.Errorf("MutantKey が重なっています: %+v", m)
+			t.Errorf("duplicate MutantKey: %+v", m)
 		}
 		keys[m.Key] = true
 	}
@@ -550,7 +550,7 @@ func G(m MyBool, x float64) (float64, error) {
 	}
 	for k, n := range want {
 		if count[k] != n {
-			t.Errorf("%s のミュータント = %d, want %d(全体 %v)", k, count[k], n, count)
+			t.Errorf("%s mutants = %d, want %d (all: %v)", k, count[k], n, count)
 		}
 	}
 }
@@ -604,7 +604,7 @@ func Inc(x float64, m map[string]int) bool {
 	}
 	typeCheck(t, map[string][]byte{"p.go": got, RuntimeFileName: rt})
 	if strings.Count(string(got), "\n") != strings.Count(src, "\n") {
-		t.Errorf("行の数が変わりました:\n%s", got)
+		t.Errorf("the number of lines changed:\n%s", got)
 	}
 	for _, want := range []string{
 		// The for condition is outside, the comparison inside. += in the post statement becomes the
@@ -618,16 +618,16 @@ func Inc(x float64, m map[string]int) bool {
 		"} else { m[\"a\"] += 1 }",
 	} {
 		if !strings.Contains(string(got), want) {
-			t.Errorf("変換後のソースに %q がありません:\n%s", want, got)
+			t.Errorf("the transformed source does not contain %q:\n%s", want, got)
 		}
 	}
 	count := map[string]int{}
 	for _, m := range in.Mutants {
 		count[m.Mutator+" "+m.Original+"→"+m.Replacement]++
 	}
-	for k, n := range map[string]int{"AOR +=→-=": 3, "COND 条件→true": 2, "COND 条件→false": 2} {
+	for k, n := range map[string]int{"AOR +=→-=": 3, "COND condition→true": 2, "COND condition→false": 2} {
 		if count[k] != n {
-			t.Errorf("%s = %d, want %d(全体 %v)", k, count[k], n, count)
+			t.Errorf("%s = %d, want %d (all: %v)", k, count[k], n, count)
 		}
 	}
 }

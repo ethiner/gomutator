@@ -14,7 +14,7 @@ import (
 func sinceRepo(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	return gitRepo(t)
 }
@@ -23,7 +23,7 @@ func sinceRepo(t *testing.T) string {
 func gitRepo(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git がない")
+		t.Skip("git not found")
 	}
 	dir := t.TempDir()
 	files := map[string]string{}
@@ -56,7 +56,7 @@ func TestRunSince(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(rep.Results) != 0 || rep.Builds != 0 || rep.CoverBuilds != 0 || rep.Total != 20 {
-		t.Errorf("変更なし: 結果 %d 個、ビルド %d 回(カバレッジ用 %d 回)、全体 %d 個; want 0、0、0、20",
+		t.Errorf("no changes: %d results, %d builds, %d coverage builds, %d in total; want 0, 0, 0, 20",
 			len(rep.Results), rep.Builds, rep.CoverBuilds, rep.Total)
 	}
 
@@ -66,7 +66,7 @@ func TestRunSince(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := strings.Replace(string(b), "\treturn age >= 18\n", "\treturn age >= 18 // 編集\n", 1)
+	src := strings.Replace(string(b), "\treturn age >= 18\n", "\treturn age >= 18 // edited\n", 1)
 	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestRunSince(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(rep.Results) != 10 || rep.Total != 25 {
-		t.Fatalf("編集のあと: 結果 %d 個(全体 %d 個), want 10(全体 25 個)", len(rep.Results), rep.Total)
+		t.Fatalf("after the edit: got %d results (%d in total), want 10 (25 in total)", len(rep.Results), rep.Total)
 	}
 	for _, r := range rep.Results {
 		switch {
@@ -95,18 +95,18 @@ func TestRunSince(t *testing.T) {
 				t.Errorf("Big %s: %s, want NoCoverage", key(r), r.Status)
 			}
 		default:
-			t.Errorf("対象でない %s %s が判定されました", r.Scope, key(r))
+			t.Errorf("%s %s was evaluated although it is not a target", r.Scope, key(r))
 		}
 	}
 	// Big has no tests. >→>, whose boundary no test reaches, does not infect, but it is run because
 	// the tests are fast (keepFast is set to a large value so that this does not depend on the
 	// speed of the machine).
 	if rep.TestRuns != 5 {
-		t.Errorf("実行 %d 回, want 5(Big はテストがない。>→> は感染しないが、テストが速いので実行する)", rep.TestRuns)
+		t.Errorf("got %d test runs, want 5 (Big has no tests; >→> does not infect but is run because the tests are fast)", rep.TestRuns)
 	}
 	expectUninfected(t, rep, 5)
 
 	if _, err := Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir, Since: "no-such-ref"}); err == nil || !strings.Contains(err.Error(), "no-such-ref") {
-		t.Errorf("不明な ref: err = %v", err)
+		t.Errorf("unknown ref: err = %v", err)
 	}
 }

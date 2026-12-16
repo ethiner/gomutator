@@ -30,7 +30,7 @@ const (
 	progressTick = time.Second
 	progressBeat = 30 * time.Second
 	// progressPrefix starts each line when stderr is not a terminal.
-	progressPrefix = "gomutator 進み具合: "
+	progressPrefix = "gomutator progress: "
 	// maxLineWidth is the width of the terminal line (79, so that it does not wrap on an 80-column
 	// terminal; the actual width is not checked).
 	maxLineWidth = 79
@@ -123,15 +123,15 @@ func (pp *progressPrinter) render(s runner.ProgressState) string {
 		// Work on a package has started (once a phase is set, the package was not reused in stage
 		// 1).
 		pp.shownSeq, pp.lastPrint = s.Seq, s.Elapsed
-		return fmt.Sprintf(progressPrefix+"[%d/%d] %s のミュータント %d 個を判定します(経過 %s)\n",
+		return fmt.Sprintf(progressPrefix+"[%d/%d] %s: mutants to evaluate: %d (elapsed %s)\n",
 			s.Index, s.Packages, s.Package, s.Mutants, elapsedText(s.Elapsed))
 	case s.Elapsed-pp.lastPrint >= pp.beat:
 		pp.lastPrint = s.Elapsed
 		if s.Index == 0 {
-			return fmt.Sprintf(progressPrefix+"%s(経過 %s)\n", cmp.Or(s.Phase, "準備"), elapsedText(s.Elapsed))
+			return fmt.Sprintf(progressPrefix+"%s (elapsed %s)\n", cmp.Or(s.Phase, "preparing"), elapsedText(s.Elapsed))
 		}
-		return fmt.Sprintf(progressPrefix+"[%d/%d] %s %s、起動 %d 回(経過 %s)\n",
-			s.Index, s.Packages, s.Package, phaseText(s, "前回の結果を確かめています"), s.Runs, elapsedText(s.Elapsed))
+		return fmt.Sprintf(progressPrefix+"[%d/%d] %s: %s, launches: %d (elapsed %s)\n",
+			s.Index, s.Packages, s.Package, phaseText(s, "checking previous results"), s.Runs, elapsedText(s.Elapsed))
 	}
 	return ""
 }
@@ -152,7 +152,7 @@ func fitLine(s runner.ProgressState) string {
 		tail = " " + p + tail
 	}
 	if s.Index == 0 {
-		return truncate(cmp.Or(s.Phase, "準備")+" "+elapsedText(s.Elapsed), maxLineWidth)
+		return truncate(cmp.Or(s.Phase, "preparing")+" "+elapsedText(s.Elapsed), maxLineWidth)
 	}
 	head := fmt.Sprintf("[%d/%d] ", s.Index, s.Packages)
 	pkg := s.Package
@@ -184,8 +184,8 @@ func phaseText(s runner.ProgressState, none string) string {
 	switch {
 	case s.Phase == "":
 		return none
-	case s.Phase == "判定" && s.Batch > 0:
-		return fmt.Sprintf("判定 %d/%d", s.Done, s.Batch)
+	case s.Phase == "evaluating" && s.Batch > 0:
+		return fmt.Sprintf("evaluating %d/%d", s.Done, s.Batch)
 	}
 	return s.Phase
 }

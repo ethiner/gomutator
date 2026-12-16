@@ -15,7 +15,7 @@ import (
 // compile, the build silently succeeds.
 func TestCoverIgnoresOverlay(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go コマンドでビルドする")
+		t.Skip("builds with the go command")
 	}
 	dir := t.TempDir()
 	write := func(name, content string) string {
@@ -43,7 +43,7 @@ func TestCoverIgnoresOverlay(t *testing.T) {
 	plain := exec.Command("go", "test", "-c", "-overlay="+overlay, "-o", filepath.Join(dir, "plain.test.exe"), ".")
 	plain.Dir = filepath.Join(dir, "m")
 	if out, err := plain.CombinedOutput(); err == nil {
-		t.Fatalf("-cover なしのビルドが通りました。overlay が a.go に当たっていません\n%s", out)
+		t.Fatalf("the build without -cover succeeded; the overlay is not applied to a.go\n%s", out)
 	}
 
 	bin := filepath.Join(dir, "m.test.exe")
@@ -51,15 +51,15 @@ func TestCoverIgnoresOverlay(t *testing.T) {
 		"-overlay="+overlay, "-o", bin, ".")
 	build.Dir = filepath.Join(dir, "m")
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("-cover でのビルドが失敗しました。overlay が cover ツールに通るようになったかもしれません。カバレッジ用のバイナリを分けている理由(internal/coverage のパッケージのコメント)を見直してください: %v\n%s", err, out)
+		t.Fatalf("the build with -cover failed; the overlay may now reach the cover tool. Revisit why the coverage binary is separate (package comment of internal/coverage): %v\n%s", err, out)
 	}
 	run := exec.Command(bin, "-test.v")
 	run.Dir = filepath.Join(dir, "m")
 	out, err := run.CombinedOutput()
 	if err != nil {
-		t.Fatalf("テストが失敗しました: %v\n%s", err, out)
+		t.Fatalf("the test failed: %v\n%s", err, out)
 	}
 	if !strings.Contains(string(out), "F=disk") {
-		t.Errorf("ディスクの中身で動いていません。overlay の扱いが変わったかもしれません。カバレッジ用のバイナリを分けている理由(internal/coverage のパッケージのコメント)を見直してください\n%s", out)
+		t.Errorf("the test did not run with the contents on disk; the handling of the overlay may have changed. Revisit why the coverage binary is separate (package comment of internal/coverage)\n%s", out)
 	}
 }

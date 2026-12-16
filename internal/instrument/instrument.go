@@ -267,7 +267,7 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 			}
 			sites, err := planFile(p, f, src, &nextID, scopeNames, opts)
 			if err != nil {
-				return nil, fmt.Errorf("%s の変換に失敗しました: %w", path, err)
+				return nil, fmt.Errorf("could not transform %s: %w", path, err)
 			}
 			if excluded {
 				// Plan the file and then discard the result, so that the IDs and the numbers of
@@ -315,7 +315,7 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 				continue
 			}
 			if len(sites) > 0 && p.GoVersion != "" && version.Compare("go"+p.GoVersion, minGoVersion) < 0 {
-				return nil, fmt.Errorf("%s の go.mod の go が %s です。ミュータントの埋め込みにはジェネリクスを使うので、1.18 以上が必要です", p.PkgPath, p.GoVersion)
+				return nil, fmt.Errorf("go.mod of %s specifies go %s, but embedding mutants uses generics and requires 1.18 or later", p.PkgPath, p.GoVersion)
 			}
 			in.files = append(in.files, &srcFile{pkg: pi, index: fi, path: path, src: src, sites: sites, ranges: ranges})
 			in.Sites = append(in.Sites, sites...)
@@ -632,11 +632,11 @@ func WriteOverlay(path string, overlay map[string]string) error {
 func checkCollisions(p *Package) error {
 	rt := filepath.Join(p.Dir, RuntimeFileName)
 	if _, err := os.Stat(rt); err == nil {
-		return fmt.Errorf("%s にはすでに %s があるため、ランタイムファイルを追加できません", p.Dir, RuntimeFileName)
+		return fmt.Errorf("%s already contains %s, so the runtime file cannot be added", p.Dir, RuntimeFileName)
 	}
 	for _, name := range runtimeIdents {
 		if p.Types.Scope().Lookup(name) != nil {
-			return fmt.Errorf("パッケージ %s に識別子 %s がすでにあるため、ミュータントを埋め込めません", p.PkgPath, name)
+			return fmt.Errorf("package %s already declares the identifier %s, so mutants cannot be embedded", p.PkgPath, name)
 		}
 	}
 	return nil
@@ -651,7 +651,7 @@ func checkCollisions(p *Package) error {
 func planFile(p *Package, f *ast.File, src []byte, nextID *int, scopeNames map[string]int, opts Options) ([]*Site, error) {
 	tf := p.Fset.File(f.Pos())
 	if tf.Size() != len(src) {
-		return nil, fmt.Errorf("パースしたときとファイルの大きさが違います")
+		return nil, fmt.Errorf("the file size differs from when it was parsed")
 	}
 	var sites []*Site
 	for _, sc := range identity.Scopes(f) {
@@ -841,7 +841,7 @@ func (pl *planner) cond(c ast.Expr) {
 		return
 	}
 	id := *pl.nextID
-	pl.add(c, c.Pos(), c.End(), c.Pos(), c.End(), mutators.CondName, [][2]string{{"条件", "true"}, {"条件", "false"}}, []wrap{{
+	pl.add(c, c.Pos(), c.End(), c.Pos(), c.End(), mutators.CondName, [][2]string{{"condition", "true"}, {"condition", "false"}}, []wrap{{
 		start: pl.off(c.Pos()), end: pl.off(c.End()), rank: rankOuter,
 		open: fmt.Sprintf("%s(%d, ", identCond, id), close: ")",
 	}})
@@ -859,7 +859,7 @@ func (pl *planner) stmts(list []ast.Stmt) {
 			continue
 		}
 		id := *pl.nextID
-		site := pl.add(s, s.Pos(), s.End(), s.Pos(), s.End(), mutators.StmtName, [][2]string{{"文", "削除"}}, []wrap{{
+		site := pl.add(s, s.Pos(), s.End(), s.Pos(), s.End(), mutators.StmtName, [][2]string{{"statement", "deleted"}}, []wrap{{
 			start: pl.off(s.Pos()), end: pl.off(s.End()), rank: rankStmt,
 			open: fmt.Sprintf("if %s(%d) {} else { ", identOn, id), close: " }",
 		}})
@@ -921,7 +921,7 @@ func (pl *planner) zero(r *ast.ReturnStmt) {
 			open: fmt.Sprintf("%s[%s](%d, ", identZero, typs[i], id), close: ")",
 		})
 	}
-	pl.add(r, r.Pos(), r.End(), r.Pos(), r.End(), mutators.ZeroName, [][2]string{{"return", "ゼロ値"}}, wraps)
+	pl.add(r, r.Pos(), r.End(), r.Pos(), r.End(), mutators.ZeroName, [][2]string{{"return", "zero value"}}, wraps)
 }
 
 // edit is an insertion or a replacement at the byte offset off.

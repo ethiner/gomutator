@@ -133,7 +133,7 @@ func (s *Snapshot) Save(path string) error {
 	}
 	ignore := filepath.Join(dir, ".gitignore")
 	if _, err := os.Stat(ignore); err != nil {
-		if err := os.WriteFile(ignore, []byte("# gomutator のキャッシュです。\n*\n"), 0o644); err != nil {
+		if err := os.WriteFile(ignore, []byte("# gomutator cache.\n*\n"), 0o644); err != nil {
 			return err
 		}
 	}
@@ -296,7 +296,7 @@ func TestHashes(dir string, files []string, extra string) (tests map[string]stri
 		}
 		f, err := parser.ParseFile(fset, path, src, parser.ParseComments)
 		if err != nil {
-			return nil, "", fmt.Errorf("%s を読めません: %w", path, err)
+			return nil, "", fmt.Errorf("could not parse %s: %w", path, err)
 		}
 		support = append(support, "package "+f.Name.Name)
 		for _, d := range f.Decls {

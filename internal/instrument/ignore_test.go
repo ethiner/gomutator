@@ -19,17 +19,17 @@ const ignoreSrc = `package p
 func use(...any) {}
 
 func Line(a, b int) int {
-	x := a + b //gomutator:ignore AOR 桁あふれは確かめない
-	if a < b { //gomutator:ignore cond,ror 境界は別のテストで見る
+	x := a + b //gomutator:ignore AOR overflow is not tested
+	if a < b { //gomutator:ignore cond,ror another test covers the boundary
 		x++
 	}
-	//gomutator:ignore STMT 呼び出しを消しても見分けられない
-	// 説明の行が続いてもよい
+	//gomutator:ignore STMT deleting the call is not observable
+	// more explanation may follow
 	use(x)
 	return x * b
 }
 
-//gomutator:ignore all 防御のためのコード
+//gomutator:ignore all defensive code
 func Guard(a int) int {
 	if a > 10 {
 		return 10
@@ -41,15 +41,15 @@ func After(a int) int { return a - 1 }
 
 func Bad(a, b int) int {
 	x := a + b //gomutator:ignore AOR
-	y := a - b //gomutator:ignore STMNT 綴りの誤り
-	z := a * b //gomutator:ignore 理由だけ
-	w := a % b //gomutator:ignroe AOR 名前の誤り
-	//gomutator:ignore ZERO 次の行は空
+	y := a - b //gomutator:ignore STMNT misspelled
+	z := a * b //gomutator:ignore reason-only
+	w := a % b //gomutator:ignroe AOR wrong directive name
+	//gomutator:ignore ZERO the next line is blank
 
 	return x + y + z + w
 }
 
-//gomutator:ignore ZERO 次の行に ZERO がない
+//gomutator:ignore ZERO no ZERO mutant on the next line
 func NoZero(a, b int) {
 	use(a / b)
 }
@@ -59,7 +59,7 @@ func NoZero(a, b int) {
 // ignores only ROR).
 const ignoreFileSrc = `package p
 
-//gomutator:file-ignore ROR 生成に近い表
+//gomutator:file-ignore ROR nearly generated table
 func T(a, b int) bool { return a < b && a+b > 0 }
 `
 
@@ -80,36 +80,36 @@ func TestIgnoreDirectives(t *testing.T) {
 	}
 	got := ignoredOf(in)
 	want := map[string]string{
-		"6:AOR:+→-":       "桁あふれは確かめない",
-		"7:COND:条件→true":  "境界は別のテストで見る",
-		"7:COND:条件→false": "境界は別のテストで見る",
-		"12:STMT:文→削除":    "呼び出しを消しても見分けられない",
+		"6:AOR:+→-":                 "overflow is not tested",
+		"7:COND:condition→true":     "another test covers the boundary",
+		"7:COND:condition→false":    "another test covers the boundary",
+		"12:STMT:statement→deleted": "deleting the call is not observable",
 	}
 	for _, repl := range []string{"<=", ">", ">=", "==", "!="} {
-		want["7:ROR:<→"+repl] = "境界は別のテストで見る"
+		want["7:ROR:<→"+repl] = "another test covers the boundary"
 	}
 	// The whole of Guard (2 COND, 5 ROR, 2 ZERO).
-	for _, k := range []string{"18:COND:条件→true", "18:COND:条件→false", "19:ZERO:return→ゼロ値", "21:ZERO:return→ゼロ値"} {
-		want[k] = "防御のためのコード"
+	for _, k := range []string{"18:COND:condition→true", "18:COND:condition→false", "19:ZERO:return→zero value", "21:ZERO:return→zero value"} {
+		want[k] = "defensive code"
 	}
 	for _, repl := range []string{"<", "<=", ">=", "==", "!="} {
-		want["18:ROR:>→"+repl] = "防御のためのコード"
+		want["18:ROR:>→"+repl] = "defensive code"
 	}
 	for k, w := range want {
 		if g, ok := got[k]; !ok || g != w {
-			t.Errorf("%s: 止めた理由 = %q(止めた %v), want %q", k, g, ok, w)
+			t.Errorf("%s: ignore reason = %q (ignored: %v), want %q", k, g, ok, w)
 		}
 	}
 	for k := range got {
 		if _, ok := want[k]; !ok {
-			t.Errorf("%s を止めました(理由 %q)", k, got[k])
+			t.Errorf("%s was ignored (reason %q)", k, got[k])
 		}
 	}
 	// Ignored mutants are not embedded. The others stay (STMT of x++, AOR and ZERO of return x * b,
 	// After).
 	for _, m := range in.Mutants {
 		if _, ok := got[fmt.Sprintf("%d:%s:%s→%s", m.Pos.Line, m.Mutator, m.Original, m.Replacement)]; ok {
-			t.Errorf("止めた %d:%s を埋め込みます", m.Pos.Line, m.Mutator)
+			t.Errorf("ignored mutant %d:%s is embedded", m.Pos.Line, m.Mutator)
 		}
 	}
 	lines := map[int]bool{}
@@ -118,11 +118,11 @@ func TestIgnoreDirectives(t *testing.T) {
 	}
 	for _, l := range []int{8, 13, 24} {
 		if !lines[l] {
-			t.Errorf("%d 行のミュータントがありません", l)
+			t.Errorf("no mutant on line %d", l)
 		}
 	}
 	if !in.Filtered["example.com/p"] {
-		t.Error("止めたミュータントのあるパッケージが Filtered にありません")
+		t.Error("the package with ignored mutants is not in Filtered")
 	}
 
 	// Malformed directives and directives that ignore nothing produce notices (and ignore nothing).
@@ -131,19 +131,19 @@ func TestIgnoreDirectives(t *testing.T) {
 		notes = append(notes, fmt.Sprintf("%d: %s", n.Pos.Line, n.Msg))
 	}
 	for _, w := range []string{
-		"27: //gomutator:ignore に理由がありません",
-		"28: //gomutator:ignore の mutator の名前が正しくありません: STMNT",
-		"29: //gomutator:ignore の mutator の名前が正しくありません: 理由だけ",
-		"30: 知らない注釈です: //gomutator:ignroe",
-		"31: //gomutator:ignore が止めるミュータントがありません",
-		"36: //gomutator:ignore が止めるミュータントがありません",
+		"27: //gomutator:ignore has no reason",
+		"28: //gomutator:ignore: invalid mutator name: STMNT",
+		"29: //gomutator:ignore: invalid mutator name: reason-only",
+		"30: unknown directive: //gomutator:ignroe",
+		"31: //gomutator:ignore ignores no mutants",
+		"36: //gomutator:ignore ignores no mutants",
 	} {
 		if !slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, w) }) {
-			t.Errorf("知らせに %q がありません:\n%s", w, strings.Join(notes, "\n"))
+			t.Errorf("missing notice %q:\n%s", w, strings.Join(notes, "\n"))
 		}
 	}
 	if len(notes) != 6 {
-		t.Errorf("知らせが %d 個, want 6:\n%s", len(notes), strings.Join(notes, "\n"))
+		t.Errorf("got %d notices, want 6:\n%s", len(notes), strings.Join(notes, "\n"))
 	}
 	n := 0
 	for _, m := range in.Mutants {
@@ -152,7 +152,7 @@ func TestIgnoreDirectives(t *testing.T) {
 		}
 	}
 	if n != 4 {
-		t.Errorf("誤った注釈の行のミュータント = %d 個, want 4(どれも止めない)", n)
+		t.Errorf("got %d mutants on the lines with malformed directives, want 4 (none ignored)", n)
 	}
 }
 
@@ -166,20 +166,20 @@ func TestIgnoreDirectivesSubset(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, n := range in.Notices {
-		if strings.Contains(n.Msg, "止めるミュータントがありません") {
+		if strings.Contains(n.Msg, "ignores no mutants") {
 			t.Errorf("%d: %s", n.Pos.Line, n.Msg)
 		}
 	}
 	if len(in.Notices) != 4 {
-		t.Errorf("知らせが %d 個, want 4(書き方の誤りだけ)", len(in.Notices))
+		t.Errorf("got %d notices, want 4 (only the malformed directives)", len(in.Notices))
 	}
 	for _, m := range in.Ignored {
 		if m.Mutator != "ROR" {
-			t.Errorf("使わない mutator の %s を止めました", m.Mutator)
+			t.Errorf("ignored a mutant of %s, which is not selected", m.Mutator)
 		}
 	}
 	if got := len(in.Ignored); got != 10 {
-		t.Errorf("止めた ROR = %d 個, want 10(7 行と 18 行)", got)
+		t.Errorf("got %d ignored ROR mutants, want 10 (lines 7 and 18)", got)
 	}
 }
 
@@ -191,20 +191,20 @@ func TestIgnoreFileDirective(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range in.Ignored {
-		if m.Mutator != "ROR" || m.Reason != "生成に近い表" {
-			t.Errorf("%d:%s %s→%s を理由 %q で止めました", m.Pos.Line, m.Mutator, m.Original, m.Replacement, m.Reason)
+		if m.Mutator != "ROR" || m.Reason != "nearly generated table" {
+			t.Errorf("%d:%s %s→%s was ignored with reason %q", m.Pos.Line, m.Mutator, m.Original, m.Replacement, m.Reason)
 		}
 	}
 	if len(in.Ignored) != 10 {
-		t.Errorf("止めた数 = %d, want 10(< と > の 5 個ずつ)", len(in.Ignored))
+		t.Errorf("got %d ignored mutants, want 10 (5 each for < and >)", len(in.Ignored))
 	}
 	for _, m := range in.Mutants {
 		if m.Mutator == "ROR" {
-			t.Errorf("ROR の %s→%s が残りました", m.Original, m.Replacement)
+			t.Errorf("ROR mutant %s→%s is left", m.Original, m.Replacement)
 		}
 	}
 	if len(in.Mutants) == 0 || len(in.Notices) != 0 {
-		t.Errorf("残り %d 個(AOR と ZERO のはず)、知らせ %v", len(in.Mutants), in.Notices)
+		t.Errorf("%d mutants left (want AOR and ZERO), notices %v", len(in.Mutants), in.Notices)
 	}
 }
 
@@ -216,7 +216,7 @@ func TestIgnoreDirectiveGofmt(t *testing.T) {
 	p := checkPkg(t, dir, ignoreSrc)
 	for _, d := range p.Files[0].Decls {
 		if text := docText(d); strings.Contains(text, "gomutator") {
-			t.Errorf("doc の本文に注釈が入りました: %q", text)
+			t.Errorf("the doc text contains a directive: %q", text)
 		}
 	}
 	src, err := os.ReadFile(filepath.Join(dir, "p.go"))
@@ -228,7 +228,7 @@ func TestIgnoreDirectiveGofmt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(formatted) != ignoreSrc {
-		t.Errorf("gofmt で変わりました:\n%s", formatted)
+		t.Errorf("gofmt changed the source:\n%s", formatted)
 	}
 }
 
@@ -247,24 +247,24 @@ func docText(d ast.Decl) string {
 const ignoreReplSrc = `package p
 
 func Clamp(x, lo int) int {
-	if x < lo { //gomutator:ignore ROR:<= x == lo のときはどちらも lo を返す
+	if x < lo { //gomutator:ignore ROR:<= both return lo when x == lo
 		return lo
 	}
 	return x
 }
 
 func Flags(a, b int) bool {
-	//gomutator:ignore COND:false,ror:== 説明
+	//gomutator:ignore COND:false,ror:== explanation
 	if a > b {
-		return a*b+1 > 0 //gomutator:ignore AOR:- 桁は見ない
+		return a*b+1 > 0 //gomutator:ignore AOR:- magnitude is not tested
 	}
 	return false
 }
 
 func Bad(a, b int) int {
-	x := a + b //gomutator:ignore ROR:=> 誤り
-	y := a - b //gomutator:ignore STMT:削除 誤り
-	z := a * b //gomutator:ignore AOR:% 誤り
+	x := a + b //gomutator:ignore ROR:=> wrong
+	y := a - b //gomutator:ignore STMT:deleted wrong
+	z := a * b //gomutator:ignore AOR:% wrong
 	return x + y + z
 }
 `
@@ -280,13 +280,13 @@ func TestIgnoreReplacement(t *testing.T) {
 	}
 	got := ignoredOf(in)
 	want := map[string]string{
-		"4:ROR:<→<=":       "x == lo のときはどちらも lo を返す",
-		"12:COND:条件→false": "説明",
-		"12:ROR:>→==":      "説明",
-		"13:AOR:+→-":       "桁は見ない",
+		"4:ROR:<→<=":              "both return lo when x == lo",
+		"12:COND:condition→false": "explanation",
+		"12:ROR:>→==":             "explanation",
+		"13:AOR:+→-":              "magnitude is not tested",
 	}
 	if !maps.Equal(got, want) {
-		t.Errorf("止めたもの = %v, want %v", got, want)
+		t.Errorf("ignored = %v, want %v", got, want)
 	}
 	// The ROR site on line 4 is embedded, and the ignored <= also stays in Site.Mutants (for the ID
 	// range). Only the other 4 are evaluated.
@@ -297,7 +297,7 @@ func TestIgnoreReplacement(t *testing.T) {
 		}
 	}
 	if site == nil || len(site.Mutants) != 5 {
-		t.Fatalf("4 行の ROR の場所 = %+v, want ミュータント 5 個の場所", site)
+		t.Fatalf("ROR site on line 4 = %+v, want a site with 5 mutants", site)
 	}
 	var judged []string
 	for _, m := range in.Mutants {
@@ -305,11 +305,11 @@ func TestIgnoreReplacement(t *testing.T) {
 			judged = append(judged, m.Replacement)
 		}
 		if _, ok := got[fmt.Sprintf("%d:%s:%s→%s", m.Pos.Line, m.Mutator, m.Original, m.Replacement)]; ok {
-			t.Errorf("止めた %d:%s %s→%s を判定します", m.Pos.Line, m.Mutator, m.Original, m.Replacement)
+			t.Errorf("ignored mutant %d:%s %s→%s is evaluated", m.Pos.Line, m.Mutator, m.Original, m.Replacement)
 		}
 	}
 	if !slices.Equal(judged, []string{">", ">=", "==", "!="}) {
-		t.Errorf("4 行の ROR で判定する置換 = %v, want [> >= == !=]", judged)
+		t.Errorf("replacements evaluated for ROR on line 4 = %v, want [> >= == !=]", judged)
 	}
 
 	var notes []string
@@ -317,16 +317,16 @@ func TestIgnoreReplacement(t *testing.T) {
 		notes = append(notes, fmt.Sprintf("%d: %s", n.Pos.Line, n.Msg))
 	}
 	for _, w := range []string{
-		"19: //gomutator:ignore の ROR の置換が正しくありません: =>(< <= > >= == != から選んでください。置換は → の右側です",
-		"20: //gomutator:ignore の STMT は置換が 1 つだけなので、置換を選べません: STMT:削除",
-		"21: //gomutator:ignore の AOR の置換が正しくありません: %",
+		"19: //gomutator:ignore: invalid ROR replacement: => (choose from < <= > >= == !=; the replacement is the right-hand side of →",
+		"20: //gomutator:ignore: STMT has only one replacement, so none can be selected: STMT:deleted",
+		"21: //gomutator:ignore: invalid AOR replacement: %",
 	} {
 		if !slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, w) }) {
-			t.Errorf("知らせに %q がありません:\n%s", w, strings.Join(notes, "\n"))
+			t.Errorf("missing notice %q:\n%s", w, strings.Join(notes, "\n"))
 		}
 	}
 	if len(notes) != 3 {
-		t.Errorf("知らせが %d 個, want 3:\n%s", len(notes), strings.Join(notes, "\n"))
+		t.Errorf("got %d notices, want 3:\n%s", len(notes), strings.Join(notes, "\n"))
 	}
 }
 
@@ -335,20 +335,20 @@ func TestIgnoreReplacement(t *testing.T) {
 // mistook the directive for a trailing one, or panicked on an out-of-range line).
 func TestIgnoreLineDirective(t *testing.T) {
 	for _, target := range []string{"500", "2"} {
-		src := "package p\n\n//line gen.tmpl:" + target + "\nfunc G(a, b int) bool {\n\t//gomutator:ignore ROR 生成元で確かめる\n\treturn a < b\n}\n"
+		src := "package p\n\n//line gen.tmpl:" + target + "\nfunc G(a, b int) bool {\n\t//gomutator:ignore ROR tested in the generator\n\treturn a < b\n}\n"
 		in, err := New([]*Package{checkPkg(t, t.TempDir(), src)}, Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(in.Ignored) != 5 || len(in.Notices) != 0 {
-			t.Errorf("//line gen.tmpl:%s: 止めたもの %d 個、知らせ %v; want 5 個となし", target, len(in.Ignored), in.Notices)
+			t.Errorf("//line gen.tmpl:%s: got %d ignored mutants and notices %v; want 5 and none", target, len(in.Ignored), in.Notices)
 		}
 	}
 }
 
 // TestIgnoreReplacementCase checks that replacements are case-insensitive too (COND:True).
 func TestIgnoreReplacementCase(t *testing.T) {
-	d, msg := parseDirective("ignore COND:True,ror:<= 理由")
+	d, msg := parseDirective("ignore COND:True,ror:<= reason")
 	if msg != "" || len(d.targets) != 2 || d.targets[0] != (target{mutator: "COND", replacement: "true"}) || d.targets[1] != (target{mutator: "ROR", replacement: "<="}) {
 		t.Errorf("parseDirective = %+v, %q", d, msg)
 	}
@@ -362,14 +362,14 @@ const ignoreOrigSrc = `package p
 func use(...any) {}
 
 func A(a, b, c int) {
-	use(a + b - c) //gomutator:ignore AOR:- 置換が - のもの
-	use(a + b - c) //gomutator:ignore AOR:-→+ 元が - のもの
-	use(a/b + a%c) //gomutator:ignore AOR:%->* 剰余だけ
-	use(a - b)     //gomutator:ignore AOR:+->- 元の + はない
-	use(a < b)     //gomutator:ignore ROR:<→<= 境界
-	use(a - b)     //gomutator:ignore AOR:+→* 組の誤り
-	use(a < b)     //gomutator:ignore ROR:<→< 組の誤り
-	use(a - b)     //gomutator:ignore COND:条件→true 選べない
+	use(a + b - c) //gomutator:ignore AOR:- replacement is -
+	use(a + b - c) //gomutator:ignore AOR:-→+ original is -
+	use(a/b + a%c) //gomutator:ignore AOR:%->* remainder only
+	use(a - b)     //gomutator:ignore AOR:+->- there is no original +
+	use(a < b)     //gomutator:ignore ROR:<→<= boundary
+	use(a - b)     //gomutator:ignore AOR:+→* invalid pair
+	use(a < b)     //gomutator:ignore ROR:<→< invalid pair
+	use(a - b)     //gomutator:ignore COND:condition→true not selectable
 }
 `
 
@@ -383,32 +383,32 @@ func TestIgnoreOriginal(t *testing.T) {
 	}
 	got := ignoredOf(in)
 	want := map[string]string{
-		"6:AOR:+→-":   "置換が - のもの",
-		"7:AOR:-→+":   "元が - のもの",
-		"8:AOR:%→*":   "剰余だけ",
-		"10:ROR:<→<=": "境界",
+		"6:AOR:+→-":   "replacement is -",
+		"7:AOR:-→+":   "original is -",
+		"8:AOR:%→*":   "remainder only",
+		"10:ROR:<→<=": "boundary",
 	}
 	if !maps.Equal(got, want) {
-		t.Errorf("止めたもの = %v, want %v", got, want)
+		t.Errorf("ignored = %v, want %v", got, want)
 	}
 	var notes []string
 	for _, n := range in.Notices {
 		notes = append(notes, fmt.Sprintf("%d: %s", n.Pos.Line, n.Msg))
 	}
 	wantNotes := []string{
-		"6: //gomutator:ignore の AOR:- は、置換が - のもの(+ → -)を止め、元が - のもの(- → +)は止めていません(置換は → の右側です。元が - のものを止めるときは AOR:-→+ と書いてください。置換の意味で正しいなら、AOR:+→- のように元も書くと、この知らせは出ません)",
-		"9: //gomutator:ignore が止めるミュータントがありません",
-		"11: //gomutator:ignore の AOR の組が正しくありません: +→*",
-		"12: //gomutator:ignore の ROR の組が正しくありません: <→<",
-		"13: //gomutator:ignore の COND は元を選べません: COND:条件→true",
+		"6: //gomutator:ignore AOR:- ignores the mutant whose replacement is - (+ → -) and does not ignore the mutant whose original is -, - → + (the replacement is the right-hand side of →; to ignore mutants whose original is -, write AOR:-→+; if you do mean the replacement, write the original too, as in AOR:+→-, to silence this notice)",
+		"9: //gomutator:ignore ignores no mutants",
+		"11: //gomutator:ignore: invalid AOR pair: +→*",
+		"12: //gomutator:ignore: invalid ROR pair: <→<",
+		"13: //gomutator:ignore: COND does not accept an original: COND:condition→true",
 	}
 	for _, w := range wantNotes {
 		if !slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, w) }) {
-			t.Errorf("知らせに %q がありません:\n%s", w, strings.Join(notes, "\n"))
+			t.Errorf("missing notice %q:\n%s", w, strings.Join(notes, "\n"))
 		}
 	}
 	if len(notes) != len(wantNotes) {
-		t.Errorf("知らせが %d 個, want %d:\n%s", len(notes), len(wantNotes), strings.Join(notes, "\n"))
+		t.Errorf("got %d notices, want %d:\n%s", len(notes), len(wantNotes), strings.Join(notes, "\n"))
 	}
 }
 
@@ -422,7 +422,7 @@ const ignoreAmbigSrc = `package p
 
 func use(...any) {}
 
-//gomutator:ignore ROR:<= 境界を <= にする変異は等価
+//gomutator:ignore ROR:<= changing the boundary to <= is equivalent
 func A(a, b int) bool {
 	if a < b {
 		return true
@@ -430,19 +430,19 @@ func A(a, b int) bool {
 	return a <= b
 }
 
-//gomutator:ignore ROR:<= 置換が <= のものがない
+//gomutator:ignore ROR:<= no mutant has <= as its replacement
 func B(a, b int) bool {
 	return a <= b
 }
 
 func C(a, b, c int) {
-	use(a < b || a <= c) //gomutator:ignore ROR:<= 境界
-	//gomutator:ignore ROR 全部
-	use(a < b || a <= c) //gomutator:ignore ROR:<= ほかの注釈が元の <= を止める
-	use(a == b)          //gomutator:ignore ROR:== 等価
-	use(a == b)          //gomutator:ignore ROR:==→* 元が == のものすべて
-	use(a < b || a <= c) //gomutator:ignore ROR:<→<= 元も書いた
-	use(a - b)           //gomutator:ignore AOR:-→* AOR の * は掛け算
+	use(a < b || a <= c) //gomutator:ignore ROR:<= boundary
+	//gomutator:ignore ROR all of them
+	use(a < b || a <= c) //gomutator:ignore ROR:<= another directive ignores the original <=
+	use(a == b)          //gomutator:ignore ROR:== equivalent
+	use(a == b)          //gomutator:ignore ROR:==→* everything whose original is ==
+	use(a < b || a <= c) //gomutator:ignore ROR:<→<= original written too
+	use(a - b)           //gomutator:ignore AOR:-→* in AOR, * is multiplication
 }
 `
 
@@ -460,38 +460,38 @@ func TestIgnoreAmbiguousScope(t *testing.T) {
 	got := ignoredOf(in)
 	for _, k := range []string{"7:ROR:<→<=", "19:ROR:<→<=", "24:ROR:<→<="} {
 		if _, ok := got[k]; !ok {
-			t.Errorf("%s を止めていません", k)
+			t.Errorf("%s is not ignored", k)
 		}
 	}
 	if want := map[int]int{7: 1, 19: 1, 21: 10, 23: 5, 24: 1}; !maps.Equal(perLine, want) {
-		t.Errorf("行ごとに止めた数 = %v, want %v", perLine, want)
+		t.Errorf("ignored mutants per line = %v, want %v", perLine, want)
 	}
 	var notes []string
 	for _, n := range in.Notices {
 		notes = append(notes, fmt.Sprintf("%d: %s", n.Pos.Line, n.Msg))
 	}
 	wantNotes := []string{
-		"13: //gomutator:ignore の ROR:<= は、置換が <= のものはなく、元が <= のもの(<= → ",
-		"19: //gomutator:ignore の ROR:<= は、置換が <= のもの(< → <=)を止め、元が <= のもの(<= → ",
-		"22: //gomutator:ignore の ROR:== は、置換が == のものはなく、元が == のもの(== → ",
-		"25: //gomutator:ignore の AOR の組が正しくありません: -→*",
+		"13: //gomutator:ignore ROR:<= matches no mutant whose replacement is <= and does not ignore the mutant whose original is <=, <= → ",
+		"19: //gomutator:ignore ROR:<= ignores the mutant whose replacement is <= (< → <=) and does not ignore the mutant whose original is <=, <= → ",
+		"22: //gomutator:ignore ROR:== matches no mutant whose replacement is == and does not ignore the mutant whose original is ==, == → ",
+		"25: //gomutator:ignore: invalid AOR pair: -→*",
 	}
 	for _, w := range wantNotes {
 		if !slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, w) }) {
-			t.Errorf("知らせに %q がありません:\n%s", w, strings.Join(notes, "\n"))
+			t.Errorf("missing notice %q:\n%s", w, strings.Join(notes, "\n"))
 		}
 	}
 	if len(notes) != len(wantNotes) {
-		t.Errorf("知らせが %d 個, want %d:\n%s", len(notes), len(wantNotes), strings.Join(notes, "\n"))
+		t.Errorf("got %d notices, want %d:\n%s", len(notes), len(wantNotes), strings.Join(notes, "\n"))
 	}
 	// For ROR the suggestion covers every replacement of the original (ROR:original→*). If some
 	// mutant matched by replacement, the notice adds that writing the original too silences it.
 	for _, n := range notes {
 		switch {
-		case strings.HasPrefix(n, "13:") && !strings.Contains(n, "元が <= のものを止めるときは ROR:<=→* と書いてください)"),
-			strings.HasPrefix(n, "22:") && !strings.Contains(n, "元が == のものを止めるときは ROR:==→* と書いてください)"),
-			strings.HasPrefix(n, "19:") && !strings.Contains(n, "元が <= のものを止めるときは ROR:<=→* と書いてください。置換の意味で正しいなら、ROR:<→<= のように元も書くと、この知らせは出ません)"):
-			t.Errorf("勧めが違います: %s", n)
+		case strings.HasPrefix(n, "13:") && !strings.Contains(n, "to ignore mutants whose original is <=, write ROR:<=→*)"),
+			strings.HasPrefix(n, "22:") && !strings.Contains(n, "to ignore mutants whose original is ==, write ROR:==→*)"),
+			strings.HasPrefix(n, "19:") && !strings.Contains(n, "to ignore mutants whose original is <=, write ROR:<=→*; if you do mean the replacement, write the original too, as in ROR:<→<=, to silence this notice)"):
+			t.Errorf("wrong suggestion: %s", n)
 		}
 	}
 }
@@ -507,13 +507,13 @@ func check(...bool) bool { return true }
 func use(...any)         {}
 
 func T(a, b, c, d int) bool {
-	_ = check(a > b, //gomutator:ignore ROR a>b だけ
+	_ = check(a > b, //gomutator:ignore ROR only a>b
 		c < d)
 	_ = check(a > b,
-		c < d) //gomutator:ignore ROR:<= c<d の境界だけ
+		c < d) //gomutator:ignore ROR:<= only the boundary of c<d
 	use(a,
-		b) //gomutator:ignore STMT 呼び出しを消しても見分けられない
-	//gomutator:ignore ROR ループの境界
+		b) //gomutator:ignore STMT deleting the call is not observable
+	//gomutator:ignore ROR loop boundary
 outer:
 	for i := 0; i < a; i++ {
 		break outer
@@ -535,13 +535,13 @@ func TestIgnoreTrailingLine(t *testing.T) {
 		perLine[line]++
 	}
 	if want := map[int]int{7: 5, 10: 1, 11: 1, 15: 5}; !maps.Equal(perLine, want) {
-		t.Errorf("行ごとに止めた数 = %v, want %v\n%v", perLine, want, got)
+		t.Errorf("ignored mutants per line = %v, want %v\n%v", perLine, want, got)
 	}
 	if _, ok := got["10:ROR:<→<="]; !ok {
-		t.Errorf("10 行の < → <= を止めていません: %v", got)
+		t.Errorf("< → <= on line 10 is not ignored: %v", got)
 	}
 	if len(in.Notices) != 0 {
-		t.Errorf("知らせ = %v", in.Notices)
+		t.Errorf("notices = %v, want none", in.Notices)
 	}
 }
 
@@ -550,9 +550,9 @@ func TestIgnoreTrailingLine(t *testing.T) {
 // suggests ROR:original→*. ROR:==->* is accepted too.
 func TestIgnoreAmbiguousFile(t *testing.T) {
 	p := checkFiles(t, t.TempDir(), map[string]string{
-		"hit.go":  "//gomutator:file-ignore ROR:== nil の見比べは見ない\npackage p\n\nfunc Hit(p *int, a, b int) bool { return p != nil && a == b }\n",
-		"orig.go": "//gomutator:file-ignore ROR:== 置換が == のものがない\npackage p\n\nfunc Orig(a, b int) bool { return a == b }\n",
-		"star.go": "//gomutator:file-ignore ROR:==->* 元が == のものすべて\npackage p\n\nfunc Star(a, b int) bool { return a == b }\n",
+		"hit.go":  "//gomutator:file-ignore ROR:== nil comparisons are not tested\npackage p\n\nfunc Hit(p *int, a, b int) bool { return p != nil && a == b }\n",
+		"orig.go": "//gomutator:file-ignore ROR:== no mutant has == as its replacement\npackage p\n\nfunc Orig(a, b int) bool { return a == b }\n",
+		"star.go": "//gomutator:file-ignore ROR:==->* everything whose original is ==\npackage p\n\nfunc Star(a, b int) bool { return a == b }\n",
 	})
 	in, err := New([]*Package{p}, Options{})
 	if err != nil {
@@ -565,12 +565,12 @@ func TestIgnoreAmbiguousFile(t *testing.T) {
 	// hit.go has 1, p != nil → == (the original of the 5 for a == b is ==), and star.go has the 5
 	// for a == b.
 	if want := map[string]int{"hit.go": 1, "star.go": 5}; !maps.Equal(perFile, want) {
-		t.Errorf("ファイルごとに止めた数 = %v, want %v", perFile, want)
+		t.Errorf("ignored mutants per file = %v, want %v", perFile, want)
 	}
 	if len(in.Notices) != 1 || filepath.Base(in.Notices[0].Pos.Filename) != "orig.go" ||
-		!strings.HasPrefix(in.Notices[0].Msg, "//gomutator:file-ignore の ROR:== は、置換が == のものはなく、元が == のもの(== → ") ||
-		!strings.Contains(in.Notices[0].Msg, "元が == のものを止めるときは ROR:==→* と書いてください)") {
-		t.Errorf("知らせ = %v, want orig.go の 1 個だけ", in.Notices)
+		!strings.HasPrefix(in.Notices[0].Msg, "//gomutator:file-ignore ROR:== matches no mutant whose replacement is == and does not ignore the mutant whose original is ==, == → ") ||
+		!strings.Contains(in.Notices[0].Msg, "to ignore mutants whose original is ==, write ROR:==→*)") {
+		t.Errorf("notices = %v, want only the one for orig.go", in.Notices)
 	}
 }
 
@@ -583,26 +583,26 @@ func use(...any) {}
 
 func S(a, b, c, d int, f func(func())) {
 	use(a,
-		b) //gomutator:ignore STMT 呼び出しを消しても見分けられない
-	//gomutator:ignore ROR 境界は見ない
+		b) //gomutator:ignore STMT deleting the call is not observable
+	//gomutator:ignore ROR boundaries are not tested
 	if a < b &&
 		c > d {
 		use(a < b)
 	} else if a > c {
 		use(c > d)
 	}
-	//gomutator:ignore all 表
+	//gomutator:ignore all table
 	x := []bool{
 		a < b,
 		c > d,
 	}
 	f(func() {
 		use(a < c)
-	}) //gomutator:ignore STMT 登録は見ない
+	}) //gomutator:ignore STMT registration is not tested
 	use(a == d)
 	use(x)
 	switch {
-	//gomutator:ignore ROR 範囲
+	//gomutator:ignore ROR range
 	case a < b,
 		c > d:
 		use(b < c)
@@ -627,31 +627,31 @@ func TestIgnoreStatement(t *testing.T) {
 	want := map[string]bool{"6:STMT": true, "9:ROR": true, "10:ROR": true, "17:ROR": true, "18:ROR": true,
 		"20:STMT": true, "27:ROR": true, "28:ROR": true}
 	if !maps.Equal(got, want) {
-		t.Errorf("止めたもの = %v, want %v", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)))
+		t.Errorf("ignored = %v, want %v", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)))
 	}
 	if len(in.Notices) != 0 {
-		t.Errorf("知らせ = %v, want なし", in.Notices)
+		t.Errorf("notices = %v, want none", in.Notices)
 	}
 }
 
 // TestIgnoreStatementLineDirective checks that the range of a statement is decided by positions in
 // the original file even in a file that remaps lines with //line.
 func TestIgnoreStatementLineDirective(t *testing.T) {
-	src := "package p\n\n//line gen.tmpl:2\nfunc G(a, b, c, d int) bool {\n\t//gomutator:ignore ROR 生成元で確かめる\n\treturn a < b &&\n\t\tc > d\n}\n"
+	src := "package p\n\n//line gen.tmpl:2\nfunc G(a, b, c, d int) bool {\n\t//gomutator:ignore ROR tested in the generator\n\treturn a < b &&\n\t\tc > d\n}\n"
 	in, err := New([]*Package{checkPkg(t, t.TempDir(), src)}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(in.Ignored) != 10 || len(in.Notices) != 0 {
-		t.Errorf("止めたもの %d 個、知らせ %v; want 10 個(2 行の ROR)となし", len(in.Ignored), in.Notices)
+		t.Errorf("got %d ignored mutants and notices %v; want 10 (ROR on two lines) and none", len(in.Ignored), in.Notices)
 	}
 }
 
 // TestIgnoreWideSpace checks that a full-width space is read as a separator too (easy to run into
 // when the reason is written in Japanese).
 func TestIgnoreWideSpace(t *testing.T) {
-	d, msg := parseDirective("ignore AOR\u3000桁あふれは見ない")
-	if msg != "" || len(d.targets) != 1 || d.targets[0].mutator != "AOR" || d.reason != "桁あふれは見ない" {
+	d, msg := parseDirective("ignore AOR\u3000overflow is not tested")
+	if msg != "" || len(d.targets) != 1 || d.targets[0].mutator != "AOR" || d.reason != "overflow is not tested" {
 		t.Errorf("parseDirective = %+v, %q", d, msg)
 	}
 }
@@ -665,7 +665,7 @@ func TestIgnoreGroupSpec(t *testing.T) {
 	src := `package p
 
 var (
-	//gomutator:ignore all 表の関数
+	//gomutator:ignore all table function
 	f = func(x int) bool {
 		return x < 10
 	}
@@ -674,7 +674,7 @@ var (
 	}
 )
 
-//gomutator:ignore all 単独の宣言
+//gomutator:ignore all standalone declaration
 var g = func(x int) bool {
 	return x < 10
 }
@@ -691,9 +691,9 @@ var g = func(x int) bool {
 		left[m.Pos.Line]++
 	}
 	if ignored[6] == 0 || ignored[15] == 0 || left[6] != 0 || left[15] != 0 || ignored[9] != 0 || left[9] == 0 {
-		t.Errorf("行ごとに止めた数 %v、残した数 %v; want 6 行と 15 行はすべて止め、9 行は止めない", ignored, left)
+		t.Errorf("ignored mutants per line %v, mutants left per line %v; want lines 6 and 15 fully ignored and line 9 not ignored", ignored, left)
 	}
 	if len(in.Notices) != 0 {
-		t.Errorf("知らせ = %v, want なし", in.Notices)
+		t.Errorf("notices = %v, want none", in.Notices)
 	}
 }

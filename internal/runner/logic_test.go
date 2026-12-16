@@ -77,7 +77,7 @@ func (c *fakeEnv) expectRan(step string, results map[string]MutantResult, funcs 
 	}
 	slices.Sort(want)
 	if got := c.f.takeRuns(); !slices.Equal(got, want) {
-		c.t.Errorf("%s: 実行したミュータント = %q, want %q", step, got, want)
+		c.t.Errorf("%s: mutants run = %q, want %q", step, got, want)
 	}
 }
 
@@ -112,47 +112,47 @@ func TestRunCache(t *testing.T) {
 	// First run: evaluate everything.
 	rep1, first := c.run()
 	if len(first) != 30 {
-		t.Fatalf("ミュータントの数 = %d, want 30(cm 5 か所、sub 1 か所)", len(first))
+		t.Fatalf("got %d mutants, want 30 (5 sites in cm, 1 site in sub)", len(first))
 	}
 	for _, st := range []Status{Killed, Survived, Timeout, NoCoverage} {
 		if rep1.Count(st) == 0 {
-			t.Errorf("1 回目: %s が 1 つもありません", st)
+			t.Errorf("first run: no mutant is %s", st)
 		}
 	}
 	if rep1.Reused != 0 {
-		t.Errorf("1 回目: 使い回し = %d, want 0", rep1.Reused)
+		t.Errorf("first run: reused = %d, want 0", rep1.Reused)
 	}
-	c.expectRan("1 回目", first, "IsAdult", "Discount", "Steps", "Adult")
+	c.expectRan("first run", first, "IsAdult", "Discount", "Steps", "Adult")
 	if _, err := os.Stat(filepath.Join(c.cacheDir, cache.FileName)); err != nil {
-		t.Fatalf("スナップショットがありません: %v", err)
+		t.Fatalf("no snapshot: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(c.cacheDir, ".gitignore")); err != nil {
-		t.Errorf("キャッシュの .gitignore がありません: %v", err)
+		t.Errorf("no .gitignore in the cache: %v", err)
 	}
 
 	// Second run: with no changes, nothing is built or run.
 	rep, got := c.run()
-	expectRuns(t, "2 回目", rep, 0, 0, 0)
-	c.expectRan("2 回目", got)
-	sameStatus(t, "2 回目", first, got)
+	expectRuns(t, "second run", rep, 0, 0, 0)
+	c.expectRan("second run", got)
+	sameStatus(t, "second run", first, got)
 	if rep1.Count(CompileError) != 0 || rep.Reused != len(first) {
-		t.Errorf("2 回目: 使い回し = %d、1 回目の CompileError = %d, want %d と 0", rep.Reused, rep1.Count(CompileError), len(first))
+		t.Errorf("second run: reused = %d, CompileError in the first run = %d, want %d and 0", rep.Reused, rep1.Count(CompileError), len(first))
 	}
 
 	// Adding comments and blank lines and moving IsAdult to another file runs nothing. The line
 	// numbers are updated.
-	c.edit("a.go", "package cm\n", "// Package cm はテスト用です。\npackage cm\n\n\n")
+	c.edit("a.go", "package cm\n", "// Package cm is for testing.\npackage cm\n\n\n")
 	c.edit("a.go", "func IsAdult(age int) bool { return age >= 18 }\n", "")
-	if err := os.WriteFile(filepath.Join(c.dir, "b.go"), []byte("package cm\n\n// IsAdult は移しました。\nfunc IsAdult(age int) bool {\n\treturn age >= 18\n}\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(c.dir, "b.go"), []byte("package cm\n\n// IsAdult was moved here.\nfunc IsAdult(age int) bool {\n\treturn age >= 18\n}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	rep, got = c.run()
-	expectRuns(t, "移動のあと", rep, 0, 0, 0)
-	c.expectRan("移動のあと", got)
-	sameStatus(t, "移動のあと", first, got)
+	expectRuns(t, "after the move", rep, 0, 0, 0)
+	c.expectRan("after the move", got)
+	sameStatus(t, "after the move", first, got)
 	for _, r := range got {
 		if strings.HasSuffix(r.Scope, " IsAdult") && (filepath.Base(r.File) != "b.go" || r.Pos.Line != 5) {
-			t.Errorf("移動のあと: IsAdult の位置 = %s:%d, want b.go:5", filepath.Base(r.File), r.Pos.Line)
+			t.Errorf("after the move: position of IsAdult = %s:%d, want b.go:5", filepath.Base(r.File), r.Pos.Line)
 		}
 	}
 
@@ -160,23 +160,23 @@ func TestRunCache(t *testing.T) {
 	// again, but its results are reused.
 	c.edit("a.go", "return total - total/10\n", "return total - total/10 + 0\n")
 	rep, got = c.run()
-	expectRuns(t, "Discount の編集", rep, 1, 2, 5)
-	c.expectRan("Discount の編集", got, "Discount")
-	sameStatus(t, "Discount の編集", first, got)
+	expectRuns(t, "after editing Discount", rep, 1, 2, 5)
+	c.expectRan("after editing Discount", got, "Discount")
+	sameStatus(t, "after editing Discount", first, got)
 	if r, n := countReused(got, "Discount"); r != 0 || n != 5 {
-		t.Errorf("Discount の編集: Discount の使い回し %d / %d, want 0 / 5", r, n)
+		t.Errorf("after editing Discount: reused %d / %d in Discount, want 0 / 5", r, n)
 	}
 
 	// Editing a test runs only the mutants that the test covers.
 	c.edit("a_test.go", "if !IsAdult(20) || IsAdult(10) {", "if !IsAdult(20) || IsAdult(10) || !IsAdult(18) {")
 	c.f.test("example.com/cm", "TestIsAdult").survive = nil // kills all of them, now that age 18 is tested
 	rep, got = c.run()
-	expectRuns(t, "TestIsAdult の編集", rep, 1, 1, 5)
-	c.expectRan("TestIsAdult の編集", got, "IsAdult")
-	sameStatus(t, "TestIsAdult の編集", first, got, "IsAdult")
+	expectRuns(t, "after editing TestIsAdult", rep, 1, 1, 5)
+	c.expectRan("after editing TestIsAdult", got, "IsAdult")
+	sameStatus(t, "after editing TestIsAdult", first, got, "IsAdult")
 	for _, r := range got {
 		if strings.HasSuffix(r.Scope, " IsAdult") && r.Status != Killed {
-			t.Errorf("TestIsAdult の編集: IsAdult %s: %s, 18 歳を試したので全部 Killed のはず", key(r), r.Status)
+			t.Errorf("after editing TestIsAdult: IsAdult %s: %s, want Killed for all, now that age 18 is tested", key(r), r.Status)
 		}
 	}
 	afterTestEdit := got
@@ -187,12 +187,12 @@ func TestRunCache(t *testing.T) {
 	cm := c.f.pkgs["example.com/cm"]
 	cm.tests = slices.Insert(cm.tests, 2, &fakeTest{name: "TestUnused", covers: []string{"Unused"}})
 	rep, got = c.run()
-	expectRuns(t, "テストの追加", rep, 1, 1, 5)
-	c.expectRan("テストの追加", got, "Unused")
-	sameStatus(t, "テストの追加", afterTestEdit, got, "Unused")
+	expectRuns(t, "after adding a test", rep, 1, 1, 5)
+	c.expectRan("after adding a test", got, "Unused")
+	sameStatus(t, "after adding a test", afterTestEdit, got, "Unused")
 	for _, r := range got {
 		if strings.HasSuffix(r.Scope, " Unused") && (r.Status == NoCoverage || r.Reused) {
-			t.Errorf("テストの追加: Unused %s: %s(使い回し=%v), 実行するはず", key(r), r.Status, r.Reused)
+			t.Errorf("after adding a test: Unused %s: %s (reused=%v), want it to be run", key(r), r.Status, r.Reused)
 		}
 	}
 	afterAdd := got
@@ -200,26 +200,26 @@ func TestRunCache(t *testing.T) {
 	// Running only some of the packages does not lose the entries of the other packages.
 	_, got = c.run("./sub")
 	if len(got) != 5 {
-		t.Errorf("sub だけ: ミュータントの数 = %d, want 5", len(got))
+		t.Errorf("sub only: got %d mutants, want 5", len(got))
 	}
-	c.expectRan("sub だけ", got)
+	c.expectRan("sub only", got)
 	// With sub only, cm is not loaded, so the package hash of sub changes and its coverage is
 	// measured again.
 	rep, got = c.run()
 	if rep.Builds != 0 || rep.TestRuns != 0 {
-		t.Errorf("sub だけのあと: ビルド %d 回、実行 %d 回, want どちらも 0", rep.Builds, rep.TestRuns)
+		t.Errorf("after sub only: builds = %d, test runs = %d, want 0 for both", rep.Builds, rep.TestRuns)
 	}
-	c.expectRan("sub だけのあと", got)
-	sameStatus(t, "sub だけのあと", afterAdd, got)
+	c.expectRan("after sub only", got)
+	sameStatus(t, "after sub only", afterAdd, got)
 
 	// Changing go.mod invalidates everything. The only mutants not run are the 5 of F (NoCoverage),
 	// which no test covers.
-	c.edit("go.mod", "go 1.22\n", "go 1.22\n\n// 変更\n")
+	c.edit("go.mod", "go 1.22\n", "go 1.22\n\n// changed\n")
 	rep, got = c.run()
 	if rep.Reused != 0 || rep.Count(NoCoverage) != 5 {
-		t.Errorf("go.mod の変更: 使い回し = %d、NoCoverage = %d, want 0 と 5", rep.Reused, rep.Count(NoCoverage))
+		t.Errorf("after changing go.mod: reused = %d, NoCoverage = %d, want 0 and 5", rep.Reused, rep.Count(NoCoverage))
 	}
-	c.expectRan("go.mod の変更", got, "IsAdult", "Discount", "Unused", "Steps", "Adult")
+	c.expectRan("after changing go.mod", got, "IsAdult", "Discount", "Unused", "Steps", "Adult")
 }
 
 // TestRunCacheBroken checks that a broken snapshot is treated as empty.
@@ -233,16 +233,16 @@ func TestRunCacheBroken(t *testing.T) {
 	if err := os.MkdirAll(c.cacheDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(c.cacheDir, cache.FileName), []byte("{壊れている"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(c.cacheDir, cache.FileName), []byte("{broken"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	rep, _ := c.run()
 	if rep.Reused != 0 || rep.TestRuns != 5 {
-		t.Errorf("使い回し %d、実行 %d 回, want 0 と 5", rep.Reused, rep.TestRuns)
+		t.Errorf("reused = %d, test runs = %d, want 0 and 5", rep.Reused, rep.TestRuns)
 	}
 	rep, _ = c.run()
 	if rep.Reused != 5 || rep.TestRuns != 0 {
-		t.Errorf("2 回目: 使い回し %d、実行 %d 回, want 5 と 0", rep.Reused, rep.TestRuns)
+		t.Errorf("second run: reused = %d, test runs = %d, want 5 and 0", rep.Reused, rep.TestRuns)
 	}
 }
 
@@ -291,8 +291,8 @@ func TestName(t *testing.T) {
 		old, new string
 		broken   string // the test that fails after the edit
 	}{
-		"可変長の引数の展開": {"count(xs...)", "count(xs)", "TestCount"},
-		"定義と別名":     {"type T int", "type T = int", "TestName"},
+		"variadic argument expansion": {"count(xs...)", "count(xs)", "TestCount"},
+		"definition and alias":        {"type T int", "type T = int", "TestName"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			parallelRun(t)
@@ -308,10 +308,10 @@ func TestName(t *testing.T) {
 			c.f.test("example.com/po", edit.broken).broken = true
 			rep, err := Run(context.Background(), c.config())
 			if err == nil {
-				t.Fatalf("書き換えたあとの実行が成功しました(使い回し %d 個、ビルド %d 回)。変異なしでテストが失敗するはず", rep.Reused, rep.Builds)
+				t.Fatalf("the run after the edit succeeded (reused = %d, builds = %d), want the tests to fail with no mutant active", rep.Reused, rep.Builds)
 			}
-			if !strings.Contains(err.Error(), "変異なしでテストが失敗しました") {
-				t.Errorf("err = %v, want 変異なしの失敗", err)
+			if !strings.Contains(err.Error(), "the tests fail with no mutant active") {
+				t.Errorf("err = %v, want the failure with no mutant active", err)
 			}
 		})
 	}
@@ -335,27 +335,27 @@ func TestRunCacheDeps(t *testing.T) {
 	const all = 10 // 2 sites, Over and Under, × 5
 
 	rep, _ := c.run()
-	expectRuns(t, "1 回目", rep, 1, 1, all)
+	expectRuns(t, "first run", rep, 1, 1, all)
 	rep, _ = c.run()
-	expectRuns(t, "2 回目", rep, 0, 0, 0)
+	expectRuns(t, "second run", rep, 0, 0, 0)
 
 	// Changing testutil, which only the tests import, counts as changing every test, so everything
 	// is run again.
 	c.edit("testutil/u.go", "\tt.Helper()\n", "\tt.Helper()\n\t_ = 1\n")
 	rep, _ = c.run()
-	expectRuns(t, "testutil の変更", rep, 1, 1, all)
+	expectRuns(t, "after changing testutil", rep, 1, 1, all)
 	if rep.Reused != 0 {
-		t.Errorf("testutil の変更: 使い回し = %d, want 0", rep.Reused)
+		t.Errorf("after changing testutil: reused = %d, want 0", rep.Reused)
 	}
 	rep, _ = c.run()
-	expectRuns(t, "testutil の変更のあと", rep, 0, 0, 0)
+	expectRuns(t, "second run after changing testutil", rep, 0, 0, 0)
 
 	// Changing a file embedded with go:embed also runs everything again.
 	c.edit("limit.txt", "abc", "abcd")
 	rep, _ = c.run()
-	expectRuns(t, "limit.txt の変更", rep, 1, 1, all)
+	expectRuns(t, "after changing limit.txt", rep, 1, 1, all)
 	if rep.Reused != 0 {
-		t.Errorf("limit.txt の変更: 使い回し = %d, want 0", rep.Reused)
+		t.Errorf("after changing limit.txt: reused = %d, want 0", rep.Reused)
 	}
 
 	// NoReuse redoes everything without using the previous results, and saves the new results.
@@ -364,7 +364,7 @@ func TestRunCacheDeps(t *testing.T) {
 	rep, _ = c.runConfig(cfg)
 	expectRuns(t, "NoReuse", rep, 1, 1, all)
 	rep, _ = c.run()
-	expectRuns(t, "NoReuse のあと", rep, 0, 0, 0)
+	expectRuns(t, "after NoReuse", rep, 0, 0, 0)
 }
 
 // TestRunCacheDepsVariant checks that changes to testutil are tracked even when testutil imports
@@ -377,16 +377,16 @@ func TestRunCacheDepsVariant(t *testing.T) {
 		"a.go":          "package vr\n\nfunc Under(n int) bool { return n < 100 }\n",
 		"a_test.go":     "package vr\n\nimport \"testing\"\n\nfunc TestIn(t *testing.T) {}\n",
 		"x_test.go":     "package vr_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/vr\"\n\t\"example.com/vr/testutil\"\n)\n\nfunc TestX(t *testing.T) { testutil.Check(t, vr.Under(1) && !vr.Under(200)) }\n",
-		"testutil/u.go": "package testutil\n\nimport (\n\t\"testing\"\n\n\t\"example.com/vr\"\n)\n\nfunc Check(t *testing.T, ok bool) {\n\t_ = vr.Under(1)\n\tif !ok {\n\t\tt.Fatal()\n\t}\n}\n\n// Small はテストがないので NoCoverage になる。\nfunc Small(n int) bool { return n < 3 }\n",
+		"testutil/u.go": "package testutil\n\nimport (\n\t\"testing\"\n\n\t\"example.com/vr\"\n)\n\nfunc Check(t *testing.T, ok bool) {\n\t_ = vr.Under(1)\n\tif !ok {\n\t\tt.Fatal()\n\t}\n}\n\n// Small has no tests, so it becomes NoCoverage.\nfunc Small(n int) bool { return n < 3 }\n",
 	}, map[string][]*fakeTest{"example.com/vr": {{name: "TestIn"}, {name: "TestX", covers: []string{"Under"}}}})
 	c.f.list = realToolchain{}.listDeps
 	rep, _ := c.run(".")
-	expectRuns(t, "1 回目", rep, 1, 1, 5)
+	expectRuns(t, "first run", rep, 1, 1, 5)
 	rep, _ = c.run(".")
-	expectRuns(t, "2 回目", rep, 0, 0, 0)
+	expectRuns(t, "second run", rep, 0, 0, 0)
 	c.edit("testutil/u.go", "\t_ = vr.Under(1)\n", "\t_ = vr.Under(2)\n")
 	rep, _ = c.run(".")
-	expectRuns(t, "testutil の変更", rep, 1, 1, 5)
+	expectRuns(t, "after changing testutil", rep, 1, 1, 5)
 
 	// Redoing only some of the packages (vr) with NoReuse does not lose the entries of the other
 	// packages (testutil).
@@ -395,9 +395,9 @@ func TestRunCacheDepsVariant(t *testing.T) {
 	cfg.NoReuse = true
 	c.runConfig(cfg)
 	rep, _ = c.run("./...")
-	expectRuns(t, "NoReuse で vr だけのあと", rep, 0, 0, 0)
+	expectRuns(t, "after NoReuse with vr only", rep, 0, 0, 0)
 	if rep.Reused != 10 {
-		t.Errorf("NoReuse で vr だけのあと: 使い回し = %d, want 10(vr と testutil の 5 個ずつ)", rep.Reused)
+		t.Errorf("after NoReuse with vr only: reused = %d, want 10 (5 each in vr and testutil)", rep.Reused)
 	}
 }
 
@@ -423,44 +423,44 @@ func TestRunCacheChain(t *testing.T) {
 	c.f.list = realToolchain{}.listDeps
 
 	_, got := c.run()
-	c.expectRan("1 回目", got, "Fit", "Other")
+	c.expectRan("first run", got, "Fit", "Other")
 	if n := len(got); n != 10 {
-		t.Fatalf("ミュータントの数 = %d, want 10(Fit と Other の 1 か所ずつ × 5)", n)
+		t.Fatalf("got %d mutants, want 10 (1 site each in Fit and Other, × 5)", n)
 	}
 	rep, got := c.run()
-	expectRuns(t, "2 回目", rep, 0, 0, 0)
-	c.expectRan("2 回目", got)
+	expectRuns(t, "second run", rep, 0, 0, 0)
+	c.expectRan("second run", got)
 
 	c.edit("d/d_test.go", "Limit() <= 0", "Limit() < 1")
 	rep, got = c.run()
-	expectRuns(t, "d のテストの変更", rep, 0, 0, 0) // d has no mutants
-	c.expectRan("d のテストの変更", got)
+	expectRuns(t, "after changing d's test", rep, 0, 0, 0) // d has no mutants
+	c.expectRan("after changing d's test", got)
 
 	// Raising the limit of d makes TestFit reach Other. dd does not import d directly, but it
 	// measures coverage again and runs Other, which was NoCoverage.
 	c.edit("d/d.go", "return 10", "return 100")
 	c.f.test("example.com/dd", "TestFit").covers = []string{"Fit", "Other"}
 	rep, got = c.run()
-	expectRuns(t, "d の変更", rep, 1, 1, 5)
-	c.expectRan("d の変更", got, "Other")
+	expectRuns(t, "after changing d", rep, 1, 1, 5)
+	c.expectRan("after changing d", got, "Other")
 
 	// Changing the embedded file makes TestFit no longer reach Other. dd measures coverage again,
 	// and Other goes back to NoCoverage (nothing is run).
-	c.edit("d/unit.txt", "個", "本")
+	c.edit("d/unit.txt", "pcs", "items")
 	c.f.test("example.com/dd", "TestFit").covers = []string{"Fit"}
 	rep, got = c.run()
-	expectRuns(t, "d/unit.txt の変更", rep, 0, 1, 0)
+	expectRuns(t, "after changing d/unit.txt", rep, 0, 1, 0)
 	for _, r := range got {
 		if strings.HasSuffix(r.Scope, " Other") && r.Status != NoCoverage {
-			t.Errorf("d/unit.txt の変更: Other %s: %s, want NoCoverage", key(r), r.Status)
+			t.Errorf("after changing d/unit.txt: Other %s: %s, want NoCoverage", key(r), r.Status)
 		}
 	}
 
-	c.edit("helper/base/base.go", `t.Fatal("失敗")`, `t.Fatal("失敗しました")`)
+	c.edit("helper/base/base.go", `t.Fatal("failed")`, `t.Fatal("the check failed")`)
 	rep, got = c.run()
-	c.expectRan("helper/base の変更", got, "Fit", "Other")
+	c.expectRan("after changing helper/base", got, "Fit", "Other")
 	if rep.Reused != 0 {
-		t.Errorf("helper/base の変更: 使い回し = %d, want 0", rep.Reused)
+		t.Errorf("after changing helper/base: reused = %d, want 0", rep.Reused)
 	}
 }
 
@@ -507,17 +507,17 @@ func TestRunCacheUnloaded(t *testing.T) {
 
 	c.run(".")
 	c.f.takeRuns()
-	c.fitToggle("example.com/dd", "「.」で b の変更", "b/b.go", "min(n, c.Cap())", "min(n, 10*c.Cap())", true, ".")
-	c.fitToggle("example.com/dd", "「.」で c の変更", "c/c.go", "2 * d.Limit()", "d.Limit()", false, ".")
-	c.fitToggle("example.com/dd", "「.」で d の変更", "d/d.go", "return 10", "return 100", true, ".")
+	c.fitToggle("example.com/dd", "after changing b with pattern .", "b/b.go", "min(n, c.Cap())", "min(n, 10*c.Cap())", true, ".")
+	c.fitToggle("example.com/dd", "after changing c with pattern .", "c/c.go", "2 * d.Limit()", "d.Limit()", false, ".")
+	c.fitToggle("example.com/dd", "after changing d with pattern .", "d/d.go", "return 10", "return 100", true, ".")
 
 	// Loading different packages still reuses the results if the files are the same (c has no
 	// mutants).
 	rep, got := c.run(".", "./c")
-	expectRuns(t, "「. ./c」の 1 回目", rep, 0, 0, 0)
-	c.expectRan("「. ./c」の 1 回目", got)
-	c.fitToggle("example.com/dd", "「. ./c」で c の変更", "c/c.go", "d.Limit()", "d.Limit() / 100", false, ".", "./c")
-	c.fitToggle("example.com/dd", "「. ./c」で b の変更", "b/b.go", "10*c.Cap()", "1000*c.Cap()", true, ".", "./c")
+	expectRuns(t, "first run with patterns . ./c", rep, 0, 0, 0)
+	c.expectRan("first run with patterns . ./c", got)
+	c.fitToggle("example.com/dd", "after changing c with patterns . ./c", "c/c.go", "d.Limit()", "d.Limit() / 100", false, ".", "./c")
+	c.fitToggle("example.com/dd", "after changing b with patterns . ./c", "b/b.go", "10*c.Cap()", "1000*c.Cap()", true, ".", "./c")
 }
 
 // TestRunCacheReplace checks that, when a local module that replace points to changes, the package
@@ -534,14 +534,14 @@ func TestRunCacheReplace(t *testing.T) {
 
 	_, got := c.run()
 	if n := len(got); n != 10 {
-		t.Fatalf("ミュータントの数 = %d, want 10(Fit と Other の 1 か所ずつ × 5)", n)
+		t.Fatalf("got %d mutants, want 10 (1 site each in Fit and Other, × 5)", n)
 	}
 	c.f.takeRuns()
 	rep, got := c.run()
-	expectRuns(t, "2 回目", rep, 0, 0, 0)
-	c.expectRan("2 回目", got)
+	expectRuns(t, "second run", rep, 0, 0, 0)
+	c.expectRan("second run", got)
 
-	c.fitToggle("example.com/rp", "lib/inner の変更", "lib/inner/inner.go", "return 20", "return 200", true)
+	c.fitToggle("example.com/rp", "after changing lib/inner", "lib/inner/inner.go", "return 20", "return 200", true)
 	// Lowering the go line changes the language version of lib's code (such as how for variables
 	// behave). The main go.mod does not change (raising the line above the go line of the main
 	// module requires raising the main go.mod too, because go list fails otherwise, so go.mod
@@ -550,14 +550,14 @@ func TestRunCacheReplace(t *testing.T) {
 	c.edit("lib/go.mod", "go 1.22", "go 1.21")
 	c.f.test("example.com/rp", "TestFit").covers = []string{"Fit"}
 	rep, got = c.run()
-	expectRuns(t, "lib/go.mod の変更", rep, 1, 1, 5)
-	c.expectRan("lib/go.mod の変更", got, "Fit")
+	expectRuns(t, "after changing lib/go.mod", rep, 1, 1, 5)
+	c.expectRan("after changing lib/go.mod", got, "Fit")
 
-	c.edit("lib/check/check.go", `t.Fatal("失敗")`, `t.Fatal("失敗しました")`)
+	c.edit("lib/check/check.go", `t.Fatal("failed")`, `t.Fatal("the check failed")`)
 	rep, got = c.run()
-	c.expectRan("lib/check の変更", got, "Fit")
+	c.expectRan("after changing lib/check", got, "Fit")
 	if rep.Reused != 0 {
-		t.Errorf("lib/check の変更: 使い回し = %d, want 0", rep.Reused)
+		t.Errorf("after changing lib/check: reused = %d, want 0", rep.Reused)
 	}
 }
 
@@ -579,14 +579,14 @@ func TestRunCacheReplaceVendor(t *testing.T) {
 	}
 
 	if _, got := c.run(); len(got) != 10 {
-		t.Fatalf("ミュータントの数 = %d, want 10", len(got))
+		t.Fatalf("got %d mutants, want 10", len(got))
 	}
 	c.f.takeRuns()
 	c.edit("lib/inner/inner.go", "return 20", "return 200")
 	rep, got := c.run()
-	expectRuns(t, "vendor の外の lib/inner の変更", rep, 0, 0, 0)
-	c.expectRan("vendor の外の lib/inner の変更", got)
-	c.fitToggle("example.com/rp", "vendor の lib/inner の変更", "vendor/example.com/lib/inner/inner.go", "return 20", "return 200", true)
+	expectRuns(t, "after changing lib/inner outside vendor", rep, 0, 0, 0)
+	c.expectRan("after changing lib/inner outside vendor", got)
+	c.fitToggle("example.com/rp", "after changing lib/inner in vendor", "vendor/example.com/lib/inner/inner.go", "return 20", "return 200", true)
 }
 
 // TestRunCacheWorkspace checks that the previous results are not reused as they are when the code
@@ -607,14 +607,14 @@ func TestRunCacheWorkspace(t *testing.T) {
 	}
 
 	if _, got := c.run(); len(got) != 10 {
-		t.Fatalf("ミュータントの数 = %d, want 10", len(got))
+		t.Fatalf("got %d mutants, want 10", len(got))
 	}
 	c.f.takeRuns()
-	c.fitToggle("example.com/ws", "b の変更", "b/b.go", "min(n, 20)", "min(n, 200)", true)
-	c.fitToggle("example.com/ws", "b/go.mod の変更", "b/go.mod", "go 1.21", "go 1.22", false)
+	c.fitToggle("example.com/ws", "after changing b", "b/b.go", "min(n, 20)", "min(n, 200)", true)
+	c.fitToggle("example.com/ws", "after changing b/go.mod", "b/go.mod", "go 1.21", "go 1.22", false)
 	c.run(".", "./b")
 	c.f.takeRuns()
-	c.fitToggle("example.com/ws", "b も読み込んで b/go.mod の変更", "b/go.mod", "go 1.22", "go 1.21", false, ".", "./b")
+	c.fitToggle("example.com/ws", "after changing b/go.mod with b loaded too", "b/go.mod", "go 1.22", "go 1.21", false, ".", "./b")
 }
 
 // TestRunCacheImportPath checks that the previous results are not reused when only the path of an
@@ -653,8 +653,8 @@ func Flip(n int) int {
 	c.edit("a.go", `import "math/rand"`, `import "math/rand/v2"`)
 	c.f.test("example.com/ip", "TestDraw").covers = []string{"Draw", "Flip"}
 	rep, got := c.run()
-	expectRuns(t, "import の変更", rep, 1, 1, 5)
-	c.expectRan("import の変更", got, "Flip")
+	expectRuns(t, "after changing the import", rep, 1, 1, 5)
+	c.expectRan("after changing the import", got, "Flip")
 }
 
 // TestRunStopsPrefetch checks that, when Run returns with an error before the cache is prepared, it
@@ -677,10 +677,10 @@ func TestRunStopsPrefetch(t *testing.T) {
 	select {
 	case err := <-done:
 		if err == nil {
-			t.Fatal("不明な mutator でエラーにならなかった")
+			t.Fatal("no error for an unknown mutator")
 		}
 	case <-time.After(30 * time.Second):
-		t.Fatal("Run が戻らない。go list を取り消していない")
+		t.Fatal("Run does not return; it did not cancel go list")
 	}
 }
 
@@ -689,7 +689,7 @@ func TestRunStopsPrefetch(t *testing.T) {
 // new ones. It replaces cache.ToolID, so it does not use t.Parallel.
 func TestRunCacheToolUnreadable(t *testing.T) {
 	orig := cache.ToolID
-	cache.ToolID = func() (string, error) { return "", errors.New("読めない") }
+	cache.ToolID = func() (string, error) { return "", errors.New("unreadable") }
 	t.Cleanup(func() { cache.ToolID = orig })
 
 	c := newFakeEnv(t, map[string]string{
@@ -700,14 +700,14 @@ func TestRunCacheToolUnreadable(t *testing.T) {
 	for i := range 2 {
 		rep, _ := c.run()
 		if rep.TestRuns != 5 || rep.Reused != 0 {
-			t.Errorf("%d 回目: 実行 %d 回、使い回し %d, want 5 と 0", i+1, rep.TestRuns, rep.Reused)
+			t.Errorf("run %d: test runs = %d, reused = %d, want 5 and 0", i+1, rep.TestRuns, rep.Reused)
 		}
-		if len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "実行ファイルを読めない") {
-			t.Errorf("%d 回目: 警告 = %q", i+1, rep.Warnings)
+		if len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "could not read the gomutator executable") {
+			t.Errorf("run %d: warnings = %q", i+1, rep.Warnings)
 		}
 	}
 	if _, err := os.Stat(c.cacheDir); !os.IsNotExist(err) {
-		t.Errorf("キャッシュのディレクトリが作られました: %v", err)
+		t.Errorf("the cache directory was created: %v", err)
 	}
 }
 
@@ -729,22 +729,22 @@ func TestRunCacheTimeoutLimit(t *testing.T) {
 		return rep
 	}
 	if rep := run(time.Nanosecond); rep.Count(Timeout) != 5 {
-		t.Fatalf("1 回目: Timeout %d 個, want 5", rep.Count(Timeout))
+		t.Fatalf("first run: Timeout = %d, want 5", rep.Count(Timeout))
 	}
 	// With the same limit, the results are reused. The third run checks that the limit also remains
 	// in the entries that the second run reused and saved again.
-	for _, step := range []string{"2 回目(1ns)", "3 回目(1ns)"} {
+	for _, step := range []string{"second run (1ns)", "third run (1ns)"} {
 		rep := run(time.Nanosecond)
 		expectRuns(t, step, rep, 0, 0, 0)
 		if rep.Reused != 5 {
-			t.Errorf("%s: 使い回し %d, want 5", step, rep.Reused)
+			t.Errorf("%s: reused = %d, want 5", step, rep.Reused)
 		}
 	}
 	// The default limit (3 times the time of the baseline run + 5 seconds) is longer than 1ns, so
 	// the results are not reused and the mutants are run again.
 	rep := run(0)
 	if rep.TestRuns != 5 || rep.Count(Timeout) != 0 {
-		t.Errorf("4 回目: 実行 %d 回、Timeout %d 個, want 5 と 0", rep.TestRuns, rep.Count(Timeout))
+		t.Errorf("fourth run: test runs = %d, Timeout = %d, want 5 and 0", rep.TestRuns, rep.Count(Timeout))
 	}
 }
 
@@ -778,7 +778,7 @@ func TestRunLimitFromTestTimes(t *testing.T) {
 		}
 		return got
 	}
-	def := run("既定の上限", 0, false)
+	def := run("default limit", 0, false)
 	for name, st := range def {
 		want := Killed
 		switch name {
@@ -788,7 +788,7 @@ func TestRunLimitFromTestTimes(t *testing.T) {
 			want = Timeout
 		}
 		if st != want {
-			t.Errorf("既定の上限: %s = %s, want %s", name, st, want)
+			t.Errorf("default limit: %s = %s, want %s", name, st, want)
 		}
 	}
 	c.f.takeRuns()
@@ -797,7 +797,7 @@ func TestRunLimitFromTestTimes(t *testing.T) {
 	// package, it would be reused). The others are not Timeout, so they are reused.
 	run("--timeout 10s", 10*time.Second, false)
 	if runs := c.f.takeRuns(); len(runs) != 1 || !strings.HasPrefix(runs[0], "More ") || !strings.HasSuffix(runs[0], ">→<") {
-		t.Errorf("--timeout 10s で実行したミュータント = %q, More >→< だけのはず", runs)
+		t.Errorf("mutants run with --timeout 10s = %q, want only More >→<", runs)
 	}
 	for name, st := range run("--timeout 5s", 5*time.Second, true) {
 		want := def[name]
@@ -840,7 +840,7 @@ func TestRunLimitLongPattern(t *testing.T) {
 		}
 	}
 	if runs := c.f.takeRuns(); len(runs) == 0 {
-		t.Error("ミュータントを実行していません")
+		t.Error("no mutants were run")
 	}
 }
 
@@ -848,7 +848,7 @@ func TestRunLimitLongPattern(t *testing.T) {
 // testdata/sample/README.md).
 func sampleWorld() map[string][]*fakeTest {
 	return map[string][]*fakeTest{"example.com/sample": {
-		{name: "TestClamp", covers: []string{"Clamp"}, survive: []string{"Clamp <→<=", "Clamp >→>=", "Clamp return→ゼロ値"}},
+		{name: "TestClamp", covers: []string{"Clamp"}, survive: []string{"Clamp <→<=", "Clamp >→>=", "Clamp return→zero value"}},
 		{name: "TestIsAdult", covers: []string{"IsAdult"}, survive: []string{"IsAdult >=→>"}},
 		{name: "TestDiscount", covers: []string{"Discount"}},
 	}}
@@ -875,16 +875,16 @@ func TestRunMutatorsSubsetCache(t *testing.T) {
 	}
 	// Lower case and duplicates are accepted too.
 	if rep := run([]string{"ror", "ROR"}); len(rep.Results) != 20 || rep.TestRuns != 20 {
-		t.Fatalf("1 回目(ROR だけ): 結果 %d 個、実行 %d 回, want 20 と 20", len(rep.Results), rep.TestRuns)
+		t.Fatalf("first run (ROR only): results = %d, test runs = %d, want 20 and 20", len(rep.Results), rep.TestRuns)
 	}
 	c.f.takeRuns()
 	rep := run(nil)
 	if len(rep.Results) != 34 || rep.Reused != 20 || rep.TestRuns != 14 {
-		t.Errorf("2 回目(全体): 結果 %d 個、使い回し %d、実行 %d 回; want 34、20、14", len(rep.Results), rep.Reused, rep.TestRuns)
+		t.Errorf("second run (all): results = %d, reused = %d, test runs = %d; want 34, 20, 14", len(rep.Results), rep.Reused, rep.TestRuns)
 	}
 	for _, name := range c.f.takeRuns() {
 		if strings.Contains(name, ":<") || strings.Contains(name, ":>") {
-			t.Errorf("2 回目: ROR の %s を実行し直しました", name)
+			t.Errorf("second run: ROR mutant %s was run again", name)
 		}
 	}
 	for i, use := range [][]string{rorOnly, nil} {
@@ -894,12 +894,12 @@ func TestRunMutatorsSubsetCache(t *testing.T) {
 			want = 20
 		}
 		if len(rep.Results) != want || rep.Reused != want || rep.Builds != 0 || rep.CoverBuilds != 0 || rep.TestRuns != 0 {
-			t.Errorf("%d 回目: 結果 %d 個、使い回し %d、ビルド %d 回(カバレッジ用 %d 回)、実行 %d 回; want %d、%d、0、0、0",
+			t.Errorf("run %d: results = %d, reused = %d, builds = %d (coverage: %d), test runs = %d; want %d, %d, 0, 0, 0",
 				i+3, len(rep.Results), rep.Reused, rep.Builds, rep.CoverBuilds, rep.TestRuns, want, want)
 		}
 	}
 	if _, err := Run(context.Background(), Config{Mutators: []string{}, Dir: dir, tools: c.f}); err == nil {
-		t.Error("空の Mutators がエラーになりません")
+		t.Error("no error for empty Mutators")
 	}
 }
 
@@ -908,7 +908,7 @@ func TestRunMutatorsSubsetCache(t *testing.T) {
 func fakeSinceRepo(t *testing.T) *fakeEnv {
 	t.Helper()
 	c := &fakeEnv{t: t, dir: gitRepo(t), cacheDir: t.TempDir(), f: newFake(sampleWorld())}
-	c.edit("sample.go", "\treturn age >= 18\n", "\treturn age >= 18 // 編集\n")
+	c.edit("sample.go", "\treturn age >= 18\n", "\treturn age >= 18 // edited\n")
 	return c
 }
 
@@ -927,36 +927,36 @@ func TestRunSinceCache(t *testing.T) {
 	c := fakeSinceRepo(t)
 	rep := c.since("HEAD")
 	if len(rep.Results) != 5 || rep.TestRuns != 5 {
-		t.Fatalf("--since: 結果 %d 個、実行 %d 回, want 5 と 5", len(rep.Results), rep.TestRuns)
+		t.Fatalf("--since: results = %d, test runs = %d, want 5 and 5", len(rep.Results), rep.TestRuns)
 	}
 	for _, name := range c.f.takeRuns() {
 		if !strings.HasPrefix(name, "IsAdult ") {
-			t.Errorf("--since: 変更していない %s を実行しました", name)
+			t.Errorf("--since: %s, which was not changed, was run", name)
 		}
 	}
 	// The same --since again: if nothing changed, nothing is built or tested.
 	rep = c.since("HEAD")
 	if len(rep.Results) != 5 || rep.Reused != 5 || rep.TestRuns != 0 || rep.CoverBuilds != 0 || rep.Builds != 0 {
-		t.Errorf("--since の 2 回目: 結果 %d 個、使い回し %d、実行 %d 回、ビルド %d 回(カバレッジ用 %d 回); want 5、5、0、0、0",
+		t.Errorf("second --since: results = %d, reused = %d, test runs = %d, builds = %d (coverage: %d); want 5, 5, 0, 0, 0",
 			len(rep.Results), rep.Reused, rep.TestRuns, rep.Builds, rep.CoverBuilds)
 	}
 	// Full run: reuse the 5 mutants evaluated with --since and evaluate the remaining 15.
 	rep = c.since("")
 	if len(rep.Results) != 20 || rep.Reused != 5 || rep.TestRuns != 15 {
-		t.Errorf("全体: 結果 %d 個、使い回し %d、実行 %d 回; want 20、5、15", len(rep.Results), rep.Reused, rep.TestRuns)
+		t.Errorf("full run: results = %d, reused = %d, test runs = %d; want 20, 5, 15", len(rep.Results), rep.Reused, rep.TestRuns)
 	}
 	for _, name := range c.f.takeRuns() {
 		if strings.HasPrefix(name, "IsAdult ") {
-			t.Errorf("全体: --since で判定した %s を実行し直しました", name)
+			t.Errorf("full run: %s, which was evaluated with --since, was run again", name)
 		}
 	}
 	if rep.Count(Survived) != 3 {
-		t.Errorf("全体: Survived = %d, want 3(testdata/sample/README.md の表)", rep.Count(Survived))
+		t.Errorf("full run: Survived = %d, want 3 (the table in testdata/sample/README.md)", rep.Count(Survived))
 	}
 	// Another full run does nothing.
 	rep = c.since("")
 	if rep.Builds != 0 || rep.CoverBuilds != 0 || rep.TestRuns != 0 || rep.Reused != 20 {
-		t.Errorf("全体の 2 回目: ビルド %d 回(カバレッジ用 %d 回)、実行 %d 回、使い回し %d; want 0、0、0、20",
+		t.Errorf("second full run: builds = %d (coverage: %d), test runs = %d, reused = %d; want 0, 0, 0, 20",
 			rep.Builds, rep.CoverBuilds, rep.TestRuns, rep.Reused)
 	}
 }
@@ -967,7 +967,7 @@ func TestRunSinceAfterFull(t *testing.T) {
 	parallelRun(t)
 	c := fakeSinceRepo(t)
 	if rep := c.since(""); rep.TestRuns != 20 {
-		t.Fatalf("1 回目の全体: 実行 %d 回, want 20", rep.TestRuns)
+		t.Fatalf("first full run: test runs = %d, want 20", rep.TestRuns)
 	}
 	for i, since := range []string{"HEAD", "HEAD", ""} {
 		rep := c.since(since)
@@ -976,7 +976,7 @@ func TestRunSinceAfterFull(t *testing.T) {
 			want = 5
 		}
 		if len(rep.Results) != want || rep.Reused != want || rep.Builds != 0 || rep.CoverBuilds != 0 || rep.TestRuns != 0 {
-			t.Errorf("%d 回目(--since=%q): 結果 %d 個、使い回し %d、ビルド %d 回(カバレッジ用 %d 回)、実行 %d 回; want %d、%d、0、0、0",
+			t.Errorf("run %d (--since=%q): results = %d, reused = %d, builds = %d (coverage: %d), test runs = %d; want %d, %d, 0, 0, 0",
 				i+2, since, len(rep.Results), rep.Reused, rep.Builds, rep.CoverBuilds, rep.TestRuns, want, want)
 		}
 	}
@@ -994,7 +994,7 @@ var state int
 
 func Less(a, b int) bool { return a < b }
 
-// Unused はどのテストからも呼ばれない。カバレッジを使えば NoCoverage になる。
+// Unused is not called by any test. With coverage, it would become NoCoverage.
 func Unused(a, b int) bool { return a > b }
 `,
 		"a_test.go": `package dep
@@ -1003,10 +1003,10 @@ import "testing"
 
 func TestSet(t *testing.T) { state = 1 }
 
-// TestNeedsSet は TestSet が先に動いていないと失敗する。
+// TestNeedsSet fails unless TestSet has run before it.
 func TestNeedsSet(t *testing.T) {
 	if state != 1 {
-		t.Fatal("TestSet が先に動いていない")
+		t.Fatal("TestSet has not run before this test")
 	}
 	if !Less(1, 2) || Less(2, 1) {
 		t.Error("Less")
@@ -1019,24 +1019,24 @@ func TestNeedsSet(t *testing.T) {
 	}})
 	c.cacheDir = ""
 	rep, _ := c.run()
-	want := "example.com/dep のテスト TestNeedsSet は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのミュータントはすべて、全テストを 1 つのプロセスで一緒に実行して判定します(ほかのパッケージのようにテストを 1 本ずつ単独で実行しないので、Killed の意味が、全テストを一緒に実行して落ちる、になります)"
+	want := "example.com/dep: tests that fail when run alone: TestNeedsSet. Tests may depend on each other, so every mutant of this package is evaluated by running all tests together in one process (unlike other packages, tests are not run one at a time, so Killed means that they fail when all run together)"
 	if len(rep.Warnings) != 1 || rep.Warnings[0] != want {
-		t.Errorf("警告 = %q, want [%q]", rep.Warnings, want)
+		t.Errorf("warnings = %q, want [%q]", rep.Warnings, want)
 	}
 	if len(rep.Results) != 10 {
-		t.Fatalf("ミュータントの数 = %d, want 10", len(rep.Results))
+		t.Fatalf("got %d mutants, want 10", len(rep.Results))
 	}
 	for _, r := range rep.Results {
 		if !r.AllTests || r.Status == NoCoverage {
-			t.Errorf("%s: %s (全テスト=%v), 全テストで判定するはず", key(r), r.Status, r.AllTests)
+			t.Errorf("%s: %s (AllTests=%v), want it evaluated with all tests", key(r), r.Status, r.AllTests)
 		}
 	}
 	if rep.TestRuns != 10 {
-		t.Errorf("ミュータントの実行 = %d 回, want 10", rep.TestRuns)
+		t.Errorf("mutant runs = %d, want 10", rep.TestRuns)
 	}
 	for _, r := range c.f.runs {
 		if r.tests != "*" {
-			t.Errorf("%s: -test.run で %s だけを実行しました。全テストのはず", r.name, r.tests)
+			t.Errorf("%s: only %s was run with -test.run, want all tests", r.name, r.tests)
 		}
 	}
 	got := map[string]Status{}
@@ -1058,15 +1058,15 @@ func TestRunBaselineFails(t *testing.T) {
 	c := newFakeEnv(t, map[string]string{
 		"go.mod":    "module example.com/bad\n\ngo 1.22\n",
 		"a.go":      "package bad\n\nfunc Less(a, b int) bool { return a < b }\n",
-		"a_test.go": "package bad\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {\n\tif Less(1, 2) {\n\t\tt.Fatal(\"わざと失敗\")\n\t}\n}\n",
+		"a_test.go": "package bad\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {\n\tif Less(1, 2) {\n\t\tt.Fatal(\"fails on purpose\")\n\t}\n}\n",
 	}, map[string][]*fakeTest{"example.com/bad": {{name: "TestLess", covers: []string{"Less"}}}})
 	c.f.test("example.com/bad", "TestLess").broken = true
 	_, err := Run(context.Background(), c.config())
-	if err == nil || !strings.Contains(err.Error(), "example.com/bad: 変異なしでテストが失敗しました。先にテストを直してください: exit status 1") {
-		t.Errorf("err = %v, 変異なしの失敗のエラーになるはず", err)
+	if err == nil || !strings.Contains(err.Error(), "example.com/bad: the tests fail with no mutant active; fix the tests first: exit status 1") {
+		t.Errorf("err = %v, want the error for a failure with no mutant active", err)
 	}
 	if runs := c.f.takeRuns(); len(runs) != 0 {
-		t.Errorf("ミュータントを実行しました: %q", runs)
+		t.Errorf("mutants were run: %q", runs)
 	}
 }
 
@@ -1089,7 +1089,7 @@ func badNamedBool(t *testing.T) *fakeEnv {
 		}
 	}
 	if len(c.f.badSites) != 2 {
-		t.Fatalf("ビルドを失敗させる場所 = %d か所, want 2", len(c.f.badSites))
+		t.Fatalf("got %d sites that break the build, want 2", len(c.f.badSites))
 	}
 	c.f.takeRuns()
 	return c
@@ -1104,9 +1104,9 @@ func TestRunCompileErrorAttribute(t *testing.T) {
 	checkCompileErrors(t, rep, byLine(got), "MyBool")
 	// Both sites are found from the errors of the first build, so there are 2 builds.
 	if rep.Builds != 2 {
-		t.Errorf("ビルドの回数 = %d, want 2", rep.Builds)
+		t.Errorf("builds = %d, want 2", rep.Builds)
 	}
-	c.expectRan("外したあと", got, "F", "G", "H", "K")
+	c.expectRan("after the exclusion", got, "F", "G", "H", "K")
 }
 
 // TestRunCompileErrorBisect checks that, when the error positions do not identify the cause, the
@@ -1116,11 +1116,11 @@ func TestRunCompileErrorBisect(t *testing.T) {
 	c := badNamedBool(t)
 	c.f.noPos = true
 	rep, got := c.run()
-	checkCompileErrors(t, rep, byLine(got), "二分探索")
+	checkCompileErrors(t, rep, byLine(got), "found by bisection")
 	if rep.Builds < 3 {
-		t.Errorf("ビルドの回数 = %d, 二分探索で 3 回以上のはず", rep.Builds)
+		t.Errorf("builds = %d, want at least 3 with bisection", rep.Builds)
 	}
-	c.expectRan("外したあと", got, "F", "G", "H", "K")
+	c.expectRan("after the exclusion", got, "F", "G", "H", "K")
 }
 
 // TestRunCompileErrorNotMutant checks that, if the build fails even with no mutation sites
@@ -1131,11 +1131,11 @@ func TestRunCompileErrorNotMutant(t *testing.T) {
 	c.cacheDir = ""
 	c.f.brokenRuntime = true
 	_, err := Run(context.Background(), c.config())
-	if err == nil || !strings.Contains(err.Error(), "ランタイムファイル") {
-		t.Fatalf("err = %v, 変異の場所のせいでない失敗のエラーになるはず", err)
+	if err == nil || !strings.Contains(err.Error(), "only the runtime file") {
+		t.Fatalf("err = %v, want the error for a failure not caused by a mutation site", err)
 	}
 	if n := len(c.f.switchBuilds); n != 2 {
-		t.Errorf("切り替え用のビルド = %d 回, want 2(全部を埋め込んだものと、1 つも埋め込まないもの)", n)
+		t.Errorf("switch builds = %d, want 2 (one with everything embedded and one with nothing embedded)", n)
 	}
 }
 
@@ -1152,10 +1152,10 @@ func TestRunCompileErrorNothingToRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := rep.Count(NoCoverage); n == 0 || n != len(rep.Results) {
-		t.Errorf("NoCoverage = %d 個(全 %d 個), 全部 NoCoverage のはず", n, len(rep.Results))
+		t.Errorf("NoCoverage = %d (of %d), want all NoCoverage", n, len(rep.Results))
 	}
 	if runs := c.f.takeRuns(); len(runs) != 0 {
-		t.Errorf("ミュータントを実行しました: %q", runs)
+		t.Errorf("mutants were run: %q", runs)
 	}
 }
 
@@ -1175,13 +1175,13 @@ func TestRunCompileErrorAfterExclude(t *testing.T) {
 		}
 	}
 	if len(c.f.badSites) != 1 {
-		t.Fatalf("ビルドを失敗させる場所 = %d か所, want 1", len(c.f.badSites))
+		t.Fatalf("got %d sites that break the build, want 1", len(c.f.badSites))
 	}
 	c.f.takeRuns()
 	c.f.brokenRuntime = true
 	_, err := Run(context.Background(), c.config())
-	if err == nil || !strings.Contains(err.Error(), "ランタイムファイル") {
-		t.Fatalf("err = %v, 変異の場所のせいでない失敗のエラーになるはず", err)
+	if err == nil || !strings.Contains(err.Error(), "only the runtime file") {
+		t.Fatalf("err = %v, want the error for a failure not caused by a mutation site", err)
 	}
 }
 
@@ -1210,6 +1210,6 @@ func TestRunParallelDefault(t *testing.T) {
 	cfg.Parallel = 3
 	c.runConfig(cfg)
 	if got, want := c.f.measureParallel, []int{DefaultParallel(runtime.NumCPU()), 3}; !slices.Equal(got, want) {
-		t.Errorf("測定に渡した数 = %v, want %v", got, want)
+		t.Errorf("numbers passed to the measurement = %v, want %v", got, want)
 	}
 }

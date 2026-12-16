@@ -30,24 +30,24 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 		note := ""
 		switch {
 		case r.Uninfected:
-			note = "。記録では値が変わらない"
+			note = "; value unchanged while recording"
 		case r.Narrowed && r.Status == runner.Survived:
-			note = "。値が変わるものと速いものだけ実行"
+			note = "; only infected and fast tests were run"
 		}
 		switch {
 		case r.AllTests:
-			tests = " (全テスト" + note + ")"
+			tests = " (all tests" + note + ")"
 		case len(r.Tests) > 0:
-			tests = fmt.Sprintf(" (テスト %d 個%s)", len(r.Tests), note)
+			tests = fmt.Sprintf(" (tests: %d%s)", len(r.Tests), note)
 		case r.Status == runner.CompileError:
 			tests = fmt.Sprintf(" (%s)", r.Reason)
 		case r.Status == runner.Ignored && r.SkippedCall != "":
 			tests = fmt.Sprintf(" (--skip-calls: %s)", r.SkippedCall)
 		case r.Status == runner.Ignored:
-			tests = fmt.Sprintf(" (注釈: %s)", r.Reason)
+			tests = fmt.Sprintf(" (directive: %s)", r.Reason)
 		}
 		if r.Reused {
-			tests += " [前回の結果]"
+			tests += " [reused]"
 		}
 		fmt.Fprintf(w, "%-12s %s:%d:%d %s %s → %s%s\n",
 			r.Status, textPath(dir, r.Pos.Filename), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, tests)
@@ -83,7 +83,7 @@ func excludedFilesLine(rep *runner.Report) string {
 	if rep.ExcludedMutants == 0 {
 		return ""
 	}
-	return fmt.Sprintf("--exclude-files で外したファイル %d 個(ミュータント %d 個。判定せず、結果にも出していません)", rep.ExcludedFiles, rep.ExcludedMutants)
+	return fmt.Sprintf("Files excluded by --exclude-files: %d (mutants: %d; neither evaluated nor reported)", rep.ExcludedFiles, rep.ExcludedMutants)
 }
 
 // skippedCallsLine returns one line with the number of statements that --skip-calls left out of
@@ -94,7 +94,7 @@ func skippedCallsLine(rep *runner.Report) string {
 	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Ignored のうち %d 個は、--skip-calls で STMT の判定から外したログなどの呼び出しの文です(判定するときは --skip-calls none)", n)
+	return fmt.Sprintf("Ignored by --skip-calls: %d (statements that only make a call such as logging, not evaluated by STMT; use --skip-calls none to evaluate them)", n)
 }
 
 // skippedCalls returns the number of statements left out by --skip-calls (Ignored).
@@ -125,15 +125,15 @@ func dryRunLine(rep *runner.Report) string {
 	if n := rep.Count(runner.Ignored); n > 0 {
 		var parts []string
 		if calls := skippedCalls(rep); calls < n {
-			parts = append(parts, fmt.Sprintf("注釈 %d 個", n-calls))
+			parts = append(parts, fmt.Sprintf("directives %d", n-calls))
 		}
 		if calls := skippedCalls(rep); calls > 0 {
-			parts = append(parts, fmt.Sprintf("--skip-calls %d 個", calls))
+			parts = append(parts, fmt.Sprintf("--skip-calls %d", calls))
 		}
-		ignored = fmt.Sprintf("。ほかに止めたもの %d 個(%s)", n, strings.Join(parts, "、"))
+		ignored = fmt.Sprintf("; also ignored: %d (%s)", n, strings.Join(parts, ", "))
 	}
-	return fmt.Sprintf("dry-run: 判定するミュータント %d 個(%s)%s。ビルドもテストもしていません",
-		rep.Count(runner.Pending), strings.Join(parts, "、"), ignored)
+	return fmt.Sprintf("dry-run: mutants to evaluate: %d (%s)%s. Nothing was built or tested",
+		rep.Count(runner.Pending), strings.Join(parts, ", "), ignored)
 }
 
 // dryRunPackages lists the number of mutants to evaluate in a dry run, one package per line in path
@@ -147,7 +147,7 @@ func dryRunPackages(rep *runner.Report) string {
 	}
 	var b strings.Builder
 	for _, pkg := range slices.Sorted(maps.Keys(counts)) {
-		fmt.Fprintf(&b, "  %s %d 個\n", pkg, counts[pkg])
+		fmt.Fprintf(&b, "  %s: %d\n", pkg, counts[pkg])
 	}
 	return b.String()
 }
@@ -164,27 +164,27 @@ func uninfectedLine(rep *runner.Report) string {
 	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Survived %d 個のうち %d 個は、通るテストはあるが、記録した実行では、どのテストでも変異の場所の値が元と変わらなかったものです(遅いテストは実行せず、速いテストは実行して通りました。%s)",
+	return fmt.Sprintf("Survived: %d, of which %d are covered by tests but had no test change the value at the mutation site in the recording runs (slow tests were not run; fast tests were run and passed). %s",
 		rep.Count(runner.Survived), n, uninfectedHint)
 }
 
 // noneLine returns the line for when --since leaves no mutants to evaluate.
 func noneLine(rep *runner.Report) string {
-	return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差するミュータントはありません", rep.Since, rep.Total)
+	return fmt.Sprintf("--since %s: none of the %d mutants overlap the changes", rep.Since, rep.Total)
 }
 
 // sinceLine returns the line with the number of mutants evaluated with --since. A dry run evaluates
 // nothing, so it only gives the number that overlap.
 func sinceLine(rep *runner.Report) string {
 	if rep.DryRun {
-		return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差するのは %d 個です", rep.Since, rep.Total, len(rep.Results))
+		return fmt.Sprintf("--since %s: of %d mutants, %d overlap the changes", rep.Since, rep.Total, len(rep.Results))
 	}
 	n := rep.Count(runner.Ignored)
 	if n == 0 {
-		return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差する %d 個を判定しました", rep.Since, rep.Total, len(rep.Results))
+		return fmt.Sprintf("--since %s: of %d mutants, evaluated the %d that overlap the changes", rep.Since, rep.Total, len(rep.Results))
 	}
 	// The number evaluated excludes the ignored ones (the wording avoids one "of" inside another).
-	return fmt.Sprintf("--since %s: 全体 %d 個のうち、変更と交差するのは %d 個で、%d 個を判定しました(Ignored の %d 個は判定していません)",
+	return fmt.Sprintf("--since %s: of %d mutants, %d overlap the changes and %d were evaluated (%d Ignored were not)",
 		rep.Since, rep.Total, len(rep.Results), len(rep.Results)-n, n)
 }
 
@@ -197,25 +197,25 @@ func scoreLine(rep *runner.Report) string {
 	compileErr, ignored := rep.Count(runner.CompileError), rep.Count(runner.Ignored)
 	score, _, scored := rep.Score()
 	if ignored > 0 {
-		return fmt.Sprintf("ミュータント %d 個: Killed %d、Survived %d、Timeout %d、NoCoverage %d、CompileError %d、Ignored %d、スコア %.1f%%(CompileError と Ignored を除く %d 個に対して)",
+		return fmt.Sprintf("Mutants: %d (Killed %d, Survived %d, Timeout %d, NoCoverage %d, CompileError %d, Ignored %d). Score: %.1f%% of %d (excluding CompileError and Ignored)",
 			scored+compileErr+ignored, killed, survived, timeout, noCov, compileErr, ignored, score, scored)
 	}
-	return fmt.Sprintf("ミュータント %d 個: Killed %d、Survived %d、Timeout %d、NoCoverage %d、CompileError %d、スコア %.1f%%(CompileError を除く %d 個に対して)",
+	return fmt.Sprintf("Mutants: %d (Killed %d, Survived %d, Timeout %d, NoCoverage %d, CompileError %d). Score: %.1f%% of %d (excluding CompileError)",
 		scored+compileErr, killed, survived, timeout, noCov, compileErr, score, scored)
 }
 
 // statsLine returns the line with the number of builds and runs.
 func statsLine(rep *runner.Report) string {
-	line := fmt.Sprintf("ビルド %d 回(カバレッジ用 %d 回)、ミュータントを有効にした実行 %d 回、前回の結果を使ったミュータント %d 個",
+	line := fmt.Sprintf("Builds: %d (for coverage: %d), runs with a mutant active: %d, mutants reused from previous results: %d",
 		rep.Builds, rep.CoverBuilds, rep.TestRuns, rep.Reused)
 	if rep.RecordRuns > 0 {
-		line += fmt.Sprintf("、感染の記録 %d 回", rep.RecordRuns)
+		line += fmt.Sprintf(", infection recording runs: %d", rep.RecordRuns)
 		if rep.RecordSkips > 0 {
-			line += fmt.Sprintf("(map の順を変えた回を %d 回省いた)", rep.RecordSkips)
+			line += fmt.Sprintf(" (runs with varied map order skipped: %d)", rep.RecordSkips)
 		}
 	}
 	if rep.AloneChecks > 0 {
-		line += fmt.Sprintf("、単独の確かめ %d 回", rep.AloneChecks)
+		line += fmt.Sprintf(", alone checks: %d", rep.AloneChecks)
 	}
 	return line
 }

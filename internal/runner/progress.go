@@ -155,14 +155,14 @@ func (p *Progress) launched() {
 
 // Names of the phases.
 const (
-	phaseLoad     = "読み込み"
-	phaseCoverBld = "カバレッジ用のビルド"
-	phaseMeasure  = "カバレッジの測定"
-	phaseBuild    = "ビルド"
-	phaseBaseline = "変異なしの実行"
-	phaseAlone    = "変異なしの確かめ"
-	phaseRecord   = "感染の記録"
-	phaseRun      = "判定"
+	phaseLoad     = "loading"
+	phaseCoverBld = "building for coverage"
+	phaseMeasure  = "measuring coverage"
+	phaseBuild    = "building"
+	phaseBaseline = "baseline run"
+	phaseAlone    = "alone check"
+	phaseRecord   = "recording infection"
+	phaseRun      = "evaluating"
 )
 
 // progressToolchain records the phases of the toolchain calls in Progress. The calls are passed on

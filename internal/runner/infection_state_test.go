@@ -67,7 +67,7 @@ func TestRunInfectionStatefulPick(t *testing.T) {
 	want := statuses(all)
 	for name, st := range want {
 		if st != Survived {
-			t.Fatalf("--no-infection: %s は %s(この世界では、どのテストも検出しないので Survived のはず)", name, st)
+			t.Fatalf("--no-infection: %s is %s (want Survived: no test in this world detects anything)", name, st)
 		}
 	}
 
@@ -76,32 +76,32 @@ func TestRunInfectionStatefulPick(t *testing.T) {
 	c.f.mu.Unlock()
 	rep, got := c.runConfig(noCache)
 	if g := statuses(got); !mapsEqual(g, want) {
-		t.Errorf("既定(--no-cache): %v, want %v(--no-infection と同じ)", g, want)
+		t.Errorf("default (--no-cache): %v, want %v (same as --no-infection)", g, want)
 	}
 	for _, r := range got {
 		if n := mutantName(r.Mutant); (n == "Pos >→>=" || n == "Pos >→!=") && !r.Narrowed {
-			t.Errorf("%s: 感染しない TestE を外したのに Narrowed でない", n)
+			t.Errorf("%s: the uninfected TestE was dropped, but Narrowed is not set", n)
 		}
 	}
 	c.f.mu.Lock()
 	for _, run := range c.f.runs {
 		if strings.Contains(run.tests, ",") || run.tests == "*" {
-			t.Errorf("%s をテスト %q と一緒に実行しました(1 本ずつのはず)", run.name, run.tests)
+			t.Errorf("%s ran tests %q together (want one at a time)", run.name, run.tests)
 		}
 	}
 	c.f.mu.Unlock()
 	if rep.AloneChecks != 0 {
-		t.Errorf("Report.AloneChecks %d 回, want 0(記録がどれも取れた)", rep.AloneChecks)
+		t.Errorf("Report.AloneChecks = %d, want 0 (every test was recorded)", rep.AloneChecks)
 	}
 	if rep.Count(Killed) != 0 {
-		t.Errorf("Killed %d 個, want 0", rep.Count(Killed))
+		t.Errorf("got %d Killed, want 0", rep.Count(Killed))
 	}
 
 	// The same holds with the cache (the first run, and the second run with no change).
 	for i := 1; i <= 2; i++ {
 		_, got = c.run()
 		if g := statuses(got); !mapsEqual(g, want) {
-			t.Errorf("キャッシュあり %d 回目: %v, want %v", i, g, want)
+			t.Errorf("with the cache, run %d: %v, want %v", i, g, want)
 		}
 	}
 }
@@ -123,10 +123,10 @@ func TestRunInfectionStatefulPickGenuine(t *testing.T) {
 	_, got := c.run()
 	r := byName(got)["Pos >→>="]
 	if r.Status != Killed || r.KilledBy != "TestV" || !r.Narrowed {
-		t.Errorf("Pos >→>=: %s(%s)、Narrowed %v; want Killed(TestV)、true", r.Status, r.KilledBy, r.Narrowed)
+		t.Errorf("Pos >→>=: %s(%s), Narrowed %v; want Killed(TestV), true", r.Status, r.KilledBy, r.Narrowed)
 	}
 	if runs := c.f.runsOf(); runs["Pos >→>="] != "TestD TestV" {
-		t.Errorf("Pos >→>=: 実行したテスト %q, want TestD と TestV を 1 本ずつ(感染しない TestE は実行しない)", runs["Pos >→>="])
+		t.Errorf("Pos >→>=: ran %q, want TestD and TestV one at a time (the uninfected TestE does not run)", runs["Pos >→>="])
 	}
 }
 
@@ -171,7 +171,7 @@ func TestRunInfectionStatefulPickCrossPackage(t *testing.T) {
 	}
 	want, got := run(true), run(false)
 	if !mapsEqual(got, want) {
-		t.Errorf("既定: %v\nwant(--no-infection と同じ) %v", got, want)
+		t.Errorf("default: %v\nwant (same as --no-infection) %v", got, want)
 	}
 	if st := got["b Pos >→>="]; st != Survived {
 		t.Errorf("b Pos >→>=: %s, want Survived", st)
@@ -200,7 +200,7 @@ func TestE(t *testing.T) { Big(20); dirty = false }
 func TestV(t *testing.T) {
 	Big(10)
 	if dirty {
-		t.Fatal("汚れている")
+		t.Fatal("dirty")
 	}
 }
 `,
@@ -211,7 +211,7 @@ func TestV(t *testing.T) {
 // Big, so every mutant is Survived).
 func TestRunInfectionStatefulPickReal(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	parallelRun(t)
 	dir := t.TempDir()
@@ -230,10 +230,10 @@ func TestRunInfectionStatefulPickReal(t *testing.T) {
 	}
 	want, got := run(true), run(false)
 	if !mapsEqual(got, want) {
-		t.Errorf("既定: %v\nwant(--no-infection と同じ) %v", got, want)
+		t.Errorf("default: %v\nwant (same as --no-infection) %v", got, want)
 	}
 	if st := got["5:>→>="]; st != Survived {
-		t.Errorf(">→>=: %s, want Survived(変異と関係なく落ちる組で Killed にしない)", st)
+		t.Errorf(">→>=: %s, want Survived (not Killed by a set that fails regardless of the mutation)", st)
 	}
 }
 

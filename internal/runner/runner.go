@@ -217,11 +217,11 @@ type Report struct {
 // other packages, so the wording differs.
 func isolatedFailureWarning(pkgPath string, tests []string, cross bool) string {
 	if cross {
-		return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのテストを使うミュータントはすべて、このパッケージの全テストを 1 つのプロセスで一緒に実行して判定します(ほかのパッケージのテストのように 1 本ずつ単独で実行しないので、Killed の意味が、全テストを一緒に実行して落ちる、になります)",
-			pkgPath, strings.Join(tests, "、"))
+		return fmt.Sprintf("%s: tests that fail when run alone: %s. Tests may depend on each other, so every mutant that uses this package's tests is evaluated by running all tests of this package together in one process (unlike the tests of other packages, they are not run one at a time, so Killed means that they fail when all run together)",
+			pkgPath, strings.Join(tests, ", "))
 	}
-	return fmt.Sprintf("%s のテスト %s は、単独で実行すると失敗しました。テストどうしが依存しているかもしれないので、このパッケージのミュータントはすべて、全テストを 1 つのプロセスで一緒に実行して判定します(ほかのパッケージのようにテストを 1 本ずつ単独で実行しないので、Killed の意味が、全テストを一緒に実行して落ちる、になります)",
-		pkgPath, strings.Join(tests, "、"))
+	return fmt.Sprintf("%s: tests that fail when run alone: %s. Tests may depend on each other, so every mutant of this package is evaluated by running all tests together in one process (unlike other packages, tests are not run one at a time, so Killed means that they fail when all run together)",
+		pkgPath, strings.Join(tests, ", "))
 }
 
 // coverRetryWarning is the notice for when the test test of the test source pkgPath failed when run
@@ -234,7 +234,7 @@ func isolatedFailureWarning(pkgPath string, tests []string, cross bool) string {
 // source was dropped), in order not to contradict other warnings. It contains nothing that changes
 // from run to run (output or times), because it is kept in the cache and printed again in stage 1.
 func coverRetryWarning(pkgPath, test string) string {
-	return fmt.Sprintf("%s のテスト %s は、カバレッジの測定では単独で実行すると失敗しましたが、測定のあとで単独にもう一度実行すると通ったので、単独で失敗するテストとはみなしません(単独でときどき落ちるテストなら、変異と関係なく Killed になることがあります)",
+	return fmt.Sprintf("%s: test %s failed when run alone during coverage measurement, but passed when run alone once more afterwards, so it is not treated as a test that fails alone (if it sometimes fails even when run alone, mutants may become Killed regardless of the mutation)",
 		pkgPath, test)
 }
 
@@ -245,11 +245,11 @@ func coverRetryWarning(pkgPath, test string) string {
 // is recorded, so only the alone check is mentioned. There is one warning per test so that the
 // warning about a test appears only once across the batches of different packages.
 func aloneFailureWarning(pkgPath, test string, noInf bool) string {
-	how := "感染の記録でも、変異なしの単独の実行でも"
+	how := "both while recording infection and when run alone with no mutant active"
 	if noInf {
-		how = "変異なしの単独の実行で"
+		how = "when run alone with no mutant active"
 	}
-	return fmt.Sprintf("%s のテスト %s は、%s失敗しました。このテストを使うミュータントは、このパッケージの全テストを 1 つのプロセスで一緒に実行して判定します(Killed の意味が、全テストを一緒に実行して落ちる、になります)",
+	return fmt.Sprintf("%s: test %s failed %s. Every mutant that uses this test is evaluated by running all tests of this package together in one process (Killed then means that they fail when all run together)",
 		pkgPath, test, how)
 }
 
@@ -258,7 +258,7 @@ func aloneFailureWarning(pkgPath, test string, noInf bool) string {
 // used for evaluation (this is fine if the test fails only in the record mode, but a test that
 // sometimes fails alone may cause Killed regardless of the mutation, so the notice names the test).
 func recheckWarning(pkgPath, test string) string {
-	return fmt.Sprintf("%s のテスト %s は、感染の記録のモードでは失敗しましたが、変異なしの単独の実行では通ったので、1 本ずつ単独で実行して判定に使いました(単独でときどき落ちるテストなら、変異と関係なく Killed になることがあります)",
+	return fmt.Sprintf("%s: test %s failed in infection record mode, but passed when run alone with no mutant active, so it was run alone to evaluate mutants (if it sometimes fails even when run alone, mutants may become Killed regardless of the mutation)",
 		pkgPath, test)
 }
 
@@ -270,9 +270,9 @@ func recheckWarning(pkgPath, test string) string {
 func baselineFailureWarning(pkgPath, failed string) string {
 	detail := ""
 	if failed != "" {
-		detail = "(最初に失敗したテスト: " + failed + ")"
+		detail = " (first failing test: " + failed + ")"
 	}
-	return fmt.Sprintf("%s のテストは、変異なしで実行すると失敗しました%s。落ちるテストの組を使う、ほかのパッケージのミュータントの判定には、このパッケージのテストを使いません",
+	return fmt.Sprintf("%s: the tests fail with no mutant active%s. They are not used to evaluate mutants of other packages that need the failing set of tests",
 		pkgPath, detail)
 }
 
@@ -281,7 +281,7 @@ func baselineFailureWarning(pkgPath, failed string) string {
 // contains nothing that changes from run to run (the output of go), for the same reason as
 // baselineFailureWarning.
 func coverFailureWarning(pkgPath, stage string) string {
-	return fmt.Sprintf("%s のテストのカバレッジを測れませんでした(%sが失敗しました)。ほかのパッケージのミュータントの判定には、このパッケージのテストを使いません",
+	return fmt.Sprintf("%s: could not measure the coverage of the tests (%s failed). They are not used to evaluate mutants of other packages",
 		pkgPath, stage)
 }
 
@@ -472,7 +472,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		if err != nil {
 			// It is unknown whether gomutator has changed, so neither use the previous results nor
 			// save.
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("gomutator の実行ファイルを読めないので、前回の結果を使わず、今回の結果も保存しません: %v", err))
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("could not read the gomutator executable, so the previous results are not used and this run's results are not saved: %v", err))
 		} else {
 			goEnv, err := envJob.wait()
 			if err != nil {
@@ -605,7 +605,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if snap != nil {
 		saveSnapshot(snap, rep.Results, pkgWarnings, fps, partial, unstamped)
 		if err := snap.Save(filepath.Join(cfg.CacheDir, cache.FileName)); err != nil {
-			return nil, fmt.Errorf("キャッシュを保存できませんでした: %w", err)
+			return nil, fmt.Errorf("could not save the cache: %w", err)
 		}
 	}
 	// Mutants ignored by directives and statements left out by --skip-calls. They are not evaluated
@@ -767,7 +767,7 @@ func constrainedWarnings(pkgs []*instrument.Package, deps depSums, mutants []ins
 		if !ok || !withMutants[p.PkgPath] || len(lp.TestGoFiles)+len(lp.XTestGoFiles) > 0 || !hasTestFiles(p.Dir) {
 			continue
 		}
-		out = append(out, fmt.Sprintf("%s のテストファイルは、今のビルドの設定(GOFLAGS の -tags、GOOS など)ですべて外れるので、テストのないパッケージとして判定します(タグの付いたテストを使うなら、GOFLAGS=-tags=… を付けて実行してください)", p.PkgPath))
+		out = append(out, fmt.Sprintf("%s: all test files are excluded by the current build settings (-tags in GOFLAGS, GOOS and so on), so the package is evaluated as one without tests (to use the tagged tests, run with GOFLAGS=-tags=…)", p.PkgPath))
 	}
 	return out
 }
@@ -784,7 +784,7 @@ func hasTestFiles(dir string) bool {
 }
 
 // errBuildFailed means that go test -c failed, for example with a compile error.
-var errBuildFailed = errors.New("ビルドが失敗しました")
+var errBuildFailed = errors.New("build failed")
 
 // Build builds the test binary of package pkgPath into out, using overlay. It returns the output of
 // the go command. The error for a failed build wraps errBuildFailed.
@@ -801,18 +801,18 @@ func Build(ctx context.Context, dir, pkgPath, overlay, out string) (string, erro
 	case ctx.Err() != nil:
 		return buf.String(), ctx.Err()
 	case errors.As(err, &exitErr):
-		return buf.String(), fmt.Errorf("%s: %w(%v)", pkgPath, errBuildFailed, err)
+		return buf.String(), fmt.Errorf("%s: %w (%v)", pkgPath, errBuildFailed, err)
 	case err != nil:
-		return buf.String(), fmt.Errorf("go コマンドを実行できませんでした: %w", err)
+		return buf.String(), fmt.Errorf("could not run the go command: %w", err)
 	}
 	if _, err := os.Stat(out); err != nil {
-		return buf.String(), fmt.Errorf("%s のテストバイナリが作られませんでした\n%s", pkgPath, buf.String())
+		return buf.String(), fmt.Errorf("no test binary was produced for %s\n%s", pkgPath, buf.String())
 	}
 	return buf.String(), nil
 }
 
 // errBaselineFailed means that a test failed with no mutant active.
-var errBaselineFailed = errors.New("変異なしでテストが失敗しました。先にテストを直してください")
+var errBaselineFailed = errors.New("the tests fail with no mutant active; fix the tests first")
 
 // Baseline runs the tests with no mutant active, checks that they pass, and returns the time taken.
 // args holds the arguments passed to the test binary (all tests if empty).
@@ -994,7 +994,7 @@ func execTest(ctx context.Context, bin, dir string, args, env []string, timeout 
 	if errors.As(err, &exitErr) {
 		return Killed, fw.name(), nil
 	}
-	return 0, "", fmt.Errorf("テストバイナリを実行できませんでした: %w", err)
+	return 0, "", fmt.Errorf("could not run the test binary: %w", err)
 }
 
 // failWatcher looks for "--- FAIL: name (time)" at the start of a line in the test output and

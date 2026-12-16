@@ -80,11 +80,11 @@ func (realToolchain) goEnv(ctx context.Context, dir string) (map[string]string, 
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("go env を実行できませんでした: %w", err)
+		return nil, fmt.Errorf("could not run go env: %w", err)
 	}
 	var vars map[string]string
 	if err := json.Unmarshal(out, &vars); err != nil {
-		return nil, fmt.Errorf("go env の出力を読めません: %w", err)
+		return nil, fmt.Errorf("could not parse the go env output: %w", err)
 	}
 	return vars, nil
 }
@@ -98,7 +98,7 @@ func (realToolchain) listDeps(ctx context.Context, dir string, patterns []string
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("go list で依存を調べられませんでした: %w\n%s", err, stderr.String())
+		return nil, fmt.Errorf("could not list the dependencies with go list: %w\n%s", err, stderr.String())
 	}
 	return out, nil
 }

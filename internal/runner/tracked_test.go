@@ -31,7 +31,7 @@ func expectRedo(t *testing.T, step string, rep *Report, runs int) {
 	t.Helper()
 	expectRuns(t, step, rep, 1, 1, runs)
 	if rep.Reused != 0 {
-		t.Errorf("%s: 使い回し = %d, want 0", step, rep.Reused)
+		t.Errorf("%s: reused = %d, want 0", step, rep.Reused)
 	}
 }
 
@@ -58,11 +58,11 @@ func TestRunCacheWorkFile(t *testing.T) {
 	c.run()
 	c.edit("go.work", "go 1.22\n", "go 1.22\n\ngodebug panicnil=1\n")
 	rep, _ := c.run()
-	expectRedo(t, "godebug の追加", rep, 5)
+	expectRedo(t, "godebug added", rep, 5)
 	// The redone results were saved, so they are reused even after go.work.sum is added.
 	writeModule(t, c.dir, map[string]string{"go.work.sum": "example.com/unused v1.0.0/go.mod h1:6zIE16KqH3CtlJyqhWAYSDWFutmJWl1SJX3ZyKSIbM0=\n"})
 	rep, _ = c.run()
-	expectRuns(t, "godebug のあとで go.work.sum の追加", rep, 0, 0, 0)
+	expectRuns(t, "go.work.sum added after godebug", rep, 0, 0, 0)
 }
 
 // TestRunCacheWorkspacePatterns checks that previous results are reused when the modules m and n of
@@ -97,7 +97,7 @@ func TestRunCacheWorkspacePatterns(t *testing.T) {
 		for _, pat := range patterns {
 			mod, ok := strings.CutSuffix(pat, "/...")
 			if !ok {
-				return nil, fmt.Errorf("このテストが扱えないパターンです: %s", pat)
+				return nil, fmt.Errorf("pattern not supported by this test: %s", pat)
 			}
 			pkgs, err := srcLoad(filepath.Join(dir, filepath.FromSlash(mod)), []string{"./..."})
 			if err != nil {
@@ -111,16 +111,16 @@ func TestRunCacheWorkspacePatterns(t *testing.T) {
 	c.run("./m/...")
 	c.run("./n/...")
 	rep, _ := c.run("./m/...")
-	expectRuns(t, "n のあとの「./m/...」", rep, 0, 0, 0)
+	expectRuns(t, "./m/... after n", rep, 0, 0, 0)
 	rep, _ = c.run("./n/...")
-	expectRuns(t, "m のあとの「./n/...」", rep, 0, 0, 0)
+	expectRuns(t, "./n/... after m", rep, 0, 0, 0)
 
 	c.edit("n/go.mod", "go 1.22", "go 1.23")
 	rep, _ = c.run("./m/...")
-	expectRuns(t, "n の go の行のあとの「./m/...」", rep, 0, 0, 0)
+	expectRuns(t, "./m/... after changing the go line of n", rep, 0, 0, 0)
 	c.edit("m/go.mod", "go 1.22", "go 1.23")
 	rep, _ = c.run("./m/...")
-	expectRedo(t, "m の go の行のあとの「./m/...」", rep, 5)
+	expectRedo(t, "./m/... after changing the go line of m", rep, 5)
 }
 
 // useProxy creates a file proxy (GOPROXY=file://) with v1.0.0 and v1.1.0 of the external modules x
@@ -156,7 +156,7 @@ func fitUsingX(pkg string) string {
 
 import "example.com/x"
 
-// Fit は、n と x の上限の小さいほうが 100 を超えるときだけ Other まで進みます。
+// Fit reaches Other only when the smaller of n and the limit of x exceeds 100.
 func Fit(n int) bool {
 	if min(n, x.Cap()) > 100 {
 		return Other(n)
@@ -203,22 +203,22 @@ func TestRunCacheWorkspaceRequire(t *testing.T) {
 	c.f.env = realToolchain{}.goEnv
 
 	if _, got := c.run(); len(got) != 15 {
-		t.Fatalf("ミュータントの数 = %d, want 15", len(got))
+		t.Fatalf("got %d mutants, want 15", len(got))
 	}
 	c.f.takeRuns()
 	rep, _ := c.run("./sub")
-	expectRuns(t, "「./sub」", rep, 0, 0, 0)
+	expectRuns(t, "./sub", rep, 0, 0, 0)
 
 	// x becomes v1.1.0 and Cap becomes 200, so TestFit reaches Other. Even after "./sub", only wr
 	// is measured again.
-	c.fitToggle("example.com/wr", "wr の require で x を上げる", "go.mod", "example.com/x v1.0.0", "example.com/x v1.1.0", true)
+	c.fitToggle("example.com/wr", "x raised in the require of wr", "go.mod", "example.com/x v1.0.0", "example.com/x v1.1.0", true)
 	c.edit("b/go.mod", "example.com/y v1.0.0", "example.com/y v1.1.0")
 	rep, got := c.run()
-	expectRuns(t, "b の require で y を上げる", rep, 1, 1, 10)
+	expectRuns(t, "y raised in the require of b", rep, 1, 1, 10)
 	if rep.Reused != 5 {
-		t.Errorf("b の require で y を上げる: 使い回し = %d, want 5(sub の Small だけ)", rep.Reused)
+		t.Errorf("y raised in the require of b: reused = %d, want 5 (only Small in sub)", rep.Reused)
 	}
-	c.expectRan("b の require で y を上げる", got, "Fit", "Other")
+	c.expectRan("y raised in the require of b", got, "Fit", "Other")
 }
 
 // writeProxyModule writes version ver of module mod to dir in the GOPROXY file layout, and returns
@@ -298,12 +298,12 @@ func TestRunCacheOtherFiles(t *testing.T) {
 
 	c.run(".")
 	c.f.takeRuns()
-	c.fitToggle("example.com/dd", "「.」で stub.s の変更", "stub.s", "// 1", "// 2", true, ".")
-	c.fitToggle("example.com/dd", "「.」で b/obj.syso の変更", "b/obj.syso", "1", "2", false, ".")
+	c.fitToggle("example.com/dd", "stub.s changed (pattern .)", "stub.s", "// 1", "// 2", true, ".")
+	c.fitToggle("example.com/dd", "b/obj.syso changed (pattern .)", "b/obj.syso", "1", "2", false, ".")
 
 	c.run("./...")
 	c.f.takeRuns()
-	c.fitToggle("example.com/dd", "「./...」で c/defs.h の変更", "c/defs.h", "CAP 1", "CAP 2", true, "./...")
+	c.fitToggle("example.com/dd", "c/defs.h changed (pattern ./...)", "c/defs.h", "CAP 1", "CAP 2", true, "./...")
 }
 
 // TestRunCacheTestdataDep checks that a change to the testdata of a package imported only by tests
@@ -321,7 +321,7 @@ func TestRunCacheTestdataDep(t *testing.T) {
 	c.run(".")
 	c.edit("testutil/testdata/want.txt", "1", "2")
 	rep, _ := c.run(".")
-	expectRedo(t, "testutil/testdata の変更", rep, all)
+	expectRedo(t, "testutil/testdata changed", rep, all)
 }
 
 // TestRunCacheTestdataLink checks that a link to a directory inside testdata (a junction on
@@ -344,7 +344,7 @@ func TestRunCacheTestdataLink(t *testing.T) {
 	c.run()
 	c.edit("fixtures/want.txt", "1", "2")
 	rep, _ := c.run()
-	expectRedo(t, "リンク先の変更", rep, 5)
+	expectRedo(t, "link target changed", rep, 5)
 }
 
 // linkDir creates link, a link to directory target. On Windows it creates a junction (mklink /J),
@@ -353,7 +353,7 @@ func linkDir(t *testing.T, link, target string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
-			t.Fatalf("ジャンクションを作れません: %v\n%s", err, out)
+			t.Fatalf("could not create a junction: %v\n%s", err, out)
 		}
 		return
 	}
@@ -368,7 +368,7 @@ func linkDir(t *testing.T, link, target string) {
 // for cgo packages).
 func TestRunCacheCgo(t *testing.T) {
 	if !cgoAvailable() {
-		t.Skip("cgo を使えません(CGO_ENABLED=0 か、C のコンパイラがない)")
+		t.Skip("cgo is not available (CGO_ENABLED=0, or no C compiler)")
 	}
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -388,7 +388,7 @@ func Cap() int { return int(C.twice(C.base())) + 0 }
 		"twice.c": "int twice(int x) { return 2 * x; }\n",
 		"a.go": `package cg
 
-// Fit は、n と Cap の小さいほうが 100 を超えるときだけ Other まで進みます。
+// Fit reaches Other only when the smaller of n and Cap exceeds 100.
 func Fit(n int) bool {
 	if min(n, Cap()) > 100 {
 		return Other(n)
@@ -404,15 +404,15 @@ func Other(n int) bool { return n < 1000 }
 	c.f.loader = instrument.Load
 
 	if _, got := c.run(); len(got) != 10 {
-		t.Fatalf("ミュータントの数 = %d, want 10", len(got))
+		t.Fatalf("got %d mutants, want 10", len(got))
 	}
 	c.f.takeRuns()
 	// Whether Fit reaches Other alternates in the test world (it does not follow the values in the
 	// C code).
-	c.fitToggle("example.com/cg", "cgo の Go のコードの変更", "c.go", "+ 0", "+ 1000", true)
-	c.fitToggle("example.com/cg", "cgo のコメントの C のコードの変更", "c.go", "return CAP;", "return 10 * CAP;", false)
-	c.fitToggle("example.com/cg", ".h の変更", "defs.h", "CAP 10", "CAP 1", true)
-	c.fitToggle("example.com/cg", ".c の変更", "twice.c", "2 * x", "200 * x", false)
+	c.fitToggle("example.com/cg", "Go code of the cgo file changed", "c.go", "+ 0", "+ 1000", true)
+	c.fitToggle("example.com/cg", "C code in the cgo comment changed", "c.go", "return CAP;", "return 10 * CAP;", false)
+	c.fitToggle("example.com/cg", ".h changed", "defs.h", "CAP 10", "CAP 1", true)
+	c.fitToggle("example.com/cg", ".c changed", "twice.c", "2 * x", "200 * x", false)
 }
 
 // cgoAvailable reports whether cgo is likely to work, without starting the go command. Like go, if

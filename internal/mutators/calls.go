@@ -74,7 +74,7 @@ func ExpandSkipCalls(values []string) ([]string, error) {
 		}
 	}
 	if none && (len(out) > 0 || len(values) > 1) {
-		return nil, fmt.Errorf("%s はほかと一緒に使えません(何も外さないときは %s だけを書いてください)", SkipCallsNone, SkipCallsNone)
+		return nil, fmt.Errorf("%s cannot be combined with other values (to skip nothing, write only %s)", SkipCallsNone, SkipCallsNone)
 	}
 	return out, nil
 }
@@ -84,16 +84,16 @@ func ExpandSkipCalls(values []string) ([]string, error) {
 // name may be a path.Match pattern, but the package path may not.
 func checkCallPattern(p string) error {
 	if p == "" {
-		return fmt.Errorf("空のパターンがあります(カンマが続いていないか確かめてください)")
+		return fmt.Errorf("empty pattern (check for consecutive commas)")
 	}
 	if strings.HasPrefix(p, ".") || strings.HasSuffix(p, ".") || strings.ContainsAny(p, " \t") {
-		return fmt.Errorf("パターンが正しくありません: %s(fmt.Print* や log/slog のように書いてください)", p)
+		return fmt.Errorf("invalid pattern: %s (write it like fmt.Print* or log/slog)", p)
 	}
 	if _, err := path.Match(p, ""); err != nil {
-		return fmt.Errorf("パターンが正しくありません: %s(%v)", p, err)
+		return fmt.Errorf("invalid pattern: %s (%v)", p, err)
 	}
 	if pkg, _ := splitPattern(p); strings.ContainsAny(pkg, `*?[\`) {
-		return fmt.Errorf("パッケージパスには * などを使えません: %s(名前の部分にだけ使えます)", p)
+		return fmt.Errorf("the package path cannot contain wildcards such as *: %s (they are only allowed in the name)", p)
 	}
 	return nil
 }
@@ -185,11 +185,11 @@ func (m *CallMatcher) Unused() []string {
 		if m.used[p] || slices.Contains(DefaultSkipCalls, p) {
 			continue
 		}
-		hint := "書き誤りか、いらなくなったパターンかもしれません。パッケージはパスで、メソッドは 型.名前 で書きます"
+		hint := "it may be misspelled or no longer needed; write packages by path and methods as Type.Method"
 		if s := m.suggest(p); s != "" {
-			hint = fmt.Sprintf("パッケージはパスで書きます。%s ではありませんか", s)
+			hint = fmt.Sprintf("write packages by path; did you mean %s?", s)
 		}
-		out = append(out, fmt.Sprintf("--skip-calls のパターン %s は、どの呼び出しの文にも合いませんでした(%s)", p, hint))
+		out = append(out, fmt.Sprintf("--skip-calls pattern %s matched no call statement (%s)", p, hint))
 	}
 	return out
 }

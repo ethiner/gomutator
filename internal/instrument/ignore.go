@@ -278,26 +278,26 @@ func parseDirectives(f *ast.File, tf *token.File, src []byte) ([]*directive, []N
 func parseDirective(rest string) (*directive, string) {
 	name, args := cutSpace(rest)
 	if name != directiveIgnore && name != directiveFile {
-		return nil, fmt.Sprintf("知らない注釈です: %s%s(%s%s と %s%s だけです)", directivePrefix, name,
+		return nil, fmt.Sprintf("unknown directive: %s%s (only %s%s and %s%s are supported)", directivePrefix, name,
 			directivePrefix, directiveIgnore, directivePrefix, directiveFile)
 	}
-	form := fmt.Sprintf("%s%s <mutator,…|%s> <理由> の形で書いてください", directivePrefix, name, allMutators)
+	form := fmt.Sprintf("write it as %s%s <mutator,…|%s> <reason>", directivePrefix, name, allMutators)
 	list, reason := cutSpace(args)
 	if list == "" {
-		return nil, fmt.Sprintf("%s%s に mutator の名前と理由がありません。%s", directivePrefix, name, form)
+		return nil, fmt.Sprintf("%s%s has no mutator names and no reason; %s", directivePrefix, name, form)
 	}
 	d := &directive{name: name, reason: reason}
 	if !strings.EqualFold(list, allMutators) {
 		for _, item := range strings.Split(list, ",") {
 			t, msg := parseTarget(item)
 			if msg != "" {
-				return nil, fmt.Sprintf("%s%s の%s。%s", directivePrefix, name, msg, form)
+				return nil, fmt.Sprintf("%s%s:%s; %s", directivePrefix, name, msg, form)
 			}
 			d.targets = append(d.targets, t)
 		}
 	}
 	if reason == "" {
-		return nil, fmt.Sprintf("%s%s に理由がありません。%s(止めた理由はレポートに出ます)", directivePrefix, name, form)
+		return nil, fmt.Sprintf("%s%s has no reason; %s (the reason is shown in the report)", directivePrefix, name, form)
 	}
 	return d, ""
 }
@@ -308,7 +308,7 @@ func parseTarget(item string) (target, string) {
 	name, repl, hasRepl := strings.Cut(item, ":")
 	i := slices.IndexFunc(mutators.All, func(m string) bool { return strings.EqualFold(m, name) })
 	if i < 0 {
-		return target{}, fmt.Sprintf(" mutator の名前が正しくありません: %s(%s か %s から選んでください)",
+		return target{}, fmt.Sprintf(" invalid mutator name: %s (choose from %s, or %s)",
 			name, strings.Join(mutators.All, ", "), allMutators)
 	}
 	t := target{mutator: mutators.All[i]}
@@ -317,7 +317,7 @@ func parseTarget(item string) (target, string) {
 	}
 	choices := replacements[t.mutator]
 	if len(choices) == 0 {
-		return target{}, fmt.Sprintf(" %s は置換が 1 つだけなので、置換を選べません: %s", t.mutator, item)
+		return target{}, fmt.Sprintf(" %s has only one replacement, so none can be selected: %s", t.mutator, item)
 	}
 	orig, r, hasOrig := strings.Cut(repl, "→")
 	if !hasOrig {
@@ -326,7 +326,7 @@ func parseTarget(item string) (target, string) {
 	if hasOrig {
 		ps := pairs[t.mutator]
 		if len(ps) == 0 {
-			return target{}, fmt.Sprintf(" %s は元を選べません: %s(置換だけを書いてください)", t.mutator, item)
+			return target{}, fmt.Sprintf(" %s does not accept an original: %s (write only the replacement)", t.mutator, item)
 		}
 		// original→*: all replacements of that original (ROR has 5 replacements for each original).
 		// Not read for AOR, where * is also a replacement operator.
@@ -339,11 +339,11 @@ func parseTarget(item string) (target, string) {
 			for _, p := range ps {
 				list = append(list, p[0]+"→"+p[1])
 			}
-			hint := strings.Join(list, " ") + " から選んでください"
+			hint := strings.Join(list, " ") + " are the valid pairs"
 			if t.mutator == mutators.RORName {
-				hint = "元と置換は " + strings.Join(choices, " ") + " の違うもの"
+				hint = "use two different operators out of " + strings.Join(choices, " ") + " as original→replacement"
 			}
-			return target{}, fmt.Sprintf(" %s の組が正しくありません: %s→%s(%s)", t.mutator, orig, r, hint)
+			return target{}, fmt.Sprintf(" invalid %s pair: %s→%s (%s)", t.mutator, orig, r, hint)
 		}
 		t.original, t.replacement = orig, r
 		return t, ""
@@ -351,9 +351,9 @@ func parseTarget(item string) (target, string) {
 	// Replacements are not case-sensitive either (COND:True).
 	j := slices.IndexFunc(choices, func(c string) bool { return strings.EqualFold(c, repl) })
 	if j < 0 {
-		msg := fmt.Sprintf(" %s の置換が正しくありません: %s(%s から選んでください", t.mutator, repl, strings.Join(choices, " "))
+		msg := fmt.Sprintf(" invalid %s replacement: %s (choose from %s", t.mutator, repl, strings.Join(choices, " "))
 		if len(pairs[t.mutator]) > 0 {
-			msg += "。置換は → の右側です。元の演算子で選ぶときは " + t.mutator + ":元→置換 と書きます"
+			msg += "; the replacement is the right-hand side of →. To select by the original operator, write " + t.mutator + ":original→replacement"
 		}
 		return target{}, msg + ")"
 	}
@@ -407,20 +407,20 @@ func ambiguousTargets(sites []*Site, dirs []*directive, notices *[]Notice) map[*
 				continue
 			}
 			hinted[d] = true
-			done := fmt.Sprintf("置換が %s のものはなく", t.replacement)
+			done := fmt.Sprintf("matches no mutant whose replacement is %s", t.replacement)
 			if hit != nil {
-				done = fmt.Sprintf("置換が %s のもの(%s → %s)を止め", t.replacement, hit.Original, hit.Replacement)
+				done = fmt.Sprintf("ignores the mutant whose replacement is %s (%s → %s)", t.replacement, hit.Original, hit.Replacement)
 			}
 			fix := target{mutator: t.mutator, original: miss.Original, replacement: miss.Replacement}
 			if n := len(slices.DeleteFunc(slices.Clone(pairs[t.mutator]), func(p [2]string) bool { return p[0] != miss.Original })); n > 1 {
 				fix.replacement = ""
 			}
-			hint := fmt.Sprintf("置換は → の右側です。元が %s のものを止めるときは %s と書いてください", t.replacement, fix)
+			hint := fmt.Sprintf("the replacement is the right-hand side of →; to ignore mutants whose original is %s, write %s", t.replacement, fix)
 			if hit != nil {
-				hint += fmt.Sprintf("。置換の意味で正しいなら、%s のように元も書くと、この知らせは出ません",
+				hint += fmt.Sprintf("; if you do mean the replacement, write the original too, as in %s, to silence this notice",
 					target{mutator: t.mutator, original: hit.Original, replacement: hit.Replacement})
 			}
-			*notices = append(*notices, Notice{Pos: d.pos, Msg: fmt.Sprintf("%s%s の %s は、%s、元が %s のもの(%s → %s)は止めていません(%s)",
+			*notices = append(*notices, Notice{Pos: d.pos, Msg: fmt.Sprintf("%s%s %s %s and does not ignore the mutant whose original is %s, %s → %s (%s)",
 				directivePrefix, d.name, t, done, t.replacement, miss.Original, miss.Replacement, hint)})
 		}
 	}
@@ -557,7 +557,7 @@ func ignoreSites(sites []*Site, dirs []*directive, checkUnused bool) (kept []*Si
 	if checkUnused {
 		for _, d := range dirs {
 			if !d.used && !hinted[d] {
-				notices = append(notices, Notice{Pos: d.pos, Msg: fmt.Sprintf("%s%s が止めるミュータントがありません(置き場所か mutator の名前を確かめてください。いらなくなった注釈なら消してください)",
+				notices = append(notices, Notice{Pos: d.pos, Msg: fmt.Sprintf("%s%s ignores no mutants (check its position and mutator names, or remove it if it is no longer needed)",
 					directivePrefix, d.name)})
 			}
 		}

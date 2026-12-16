@@ -77,7 +77,7 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		if err := dec.Decode(&p); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
-			return depSums{}, fmt.Errorf("go list の出力を読めません: %w", err)
+			return depSums{}, fmt.Errorf("could not parse the go list output: %w", err)
 		}
 		byPath[p.ImportPath] = &p
 	}

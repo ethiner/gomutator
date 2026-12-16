@@ -59,6 +59,6 @@ func parallelRun(t *testing.T) {
 		<-runSlots
 	})
 	if f := flag.Lookup("test.failfast"); failed.Load() && f != nil && f.Value.String() == "true" {
-		t.Skip("-test.failfast: ほかのテストが失敗したので飛ばす")
+		t.Skip("-test.failfast: skipped because another test failed")
 	}
 }

@@ -43,10 +43,10 @@ func TestStopsGrandchild(t *testing.T) {
 				t.Fatal(err)
 			}
 			if d := time.Since(start); d > time.Minute {
-				t.Errorf("%v かかりました。テストバイナリが終わったあと、孫を止めずに出力を待っています", d)
+				t.Errorf("took %v; waited for the output without killing the grandchild after the test binary exited", d)
 			}
 			if !g.Gone(t, 5*time.Second) {
-				t.Errorf("孫(PID %d)が残っています", g.PID())
+				t.Errorf("the grandchild (PID %d) is still running", g.PID())
 			}
 		})
 	}

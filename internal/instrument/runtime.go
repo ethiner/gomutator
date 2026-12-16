@@ -112,7 +112,7 @@ func %[4]s[T %[3]s](id, op int, a, b T) bool {
 	}
 	switch op {
 %[10]s	}
-	panic("gomutator: 不明な演算子です")
+	panic("gomutator: unknown operator")
 }
 
 type %[11]s interface {
@@ -135,7 +135,7 @@ func %[15]s[T %[11]s](id, op int, a, b T) T {
 	}
 	switch op {
 %[16]s	}
-	panic("gomutator: 不明な演算子です")
+	panic("gomutator: unknown operator")
 }
 
 func %[17]s[T %[12]s](id, op int, a, b T) T {
@@ -147,7 +147,7 @@ func %[17]s[T %[12]s](id, op int, a, b T) T {
 	}
 	switch op {
 %[18]s	}
-	panic("gomutator: 不明な演算子です")
+	panic("gomutator: unknown operator")
 }
 
 func %[19]s[B ~bool](id int, c B) B {
@@ -241,7 +241,8 @@ var _gomutator_mapOrder = func() int {
 	return 0
 }()
 
-// _gomutator_mapSlow は、包んだ range を _gomutator_seqSlow で回すかです(記録のモードか、順を変えるとき)。
+// _gomutator_mapSlow reports whether wrapped ranges go through _gomutator_seqSlow (in record mode, or when
+// varying the order).
 var _gomutator_mapSlow = _gomutator_mapOrder != 0 || _gomutator_recOn
 
 func %[1]s[M ~map[K]V, K comparable, V any](m M) func(func(K, V) bool) {
@@ -258,8 +259,8 @@ func %[1]s[M ~map[K]V, K comparable, V any](m M) func(func(K, V) bool) {
 	}
 }
 
-// _gomutator_seqSlow は、記録のモードなら包んだ range に来たことを書き(_gomutator_recMap)、順を変えるなら並べて、
-// そうでなければ自然の順で回します。
+// _gomutator_seqSlow records in record mode that a wrapped range was reached (_gomutator_recMap), and
+// iterates in sorted order when varying the order, or in natural order otherwise.
 func _gomutator_seqSlow[K comparable, V any](m map[K]V, yield func(K, V) bool) {
 	if _gomutator_recOn {
 		_gomutator_recMap()
@@ -275,11 +276,11 @@ func _gomutator_seqSlow[K comparable, V any](m map[K]V, yield func(K, V) bool) {
 	}
 }
 
-// _gomutator_recMapSeen は、このプロセスで map の行を書いたかです(1 なら書いた)。
+// _gomutator_recMapSeen reports whether this process has written the map line (1 if written).
 var _gomutator_recMapSeen uint32
 
-// _gomutator_recMap は、記録のファイルに map の行を、プロセスごとに 1 回だけ足します(回す前に書くので、テストが
-// あとで止まっても残る)。書き終えてから「書いた」を立てます(_gomutator_infect と同じ)。
+// _gomutator_recMap appends the map line to the record file once per process (it is written before iterating,
+// so it remains even if the test stops later). The flag is set after the write, as in _gomutator_infect.
 func _gomutator_recMap() {
 	if _gomutator_atomic.LoadUint32(&_gomutator_recMapSeen) != 0 {
 		return
@@ -411,7 +412,7 @@ func _gomutator_keyCmp(a, b _gomutator_reflect.Value) int {
 		}
 		return _gomutator_keyCmp(a.Elem(), b.Elem())
 	}
-	panic("gomutator: 比べられないキーです")
+	panic("gomutator: key cannot be compared")
 }
 `
 
@@ -430,7 +431,7 @@ var _gomutator_recPath = os.Getenv(%[1]q)
 
 var _gomutator_recOn = _gomutator_recPath != ""
 
-// _gomutator_recSeen は、ID が %[2]d から %[3]d 個のミュータントを書いたかです(1 なら書いた)。
+// _gomutator_recSeen reports which of the %[3]d mutants starting at ID %[2]d have been written (1 if written).
 var _gomutator_recSeen = func() []uint32 {
 	if !_gomutator_recOn {
 		return nil
@@ -442,8 +443,9 @@ var _gomutator_recMu _gomutator_sync.Mutex
 
 var _gomutator_recFile *os.File
 
-// _gomutator_infect は、書き終えてから「書いた」を立てる。先に立てると、同じ ID を見たほかのゴルーチンが書き終わる前に
-// 戻り、そのままプロセスが終わると、感染が記録に残らない。2 回目からはロックを取らずに戻る。
+// _gomutator_infect sets the flag after the write. If it were set first, another goroutine that sees the same ID
+// could return before the write finishes, and if the process then exits, the infection would not be recorded.
+// From the second call on, it returns without taking the lock.
 func _gomutator_infect(id int) {
 	i := id - %[2]d
 	in := i >= 0 && i < len(_gomutator_recSeen)
@@ -470,11 +472,11 @@ func _gomutator_infect(id int) {
 	}
 }
 
-// _gomutator_recFail は、記録を書けなかったときに、プロセスを 0 でない終了コードで止める(記録が落ちた扱いになり、
-// runner はそのテストで絞らない)。panic にすると、対象のコードの recover が飲んで、書けなかった感染を「感染しない」と
-// 読ませてしまう。
+// _gomutator_recFail stops the process with a nonzero exit code when the record cannot be written (the recording
+// then counts as failed, and the runner does not narrow by that test). With a panic, a recover in the target code
+// could swallow it, and an infection that was not written would be read as "not infected".
 func _gomutator_recFail(err error) {
-	os.Stderr.WriteString("gomutator: 感染の記録を書けません: " + err.Error() + "\n")
+	os.Stderr.WriteString("gomutator: could not write the infection record: " + err.Error() + "\n")
 	os.Exit(3)
 }
 
@@ -491,7 +493,7 @@ func _gomutator_recDone(id, n int) bool {
 func _gomutator_cmpop[T _gomutator_ordered](op int, a, b T) bool {
 	switch op {
 %[4]s	}
-	panic("gomutator: 不明な演算子です")
+	panic("gomutator: unknown operator")
 }
 
 func _gomutator_recCmp[T _gomutator_ordered](id, op int, a, b T) {
@@ -511,7 +513,7 @@ func _gomutator_iop[T %[7]s](op int, a, b T) (r T, panicked bool) {
 	}()
 	switch op {
 %[8]s	}
-	panic("gomutator: 不明な演算子です")
+	panic("gomutator: unknown operator")
 }
 
 func _gomutator_recIArith[T %[7]s](id, op int, a, b T) {
@@ -525,7 +527,7 @@ func _gomutator_recIArith[T %[7]s](id, op int, a, b T) {
 func _gomutator_fop[T %[10]s](op int, a, b T) T {
 	switch op {
 %[11]s	}
-	panic("gomutator: 不明な演算子です")
+	panic("gomutator: unknown operator")
 }
 
 func _gomutator_recFArith[T %[10]s](id, op int, a, b T) {
@@ -536,7 +538,7 @@ func _gomutator_recFArith[T %[10]s](id, op int, a, b T) {
 	}
 }
 
-// _gomutator_fsame は、a と b のビット列が同じかを返す(-0 と +0 は違う、同じビットの NaN は同じ)。
+// _gomutator_fsame reports whether a and b have the same bits (-0 and +0 differ; NaNs with the same bits are equal).
 func _gomutator_fsame[T %[10]s](a, b T) bool {
 	if _gomutator_unsafe.Sizeof(a) == 4 {
 		return *(*uint32)(_gomutator_unsafe.Pointer(&a)) == *(*uint32)(_gomutator_unsafe.Pointer(&b))
@@ -550,8 +552,8 @@ func _gomutator_recZero[T any](id int, v T) {
 	}
 }
 
-// _gomutator_isZero は、v がその型のゼロ値とまったく同じかを返す。浮動小数点数はビット列で見る(-0 は違う)。
-// nil でない空のスライスと map は違う。パディングは見ない。
+// _gomutator_isZero reports whether v is exactly the zero value of its type. Floating-point numbers are compared
+// by bits (-0 differs). Non-nil empty slices and maps differ. Padding is ignored.
 func _gomutator_isZero(v _gomutator_reflect.Value) bool {
 	switch v.Kind() {
 	case _gomutator_reflect.Float32, _gomutator_reflect.Float64:

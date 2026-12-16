@@ -25,8 +25,8 @@ import (
 // .gomutator/ in the current directory and nothing heavy is run).
 func noRun(t *testing.T) mutationRunner {
 	return func(context.Context, runner.Config) (*runner.Report, error) {
-		t.Error("ミューテーションテストを実行しようとしました")
-		return nil, errors.New("実行しないはず")
+		t.Error("tried to run mutation testing")
+		return nil, errors.New("must not run")
 	}
 }
 
@@ -38,26 +38,26 @@ func TestRun(t *testing.T) {
 		wantStdout string
 		wantStderr string
 	}{
-		{name: "引数なし", args: nil, wantCode: 1, wantStderr: "使い方"},
+		{name: "no arguments", args: nil, wantCode: 1, wantStderr: "Usage:"},
 		{name: "version", args: []string{"version"}, wantCode: 0, wantStdout: version},
-		{name: "help", args: []string{"help"}, wantCode: 0, wantStdout: "使い方"},
-		{name: "help に並列の既定", args: []string{"help"}, wantCode: 0,
-			wantStdout: fmt.Sprintf("CPU の数の半分で、%d まで。この機械では %d)", runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()))},
-		{name: "help に注釈の書き方", args: []string{"help"}, wantCode: 0, wantStdout: "//gomutator:ignore <mutator,…|all> <理由>"},
-		{name: "run に不明なフラグ", args: []string{"run", "-x"}, wantCode: 1, wantStderr: "不明なフラグです: -x"},
-		{name: "不明なサブコマンド", args: []string{"nope"}, wantCode: 1, wantStderr: "不明なサブコマンドです: nope"},
+		{name: "help", args: []string{"help"}, wantCode: 0, wantStdout: "Usage:"},
+		{name: "help shows the default parallelism", args: []string{"help"}, wantCode: 0,
+			wantStdout: fmt.Sprintf("half the number of CPUs, up to %d; %d on this machine)", runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()))},
+		{name: "help shows the directive syntax", args: []string{"help"}, wantCode: 0, wantStdout: "//gomutator:ignore <mutator,…|all> <reason>"},
+		{name: "unknown flag for run", args: []string{"run", "-x"}, wantCode: 1, wantStderr: "unknown flag: -x"},
+		{name: "unknown subcommand", args: []string{"nope"}, wantCode: 1, wantStderr: "unknown subcommand: nope"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			if got := run(tt.args, &stdout, &stderr, noRun(t)); got != tt.wantCode {
-				t.Errorf("終了コード = %d, want %d", got, tt.wantCode)
+				t.Errorf("exit code = %d, want %d", got, tt.wantCode)
 			}
 			if !strings.Contains(stdout.String(), tt.wantStdout) {
-				t.Errorf("stdout = %q, %q を含むはず", stdout.String(), tt.wantStdout)
+				t.Errorf("stdout = %q, want it to contain %q", stdout.String(), tt.wantStdout)
 			}
 			if !strings.Contains(stderr.String(), tt.wantStderr) {
-				t.Errorf("stderr = %q, %q を含むはず", stderr.String(), tt.wantStderr)
+				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), tt.wantStderr)
 			}
 		})
 	}
@@ -65,9 +65,9 @@ func TestRun(t *testing.T) {
 
 func TestPrintWarnings(t *testing.T) {
 	var buf bytes.Buffer
-	printWarnings(&buf, &runner.Report{Warnings: []string{"一つ目", "二つ目"}})
-	if got, want := buf.String(), "警告: 一つ目\n警告: 二つ目\n"; got != want {
-		t.Errorf("出力 = %q, want %q", got, want)
+	printWarnings(&buf, &runner.Report{Warnings: []string{"first", "second"}})
+	if got, want := buf.String(), "warning: first\nwarning: second\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
 	}
 }
 
@@ -79,7 +79,7 @@ func TestParseRunArgs(t *testing.T) {
 		}
 	}
 	if o, err := parseRunArgs([]string{"./a", "./b"}); err != nil || o.noCache || o.cross || len(o.patterns) != 2 {
-		t.Errorf("フラグなし = %+v, %v", o, err)
+		t.Errorf("no flags = %+v, %v", o, err)
 	}
 	for _, args := range [][]string{{"--cross-package", "./..."}, {"./...", "-cross-package"}} {
 		o, err := parseRunArgs(args)
@@ -92,11 +92,11 @@ func TestParseRunArgs(t *testing.T) {
 	for _, args := range [][]string{{"--cross-package", "./..."}, {"--cross-package=all", "./..."}, {"--cross-package=all", "--cross-package", "./..."},
 		{"--cross-package", "--cross-package", "./..."}} {
 		if o, err := parseRunArgs(args); err != nil || !o.cross || o.uncovered || len(o.patterns) != 1 {
-			t.Errorf("%q: %+v, %v; want 全部の範囲", args, o, err)
+			t.Errorf("%q: %+v, %v; want full mode", args, o, err)
 		}
 	}
 	if o, err := parseRunArgs([]string{"--cross-package=uncovered", "./..."}); err != nil || !o.cross || !o.uncovered || len(o.patterns) != 1 {
-		t.Errorf("--cross-package=uncovered: %+v, %v; want 速い範囲", o, err)
+		t.Errorf("--cross-package=uncovered: %+v, %v; want fast mode", o, err)
 	}
 	for _, tc := range []struct {
 		args []string
@@ -105,27 +105,27 @@ func TestParseRunArgs(t *testing.T) {
 		{[]string{"--cross-package", "all"}, "--cross-package=all"},
 		{[]string{"--cross-package", "all", "./..."}, "--cross-package=all"},
 		{[]string{"--cross-package", "uncovered"}, "--cross-package=uncovered"},
-		{[]string{"--cross-package=uncovered", "--cross-package", "./..."}, "どちらか 1 つ"},
-		{[]string{"--cross-package=all", "--cross-package=uncovered"}, "どちらか 1 つ"},
+		{[]string{"--cross-package=uncovered", "--cross-package", "./..."}, "use only one"},
+		{[]string{"--cross-package=all", "--cross-package=uncovered"}, "use only one"},
 	} {
 		if o, err := parseRunArgs(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%q: %+v, %v; want %q を含むエラー", tc.args, o, err, tc.want)
+			t.Errorf("%q: %+v, %v; want an error containing %q", tc.args, o, err, tc.want)
 		}
 	}
-	if _, err := parseRunArgs([]string{"--cross-package=true"}); err == nil || err.Error() != "--cross-package の値は all か uncovered だけです(省略すると全部の範囲): --cross-package=true" {
-		t.Errorf("--cross-package に all と uncovered でない値を付けたときのエラー = %v", err)
+	if _, err := parseRunArgs([]string{"--cross-package=true"}); err == nil || err.Error() != "--cross-package accepts only all or uncovered (all if omitted): --cross-package=true" {
+		t.Errorf("error for --cross-package with a value other than all and uncovered = %v", err)
 	}
 	if o, err := parseRunArgs([]string{"--no-infection", "./..."}); err != nil || !o.noInf || len(o.patterns) != 1 {
 		t.Errorf("--no-infection: %+v, %v", o, err)
 	}
 	if o, err := parseRunArgs([]string{"./..."}); err != nil || o.noInf {
-		t.Errorf("フラグなしで感染で選ばない: %+v, %v", o, err)
+		t.Errorf("no flags: %+v, %v; want tests selected by infection", o, err)
 	}
-	if _, err := parseRunArgs([]string{"--no-infection=1"}); err == nil || err.Error() != "--no-infection は値を取りません: --no-infection=1" {
-		t.Errorf("--no-infection に値を付けたときのエラー = %v", err)
+	if _, err := parseRunArgs([]string{"--no-infection=1"}); err == nil || err.Error() != "--no-infection takes no value: --no-infection=1" {
+		t.Errorf("error for --no-infection with a value = %v", err)
 	}
-	if _, err := parseRunArgs([]string{"--nope"}); err == nil || err.Error() != "不明なフラグです: --nope" {
-		t.Errorf("不明なフラグのエラー = %v", err)
+	if _, err := parseRunArgs([]string{"--nope"}); err == nil || err.Error() != "unknown flag: --nope" {
+		t.Errorf("error for an unknown flag = %v", err)
 	}
 }
 
@@ -138,7 +138,7 @@ func TestParseRunArgsSince(t *testing.T) {
 	}
 	for _, args := range [][]string{{"--since"}, {"--since="}, {"--since", "--no-cache"}, {"--no-cache=1"}} {
 		if _, err := parseRunArgs(args); err == nil {
-			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
+			t.Errorf("parseRunArgs(%q) succeeded, want an error", args)
 		}
 	}
 }
@@ -151,18 +151,18 @@ func TestParseRunArgsMutators(t *testing.T) {
 		}
 	}
 	if o, err := parseRunArgs(nil); err != nil || o.mutators != nil {
-		t.Errorf("--mutators なし = %+v, %v; nil のはず", o, err)
+		t.Errorf("without --mutators = %+v, %v; want nil", o, err)
 	}
 	for _, args := range [][]string{{"--mutators"}, {"--mutators="}, {"--mutators", "ROR,XYZ"}, {"--mutators", "ROR,"}} {
 		if _, err := parseRunArgs(args); err == nil {
-			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
+			t.Errorf("parseRunArgs(%q) succeeded, want an error", args)
 		}
 	}
 }
 
 func TestParseRunArgsFormat(t *testing.T) {
 	if o, err := parseRunArgs(nil); err != nil || o.format != "text" || o.output != "" {
-		t.Errorf("既定 = %+v, %v; text と標準出力のはず", o, err)
+		t.Errorf("defaults = %+v, %v; want text and stdout", o, err)
 	}
 	for _, args := range [][]string{{"--format", "json", "--output", "r.json"}, {"--format=json", "-output=r.json"}} {
 		if o, err := parseRunArgs(args); err != nil || o.format != "json" || o.output != "r.json" {
@@ -171,7 +171,7 @@ func TestParseRunArgsFormat(t *testing.T) {
 	}
 	for _, args := range [][]string{{"--format"}, {"--format", "xml"}, {"--format=JSON"}, {"--output"}, {"--output", "--format"}} {
 		if _, err := parseRunArgs(args); err == nil {
-			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
+			t.Errorf("parseRunArgs(%q) succeeded, want an error", args)
 		}
 	}
 }
@@ -190,16 +190,16 @@ func TestWriteReportOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	if stdout.Len() != 0 || !strings.Contains(string(b), `"schemaVersion": "2"`) {
-		t.Errorf("標準出力 = %q、ファイル = %s", stdout.String(), b)
+		t.Errorf("stdout = %q, file = %s", stdout.String(), b)
 	}
 	if err := writeReport(context.Background(), &stdout, t.TempDir(), runOptions{format: "text", output: filepath.Join(path, "x")}, rep); err == nil {
-		t.Error("書けないパスでエラーになりません")
+		t.Error("no error for a path that cannot be written")
 	}
 }
 
 func TestWriteReportGitHubLink(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git がありません")
+		t.Skip("git not found")
 	}
 	base := t.TempDir()
 	repo := filepath.Join(base, "repo")
@@ -239,13 +239,13 @@ func TestWriteReportGitHubLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := "::warning file=sub/a.go,"; !strings.Contains(stdout.String(), want) {
-		t.Errorf("出力に %q がありません:\n%s", want, stdout.String())
+		t.Errorf("output does not contain %q:\n%s", want, stdout.String())
 	}
 }
 
 func TestParseRunArgsMinScore(t *testing.T) {
 	if o, err := parseRunArgs(nil); err != nil || o.minScore != 0 {
-		t.Errorf("既定 = %+v, %v; 0 のはず", o, err)
+		t.Errorf("default = %+v, %v; want 0", o, err)
 	}
 	for _, tt := range []struct {
 		args []string
@@ -257,13 +257,13 @@ func TestParseRunArgsMinScore(t *testing.T) {
 		{[]string{"--min-score", "100"}, 100},
 	} {
 		if o, err := parseRunArgs(tt.args); err != nil || o.minScore != tt.want {
-			t.Errorf("parseRunArgs(%q) = %+v, %v; minScore %v のはず", tt.args, o, err, tt.want)
+			t.Errorf("parseRunArgs(%q) = %+v, %v; want minScore %v", tt.args, o, err, tt.want)
 		}
 	}
 	for _, args := range [][]string{{"--min-score"}, {"--min-score="}, {"--min-score", "abc"}, {"--min-score", "NaN"},
 		{"--min-score", "Inf"}, {"--min-score", "101"}, {"--min-score", "-1"}, {"--min-score", "80%"}} {
 		if _, err := parseRunArgs(args); err == nil {
-			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
+			t.Errorf("parseRunArgs(%q) succeeded, want an error", args)
 		}
 	}
 }
@@ -286,16 +286,16 @@ func TestBelowMinScore(t *testing.T) {
 		minScore float64
 		want     string // empty if not below
 	}{
-		{"ちょうど同じなら通る", map[runner.Status]int{runner.Killed: 4, runner.Survived: 1}, 80, ""},
-		{"割り算の誤差で下回らない", map[runner.Status]int{runner.Killed: 29, runner.Survived: 71}, 29, ""},
-		{"少しでも下回れば失敗", map[runner.Status]int{runner.Killed: 4, runner.Survived: 1}, 80.1,
-			"スコア 80.0%(5 個のうち検出 4 個)が --min-score 80.1 を下回りました"},
-		{"Timeout は検出、NoCoverage は未検出", map[runner.Status]int{runner.Timeout: 1, runner.NoCoverage: 3}, 50,
-			"スコア 25.0%(4 個のうち検出 1 個)が --min-score 50 を下回りました"},
-		{"CompileError は数えない", map[runner.Status]int{runner.Killed: 1, runner.CompileError: 9}, 100, ""},
-		{"フラグなしはすべて Survived でも通る", map[runner.Status]int{runner.Survived: 3}, 0, ""},
-		{"判定するミュータントがなければ比べない", map[runner.Status]int{runner.CompileError: 2}, 100, ""},
-		{"ミュータントがなければ比べない", nil, 100, ""},
+		{"exactly equal passes", map[runner.Status]int{runner.Killed: 4, runner.Survived: 1}, 80, ""},
+		{"division rounding does not count as below", map[runner.Status]int{runner.Killed: 29, runner.Survived: 71}, 29, ""},
+		{"slightly below fails", map[runner.Status]int{runner.Killed: 4, runner.Survived: 1}, 80.1,
+			"score 80.0% (mutants: 5, detected: 4) is below --min-score 80.1"},
+		{"Timeout is detected, NoCoverage is not", map[runner.Status]int{runner.Timeout: 1, runner.NoCoverage: 3}, 50,
+			"score 25.0% (mutants: 4, detected: 1) is below --min-score 50"},
+		{"CompileError is not counted", map[runner.Status]int{runner.Killed: 1, runner.CompileError: 9}, 100, ""},
+		{"without the flag, all Survived passes", map[runner.Status]int{runner.Survived: 3}, 0, ""},
+		{"no check without evaluated mutants", map[runner.Status]int{runner.CompileError: 2}, 100, ""},
+		{"no check without mutants", nil, 100, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -311,7 +311,7 @@ func TestBelowMinScore(t *testing.T) {
 // IsAdult (18), so >= → > becomes Survived.
 func TestRunMinScore(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	dir := t.TempDir()
 	files := map[string]string{
@@ -332,9 +332,9 @@ func TestRunMinScore(t *testing.T) {
 		wantCode   int
 		wantStderr string
 	}{
-		{name: "フラグなし", flags: nil, wantCode: 0},
-		{name: "下回る", flags: []string{"--min-score", "100"}, wantCode: 1, wantStderr: "を下回りました"},
-		{name: "上回る", flags: []string{"--min-score", "1"}, wantCode: 0},
+		{name: "no flag", flags: nil, wantCode: 0},
+		{name: "below", flags: []string{"--min-score", "100"}, wantCode: 1, wantStderr: "is below --min-score"},
+		{name: "above", flags: []string{"--min-score", "1"}, wantCode: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -343,10 +343,10 @@ func TestRunMinScore(t *testing.T) {
 			// the speed of the machine, so turn it off.
 			args := append([]string{"run", "--mutators", "ROR", "--no-progress"}, tt.flags...)
 			if got := run(args, &stdout, &stderr, runner.Run); got != tt.wantCode {
-				t.Errorf("終了コード = %d, want %d\nstdout:\n%s\nstderr:\n%s", got, tt.wantCode, stdout.String(), stderr.String())
+				t.Errorf("exit code = %d, want %d\nstdout:\n%s\nstderr:\n%s", got, tt.wantCode, stdout.String(), stderr.String())
 			}
-			if !strings.Contains(stdout.String(), "Survived") || !strings.Contains(stdout.String(), "スコア") {
-				t.Errorf("結果が書き出されていません:\n%s", stdout.String())
+			if !strings.Contains(stdout.String(), "Survived") || !strings.Contains(stdout.String(), "Score:") {
+				t.Errorf("the results were not written:\n%s", stdout.String())
 			}
 			if tt.wantStderr == "" && stderr.Len() != 0 || !strings.Contains(stderr.String(), tt.wantStderr) {
 				t.Errorf("stderr = %q, want %q", stderr.String(), tt.wantStderr)
@@ -357,7 +357,7 @@ func TestRunMinScore(t *testing.T) {
 
 func TestParseRunArgsTimeoutParallel(t *testing.T) {
 	if o, err := parseRunArgs(nil); err != nil || o.timeout != 0 || o.parallel != 0 {
-		t.Errorf("既定 = %+v, %v; どちらも 0(今までどおり自動で決める)のはず", o, err)
+		t.Errorf("defaults = %+v, %v; want both 0 (decided automatically, as before)", o, err)
 	}
 	for _, tt := range []struct {
 		args     []string
@@ -369,13 +369,13 @@ func TestParseRunArgsTimeoutParallel(t *testing.T) {
 		{[]string{"-timeout", "500ms"}, 500 * time.Millisecond, 0},
 	} {
 		if o, err := parseRunArgs(tt.args); err != nil || o.timeout != tt.timeout || o.parallel != tt.parallel {
-			t.Errorf("parseRunArgs(%q) = %+v, %v; timeout %v、parallel %d のはず", tt.args, o, err, tt.timeout, tt.parallel)
+			t.Errorf("parseRunArgs(%q) = %+v, %v; want timeout %v, parallel %d", tt.args, o, err, tt.timeout, tt.parallel)
 		}
 	}
 	for _, args := range [][]string{{"--timeout"}, {"--timeout", "30"}, {"--timeout", "0s"}, {"--timeout", "-1s"}, {"--timeout", "abc"},
 		{"--parallel"}, {"--parallel", "0"}, {"--parallel", "-2"}, {"--parallel", "1.5"}, {"--parallel", "x"}} {
 		if _, err := parseRunArgs(args); err == nil {
-			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
+			t.Errorf("parseRunArgs(%q) succeeded, want an error", args)
 		}
 	}
 }
@@ -386,7 +386,7 @@ func TestParseRunArgsTimeoutParallel(t *testing.T) {
 // TestIsAdult (30 and 5) does not change its value.
 func TestRunTimeoutFlag(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	dir := t.TempDir()
 	files := map[string]string{
@@ -402,22 +402,22 @@ func TestRunTimeoutFlag(t *testing.T) {
 	t.Chdir(dir)
 	var stdout, stderr bytes.Buffer
 	if got := run([]string{"run", "--mutators", "ROR", "--timeout", "1ns", "--parallel", "1", "--no-cache"}, &stdout, &stderr, runner.Run); got != 0 {
-		t.Fatalf("終了コード = %d\nstderr:\n%s", got, stderr.String())
+		t.Fatalf("exit code = %d\nstderr:\n%s", got, stderr.String())
 	}
 	// No test infects >= → > while recording. If the measured time is shorter than fastTestLimit,
 	// the test is not left out, so it is run and the short limit makes the mutant Timeout; if the
 	// machine is busy and the time is longer, the test is not run and the mutant becomes Survived
 	// (with the mark). Which one happens depends on the speed of the machine, so both are accepted.
 	// The other 4 are Timeout.
-	if out := stdout.String(); !strings.Contains(out, "Survived 0、Timeout 5、") && !strings.Contains(out, "Survived 1、Timeout 4、") {
-		t.Errorf("4 個か 5 個が Timeout になるはず(感染しない >= → > は、速いテストなら実行する):\n%s", out)
+	if out := stdout.String(); !strings.Contains(out, "Survived 0, Timeout 5,") && !strings.Contains(out, "Survived 1, Timeout 4,") {
+		t.Errorf("want 4 or 5 Timeout (no test infects >= → >, but it is run if the test is fast):\n%s", out)
 	}
 	stdout.Reset()
 	if got := run([]string{"run", "--mutators", "ROR", "--timeout", "1ns", "--parallel", "1", "--no-infection"}, &stdout, &stderr, runner.Run); got != 0 {
-		t.Fatalf("--no-infection: 終了コード = %d\nstderr:\n%s", got, stderr.String())
+		t.Fatalf("--no-infection: exit code = %d\nstderr:\n%s", got, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "Timeout 5、") {
-		t.Errorf("--no-infection: 5 個とも Timeout になるはず:\n%s", stdout.String())
+	if !strings.Contains(stdout.String(), "Timeout 5,") {
+		t.Errorf("--no-infection: want all 5 to be Timeout:\n%s", stdout.String())
 	}
 }
 
@@ -434,7 +434,7 @@ func TestRunConfig(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"run", "--no-cache", "--cross-package", "--since", "main", "--mutators", "ror", "--timeout", "30s", "--parallel", "3", "./a", "./b"}
 	if code := run(args, &stdout, &stderr, fake); code != 0 {
-		t.Fatalf("終了コード = %d\nstderr:\n%s", code, stderr.String())
+		t.Fatalf("exit code = %d\nstderr:\n%s", code, stderr.String())
 	}
 	if got.Dir != dir || got.CacheDir != filepath.Join(dir, ".gomutator") || !got.NoReuse || !got.CrossPackage || got.Since != "main" ||
 		strings.Join(got.Mutators, ",") != "ROR" || got.Timeout != 30*time.Second || got.Parallel != 3 ||
@@ -442,16 +442,16 @@ func TestRunConfig(t *testing.T) {
 		t.Errorf("Config = %+v", got)
 	}
 	if got.CrossUncovered {
-		t.Errorf("--cross-package: 速い範囲になった(既定は全部の範囲): %+v", got)
+		t.Errorf("--cross-package: got fast mode, want full mode (the default): %+v", got)
 	}
 	if code := run([]string{"run", "--cross-package=uncovered"}, &stdout, &stderr, fake); code != 0 || !got.CrossPackage || !got.CrossUncovered {
-		t.Errorf("--cross-package=uncovered: 終了コード %d、Config = %+v", code, got)
+		t.Errorf("--cross-package=uncovered: exit code %d, Config = %+v", code, got)
 	}
 	if code := run([]string{"run", "--no-infection"}, &stdout, &stderr, fake); code != 0 || !got.NoInfection {
-		t.Errorf("--no-infection: 終了コード %d、Config = %+v", code, got)
+		t.Errorf("--no-infection: exit code %d, Config = %+v", code, got)
 	}
 	if code := run([]string{"run"}, &stdout, &stderr, fake); code != 0 || got.Parallel != 0 || got.Timeout != 0 || got.NoReuse || got.CrossPackage || got.NoInfection {
-		t.Errorf("フラグなし: 終了コード %d、Config = %+v; Parallel と Timeout は 0(runner が決める)のはず", code, got)
+		t.Errorf("no flags: exit code %d, Config = %+v; want Parallel and Timeout 0 (decided by runner)", code, got)
 	}
 }
 
@@ -466,17 +466,17 @@ func TestRunDryRunFlag(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"run", "--dry-run", "./..."}, &stdout, &stderr, fake); code != 0 || !got.DryRun {
-		t.Fatalf("--dry-run: 終了コード %d、Config = %+v\nstderr:\n%s", code, got, stderr.String())
+		t.Fatalf("--dry-run: exit code %d, Config = %+v\nstderr:\n%s", code, got, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "dry-run: 判定するミュータント 0 個") {
+	if !strings.Contains(stdout.String(), "dry-run: mutants to evaluate: 0 (") {
 		t.Errorf("stdout = %q", stdout.String())
 	}
 	if code := run([]string{"run", "./..."}, &stdout, &stderr, fake); code != 0 || got.DryRun {
-		t.Errorf("フラグなし: 終了コード %d、DryRun %v; want 0 と false", code, got.DryRun)
+		t.Errorf("no flags: exit code %d, DryRun %v; want 0 and false", code, got.DryRun)
 	}
 	for _, args := range [][]string{{"--dry-run=1"}, {"--dry-run", "--format", "github"}, {"--format=github", "--dry-run"}} {
 		if _, err := parseRunArgs(args); err == nil {
-			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
+			t.Errorf("parseRunArgs(%q) succeeded, want an error", args)
 		}
 	}
 	if o, err := parseRunArgs([]string{"--dry-run", "--format", "json"}); err != nil || !o.dryRun || o.format != "json" {
@@ -494,28 +494,28 @@ func TestRunSilenceFlags(t *testing.T) {
 		got = cfg
 		skipped := runner.MutantResult{
 			Mutant: instrument.Mutant{Pos: token.Position{Filename: filepath.Join(cfg.Dir, "a.go"), Line: 3, Column: 2},
-				Mutator: "STMT", Original: "文", Replacement: "削除"},
+				Mutator: "STMT", Original: "statement", Replacement: "deleted"},
 			Status: runner.Ignored, SkippedCall: "log.Println",
 		}
 		return &runner.Report{Results: []runner.MutantResult{skipped}}, nil
 	}
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"run", "./..."}, &stdout, &stderr, fake); code != 0 {
-		t.Fatalf("フラグなし: 終了コード %d\nstderr:\n%s", code, stderr.String())
+		t.Fatalf("no flags: exit code %d\nstderr:\n%s", code, stderr.String())
 	}
 	if got.ExcludeFiles != nil || !slices.Equal(got.SkipCalls, mutators.DefaultSkipCalls) {
-		t.Errorf("フラグなし: ExcludeFiles %q、SkipCalls %q; want nil と既定", got.ExcludeFiles, got.SkipCalls)
+		t.Errorf("no flags: ExcludeFiles %q, SkipCalls %q; want nil and the default", got.ExcludeFiles, got.SkipCalls)
 	}
-	for _, want := range []string{"Ignored      a.go:3:2 STMT 文 → 削除 (--skip-calls: log.Println)\n",
-		"Ignored のうち 1 個は、--skip-calls で STMT の判定から外したログなどの呼び出しの文です"} {
+	for _, want := range []string{"Ignored      a.go:3:2 STMT statement → deleted (--skip-calls: log.Println)\n",
+		"Ignored by --skip-calls: 1 (statements that only make a call such as logging, not evaluated by STMT;"} {
 		if !strings.Contains(stdout.String(), want) {
-			t.Errorf("stdout に %q がありません:\n%s", want, stdout.String())
+			t.Errorf("stdout does not contain %q:\n%s", want, stdout.String())
 		}
 	}
 	args := []string{"run", "--exclude-files", "*_gen.go, internal/legacy/", "--exclude-files=mock_*.go",
 		"--skip-calls", "default, example.com/obs.Inc", "--skip-calls= example.com/obs.Dec ", "./..."}
 	if code := run(args, &stdout, &stderr, fake); code != 0 {
-		t.Fatalf("%q: 終了コード %d\nstderr:\n%s", args, code, stderr.String())
+		t.Fatalf("%q: exit code %d\nstderr:\n%s", args, code, stderr.String())
 	}
 	if want := []string{"*_gen.go", "internal/legacy/", "mock_*.go"}; !slices.Equal(got.ExcludeFiles, want) {
 		t.Errorf("ExcludeFiles = %q, want %q", got.ExcludeFiles, want)
@@ -525,12 +525,12 @@ func TestRunSilenceFlags(t *testing.T) {
 		t.Errorf("SkipCalls = %q, want %q", got.SkipCalls, want)
 	}
 	if code := run([]string{"run", "--skip-calls", "none", "./..."}, &stdout, &stderr, fake); code != 0 || got.SkipCalls == nil || len(got.SkipCalls) != 0 {
-		t.Errorf("--skip-calls none: 終了コード %d、SkipCalls %q; want 空", code, got.SkipCalls)
+		t.Errorf("--skip-calls none: exit code %d, SkipCalls %q; want empty", code, got.SkipCalls)
 	}
 	for _, args := range [][]string{{"--exclude-files"}, {"--exclude-files="}, {"--skip-calls"}, {"--skip-calls", "none,fmt.Print*"},
 		{"--skip-calls", "fmt.Print["}, {"--skip-calls", "fmt.Print*,"}, {"--skip-calls", "fmt.Print*, "}} {
 		if _, err := parseRunArgs(args); err == nil {
-			t.Errorf("parseRunArgs(%q) がエラーにならない", args)
+			t.Errorf("parseRunArgs(%q) succeeded, want an error", args)
 		}
 	}
 }

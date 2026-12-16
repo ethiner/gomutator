@@ -77,10 +77,10 @@ func srcLoad(dir string, patterns []string) ([]*instrument.Package, error) {
 		})
 	}
 	if len(msgs) > 0 {
-		return nil, errors.New("パッケージにエラーがあります:\n" + strings.Join(msgs, "\n"))
+		return nil, errors.New("the packages contain errors:\n" + strings.Join(msgs, "\n"))
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("対象のパッケージが見つかりません: %s", strings.Join(patterns, " "))
+		return nil, fmt.Errorf("no target packages found: %s", strings.Join(patterns, " "))
 	}
 	return out, nil
 }
@@ -131,7 +131,7 @@ func findModule(dir string) (root, modPath, goVersion string, err error) {
 		if err == nil {
 			m := moduleRE.FindSubmatch(b)
 			if m == nil {
-				return "", "", "", fmt.Errorf("%s に module の行がありません", d)
+				return "", "", "", fmt.Errorf("go.mod in %s has no module line", d)
 			}
 			if g := goRE.FindSubmatch(b); g != nil {
 				goVersion = string(g[1])
@@ -139,7 +139,7 @@ func findModule(dir string) (root, modPath, goVersion string, err error) {
 			return d, string(m[1]), goVersion, nil
 		}
 		if filepath.Dir(d) == d {
-			return "", "", "", fmt.Errorf("%s の上に go.mod がありません", dir)
+			return "", "", "", fmt.Errorf("no go.mod in %s or above", dir)
 		}
 	}
 }
@@ -151,7 +151,7 @@ func (l *srcLoader) match(dir, pat string) ([]string, error) {
 		rest, all = ".", true
 	}
 	if rest != "." && !strings.HasPrefix(rest, "./") {
-		return nil, fmt.Errorf("偽の読み込みが扱えないパターンです: %s", pat)
+		return nil, fmt.Errorf("pattern not supported by the fake load: %s", pat)
 	}
 	base := filepath.Join(dir, filepath.FromSlash(rest))
 	if !all {
@@ -200,7 +200,7 @@ func hasGoFiles(dir string) (bool, error) {
 func (l *srcLoader) pkgPath(dir string) (string, error) {
 	rel, err := filepath.Rel(l.root, dir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("%s はモジュール %s の外です", dir, l.root)
+		return "", fmt.Errorf("%s is outside module %s", dir, l.root)
 	}
 	if rel == "." {
 		return l.modPath, nil
@@ -214,7 +214,7 @@ func (l *srcLoader) pkgPath(dir string) (string, error) {
 func (l *srcLoader) load(path string) (*srcPkg, error) {
 	if sp, ok := l.done[path]; ok {
 		if sp == nil {
-			return nil, fmt.Errorf("import が循環しています: %s", path)
+			return nil, fmt.Errorf("import cycle: %s", path)
 		}
 		return sp, nil
 	}
@@ -226,7 +226,7 @@ func (l *srcLoader) load(path string) (*srcPkg, error) {
 		return nil, err
 	}
 	if len(bp.CgoFiles) > 0 {
-		return nil, fmt.Errorf("偽の読み込みは cgo を扱いません: %s", path)
+		return nil, fmt.Errorf("the fake load does not support cgo: %s", path)
 	}
 	sp := &srcPkg{dir: dir}
 	for _, imp := range bp.Imports {
@@ -281,14 +281,14 @@ func (l *srcLoader) importPkg(path string) (*types.Package, error) {
 			return nil, err
 		}
 		if len(sp.errs) > 0 {
-			return nil, fmt.Errorf("%s にエラーがあります", path)
+			return nil, fmt.Errorf("%s contains errors", path)
 		}
 		return sp.types, nil
 	}
 	if first, _, _ := strings.Cut(path, "/"); !strings.Contains(first, ".") {
 		return importStd(path)
 	}
-	return nil, fmt.Errorf("偽の読み込みは、標準ライブラリと同じモジュールのほかは import できません: %s", path)
+	return nil, fmt.Errorf("the fake load can import only the standard library and packages in the same module: %s", path)
 }
 
 func (l *srcLoader) inModule(path string) bool {
@@ -330,13 +330,13 @@ func checkedLoad(dir string, patterns []string) ([]*instrument.Package, error) {
 	want, wantErr := instrument.Load(dir, patterns)
 	got, gotErr := srcLoad(dir, patterns)
 	if (wantErr != nil) != (gotErr != nil) {
-		return nil, fmt.Errorf("偽の読み込みのエラーが本物と違います(%s %q): 本物 %v、偽 %v", dir, patterns, wantErr, gotErr)
+		return nil, fmt.Errorf("the error of the fake load differs from the real one (%s %q): real %v, fake %v", dir, patterns, wantErr, gotErr)
 	}
 	if wantErr != nil {
 		return nil, wantErr
 	}
 	if err := diffLoads(want, got); err != nil {
-		return nil, fmt.Errorf("偽の読み込みが本物と違います(%s %q): %w", dir, patterns, err)
+		return nil, fmt.Errorf("the result of the fake load differs from the real one (%s %q): %w", dir, patterns, err)
 	}
 	return got, nil
 }
@@ -365,7 +365,7 @@ func diffLoads(want, got []*instrument.Package) error {
 		return out
 	}
 	if w, g := view(want), view(got); !reflect.DeepEqual(w, g) {
-		return fmt.Errorf("パッケージ:\n本物 %+v\n偽   %+v", w, g)
+		return fmt.Errorf("packages:\nreal %+v\nfake %+v", w, g)
 	}
 	instrumented := func(pkgs []*instrument.Package) ([]instrument.Mutant, map[string]string, error) {
 		tmp, err := os.MkdirTemp("", "srcload-")
@@ -391,25 +391,25 @@ func diffLoads(want, got []*instrument.Package) error {
 	gm, gf, gerr := instrumented(got)
 	if werr != nil || gerr != nil {
 		if fmt.Sprint(werr) != fmt.Sprint(gerr) {
-			return fmt.Errorf("埋め込み: 本物 %v、偽 %v", werr, gerr)
+			return fmt.Errorf("embedding: real %v, fake %v", werr, gerr)
 		}
 		return nil
 	}
 	if !reflect.DeepEqual(wm, gm) {
 		for i := range min(len(wm), len(gm)) {
 			if !reflect.DeepEqual(wm[i], gm[i]) {
-				return fmt.Errorf("%d 番目のミュータント:\n本物 %+v\n偽   %+v", i, wm[i], gm[i])
+				return fmt.Errorf("mutant %d:\nreal %+v\nfake %+v", i, wm[i], gm[i])
 			}
 		}
-		return fmt.Errorf("ミュータントの数: 本物 %d、偽 %d", len(wm), len(gm))
+		return fmt.Errorf("number of mutants: real %d, fake %d", len(wm), len(gm))
 	}
 	if !reflect.DeepEqual(wf, gf) {
-		return errors.New("埋め込んだファイルの中身が違います")
+		return errors.New("the contents of the files with mutants embedded differ")
 	}
 	wfp, wth, werr := fingerprints(depSums{}, want, "env", nil)
 	gfp, gth, gerr := fingerprints(depSums{}, got, "env", nil)
 	if fmt.Sprint(werr) != fmt.Sprint(gerr) || !reflect.DeepEqual(wfp, gfp) || !reflect.DeepEqual(wth, gth) {
-		return fmt.Errorf("ハッシュ: 本物 %v %v %v、偽 %v %v %v", wfp, wth, werr, gfp, gth, gerr)
+		return fmt.Errorf("hashes: real %v %v %v, fake %v %v %v", wfp, wth, werr, gfp, gth, gerr)
 	}
 	return nil
 }
@@ -500,13 +500,13 @@ func TestSrcLoadMatchesLoad(t *testing.T) {
 		{"sample", nil, sample, nil, ""},
 		{"edge", edgeModule, "", []string{"./..."}, ""},
 		{"edge-inner", edgeModule, "", []string{"./inner/..."}, ""},
-		{"edge-missing", edgeModule, "", []string{"./onlytest"}, "対象のパッケージが見つかりません"},
+		{"edge-missing", edgeModule, "", []string{"./onlytest"}, "no target packages found"},
 		// Syntax newer than the version in go.mod (range over an integer requires go1.22) is a
 		// type-checking error.
 		{"newer", map[string]string{
 			"go.mod": "module example.com/nw\n\ngo 1.21\n",
 			"a.go":   "package nw\n\nfunc F() (n int) {\n\tfor i := range 3 {\n\t\tn += i\n\t}\n\treturn\n}\n",
-		}, "", nil, "パッケージにエラーがあります"},
+		}, "", nil, "the packages contain errors"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -524,8 +524,8 @@ func TestSrcLoadMatchesLoad(t *testing.T) {
 			switch {
 			case c.wantErr == "" && err != nil:
 				t.Fatal(err)
-			case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr) || strings.Contains(err.Error(), "偽の読み込み")):
-				t.Fatalf("エラー = %v, want 本物も偽も %q", err, c.wantErr)
+			case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr) || strings.Contains(err.Error(), "fake load")):
+				t.Fatalf("error = %v, want %q from both the real and the fake load", err, c.wantErr)
 			}
 		})
 	}

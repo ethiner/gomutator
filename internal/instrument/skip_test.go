@@ -59,7 +59,7 @@ func F(l *log.Logger, s *slog.Logger, n *int) {
 	s.Info("d")
 	fmt.Fprintln(os.Stderr, "e")
 	*n++
-	//gomutator:ignore STMT 注釈が先
+	//gomutator:ignore STMT the directive wins
 	slog.Info("f")
 }
 `
@@ -100,7 +100,7 @@ func TestSkipCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := stmtLines(all.Mutants); !slices.Equal(got, []int{11, 12, 13, 14, 15, 16}) {
-		t.Fatalf("外さないときの STMT の行 = %v", got)
+		t.Fatalf("STMT lines without skipping = %v", got)
 	}
 	m, err := mutators.NewCallMatcher(mutators.DefaultSkipCalls)
 	if err != nil {
@@ -111,11 +111,11 @@ func TestSkipCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := stmtLines(in.Mutants); !slices.Equal(got, []int{11, 15, 16}) {
-		t.Errorf("STMT の行 = %v, want [11 15 16](Println、Fprintln と *n++)", got)
+		t.Errorf("STMT lines = %v, want [11 15 16] (Println, Fprintln and *n++)", got)
 	}
 	want := map[int]string{12: "log.Printf", 13: "log.Logger.Println", 14: "log/slog.Logger.Info"}
 	if got := skippedCalls(in.Ignored); !maps.Equal(got, want) {
-		t.Errorf("外した呼び出し = %v, want %v", got, want)
+		t.Errorf("skipped calls = %v, want %v", got, want)
 	}
 	var annotated []int
 	for _, m := range in.Ignored {
@@ -124,7 +124,7 @@ func TestSkipCalls(t *testing.T) {
 		}
 	}
 	if !slices.Equal(annotated, []int{18}) || len(in.Notices) != 0 {
-		t.Errorf("注釈で止めたもの %v、知らせ %v; want 18 行の 1 個と、知らせなし", annotated, in.Notices)
+		t.Errorf("lines ignored by directives = %v, notices = %v; want only line 18 and no notices", annotated, in.Notices)
 	}
 	// Skipped sites get IDs too, so the remaining mutants have the same IDs as without skipping.
 	ids := map[string]int{}
@@ -133,25 +133,25 @@ func TestSkipCalls(t *testing.T) {
 	}
 	for _, m := range in.Mutants {
 		if ids[m.Key] != m.ID {
-			t.Errorf("%s の ID = %d, 外さないときは %d", m.Key, m.ID, ids[m.Key])
+			t.Errorf("%s: ID = %d, but %d without skipping", m.Key, m.ID, ids[m.Key])
 		}
 	}
 	// Skipped sites are not embedded.
 	for _, s := range in.Sites {
 		if l := s.Mutants[0].Pos.Line; s.Mutants[0].Mutator == mutators.StmtName && l >= 12 && l <= 14 {
-			t.Errorf("外した %d 行の文を埋め込みます", l)
+			t.Errorf("the skipped statement on line %d is embedded", l)
 		}
 	}
 
 	// A package without directives does not become Filtered just because calls were skipped.
 	dir2 := t.TempDir()
-	src := strings.Replace(skipCallsSrc, "\t//gomutator:ignore STMT 注釈が先\n", "", 1)
+	src := strings.Replace(skipCallsSrc, "\t//gomutator:ignore STMT the directive wins\n", "", 1)
 	in, err = New([]*Package{checkFiles(t, dir2, map[string]string{"p.go": src})}, Options{SkipCall: m.Match})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := skippedCalls(in.Ignored); in.Filtered["example.com/p"] || len(got) != 4 || len(in.Ignored) != 4 {
-		t.Errorf("Filtered %v、外した呼び出し %v、止めたもの %d 個; want false と 4 個", in.Filtered, got, len(in.Ignored))
+		t.Errorf("Filtered = %v, skipped calls = %v, %d ignored mutants; want false and 4 of both", in.Filtered, got, len(in.Ignored))
 	}
 }
 
@@ -181,33 +181,33 @@ func TestSkipFile(t *testing.T) {
 	}
 	want := []string{filepath.Join(dir, "a_gen.go"), filepath.Join(dir, "b.go"), filepath.Join(dir, "c.go")}
 	if !slices.Equal(called, want) {
-		t.Errorf("SkipFile を呼んだパス = %q, want %q", called, want)
+		t.Errorf("paths passed to SkipFile = %q, want %q", called, want)
 	}
 	ids := map[string]int{}
 	for _, m := range all.Mutants {
 		ids[m.Key] = m.ID
 	}
 	if len(in.Mutants) == 0 {
-		t.Fatal("ミュータントがありません")
+		t.Fatal("no mutants")
 	}
 	for _, m := range in.Mutants {
 		if filepath.Base(m.File) != "b.go" {
-			t.Errorf("%s のミュータントがあります", m.File)
+			t.Errorf("got a mutant in %s", m.File)
 		}
 		if ids[m.Key] != m.ID {
-			t.Errorf("%s の ID = %d, 除外しないときは %d", m.Key, m.ID, ids[m.Key])
+			t.Errorf("%s: ID = %d, but %d without the exclusion", m.Key, m.ID, ids[m.Key])
 		}
 	}
 	for _, s := range in.Sites {
 		if filepath.Base(s.File) != "b.go" {
-			t.Errorf("%s の場所を埋め込みます", s.File)
+			t.Errorf("a site in %s is embedded", s.File)
 		}
 	}
 	if len(in.Notices) != 0 || len(in.Ignored) != 0 || in.Filtered["example.com/p"] {
-		t.Errorf("知らせ %v、止めたもの %v、Filtered %v; want どれもなし(除外したファイルの注釈は読まない)", in.Notices, in.Ignored, in.Filtered)
+		t.Errorf("notices = %v, ignored = %v, Filtered = %v; want none (directives in excluded files are not read)", in.Notices, in.Ignored, in.Filtered)
 	}
 	if len(all.Notices) != 1 {
-		t.Errorf("除外しないときの知らせ = %v, want 理由のない注釈の 1 個", all.Notices)
+		t.Errorf("notices without the exclusion = %v, want 1 for the directive without a reason", all.Notices)
 	}
 	// Mutants that would have been created in excluded files stay in Excluded (so that their number
 	// can be reported). Directives are not read, so Excluded also has the mutants that a directive
@@ -225,7 +225,7 @@ func TestSkipFile(t *testing.T) {
 	slices.Sort(wantIDs)
 	slices.Sort(gotIDs)
 	if len(wantIDs) == 0 || !slices.Equal(gotIDs, wantIDs) {
-		t.Errorf("Excluded の ID = %v, want %v", gotIDs, wantIDs)
+		t.Errorf("IDs in Excluded = %v, want %v", gotIDs, wantIDs)
 	}
 }
 
@@ -303,10 +303,10 @@ func TestSkipCallsSideEffects(t *testing.T) {
 	for l := 20; l <= 34; l++ {
 		want := l < 29 || l >= 32
 		if got[l] != want {
-			t.Errorf("%d 行の STMT がある = %v, want %v", l, got[l], want)
+			t.Errorf("line %d has an STMT mutant = %v, want %v", l, got[l], want)
 		}
 	}
 	if got := skippedCalls(in.Ignored); len(got) != 3 || got[29] != "log.Println" || got[30] != "log/slog.Logger.Info" || got[31] != "log.Println" {
-		t.Errorf("外した呼び出し = %v, want 29 から 31 行の 3 個", got)
+		t.Errorf("skipped calls = %v, want the 3 on lines 29 to 31", got)
 	}
 }

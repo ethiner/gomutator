@@ -30,7 +30,7 @@ func TestHelperProcess(t *testing.T) {
 	pidFile := os.Getenv("PROCTREE_PIDFILE")
 	switch mode {
 	case "":
-		t.Skip("子プロセスとして起動されたときだけ動く")
+		t.Skip("runs only when launched as a child process")
 	case "sleep":
 		os.Stdout.WriteString("grandchild\n")
 		tmp := pidFile + ".tmp"
@@ -99,20 +99,20 @@ func TestRunTimeoutStopsGrandchild(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			if mode == "nested" && runtime.GOOS != "windows" {
-				t.Skip("Unix のプロセスグループは入れ子にならないので、子が別のグループに入れた孫は止められない")
+				t.Skip("process groups do not nest on Unix, so a grandchild that the child put in another group cannot be killed")
 			}
 			out, err, elapsed, g := runTree(t, mode, true)
 			if err == nil {
-				t.Error("取り消したのにエラーになりませんでした")
+				t.Error("no error although the context was canceled")
 			}
 			if elapsed > time.Minute {
-				t.Errorf("%v かかりました。取り消したあと、すぐに戻っていません", elapsed)
+				t.Errorf("took %v; did not return soon after the cancellation", elapsed)
 			}
 			if !g.Gone(t, 5*time.Second) {
-				t.Errorf("取り消したあとに、孫(PID %d)が残っています", g.PID())
+				t.Errorf("the grandchild (PID %d) is still running after the cancellation", g.PID())
 			}
 			if !strings.Contains(out, "grandchild") {
-				t.Errorf("孫の出力が読めていません: %q", out)
+				t.Errorf("the output of the grandchild was not read: %q", out)
 			}
 		})
 	}
@@ -127,13 +127,13 @@ func TestRunExitStopsGrandchild(t *testing.T) {
 	// The grandchild holds the output pipe and never exits, so this does not return unless the
 	// grandchild is killed when the child exits.
 	if elapsed > time.Minute {
-		t.Errorf("%v かかりました。子が終わったあと、すぐに戻っていません", elapsed)
+		t.Errorf("took %v; did not return soon after the child exited", elapsed)
 	}
 	if !g.Gone(t, 5*time.Second) {
-		t.Errorf("子が終わったあとに、孫(PID %d)が残っています", g.PID())
+		t.Errorf("the grandchild (PID %d) is still running after the child exited", g.PID())
 	}
 	if !strings.Contains(out, "grandchild") || !strings.Contains(out, "child\n") {
-		t.Errorf("子と孫の出力が読めていません: %q", out)
+		t.Errorf("the output of the child and the grandchild was not read: %q", out)
 	}
 }
 
@@ -158,12 +158,12 @@ func TestDrainLimit(t *testing.T) {
 	d := time.Since(start)
 	if d < limit {
 		// The reading goroutine may still be writing to buf, so do not look at buf.
-		t.Fatalf("%v で戻りました。上限まで読み終わりを待っていません", d)
+		t.Fatalf("returned after %v; did not wait for the end of the output until the limit", d)
 	}
 	if d > 10*time.Second {
-		t.Errorf("%v かかりました。上限で読み側を閉じていません", d)
+		t.Errorf("took %v; did not close the read end at the limit", d)
 	}
 	if buf.String() != "before\n" {
-		t.Errorf("出力 = %q", buf.String())
+		t.Errorf("output = %q", buf.String())
 	}
 }

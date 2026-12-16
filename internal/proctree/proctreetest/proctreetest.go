@@ -83,7 +83,7 @@ func Watch(t testing.TB, pidFile string) *Grandchild {
 			}
 			select {
 			case <-stop:
-				g.err = errors.New("孫の PID が書かれませんでした")
+				g.err = errors.New("the grandchild's PID was never written")
 				return
 			case <-time.After(5 * time.Millisecond):
 			}
@@ -115,7 +115,7 @@ func (g *Grandchild) Gone(t testing.TB, wait time.Duration) bool {
 	select {
 	case <-g.ready:
 	case <-time.After(max(wait, 5*time.Second)):
-		t.Fatal("孫の PID が書かれていません")
+		t.Fatal("the grandchild's PID has not been written")
 	}
 	if g.err != nil {
 		t.Fatal(g.err)

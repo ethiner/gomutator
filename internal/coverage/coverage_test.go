@@ -35,15 +35,15 @@ func TestParseProfile(t *testing.T) {
 	got := mustParse(t, profA)
 	want := Block{File: "example.com/sample/sample.go", StartLine: 9, StartCol: 3, EndLine: 10, EndCol: 1, NumStmt: 1, Count: 1}
 	if len(got) != 3 || got[1] != want {
-		t.Errorf("ParseProfile = %+v, 2 つ目は %+v のはず", got, want)
+		t.Errorf("ParseProfile = %+v, want the second block to be %+v", got, want)
 	}
 	// A Windows absolute path contains a colon.
 	got = mustParse(t, "mode: set\nC:\\src\\a.go:1.2,3.4 5 6\n")
 	if len(got) != 1 || got[0].File != `C:\src\a.go` || got[0].Count != 6 {
-		t.Errorf("絶対パスの行 = %+v", got)
+		t.Errorf("line with an absolute path = %+v", got)
 	}
 	if _, err := ParseProfile(strings.NewReader("mode: set\nbroken line\n")); err == nil {
-		t.Error("壊れた行でエラーにならない")
+		t.Error("no error for a broken line")
 	}
 }
 
@@ -61,14 +61,14 @@ func TestTestsFor(t *testing.T) {
 		want      []string
 		wantKnown bool
 	}{
-		{"A と C が通る", file, 8, 7, []string{"TestA", "TestC"}, true},
-		{"ブロックの始まり", file, 8, 2, []string{"TestA", "TestC"}, true},
-		{"ブロックの終わり", file, 10, 1, []string{"TestA", "TestC"}, true},
-		{"複数行のブロックの途中", file, 9, 50, []string{"TestA", "TestC"}, true},
-		{"B だけが通る", file, 19, 13, []string{"TestB"}, true},
-		{"ブロックの手前", file, 8, 1, nil, false},
-		{"どのブロックにも入らない", file, 30, 1, nil, false},
-		{"別のファイル", filepath.Join("C:", "work", "sample", "other.go"), 8, 7, nil, false},
+		{"covered by A and C", file, 8, 7, []string{"TestA", "TestC"}, true},
+		{"start of a block", file, 8, 2, []string{"TestA", "TestC"}, true},
+		{"end of a block", file, 10, 1, []string{"TestA", "TestC"}, true},
+		{"middle of a multi-line block", file, 9, 50, []string{"TestA", "TestC"}, true},
+		{"covered only by B", file, 19, 13, []string{"TestB"}, true},
+		{"just before a block", file, 8, 1, nil, false},
+		{"in no block", file, 30, 1, nil, false},
+		{"another file", filepath.Join("C:", "work", "sample", "other.go"), 8, 7, nil, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -81,7 +81,7 @@ func TestTestsFor(t *testing.T) {
 	// In a map made with several packages in -coverpkg, a file does not match the blocks of another
 	// package, even if the file names are the same.
 	if got, known := m.TestsFor("example.com/other", file, 8, 7); got != nil || known {
-		t.Errorf("別のパッケージ: TestsFor = %v, %v; want [], false", got, known)
+		t.Errorf("another package: TestsFor = %v, %v; want [], false", got, known)
 	}
 }
 
@@ -100,18 +100,18 @@ func TestSameFileAbsolute(t *testing.T) {
 		abs = "/work/a.go"
 	}
 	if !sameFile("example.com/p", abs, abs) {
-		t.Errorf("同じ絶対パスが一致しない")
+		t.Errorf("identical absolute paths do not match")
 	}
 	if runtime.GOOS == "windows" && !sameFile("example.com/p", `c:\work\A.go`, abs) {
-		t.Errorf("Windows では大文字と小文字を区別しないはず")
+		t.Errorf("on Windows, paths must match regardless of case")
 	}
 	if sameFile("example.com/p", "example.com/q/a.go", abs) {
-		t.Errorf("別のパッケージのファイルと一致した")
+		t.Errorf("matched a file of another package")
 	}
 }
 
 func TestParseTestList(t *testing.T) {
-	out := "TestA\r\nBenchmarkB\nExampleC\nFuzzD\nTestMain が書いた行\nok  \texample.com/x\t0.1s\nTest_日本語\n"
+	out := "TestA\r\nBenchmarkB\nExampleC\nFuzzD\nTestMain wrote this line\nok  \texample.com/x\t0.1s\nTest_日本語\n"
 	got := ParseTestList([]byte(out))
 	want := []string{"TestA", "ExampleC", "FuzzD", "Test_日本語"}
 	if !slices.Equal(got, want) {
@@ -123,7 +123,7 @@ func TestRunPattern(t *testing.T) {
 	re := regexp.MustCompile(RunPattern([]string{"TestA", "TestB"}))
 	for name, want := range map[string]bool{"TestA": true, "TestB": true, "TestAB": false, "XTestA": false} {
 		if re.MatchString(name) != want {
-			t.Errorf("%s に一致するか = %v, want %v", name, !want, want)
+			t.Errorf("%s matches = %v, want %v", name, !want, want)
 		}
 	}
 }
@@ -190,7 +190,7 @@ func TestTestsForMatchesScan(t *testing.T) {
 					got, gotKnown := m.TestsFor(pkg, file, line, col)
 					want, wantKnown := testsForScan(m, pkg, file, line, col)
 					if !slices.Equal(got, want) || gotKnown != wantKnown {
-						t.Fatalf("TestsFor(%s, %s, %d, %d) = %v, %v; 全部を見る形では %v, %v", pkg, file, line, col, got, gotKnown, want, wantKnown)
+						t.Fatalf("TestsFor(%s, %s, %d, %d) = %v, %v; scanning all the blocks gives %v, %v", pkg, file, line, col, got, gotKnown, want, wantKnown)
 					}
 					if wantKnown {
 						n++
@@ -200,7 +200,7 @@ func TestTestsForMatchesScan(t *testing.T) {
 		}
 	}
 	if n == 0 {
-		t.Fatal("どの位置もブロックに入らない(テストの作り方の誤り)")
+		t.Fatal("no position is in a block (the test is set up wrong)")
 	}
 }
 

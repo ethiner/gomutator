@@ -39,27 +39,27 @@ func TestRunCoverRetryAlone(t *testing.T) {
 	rep, got := c.run()
 	r := byName(got)["Pos >→<"]
 	if r.Status != Killed || r.KilledBy != "TestB" || r.together || r.AllTests {
-		t.Errorf("Pos >→<: %s(%s)、一緒 %v、AllTests %v; want Killed(TestB)、false、false", r.Status, r.KilledBy, r.together, r.AllTests)
+		t.Errorf("Pos >→<: %s(%s), together %v, AllTests %v; want Killed(TestB), false, false", r.Status, r.KilledBy, r.together, r.AllTests)
 	}
 	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"TestA", "TestB"}) {
-		t.Errorf("Pos >→< の起動 %v, want [TestA TestB](感染したテストを 1 本ずつ)", l)
+		t.Errorf("Pos >→< launches %v, want [TestA TestB] (the infected tests, one at a time)", l)
 	}
 	if g := c.f.groupLaunches(); len(g) != 0 {
-		t.Errorf("一緒に実行した起動 %q, want なし", g)
+		t.Errorf("launches that ran tests together: %q, want none", g)
 	}
 	if rep.RecordRuns == 0 {
-		t.Errorf("記録 0 回, want 記録する(単独で落ちるテストのあるテスト元にしない)")
+		t.Errorf("got 0 recordings, want some (not a test source with a test that fails alone)")
 	}
 	want := []string{coverRetryWarning("example.com/inf", "TestB")}
 	if !slices.Equal(rep.Warnings, want) {
-		t.Errorf("警告 = %q, want %q", rep.Warnings, want)
+		t.Errorf("Warnings = %q, want %q", rep.Warnings, want)
 	}
 	rep2, got2 := c.run()
 	if r := byName(got2)["Pos >→<"]; !r.Reused || r.Status != Killed {
-		t.Errorf("2 回目: Pos >→< は %s、使い回し %v; want Killed、true", r.Status, r.Reused)
+		t.Errorf("second run: Pos >→<: %s, reused %v; want Killed, true", r.Status, r.Reused)
 	}
 	if !slices.Equal(rep2.Warnings, want) {
-		t.Errorf("2 回目の警告 = %q, want %q(1 段目でも出し直す)", rep2.Warnings, want)
+		t.Errorf("second run: Warnings = %q, want %q (repeated in stage 1 too)", rep2.Warnings, want)
 	}
 }
 
@@ -74,14 +74,14 @@ func TestRunCoverRetryWithFailed(t *testing.T) {
 	c.cacheDir = ""
 	rep, got := c.run()
 	if r := byName(got)["Pos >→<"]; r.Status != Killed || !r.together {
-		t.Errorf("Pos >→<: %s、一緒 %v; want Killed、true", r.Status, r.together)
+		t.Errorf("Pos >→<: %s, together %v; want Killed, true", r.Status, r.together)
 	}
 	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"*"}) {
-		t.Errorf("Pos >→< の起動 %v, want [*](全テストを一緒に)", l)
+		t.Errorf("Pos >→< launches %v, want [*] (all tests together)", l)
 	}
 	want := []string{isolatedFailureWarning("example.com/inf", []string{"TestAlone"}, false), coverRetryWarning("example.com/inf", "TestB")}
 	if !sameStrings(rep.Warnings, want) {
-		t.Errorf("警告 = %q, want %q", rep.Warnings, want)
+		t.Errorf("Warnings = %q, want %q", rep.Warnings, want)
 	}
 }
 
@@ -100,14 +100,14 @@ func TestRunCoverRetrySoloBroken(t *testing.T) {
 	c.cacheDir = ""
 	rep, got := c.run()
 	if r := byName(got)["Pos >→<"]; r.Status != Killed || !r.together || !r.AllTests {
-		t.Errorf("Pos >→<: %s、一緒 %v、AllTests %v; want Killed、true、true", r.Status, r.together, r.AllTests)
+		t.Errorf("Pos >→<: %s, together %v, AllTests %v; want Killed, true, true", r.Status, r.together, r.AllTests)
 	}
 	if rep.AloneChecks != 1 {
-		t.Errorf("単独の確かめ %d 回, want 1(TestB)", rep.AloneChecks)
+		t.Errorf("got %d alone checks, want 1 (TestB)", rep.AloneChecks)
 	}
 	want := []string{coverRetryWarning("example.com/inf", "TestB"), aloneFailureWarning("example.com/inf", "TestB", false)}
 	if !sameStrings(rep.Warnings, want) {
-		t.Errorf("警告 = %q, want %q", rep.Warnings, want)
+		t.Errorf("Warnings = %q, want %q", rep.Warnings, want)
 	}
 }
 
@@ -124,16 +124,16 @@ func TestRunCoverRetryNoInfection(t *testing.T) {
 	cfg.NoInfection = true
 	rep, got := c.runConfig(cfg)
 	if r := byName(got)["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" || r.together {
-		t.Errorf("Pos >→<: %s(%s)、一緒 %v; want Killed(TestB)、false", r.Status, r.KilledBy, r.together)
+		t.Errorf("Pos >→<: %s(%s), together %v; want Killed(TestB), false", r.Status, r.KilledBy, r.together)
 	}
 	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"TestA", "TestB"}) {
-		t.Errorf("Pos >→< の起動 %v, want [TestA TestB]", l)
+		t.Errorf("Pos >→< launches %v, want [TestA TestB]", l)
 	}
 	if rep.AloneChecks != 3 {
-		t.Errorf("単独の確かめ %d 回, want 3", rep.AloneChecks)
+		t.Errorf("got %d alone checks, want 3", rep.AloneChecks)
 	}
 	if want := []string{coverRetryWarning("example.com/inf", "TestB")}; !slices.Equal(rep.Warnings, want) {
-		t.Errorf("警告 = %q, want %q", rep.Warnings, want)
+		t.Errorf("Warnings = %q, want %q", rep.Warnings, want)
 	}
 }
 
@@ -147,12 +147,12 @@ func TestRunCoverRetryCross(t *testing.T) {
 	cfg := c.config("./...")
 	cfg.Mutators, cfg.CrossPackage = nil, true
 	rep, _ := c.runConfig(cfg)
-	checkCross(t, "e2e が測定で揺れた", rep, crossAll)
+	checkCross(t, "e2e was flaky during measurement", rep, crossAll)
 	if g := c.f.groupLaunches(); len(g) != 0 {
-		t.Errorf("一緒に実行した起動 %q, want なし", g)
+		t.Errorf("launches that ran tests together: %q, want none", g)
 	}
 	if want := []string{coverRetryWarning("example.com/cross/e2e", "TestZero")}; !slices.Equal(rep.Warnings, want) {
-		t.Errorf("警告 = %q, want %q", rep.Warnings, want)
+		t.Errorf("Warnings = %q, want %q", rep.Warnings, want)
 	}
 }
 
@@ -178,20 +178,20 @@ func TestRunCoverRetryVerdict(t *testing.T) {
 	c.cacheDir = ""
 	rep, got := c.run()
 	if r := byName(got)["Pos >→>="]; r.Status != Survived || r.together {
-		t.Errorf("Pos >→>=: %s(%s)、一緒 %v; want Survived、false", r.Status, r.KilledBy, r.together)
+		t.Errorf("Pos >→>=: %s(%s), together %v; want Survived, false", r.Status, r.KilledBy, r.together)
 	}
 	if g := c.f.groupLaunches(); len(g) != 0 {
-		t.Errorf("一緒に実行した起動 %q, want なし", g)
+		t.Errorf("launches that ran tests together: %q, want none", g)
 	}
 	if want := []string{coverRetryWarning("example.com/st", "TestE")}; !slices.Equal(rep.Warnings, want) {
-		t.Errorf("警告 = %q, want %q", rep.Warnings, want)
+		t.Errorf("Warnings = %q, want %q", rep.Warnings, want)
 	}
 	// If it fails the retry too, all tests run together as before: Killed(TestV).
 	c = newFakeEnv(t, stateModule, world(false, true))
 	c.cacheDir = ""
 	_, got = c.run()
 	if r := byName(got)["Pos >→>="]; r.Status != Killed || r.KilledBy != "TestV" || !r.together {
-		t.Errorf("TestE が確かめ直しでも落ちる: Pos >→>= は %s(%s)、一緒 %v; want Killed(TestV)、true", r.Status, r.KilledBy, r.together)
+		t.Errorf("TestE fails the retry too: Pos >→>=: %s(%s), together %v; want Killed(TestV), true", r.Status, r.KilledBy, r.together)
 	}
 }
 
@@ -214,7 +214,7 @@ func TestRunCoverRetryLimit(t *testing.T) {
 		t.Errorf("Pos >→<: %s(%s), want Killed(TestB)", r.Status, r.KilledBy)
 	}
 	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"TestB"}) {
-		t.Errorf("Pos >→< の起動 %v, want [TestB](確かめ直しの回の時間で速い順に並べ、最初に落ちたところで止める)", l)
+		t.Errorf("Pos >→< launches %v, want [TestB] (ordered fastest first by the time of the retry, stopping at the first failure)", l)
 	}
 	// The limit of launches of TestB is 3×10s + 5s (10s is the longer one; the 1s of the retry
 	// multiplied by the parallelism is still shorter than 10s).
@@ -223,7 +223,7 @@ func TestRunCoverRetryLimit(t *testing.T) {
 	defer c.f.mu.Unlock()
 	for _, run := range c.f.runs {
 		if strings.HasPrefix(run.name, "Pos ") && run.limit != want {
-			t.Errorf("%s(%s)の上限 %v, want %v(測定の回と確かめ直しの回の長いほう)", run.name, run.tests, run.limit, want)
+			t.Errorf("%s(%s): limit %v, want %v (from the longer of the measurement and the retry)", run.name, run.tests, run.limit, want)
 		}
 	}
 }

@@ -54,11 +54,11 @@ func flaky(t *testing.T, mark string) {
 			t.Fatal(err)
 		}
 		time.Sleep(600 * time.Millisecond)
-		t.Fatal("1 回目だけ落ちる")
+		t.Fatal("fails only the first time")
 	}
 	f, err := os.OpenFile("running", os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		t.Fatal("ほかの確かめ直しと同時に動いた")
+		t.Fatal("ran at the same time as another retry")
 	}
 	f.Close()
 	defer os.Remove("running")
@@ -70,7 +70,7 @@ func TestFlaky1(t *testing.T) { flaky(t, "flaky1.mark") }
 
 func TestFlaky2(t *testing.T) { flaky(t, "flaky2.mark") }
 
-func TestBroken(t *testing.T) { F(2); t.Fatal("いつも落ちる") }
+func TestBroken(t *testing.T) { F(2); t.Fatal("always fails") }
 
 func TestOK(t *testing.T) { F(3) }
 `
@@ -80,7 +80,7 @@ func TestOK(t *testing.T) { F(3) }
 // coverage and time of the retry; and that those that fail again stay in Failed.
 func TestMeasureRetry(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go コマンドでビルドする")
+		t.Skip("builds with the go command")
 	}
 	dir, bin := buildModule(t, "example.com/m", map[string]string{
 		"go.mod":    "module example.com/m\n\ngo 1.22\n",
@@ -92,13 +92,13 @@ func TestMeasureRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Equal(m.Failed, []string{"TestBroken"}) {
-		t.Errorf("Failed = %v, want [TestBroken](確かめ直しでも落ちたものだけ)", m.Failed)
+		t.Errorf("Failed = %v, want [TestBroken] (only those that also fail in the retry)", m.Failed)
 	}
 	if m.Parallel != 4 {
-		t.Errorf("Parallel = %d, want 4(測定で同時に動かした数)", m.Parallel)
+		t.Errorf("Parallel = %d, want 4 (the number of tests run at once during measurement)", m.Parallel)
 	}
 	if !slices.Equal(m.Retried, []string{"TestFlaky1", "TestFlaky2"}) {
-		t.Errorf("Retried = %v, want [TestFlaky1 TestFlaky2](テストの一覧の順)", m.Retried)
+		t.Errorf("Retried = %v, want [TestFlaky1 TestFlaky2] (in the order of the test list)", m.Retried)
 	}
 	// Line 5 (return 1) is covered only by the 2 tests that passed in the retry (the coverage of
 	// the retry is used).
@@ -108,13 +108,13 @@ func TestMeasureRetry(t *testing.T) {
 	}
 	for _, name := range []string{"TestFlaky1", "TestFlaky2"} {
 		if d := m.Durations[name]; d < 300e6 {
-			t.Errorf("%s の時間 = %v, 確かめ直しの回の時間(300ms 以上)のはず", name, d)
+			t.Errorf("duration of %s = %v, want that of the retry (at least 300ms)", name, d)
 		}
 		if d := m.RetriedFirst[name]; d < 600e6 {
-			t.Errorf("%s の測定の回の時間 = %v, 落ちた回の時間(600ms 以上)のはず", name, d)
+			t.Errorf("duration of %s in the measurement = %v, want that of the failed run (at least 600ms)", name, d)
 		}
 		if d, want := m.LimitDuration(name), max(4*m.Durations[name], m.RetriedFirst[name]); d != want {
-			t.Errorf("%s の上限に使う時間 = %v, want %v(落ちた回と、確かめ直しの回の 4 倍(測定の並列の数)の長いほう)", name, d, want)
+			t.Errorf("duration of %s used for the limit = %v, want %v (the longer of the failed run and 4 times the retry, where 4 is the parallelism of the measurement)", name, d, want)
 		}
 	}
 }
@@ -124,7 +124,7 @@ func TestMeasureRetry(t *testing.T) {
 // Failed.
 func TestMeasureRetryTestMain(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go コマンドでビルドする")
+		t.Skip("builds with the go command")
 	}
 	dir, bin := buildModule(t, "example.com/tm", map[string]string{
 		"go.mod": "module example.com/tm\n\ngo 1.22\n",
@@ -156,7 +156,7 @@ func TestOK(t *testing.T) { F() }
 		t.Fatal(err)
 	}
 	if !slices.Equal(m.Failed, []string{"TestLeak"}) || len(m.Retried) != 0 {
-		t.Errorf("Failed = %v、Retried = %v; want [TestLeak]、[]", m.Failed, m.Retried)
+		t.Errorf("Failed = %v, Retried = %v; want [TestLeak], []", m.Failed, m.Retried)
 	}
 }
 
@@ -166,7 +166,7 @@ func TestOK(t *testing.T) { F() }
 // retry).
 func TestMeasureRetryTimeout(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go コマンドでビルドする")
+		t.Skip("builds with the go command")
 	}
 	old := retryTimeout
 	retryTimeout = func(time.Duration) time.Duration { return time.Second }
@@ -185,7 +185,7 @@ import (
 func TestHang(t *testing.T) {
 	if _, err := os.Stat("hang.mark"); err != nil {
 		os.WriteFile("hang.mark", nil, 0o644)
-		t.Fatal("1 回目は落ちる")
+		t.Fatal("fails the first time")
 	}
 	time.Sleep(time.Hour)
 }
@@ -199,10 +199,10 @@ func TestOK(t *testing.T) { F() }
 		t.Fatal(err)
 	}
 	if !slices.Equal(m.Failed, []string{"TestHang"}) || len(m.Retried) != 0 {
-		t.Errorf("Failed = %v、Retried = %v; want [TestHang]、[]", m.Failed, m.Retried)
+		t.Errorf("Failed = %v, Retried = %v; want [TestHang], []", m.Failed, m.Retried)
 	}
 	if d := time.Since(start); d > time.Minute {
-		t.Errorf("Measure に %v かかりました(確かめ直しを上限で止めるはず)", d)
+		t.Errorf("Measure took %v (the retry must be stopped at the limit)", d)
 	}
 }
 
@@ -213,7 +213,7 @@ func TestOK(t *testing.T) { F() }
 // measurement, and appends a line to runs.txt on every launch.
 func TestMeasureRetryStop(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go コマンドでビルドする")
+		t.Skip("builds with the go command")
 	}
 	dir, bin := buildModule(t, "example.com/stop", map[string]string{
 		"go.mod": "module example.com/stop\n\ngo 1.22\n",
@@ -225,7 +225,7 @@ import (
 	"testing"
 )
 
-func TestBroken(t *testing.T) { F(); t.Fatal("いつも落ちる") }
+func TestBroken(t *testing.T) { F(); t.Fatal("always fails") }
 
 func TestFlaky(t *testing.T) {
 	f, err := os.OpenFile("runs.txt", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
@@ -236,7 +236,7 @@ func TestFlaky(t *testing.T) {
 	f.Close()
 	if _, err := os.Stat("flaky.mark"); err != nil {
 		os.WriteFile("flaky.mark", nil, 0o644)
-		t.Fatal("1 回目だけ落ちる")
+		t.Fatal("fails only the first time")
 	}
 	F()
 }
@@ -247,9 +247,9 @@ func TestFlaky(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Equal(m.Failed, []string{"TestBroken", "TestFlaky"}) || len(m.Retried) != 0 {
-		t.Errorf("Failed = %v、Retried = %v; want [TestBroken TestFlaky]、[]", m.Failed, m.Retried)
+		t.Errorf("Failed = %v, Retried = %v; want [TestBroken TestFlaky], []", m.Failed, m.Retried)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "runs.txt")); err != nil || string(b) != "x\n" {
-		t.Errorf("TestFlaky の起動 %q(%v), want 1 回(確かめ直さない)", b, err)
+		t.Errorf("launches of TestFlaky: %q (%v), want 1 (no retry)", b, err)
 	}
 }

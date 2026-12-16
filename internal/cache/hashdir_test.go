@@ -27,10 +27,10 @@ var linkKinds = []linkKind{
 func junction(t *testing.T, link, target string) {
 	t.Helper()
 	if runtime.GOOS != "windows" {
-		t.Skip("ジャンクションは Windows にしかありません")
+		t.Skip("junctions exist only on Windows")
 	}
 	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
-		t.Fatalf("ジャンクションを作れません: %v\n%s", err, out)
+		t.Fatalf("could not create a junction: %v\n%s", err, out)
 	}
 }
 
@@ -38,7 +38,7 @@ func symlink(t *testing.T, link, target string) {
 	t.Helper()
 	if err := os.Symlink(target, link); err != nil {
 		if runtime.GOOS == "windows" {
-			t.Skipf("シンボリックリンクを作れません(権限が要る): %v", err)
+			t.Skipf("could not create a symbolic link (requires a privilege): %v", err)
 		}
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestHashDirLinks(t *testing.T) {
 					t.Fatalf("HashDir: %v", err)
 				}
 				if after == before {
-					t.Errorf("testdata の外のリンク先 %s を変えても、ハッシュが変わらない", f)
+					t.Errorf("changing the link target %s outside testdata did not change the hash", f)
 				}
 				before = after
 			}
@@ -116,7 +116,7 @@ func TestHashDirLinks(t *testing.T) {
 				t.Fatalf("HashDir: %v", err)
 			}
 			if a != b {
-				t.Error("同じ形の木なのに、置き場所でハッシュが変わる")
+				t.Error("trees of the same shape have different hashes in different places")
 			}
 		})
 	}
@@ -146,7 +146,7 @@ func TestHashDirNestedLinks(t *testing.T) {
 				"d0/d1/f.txt", identity.Hash("1"), "d0/d1/self", "loop 1",
 				"d0/f.txt", identity.Hash("0"), "d0/self", "loop 1")
 			if got != want {
-				t.Error("自分を指すリンクを、1 段上の祖先として切っていない")
+				t.Error("a link to its own directory is not cut as the ancestor 1 level up")
 			}
 		})
 	}

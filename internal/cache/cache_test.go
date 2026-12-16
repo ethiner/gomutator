@@ -23,19 +23,19 @@ func TestReusable(t *testing.T) {
 		hashes   map[string]string
 		want     bool
 	}{
-		{"Killed: 失敗したテストが同じ(ほかのテストは変わってよい)", killed, "s", []string{"TestA", "TestB"}, false, hashes, true},
-		{"Killed: ScopeHash が違う", killed, "x", []string{"TestA", "TestB"}, false, hashes, false},
-		{"Killed: 失敗したテストが変わった", killed, "s", []string{"TestA", "TestB"}, false, map[string]string{"TestA": "a1", "TestB": "b2"}, false},
-		{"Killed: 失敗したテストがもう通らない", killed, "s", []string{"TestA"}, false, hashes, false},
-		{"Killed: 失敗したテストが消えた", killed, "s", []string{"TestA", "TestB"}, false, map[string]string{"TestA": "a1"}, false},
-		{"Survived: 同じ", survived, "s", []string{"TestB", "TestA"}, false, hashes, true},
-		{"Survived: テストが増えた", survived, "s", []string{"TestA", "TestB", "TestC"}, false, map[string]string{"TestA": "a1", "TestB": "b1", "TestC": "c1"}, false},
-		{"Survived: テストの内容が変わった", survived, "s", []string{"TestA", "TestB"}, false, map[string]string{"TestA": "a2", "TestB": "b1"}, false},
-		{"Survived: 全テストに変わった", survived, "s", []string{"TestA", "TestB"}, true, hashes, false},
-		{"Killed: 失敗したテストがわからない(Survived と同じ条件)", Entry{ScopeHash: "s", Status: "Killed", Tests: []string{"TestA"}, TestHashes: map[string]string{"TestA": "a1"}}, "s", []string{"TestA"}, false, hashes, true},
-		{"Timeout: 内容が変わった", Entry{ScopeHash: "s", Status: "Timeout", Tests: []string{"TestA"}, TestHashes: map[string]string{"TestA": "a0"}}, "s", []string{"TestA"}, false, hashes, false},
-		{"CompileError は使わない", Entry{ScopeHash: "s", Status: "CompileError"}, "s", nil, false, hashes, false},
-		{"NoCoverage は使わない", Entry{ScopeHash: "s", Status: "NoCoverage"}, "s", nil, false, hashes, false},
+		{"Killed: same failing test (other tests may change)", killed, "s", []string{"TestA", "TestB"}, false, hashes, true},
+		{"Killed: different ScopeHash", killed, "x", []string{"TestA", "TestB"}, false, hashes, false},
+		{"Killed: the failing test changed", killed, "s", []string{"TestA", "TestB"}, false, map[string]string{"TestA": "a1", "TestB": "b2"}, false},
+		{"Killed: the failing test no longer covers the mutant", killed, "s", []string{"TestA"}, false, hashes, false},
+		{"Killed: the failing test is gone", killed, "s", []string{"TestA", "TestB"}, false, map[string]string{"TestA": "a1"}, false},
+		{"Survived: same", survived, "s", []string{"TestB", "TestA"}, false, hashes, true},
+		{"Survived: a test was added", survived, "s", []string{"TestA", "TestB", "TestC"}, false, map[string]string{"TestA": "a1", "TestB": "b1", "TestC": "c1"}, false},
+		{"Survived: the contents of a test changed", survived, "s", []string{"TestA", "TestB"}, false, map[string]string{"TestA": "a2", "TestB": "b1"}, false},
+		{"Survived: changed to all tests", survived, "s", []string{"TestA", "TestB"}, true, hashes, false},
+		{"Killed: unknown failing test (same conditions as Survived)", Entry{ScopeHash: "s", Status: "Killed", Tests: []string{"TestA"}, TestHashes: map[string]string{"TestA": "a1"}}, "s", []string{"TestA"}, false, hashes, true},
+		{"Timeout: the contents changed", Entry{ScopeHash: "s", Status: "Timeout", Tests: []string{"TestA"}, TestHashes: map[string]string{"TestA": "a0"}}, "s", []string{"TestA"}, false, hashes, false},
+		{"CompileError is not reused", Entry{ScopeHash: "s", Status: "CompileError"}, "s", nil, false, hashes, false},
+		{"NoCoverage is not reused", Entry{ScopeHash: "s", Status: "NoCoverage"}, "s", nil, false, hashes, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -73,26 +73,26 @@ func TestTestHashes(t *testing.T) {
 	write(base)
 	h0, all0 := hashes()
 	if len(h0) != 3 {
-		t.Fatalf("テストの数 = %d, want 3: %v", len(h0), h0)
+		t.Fatalf("got %d tests, want 3: %v", len(h0), h0)
 	}
 
 	// Changing only comments and blank lines changes nothing.
-	write("// コメント\n" + base + "\n\n")
+	write("// comment\n" + base + "\n\n")
 	if h, all := hashes(); h["TestA"] != h0["TestA"] || all != all0 {
-		t.Error("コメントと空白で変わりました")
+		t.Error("comments and blank lines changed the hashes")
 	}
 
 	// Changing a test function changes only that test.
 	write(base[:len(base)-len("func TestB(t *testing.T) {}\n\nfunc Example_x() {\n\tfmt.Println(1)\n\t// Output: 1\n}\n")] +
 		"func TestB(t *testing.T) { t.Log(1) }\n\nfunc Example_x() {\n\tfmt.Println(1)\n\t// Output: 1\n}\n")
 	if h, _ := hashes(); h["TestA"] != h0["TestA"] || h["TestB"] == h0["TestB"] {
-		t.Error("TestB の変更で、TestB だけが変わるはず")
+		t.Error("changing TestB must change only TestB")
 	}
 
 	// Changing the // Output: of an example changes that example.
 	write(base[:len(base)-len("1\n}\n")] + "2\n}\n")
 	if h, _ := hashes(); h["Example_x"] == h0["Example_x"] || h["TestA"] != h0["TestA"] {
-		t.Error("Output のコメントの変更で、Example_x だけが変わるはず")
+		t.Error("changing the Output comment must change only Example_x")
 	}
 
 	// A rewrite that shows up only in whether a position field is set still counts as a change
@@ -105,7 +105,7 @@ func TestTestHashes(t *testing.T) {
 	hv, _ := hashes()
 	write(variadic("[]any{1}"))
 	if h, _ := hashes(); h["TestV"] == hv["TestV"] {
-		t.Error("テストの中の f(xs...) を f(xs) にしても、TestV のハッシュが変わりませんでした")
+		t.Error("changing f(xs...) to f(xs) in a test did not change the hash of TestV")
 	}
 	helper := func(dots string) string {
 		return "package p\n\nimport \"testing\"\n\nfunc sum(xs ...any) int { return len(xs) }\n\n" +
@@ -115,43 +115,43 @@ func TestTestHashes(t *testing.T) {
 	hw, _ := hashes()
 	write(helper(""))
 	if h, _ := hashes(); h["TestW"] == hw["TestW"] {
-		t.Error("ヘルパーの中の f(xs...) を f(xs) にしても、TestW のハッシュが変わりませんでした")
+		t.Error("changing f(xs...) to f(xs) in a helper did not change the hash of TestW")
 	}
 
 	// Changing a helper changes all tests.
 	write(base)
 	writeFile(t, filepath.Join(dir, "q_test.go"), "package p\n\nfunc other() {}\n")
 	if h, _ := hashes(); h["TestA"] == h0["TestA"] || h["TestB"] == h0["TestB"] {
-		t.Error("テストファイルのほかの宣言の変更で、全部のテストが変わるはず")
+		t.Error("changing another declaration in the test files must change all tests")
 	}
 	os.Remove(filepath.Join(dir, "q_test.go"))
 
 	// TestMain and helpers whose names start with Fuzz are not tests. Changing them changes all
 	// tests.
 	for name, src := range map[string]string{
-		"TestMain":        "package p\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { m.Run() }\n",
-		"TestMain の変更":    "package p\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { println(1); m.Run() }\n",
-		"Fuzz で始まるヘルパー":   "package p\n\nfunc FuzzyMatch(a string) bool { return a == \"\" }\n",
-		"Test で始まる小文字の名前": "package p\n\nfunc Testing() int { return 1 }\n",
+		"TestMain":                  "package p\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { m.Run() }\n",
+		"TestMain changed":          "package p\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { println(1); m.Run() }\n",
+		"helper starting with Fuzz": "package p\n\nfunc FuzzyMatch(a string) bool { return a == \"\" }\n",
+		"name starting with Test and a lowercase letter": "package p\n\nfunc Testing() int { return 1 }\n",
 	} {
 		writeFile(t, filepath.Join(dir, "q_test.go"), src)
 		h, _ := hashes()
 		if h["TestA"] == h0["TestA"] {
-			t.Errorf("%s: TestA のハッシュが変わるはず", name)
+			t.Errorf("%s: the hash of TestA must change", name)
 		}
 		if len(h) != 3 {
-			t.Errorf("%s: テストの数 = %d, want 3(テストとして数えないはず): %v", name, len(h), h)
+			t.Errorf("%s: got %d tests, want 3 (it must not count as a test): %v", name, len(h), h)
 		}
 	}
 	os.Remove(filepath.Join(dir, "q_test.go"))
 	if h, _ := hashes(); h["TestA"] != h0["TestA"] {
-		t.Error("q_test.go を消したら元に戻るはず")
+		t.Error("removing q_test.go must restore the hash")
 	}
 
 	// Changing testdata changes all tests.
 	writeFile(t, filepath.Join(dir, "testdata", "in.txt"), "x")
 	if h, _ := hashes(); h["TestA"] == h0["TestA"] {
-		t.Error("testdata の変更で、テストが変わるはず")
+		t.Error("changing testdata must change the tests")
 	}
 }
 
@@ -178,7 +178,7 @@ func TestTestHashesFiles(t *testing.T) {
 	hg, ag := hashes(plain, nil)
 	hl, al := hashes(plain, []string{"q_test.go", "p_test.go"})
 	if !maps.Equal(hg, hl) || ag != al || len(hg) != 2 {
-		t.Errorf("一覧を渡したとき %v %s、ディレクトリで見たとき %v %s; want 同じ 2 個", hl, al, hg, ag)
+		t.Errorf("given the list %v %s, scanning the directory %v %s; want the same 2 tests", hl, al, hg, ag)
 	}
 
 	dir := t.TempDir()
@@ -191,15 +191,15 @@ func TestTestHashesFiles(t *testing.T) {
 	h0, _ := hashes(dir, list)
 	writeFile(t, off, "//go:build gm_off\n\npackage p\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) { t.Log(2) }\n")
 	if h, _ := hashes(dir, list); h["TestPos"] != h0["TestPos"] {
-		t.Error("使わない b_off_test.go の TestPos を変えたら、TestPos のハッシュが変わりました")
+		t.Error("changing TestPos in the unused b_off_test.go changed the hash of TestPos")
 	}
 	writeFile(t, on, "//go:build !gm_off\n\npackage p\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) { t.Log(3) }\n")
 	if h, _ := hashes(dir, list); h["TestPos"] == h0["TestPos"] {
-		t.Error("使う a_on_test.go の TestPos を変えても、TestPos のハッシュが変わりませんでした(b_off_test.go に上書きされる)")
+		t.Error("changing TestPos in the used a_on_test.go did not change the hash of TestPos (b_off_test.go overwrites it)")
 	}
 	// With an empty list (every test file is excluded), nothing is read.
 	if h, _ := hashes(dir, []string{}); len(h) != 0 {
-		t.Errorf("空の一覧で %v, want テストなし", h)
+		t.Errorf("empty list: got %v, want no tests", h)
 	}
 
 	// Without a go list result (scanning the directory), names that start with _, which go always
@@ -214,7 +214,7 @@ func TestTestHashesFiles(t *testing.T) {
 	writeFile(t, off, "//go:build gm_off\n\npackage p\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) { t.Log(5) }\n")
 	g2, _ := hashes(dir, nil)
 	if g1["TestPos"] == g0["TestPos"] || g2["TestPos"] == g1["TestPos"] {
-		t.Error("ディレクトリで見るとき、同じ名前の 2 つの TestPos のどちらかを変えても、TestPos のハッシュが変わりませんでした")
+		t.Error("scanning the directory: changing one of the two TestPos functions did not change the hash of TestPos")
 	}
 }
 
@@ -227,18 +227,18 @@ func TestSaveLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := Load(path, "env1"); got.Packages["p"] == nil || got.Packages["p"].Mutants["k"].Status != "Survived" {
-		t.Errorf("読み直した中身が違います: %+v", got.Packages)
+		t.Errorf("wrong contents after loading: %+v", got.Packages)
 	}
 	if got := Load(path, "env2"); len(got.Packages) != 0 {
-		t.Errorf("env が違うのに中身が残っています")
+		t.Errorf("the contents remain although env is different")
 	}
 	if got := Load(filepath.Join(dir, "none.json"), "env1"); len(got.Packages) != 0 {
-		t.Errorf("ないファイルから中身が出てきました")
+		t.Errorf("got contents from a file that does not exist")
 	}
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
 		if e.Name() != FileName && e.Name() != ".gitignore" {
-			t.Errorf("余分なファイルがあります: %s", e.Name())
+			t.Errorf("unexpected file: %s", e.Name())
 		}
 	}
 }
@@ -270,10 +270,10 @@ func TestEnvKeyTool(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got := Load(path, c[0]); got.Packages["p"] == nil {
-			t.Error("同じ実行ファイルなのに、前回の結果が消えました")
+			t.Error("the previous results are gone although the executable is the same")
 		}
 		if got := Load(path, c[1]); len(got.Packages) != 0 {
-			t.Error("実行ファイルが変わったのに、前回の結果が残っています")
+			t.Error("the previous results remain although the executable changed")
 		}
 	}
 }
@@ -286,7 +286,7 @@ func TestEnvKeyTool(t *testing.T) {
 func TestToolID(t *testing.T) {
 	exeA := func() (string, error) { return "aaaa", nil }
 	exeB := func() (string, error) { return "bbbb", nil }
-	broken := func() (string, error) { return "", errors.New("読めない") }
+	broken := func() (string, error) { return "", errors.New("unreadable") }
 	release := func(version, sum string) *debug.BuildInfo {
 		return &debug.BuildInfo{GoVersion: "go1.27.1", Main: debug.Module{Path: "github.com/ethiner/gomutator", Version: version, Sum: sum}}
 	}
@@ -301,27 +301,27 @@ func TestToolID(t *testing.T) {
 
 	r1 := release("v1.2.0", "h1:abc=")
 	if id(r1, exeA) != id(r1, exeB) {
-		t.Error("リリース版なのに、実行ファイルによって値が変わりました")
+		t.Error("release build: the value depends on the executable")
 	}
 	if _, err := toolID(r1, broken); err != nil {
-		t.Errorf("リリース版なのに、実行ファイルを読もうとしました: %v", err)
+		t.Errorf("release build: tried to read the executable: %v", err)
 	}
 	if id(r1, exeA) == id(release("v1.2.1", "h1:def="), exeA) {
-		t.Error("版が違うのに同じ値になりました")
+		t.Error("different versions have the same value")
 	}
 	if id(r1, exeA) == id(&debug.BuildInfo{GoVersion: "go1.28.0", Main: r1.Main}, exeA) {
-		t.Error("gomutator をビルドした Go が違うのに同じ値になりました")
+		t.Error("gomutator built with different Go versions has the same value")
 	}
 	for name, bi := range map[string]*debug.BuildInfo{
-		"ビルド情報なし":        nil,
-		"(devel)":        release("(devel)", ""),
-		"タグからの版で sum なし": release("v0.9.0+dirty", ""),
+		"no build info":                    nil,
+		"(devel)":                          release("(devel)", ""),
+		"version from a tag without a sum": release("v0.9.0+dirty", ""),
 	} {
 		if id(bi, exeA) == id(bi, exeB) {
-			t.Errorf("%s: 実行ファイルが違うのに同じ値になりました", name)
+			t.Errorf("%s: different executables have the same value", name)
 		}
 		if _, err := toolID(bi, broken); err == nil {
-			t.Errorf("%s: 実行ファイルを読めないのにエラーになりません", name)
+			t.Errorf("%s: no error although the executable cannot be read", name)
 		}
 	}
 }
@@ -339,15 +339,15 @@ func TestWithinLimit(t *testing.T) {
 		timeout time.Duration
 		want    bool
 	}{
-		{"既定 → 既定は使い回す(揺れは比べない)", byDefault, 0, true},
-		{"既定 → 短い指定は使い回す", byDefault, time.Second, true},
-		{"既定 → 長い指定はやり直す", byDefault, time.Minute, false},
-		{"短い指定 → 同じ指定は使い回す", short, time.Second, true},
-		{"短い指定 → 既定はやり直す", short, 0, false},
-		{"短い指定 → 長い指定はやり直す", short, 2 * time.Second, false},
-		{"長い指定 → 既定は使い回す", long, 0, true},
-		{"上限の記録のない Timeout はやり直す", Entry{Status: "Timeout"}, 0, false},
-		{"Timeout でなければ上限を見ない", Entry{Status: "Survived"}, time.Hour, true},
+		{"default to default: reused (fluctuations are not compared)", byDefault, 0, true},
+		{"default to a shorter limit: reused", byDefault, time.Second, true},
+		{"default to a longer limit: redone", byDefault, time.Minute, false},
+		{"short to the same limit: reused", short, time.Second, true},
+		{"short to default: redone", short, 0, false},
+		{"short to a longer limit: redone", short, 2 * time.Second, false},
+		{"long to default: reused", long, 0, true},
+		{"Timeout without a recorded limit: redone", Entry{Status: "Timeout"}, 0, false},
+		{"the limit is ignored unless the status is Timeout", Entry{Status: "Survived"}, time.Hour, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -359,6 +359,6 @@ func TestWithinLimit(t *testing.T) {
 	e := Entry{ScopeHash: "s", Status: "Timeout", Tests: []string{"TestA"}, TestHashes: map[string]string{"TestA": "a1"}, Limit: time.Second, DefaultLimit: 8 * time.Second}
 	hashes := map[string]string{"TestA": "a1"}
 	if !e.Reusable("s", []string{"TestA"}, false, hashes, time.Second) || e.Reusable("s", []string{"TestA"}, false, hashes, 0) {
-		t.Error("Reusable が上限を見ていません")
+		t.Error("Reusable does not check the limit")
 	}
 }

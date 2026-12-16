@@ -17,11 +17,11 @@ func TestRunDryRun(t *testing.T) {
 	}
 	c := &fakeEnv{t: t, dir: dir, cacheDir: filepath.Join(t.TempDir(), ".gomutator"), f: newFake(sampleWorld())}
 	c.f.env = func(context.Context, string) (map[string]string, error) {
-		t.Error("dry-run で go env を呼びました")
+		t.Error("dry-run called go env")
 		return nil, nil
 	}
 	c.f.list = func(context.Context, string, []string) ([]byte, error) {
-		t.Error("dry-run で go list を呼びました")
+		t.Error("dry-run called go list")
 		return nil, nil
 	}
 	for _, cross := range []bool{false, true} {
@@ -31,28 +31,28 @@ func TestRunDryRun(t *testing.T) {
 		cfg.CrossPackage = cross
 		rep, _ := c.runConfig(cfg)
 		if !rep.DryRun {
-			t.Error("Report.DryRun が false です")
+			t.Error("Report.DryRun = false, want true")
 		}
 		if len(rep.Results) != 34 || rep.Total != 34 {
-			t.Fatalf("結果 %d 個、全体 %d 個, want 34 と 34", len(rep.Results), rep.Total)
+			t.Fatalf("got %d results, %d in total, want 34 and 34", len(rep.Results), rep.Total)
 		}
 		for _, r := range rep.Results {
 			if r.Status != Pending || r.Reused || len(r.Tests) != 0 {
-				t.Errorf("%s: %s、使い回し %v、テスト %v; want Pending、false、なし", fakeRunName(r), r.Status, r.Reused, r.Tests)
+				t.Errorf("%s: %s, reused %v, tests %v; want Pending, false, none", fakeRunName(r), r.Status, r.Reused, r.Tests)
 			}
 		}
 		if rep.Builds != 0 || rep.CoverBuilds != 0 || rep.TestRuns != 0 || rep.RecordRuns != 0 {
-			t.Errorf("ビルド %d 回(カバレッジ用 %d 回)、実行 %d 回、記録 %d 回; want すべて 0", rep.Builds, rep.CoverBuilds, rep.TestRuns, rep.RecordRuns)
+			t.Errorf("got %d builds, %d coverage builds, %d test runs, %d recording runs; want all 0", rep.Builds, rep.CoverBuilds, rep.TestRuns, rep.RecordRuns)
 		}
 		if got := c.f.takeRuns(); len(got) != 0 {
-			t.Errorf("実行したミュータント = %q, want なし", got)
+			t.Errorf("mutants run = %q, want none", got)
 		}
 		if score, _, scored := rep.Score(); score != 0 || scored != 0 {
-			t.Errorf("スコアの分母 = %d, want 0(Pending は数えない)", scored)
+			t.Errorf("score denominator = %d, want 0 (Pending is not counted)", scored)
 		}
 	}
 	if _, err := os.Stat(c.cacheDir); !os.IsNotExist(err) {
-		t.Errorf("dry-run でキャッシュのディレクトリを作りました: %v", err)
+		t.Errorf("dry-run created the cache directory: %v", err)
 	}
 }
 
@@ -64,11 +64,11 @@ func TestRunDryRunSince(t *testing.T) {
 	cfg.DryRun, cfg.Since = true, "HEAD"
 	rep, _ := c.runConfig(cfg)
 	if len(rep.Results) != 5 || rep.Total != 20 || rep.Since != "HEAD" {
-		t.Fatalf("結果 %d 個、全体 %d 個、Since %q; want 5、20、HEAD", len(rep.Results), rep.Total, rep.Since)
+		t.Fatalf("got %d results, %d in total, Since %q; want 5, 20, HEAD", len(rep.Results), rep.Total, rep.Since)
 	}
 	for _, r := range rep.Results {
 		if r.Status != Pending || r.Scope != "func IsAdult" {
-			t.Errorf("結果 = %s %s, want Pending の IsAdult", r.Status, r.Scope)
+			t.Errorf("result = %s %s, want Pending in IsAdult", r.Status, r.Scope)
 		}
 	}
 }

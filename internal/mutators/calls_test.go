@@ -72,7 +72,7 @@ func TestSkipCallsDefault(t *testing.T) {
 	}
 	// Functions without a package (such as the Error method of error) and nil do not match.
 	if m.Match(types.NewFunc(token.NoPos, nil, "Println", types.NewSignatureType(nil, nil, nil, nil, nil, false))) || m.Match(nil) {
-		t.Error("パッケージのない関数か nil に合いました")
+		t.Error("matched a function without a package or nil")
 	}
 }
 
@@ -88,16 +88,16 @@ func TestSkipCallsPatterns(t *testing.T) {
 		{in: []string{"none"}, want: []string{}},
 		{in: []string{"default", "example.com/obs.Inc"}, want: append(slices.Clone(DefaultSkipCalls), "example.com/obs.Inc")},
 		{in: []string{"example.com/obs.*", "example.com/obs.*"}, want: []string{"example.com/obs.*"}},
-		{in: []string{"none", "fmt.Print*"}, wantErr: "none はほかと一緒に使えません"},
-		{in: []string{""}, wantErr: "空のパターン"},
-		{in: []string{"fmt.Print["}, wantErr: "パターンが正しくありません: fmt.Print["},
-		{in: []string{".Printf"}, wantErr: "パターンが正しくありません: .Printf"},
-		{in: []string{"*.Printf"}, wantErr: "パッケージパスには * などを使えません: *.Printf"},
+		{in: []string{"none", "fmt.Print*"}, wantErr: "none cannot be combined with other values"},
+		{in: []string{""}, wantErr: "empty pattern"},
+		{in: []string{"fmt.Print["}, wantErr: "invalid pattern: fmt.Print["},
+		{in: []string{".Printf"}, wantErr: "invalid pattern: .Printf"},
+		{in: []string{"*.Printf"}, wantErr: "the package path cannot contain wildcards such as *: *.Printf"},
 	} {
 		got, err := ExpandSkipCalls(c.in)
 		if c.wantErr != "" {
 			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
-				t.Errorf("%q: エラー %v, want %q を含むもの", c.in, err, c.wantErr)
+				t.Errorf("%q: error = %v, want one containing %q", c.in, err, c.wantErr)
 			}
 			continue
 		}
@@ -178,15 +178,15 @@ func TestSkipCallsUnused(t *testing.T) {
 	}
 	got := m.Unused()
 	want := []string{
-		"--skip-calls のパターン slog.Info は、どの呼び出しの文にも合いませんでした(パッケージはパスで書きます。log/slog.Info ではありませんか)",
-		"--skip-calls のパターン example.com/metrics.Incr は、どの呼び出しの文にも合いませんでした(書き誤りか、いらなくなったパターンかもしれません。パッケージはパスで、メソッドは 型.名前 で書きます)",
-		"--skip-calls のパターン example.com/none は、どの呼び出しの文にも合いませんでした(書き誤りか、いらなくなったパターンかもしれません。パッケージはパスで、メソッドは 型.名前 で書きます)",
+		"--skip-calls pattern slog.Info matched no call statement (write packages by path; did you mean log/slog.Info?)",
+		"--skip-calls pattern example.com/metrics.Incr matched no call statement (it may be misspelled or no longer needed; write packages by path and methods as Type.Method)",
+		"--skip-calls pattern example.com/none matched no call statement (it may be misspelled or no longer needed; write packages by path and methods as Type.Method)",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Unused =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	var nilMatcher *CallMatcher
 	if nilMatcher.Unused() != nil {
-		t.Error("nil の CallMatcher が知らせを返しました")
+		t.Error("a nil CallMatcher returned notices")
 	}
 }

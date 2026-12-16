@@ -63,7 +63,7 @@ func ParseProfile(r io.Reader) ([]Block, error) {
 		}
 		b, err := parseLine(line)
 		if err != nil {
-			return nil, fmt.Errorf("プロファイルの行を読めません: %q: %w", line, err)
+			return nil, fmt.Errorf("malformed profile line: %q: %w", line, err)
 		}
 		blocks = append(blocks, b)
 	}
@@ -75,14 +75,14 @@ func ParseProfile(r io.Reader) ([]Block, error) {
 func parseLine(line string) (Block, error) {
 	i := strings.LastIndex(line, ":")
 	if i < 0 {
-		return Block{}, errors.New("コロンがありません")
+		return Block{}, errors.New("missing colon")
 	}
 	var b Block
 	b.File = line[:i]
 	n, err := fmt.Sscanf(line[i+1:], "%d.%d,%d.%d %d %d",
 		&b.StartLine, &b.StartCol, &b.EndLine, &b.EndCol, &b.NumStmt, &b.Count)
 	if err != nil || n != 6 {
-		return Block{}, fmt.Errorf("形式が違います: %v", err)
+		return Block{}, fmt.Errorf("invalid format: %v", err)
 	}
 	return b, nil
 }
@@ -224,10 +224,10 @@ func Build(ctx context.Context, dir, pkgPath string, coverPkgs []string, out str
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s のカバレッジ用テストバイナリをビルドできませんでした: %w\n%s", pkgPath, err, buf.String())
+		return fmt.Errorf("could not build the coverage test binary of %s: %w\n%s", pkgPath, err, buf.String())
 	}
 	if _, err := os.Stat(out); err != nil {
-		return fmt.Errorf("%s のカバレッジ用テストバイナリが作られませんでした\n%s", pkgPath, buf.String())
+		return fmt.Errorf("no coverage test binary was produced for %s\n%s", pkgPath, buf.String())
 	}
 	return nil
 }
@@ -254,7 +254,7 @@ func ListTests(ctx context.Context, bin, pkgDir string, env []string) ([]string,
 	cmd.Env = env
 	out, err := proctree.CombinedOutput(cmd)
 	if err != nil {
-		return nil, fmt.Errorf("テストの一覧を取れませんでした: %w\n%s", err, out)
+		return nil, fmt.Errorf("could not list the tests: %w\n%s", err, out)
 	}
 	return ParseTestList(out), nil
 }
@@ -364,11 +364,11 @@ func measureOne(ctx context.Context, bin, pkgDir, work, test string, env []strin
 		return nil, true, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("%s を実行できませんでした: %w\n%s", test, err, out)
+		return nil, false, fmt.Errorf("could not run %s: %w\n%s", test, err, out)
 	}
 	f, err := os.Open(prof)
 	if err != nil {
-		return nil, false, fmt.Errorf("%s のカバレッジを読めません: %w", test, err)
+		return nil, false, fmt.Errorf("could not read the coverage of %s: %w", test, err)
 	}
 	defer f.Close()
 	blocks, err = ParseProfile(f)

@@ -72,7 +72,7 @@ func recordTest(ctx context.Context, bin, dir, test, file, order string, timeout
 	case tctx.Err() != nil, errors.As(err, &exitErr):
 		return nil, took, nil // timed out or failed
 	case err != nil:
-		return nil, 0, fmt.Errorf("テストバイナリを実行できませんでした: %w", err)
+		return nil, 0, fmt.Errorf("could not run the test binary: %w", err)
 	}
 	return readRecord(file), took, nil
 }
@@ -286,7 +286,7 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 	}
 	wave(third)
 	if err := errors.Join(errs...); err != nil {
-		return fmt.Errorf("%s: 感染の記録: %w", s.path, err)
+		return fmt.Errorf("%s: infection recording: %w", s.path, err)
 	}
 	e.rep.RecordRuns += runs
 	if s.rec == nil {
@@ -357,7 +357,7 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 			case tctx.Err() != nil, errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr):
 				// Timed out or failed.
 			default:
-				errs[j] = fmt.Errorf("%s: テスト %s の単独の確かめ: %w", s.path, t, err)
+				errs[j] = fmt.Errorf("%s: alone check of test %s: %w", s.path, t, err)
 			}
 		}()
 	}

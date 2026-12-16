@@ -349,13 +349,13 @@ func (e *runEnv) measure(ctx context.Context, s *testSource) error {
 	e.rep.CoverBuilds++
 	limit := cmp.Or(e.cfg.coverPkgLimit, maxCoverPkg)
 	if err := e.tc.buildCover(ctx, e.dir, s.path, coverPkgs(s.links, e.patterns, limit), covBin); err != nil {
-		return failed(err, "カバレッジ用のビルド")
+		return failed(err, "building for coverage")
 	}
 	cov, err := e.tc.measure(ctx, covBin, s.dir, filepath.Join(e.tmp, "cover", strconv.Itoa(s.index)), e.cfg.Parallel)
 	if err != nil {
 		// Tests that fail when run one at a time go into Failed and are not an error. The only
 		// error with a nonzero exit code is a failure to list the tests (-test.list).
-		return failed(fmt.Errorf("%s: %w", s.path, err), "テストの一覧の取得")
+		return failed(fmt.Errorf("%s: %w", s.path, err), "listing the tests")
 	}
 	s.cov = cov
 	if len(cov.Failed) > 0 {
@@ -498,12 +498,12 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 // wrapped and the wrappers were removed. pkg is the package whose wrappers were removed (all
 // packages if empty).
 func mapRangeBaselineWarning(source, pkg string) string {
-	what := pkg + " の map の range を"
+	what := pkg + "'s map ranges"
 	if pkg == "" {
-		what = "どのパッケージの map の range も"
+		what = "the map ranges of any package"
 	}
-	return fmt.Sprintf("%s のテストは、map の range を包むと変異なしの実行で落ちたので、%s包まずにビルドし直しました"+
-		"(感染の記録で map の順を変える回は、そこでは自然の順と同じになります)", source, what)
+	return fmt.Sprintf("%s: the tests failed with no mutant active when map ranges were wrapped, so the test binary was rebuilt without wrapping %s"+
+		" (infection recording runs that vary the map order are then the same as the natural order there)", source, what)
 }
 
 // baselineTests runs all tests of s, a test source used to evaluate other packages, together with

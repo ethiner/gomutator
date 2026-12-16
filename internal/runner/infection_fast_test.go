@@ -25,16 +25,16 @@ func TestRunInfectionKeepFast(t *testing.T) {
 	}{
 		// Both are fast and not infected: both run, and TestB detects the mutant (although it is
 		// not infected while recording).
-		{"速いテストは外さない", func(a, b *fakeTest) { a.took, b.took = fast, fast }, "TestA TestB", Killed, false, false},
+		{"fast tests are not dropped", func(a, b *fakeTest) { a.took, b.took = fast, fast }, "TestA TestB", Killed, false, false},
 		// TestB is slow, so it is dropped, and only the fast TestA runs. No test is infected while
 		// recording, so the mutant is marked.
-		{"遅いテストは外す", func(a, b *fakeTest) { a.took, b.took = fast, slow }, "TestA", Survived, true, true},
+		{"slow tests are dropped", func(a, b *fakeTest) { a.took, b.took = fast, slow }, "TestA", Survived, true, true},
 		// A test that was not measured (0) is not considered fast (in the fake world and the verify
 		// model, times are 0).
-		{"時間 0 は外す", func(a, b *fakeTest) {}, "", Survived, true, true},
+		{"tests with time 0 are dropped", func(a, b *fakeTest) {}, "", Survived, true, true},
 		// The infected test (TestB, the slower one) comes first, and the fast test that was kept
 		// (TestA) comes after it.
-		{"感染したテストが先", func(a, b *fakeTest) {
+		{"infected tests come first", func(a, b *fakeTest) {
 			a.took, b.took = fast, fastTestLimit/2
 			a.weak, b.uninfected = false, nil
 		}, "TestB", Killed, false, false},
@@ -50,7 +50,7 @@ func TestRunInfectionKeepFast(t *testing.T) {
 			r := byName(got)["Pos >→>="]
 			ran := c.f.runsOf()["Pos >→>="]
 			if ran != tc.want || r.Status != tc.status || r.Narrowed != tc.narrowed || r.Uninfected != tc.uninf {
-				t.Errorf("起動 %q、%s(%s)、Narrowed %v、Uninfected %v; want %q、%s、%v、%v",
+				t.Errorf("launches %q, %s(%s), Narrowed %v, Uninfected %v; want %q, %s, %v, %v",
 					ran, r.Status, r.KilledBy, r.Narrowed, r.Uninfected, tc.want, tc.status, tc.narrowed, tc.uninf)
 			}
 		})
@@ -72,6 +72,6 @@ func TestRunInfectionKeepFastUninfected(t *testing.T) {
 	_, got := c.run()
 	r := byName(got)["Pos >→>="]
 	if l := c.f.launches("Pos >→>="); !slices.Equal(l, []string{"TestA", "TestB"}) || r.Status != Survived || !r.Uninfected || r.Narrowed {
-		t.Errorf("起動 %v、%s、Uninfected %v、Narrowed %v; want [TestA TestB]、Survived、true、false", l, r.Status, r.Uninfected, r.Narrowed)
+		t.Errorf("launches %v, %s, Uninfected %v, Narrowed %v; want [TestA TestB], Survived, true, false", l, r.Status, r.Uninfected, r.Narrowed)
 	}
 }

@@ -26,7 +26,7 @@ func find(results []MutantResult, scope, mutator, original, replacement string) 
 // match the two tables in testdata/sample/README.md.
 func TestRunSampleAllMutators(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	parallelRun(t)
 	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "sample"))
@@ -44,15 +44,15 @@ func TestRunSampleAllMutators(t *testing.T) {
 	}
 	want := map[string]int{"ROR": 20, "COND": 6, "ZERO": 6, "AOR": 2}
 	if len(count) != len(want) {
-		t.Errorf("種類ごとの数 = %v, want %v", count, want)
+		t.Errorf("mutants per mutator = %v, want %v", count, want)
 	}
 	for k, n := range want {
 		if count[k] != n {
-			t.Errorf("%s = %d, want %d(全体 %v)", k, count[k], n, count)
+			t.Errorf("%s = %d, want %d (all %v)", k, count[k], n, count)
 		}
 	}
 	if rep.Builds != 1 || rep.Count(CompileError) != 0 {
-		t.Errorf("ビルド %d 回、CompileError %d, want 1 と 0", rep.Builds, rep.Count(CompileError))
+		t.Errorf("builds %d, CompileError %d; want 1 and 0", rep.Builds, rep.Count(CompileError))
 	}
 	// Only 3 ROR mutants and return lo in Clamp are Survived.
 	var survived []string
@@ -61,23 +61,23 @@ func TestRunSampleAllMutators(t *testing.T) {
 			survived = append(survived, r.Mutator+" "+key(r))
 		}
 	}
-	wantSurvived := map[string]bool{"ROR 8:<→<=": true, "ROR 11:>→>=": true, "ROR 19:>=→>": true, "ZERO 9:return→ゼロ値": true}
+	wantSurvived := map[string]bool{"ROR 8:<→<=": true, "ROR 11:>→>=": true, "ROR 19:>=→>": true, "ZERO 9:return→zero value": true}
 	if len(survived) != len(wantSurvived) {
 		t.Errorf("Survived = %q, want %v", survived, wantSurvived)
 	}
 	for _, s := range survived {
 		if !wantSurvived[s] {
-			t.Errorf("Survived になるはずのない %s が Survived です", s)
+			t.Errorf("%s is Survived, but should not be", s)
 		}
 	}
 	for _, r := range rep.Results {
 		if r.Status != Survived && r.Status != Killed {
-			t.Errorf("%s %s: %s, Killed か Survived のはず", r.Mutator, key(r), r.Status)
+			t.Errorf("%s %s: %s, want Killed or Survived", r.Mutator, key(r), r.Status)
 		}
 	}
 	after := snapshot(t, dir)
 	if len(before) != len(after) {
-		t.Errorf("ファイルの数が変わりました: %d → %d", len(before), len(after))
+		t.Errorf("the number of files changed: %d → %d", len(before), len(after))
 	}
 }
 
@@ -96,7 +96,7 @@ func (*E) Error() string { return "e" }
 
 var sink int
 
-// Flag は名前付き bool の条件。
+// Flag has a condition of a named bool type.
 func Flag(m MyBool) int {
 	if m {
 		return 1
@@ -104,7 +104,7 @@ func Flag(m MyBool) int {
 	return 2
 }
 
-// Half は結果が float64 の関数で、型の決まっていない定数を返す。
+// Half has a float64 result and returns an untyped constant.
 func Half(x float64) float64 {
 	if x > 0 {
 		return 1
@@ -112,7 +112,7 @@ func Half(x float64) float64 {
 	return x / 2
 }
 
-// Find は具体型のポインターを error として返す。ゼロ値にすると nil の error になる。
+// Find returns a pointer to a concrete type as an error. Its zero value is a nil error.
 func Find(ok bool) error {
 	if ok {
 		return nil
@@ -120,7 +120,7 @@ func Find(ok bool) error {
 	return &E{}
 }
 
-// Pair は結果が 2 つ。
+// Pair has two results.
 func Pair(a int) (int, error) {
 	if a < 0 {
 		return 0, errors.New("neg")
@@ -128,7 +128,7 @@ func Pair(a int) (int, error) {
 	return a % 7, nil
 }
 
-// MustPos は最後の文が panic(消すと return が足りなくなる)。
+// MustPos ends with a panic (deleting it would leave a missing return).
 func MustPos(x int) int {
 	if x > 0 {
 		return x
@@ -136,7 +136,7 @@ func MustPos(x int) int {
 	panic("neg")
 }
 
-// Count はラベル付きの for と、削除できる文。
+// Count has a labeled for and a statement that can be deleted.
 func Count(n int) int {
 	k := 0
 outer:
@@ -149,18 +149,18 @@ outer:
 	return k
 }
 
-// Join は文字列の +(AOR の対象外)。
+// Join has a + on strings (not a target of AOR).
 func Join(a, b string) string { return a + b }
 
-// Adder は関数リテラルの中の return。
+// Adder has a return inside a function literal.
 func Adder() func(int) int {
 	return func(x int) int { return x + 1 }
 }
 
-// Scale の * 1 を / 1 にしても同じ。
+// Scale gives the same result when its * 1 becomes / 1.
 func Scale(x int) int { return x * 1 }
 
-// Log の代入は、テストが sink を見ないので、消しても気づかない。
+// Log has an assignment that can be deleted unnoticed, because the test does not look at sink.
 func Log(x int) int {
 	sink = x
 	return x
@@ -213,7 +213,7 @@ func TestTraps(t *testing.T) {
 // derived by hand for each mutator.
 func TestRunAllMutatorsTraps(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	parallelRun(t)
 	dir := t.TempDir()
@@ -223,7 +223,7 @@ func TestRunAllMutatorsTraps(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rep.Builds != 1 {
-		t.Errorf("ビルドの回数 = %d, want 1", rep.Builds)
+		t.Errorf("got %d builds, want 1", rep.Builds)
 	}
 	for _, r := range rep.Results {
 		if r.Status == CompileError {
@@ -233,7 +233,7 @@ func TestRunAllMutatorsTraps(t *testing.T) {
 	keys := map[string]bool{}
 	for _, r := range rep.Results {
 		if keys[r.Key] {
-			t.Errorf("MutantKey が重なっています: %s %s", r.Scope, key(r))
+			t.Errorf("duplicate MutantKey: %s %s", r.Scope, key(r))
 		}
 		keys[r.Key] = true
 	}
@@ -250,21 +250,21 @@ func TestRunAllMutatorsTraps(t *testing.T) {
 		{"Count", "COND", "", "false", Killed, 1, 57}, // for condition: never iterates, returns 0
 		{"Count", "COND", "", "true", Killed, 1, 57},  // for condition: breaks at i == 100, returns 200
 		{"Count", "AOR", "+=", "-=", Killed, 1, 61},   // k -= 2 gives -6
-		{"Half", "ZERO", "", "ゼロ値", Killed, 2, 0},
+		{"Half", "ZERO", "", "zero value", Killed, 2, 0},
 		{"Half", "AOR", "/", "*", Killed, 1, 0},
-		{"Find", "ZERO", "", "ゼロ値", Killed, 1, 0}, // return nil is already the zero value, so it is not a target
-		{"Pair", "ZERO", "", "ゼロ値", Killed, 2, 0},
+		{"Find", "ZERO", "", "zero value", Killed, 1, 0}, // return nil is already the zero value, so it is not a target
+		{"Pair", "ZERO", "", "zero value", Killed, 2, 0},
 		{"Pair", "AOR", "%", "*", Killed, 1, 0},
-		{"MustPos", "ZERO", "", "ゼロ値", Killed, 1, 0},
-		{"MustPos", "STMT", "", "削除", Killed, 0, 0}, // panic is not deleted
-		{"Count", "STMT", "", "削除", Killed, 1, 0},   // k += 2
-		{"Join", "AOR", "", "-", Killed, 0, 0},      // + on strings is not a target
-		{"Join", "ZERO", "", "ゼロ値", Killed, 1, 0},
-		{"Adder", "ZERO", "", "ゼロ値", Killed, 2, 0}, // the outer one, and the one inside the function literal
+		{"MustPos", "ZERO", "", "zero value", Killed, 1, 0},
+		{"MustPos", "STMT", "", "deleted", Killed, 0, 0}, // panic is not deleted
+		{"Count", "STMT", "", "deleted", Killed, 1, 0},   // k += 2
+		{"Join", "AOR", "", "-", Killed, 0, 0},           // + on strings is not a target
+		{"Join", "ZERO", "", "zero value", Killed, 1, 0},
+		{"Adder", "ZERO", "", "zero value", Killed, 2, 0}, // the outer one, and the one inside the function literal
 		{"Adder", "AOR", "+", "-", Killed, 1, 0},
 		{"Scale", "AOR", "*", "/", Survived, 1, 0},
-		{"Log", "STMT", "", "削除", Survived, 1, 0},
-		{"Log", "ZERO", "", "ゼロ値", Survived, 1, 0}, // the test only calls Log(0)
+		{"Log", "STMT", "", "deleted", Survived, 1, 0},
+		{"Log", "ZERO", "", "zero value", Survived, 1, 0}, // the test only calls Log(0)
 	}
 	for _, c := range checks {
 		got := find(rep.Results, c.scope, c.mutator, c.original, c.replacement)
@@ -272,7 +272,7 @@ func TestRunAllMutatorsTraps(t *testing.T) {
 			got = slices.DeleteFunc(got, func(r MutantResult) bool { return r.Pos.Line != c.line })
 		}
 		if len(got) != c.n {
-			t.Errorf("%s %s %s→%s: %d 個, want %d", c.scope, c.mutator, c.original, c.replacement, len(got), c.n)
+			t.Errorf("%s %s %s→%s: got %d, want %d", c.scope, c.mutator, c.original, c.replacement, len(got), c.n)
 			continue
 		}
 		for _, r := range got {
@@ -293,7 +293,7 @@ func TestRunAllMutatorsTraps(t *testing.T) {
 			}
 		}
 		if k == 0 || s == 0 {
-			t.Errorf("%s: Killed %d、Survived %d, どちらも 1 つ以上のはず", m, k, s)
+			t.Errorf("%s: Killed %d, Survived %d; want at least 1 of each", m, k, s)
 		}
 	}
 }
@@ -303,7 +303,7 @@ func TestRunAllMutatorsTraps(t *testing.T) {
 // CompileError, and the rest are evaluated.
 func TestRunZeroShadowedType(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	parallelRun(t)
 	dir := t.TempDir()
@@ -313,7 +313,7 @@ func TestRunZeroShadowedType(t *testing.T) {
 
 import "strings"
 
-// Build の中では strings が変数なので、結果の型 *strings.Builder を書けない。
+// Build has a variable named strings, so its result type *strings.Builder cannot be written inside it.
 func Build(s string) (*strings.Builder, error) {
 	strings := &strings.Builder{}
 	strings.WriteString(s)
@@ -338,25 +338,25 @@ func TestAll(t *testing.T) {
 	})
 	rep, err := Run(context.Background(), Config{Parallel: testParallel, Dir: dir})
 	if err != nil {
-		t.Fatalf("止まらずに続けるはず: %v", err)
+		t.Fatalf("want the run to continue without stopping: %v", err)
 	}
 	if rep.Builds != 2 {
-		t.Errorf("ビルドの回数 = %d, want 2", rep.Builds)
+		t.Errorf("got %d builds, want 2", rep.Builds)
 	}
 	for _, r := range rep.Results {
 		bad := strings.HasSuffix(r.Scope, " Build") && r.Mutator == "ZERO"
 		if bad != (r.Status == CompileError) {
-			t.Errorf("%s %s %s: %s(%s), CompileError になるのは Build の ZERO だけのはず", r.Scope, r.Mutator, key(r), r.Status, r.Reason)
+			t.Errorf("%s %s %s: %s (%s), want CompileError only for ZERO in Build", r.Scope, r.Mutator, key(r), r.Status, r.Reason)
 		}
 		if bad && r.Reason == "" {
-			t.Errorf("Build の ZERO に理由がありません")
+			t.Errorf("ZERO in Build has no reason")
 		}
 	}
-	if got := find(rep.Results, "Build", "STMT", "", "削除"); len(got) != 1 || got[0].Status != Killed {
-		t.Errorf("Build の STMT = %+v, 1 個で Killed のはず", got)
+	if got := find(rep.Results, "Build", "STMT", "", "deleted"); len(got) != 1 || got[0].Status != Killed {
+		t.Errorf("STMT in Build = %+v, want exactly 1, Killed", got)
 	}
 	if got := find(rep.Results, "Double", "AOR", "*", "/"); len(got) != 1 || got[0].Status != Killed {
-		t.Errorf("Double の AOR = %+v, 1 個で Killed のはず", got)
+		t.Errorf("AOR in Double = %+v, want exactly 1, Killed", got)
 	}
 }
 
@@ -373,7 +373,7 @@ var calls int
 
 func next() int { calls++; return 0 }
 
-// Sum は for の後処理に += がある。
+// Sum has += in the post statement of its for.
 func Sum(xs []int) int {
 	s := 0
 	for i := 0; i < len(xs); i += 1 {
@@ -382,7 +382,7 @@ func Sum(xs []int) int {
 	return s
 }
 
-// Halve は for の条件を true にすると止まらない。
+// Halve never stops if its for condition becomes true.
 func Halve(n int) int {
 	steps := 0
 	for n > 1 {
@@ -392,19 +392,19 @@ func Halve(n int) int {
 	return steps
 }
 
-// Bump の左辺の添字は 1 回だけ評価する。
+// Bump evaluates the index on the left-hand side only once.
 func Bump(a []int) int {
 	a[next()] += 5
 	return a[0]
 }
 
-// Grow は浮動小数点数の *=。
+// Grow has *= on a floating-point number.
 func Grow(m Meter) Meter {
 	m *= 1.5
 	return m
 }
 
-// Inc は if の初期化に += がある。
+// Inc has += in the init statement of its if.
 func Inc(x int) bool {
 	if x += 1; x > 0 {
 		return true
@@ -412,12 +412,12 @@ func Inc(x int) bool {
 	return false
 }
 
-// Record の map の要素は、代入演算子を置き換えない(文の削除だけ)。
+// Record assigns to a map element, where the operator is not replaced (only the statement is deleted).
 func Record(k string) {
 	counts[k] += 1
 }
 
-// Tag の文字列の += は対象外。
+// Tag has += on a string, which is not a target.
 func Tag(s string) string {
 	s += "!"
 	return s
@@ -460,7 +460,7 @@ func TestLoops(t *testing.T) {
 // Timeout.
 func TestRunLoopsAndAssign(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	parallelRun(t)
 	dir := t.TempDir()
@@ -470,7 +470,7 @@ func TestRunLoopsAndAssign(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rep.Builds != 1 {
-		t.Errorf("ビルドの回数 = %d, want 1", rep.Builds)
+		t.Errorf("got %d builds, want 1", rep.Builds)
 	}
 	// AOR on assignment operators has 6 sites: 2 in Sum, and 1 each in Halve, Bump, Grow and Inc.
 	// Map elements and strings are not targets.
@@ -486,18 +486,18 @@ func TestRunLoopsAndAssign(t *testing.T) {
 	}
 	for k, n := range wantAOR {
 		if aor[k] != n {
-			t.Errorf("AOR %s = %d, want %d(全体 %v)", k, aor[k], n, aor)
+			t.Errorf("AOR %s = %d, want %d (all %v)", k, aor[k], n, aor)
 		}
 	}
 	// There are 2 Timeouts: the for condition of Halve replaced with true, and n /= 2 deleted. The
 	// Survived ones are the comparisons in Sum, Halve and Inc replaced with != (the results are the
 	// same for the test inputs).
 	want := map[string]Status{
-		"Halve COND 23:条件→true": Timeout,
-		"Halve STMT 24:文→削除":    Timeout,
-		"Sum ROR 14:<→!=":       Survived,
-		"Halve ROR 23:>→!=":     Survived,
-		"Inc ROR 44:>→!=":       Survived,
+		"Halve COND 23:condition→true":    Timeout,
+		"Halve STMT 24:statement→deleted": Timeout,
+		"Sum ROR 14:<→!=":                 Survived,
+		"Halve ROR 23:>→!=":               Survived,
+		"Inc ROR 44:>→!=":                 Survived,
 	}
 	seen := map[string]bool{}
 	for _, r := range rep.Results {
@@ -513,7 +513,7 @@ func TestRunLoopsAndAssign(t *testing.T) {
 	}
 	for name := range want {
 		if !seen[name] {
-			t.Errorf("%s がありません", name)
+			t.Errorf("%s is missing", name)
 		}
 	}
 }

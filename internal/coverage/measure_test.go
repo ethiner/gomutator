@@ -11,7 +11,7 @@ import (
 
 func TestMeasureDurations(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go コマンドでビルドする")
+		t.Skip("builds with the go command")
 	}
 	dir := t.TempDir()
 	for name, content := range map[string]string{
@@ -36,13 +36,13 @@ func TestMeasureDurations(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(m.Durations) != 2 {
-		t.Fatalf("Durations = %v, テスト 2 つ分のはず", m.Durations)
+		t.Fatalf("Durations = %v, want 2 tests", m.Durations)
 	}
 	if d := m.Durations["TestSlow"]; d < time.Second {
-		t.Errorf("TestSlow の時間 = %v, 1s 以上のはず", d)
+		t.Errorf("duration of TestSlow = %v, want at least 1s", d)
 	}
 	if fast, slow := m.Durations["TestFast"], m.Durations["TestSlow"]; fast <= 0 || fast >= slow {
-		t.Errorf("TestFast の時間 = %v, 0 より長く TestSlow(%v)より短いはず", fast, slow)
+		t.Errorf("duration of TestFast = %v, want more than 0 and less than TestSlow (%v)", fast, slow)
 	}
 }
 
@@ -52,7 +52,7 @@ func TestMeasureDurations(t *testing.T) {
 // joined list of linked packages is too long).
 func TestBuildCoverPattern(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go コマンドでビルドする")
+		t.Skip("builds with the go command")
 	}
 	dir := t.TempDir()
 	for name, content := range map[string]string{

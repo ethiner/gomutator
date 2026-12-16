@@ -109,7 +109,7 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 	for _, r := range rep.Results {
 		b, err := src.read(r.Pos.Filename)
 		if err != nil {
-			return fmt.Errorf("レポートのためにソースを読めませんでした: %w", err)
+			return fmt.Errorf("could not read the source for the report: %w", err)
 		}
 		name := relPathInside(dir, r.Pos.Filename)
 		f := out.Files[name]
@@ -131,7 +131,7 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 		}
 		switch {
 		case r.Status == runner.Ignored && r.SkippedCall != "":
-			m.StatusReason = fmt.Sprintf("--skip-calls で外した、%s を呼ぶだけの文(STMT を判定していない)", r.SkippedCall)
+			m.StatusReason = fmt.Sprintf("statement that only calls %s, skipped by --skip-calls (STMT was not evaluated)", r.SkippedCall)
 		case r.Uninfected:
 			m.StatusReason = uninfectedReason
 		case r.Narrowed && r.Status == runner.Survived:
@@ -168,16 +168,16 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 // depending on the kind of mutation the meaning differs (no input at the boundary, only zero values
 // returned, expression never evaluated, and so on). It also mentions sites whose value depends on
 // map order or time, so that the user does not simply conclude that adding a test is enough.
-const uninfectedHint = "値を変える入力がテストにないか、その式が評価されていないかもしれません。map の順や時刻で値が変わる場所では、記録しなかった実行で変わることもあります"
+const uninfectedHint = "The tests may lack an input that changes the value, or the expression may never be evaluated. If the value at the site depends on map order or time, it may still change in runs that were not recorded."
 
 // uninfectedReason is the statusReason of a Survived mutant for which no test changed the value (no
 // test infected it).
-const uninfectedReason = "通るテストはあるが、記録した実行では、どのテストでも変異の場所の値が元と変わらなかった(遅いテストは実行せず、速いテストは実行して通った。" + uninfectedHint + ")"
+const uninfectedReason = "Covered by tests, but no test changed the value at the mutation site in the recording runs. (Slow tests were not run; fast tests were run and passed. " + uninfectedHint + ")"
 
 // narrowedReason is the statusReason of a Survived mutant for which some covering tests were not
 // run because they did not change the value while recording (Narrowed but not Uninfected). Some
 // tests were not run, so it does not say that all of them passed.
-const narrowedReason = "通るテストのうち、記録した実行で変異の場所の値が元と変わったものと、速いものだけを 1 本ずつ実行し、どれも通った(ほかのテストは値が変わらなかったので実行していない)"
+const narrowedReason = "Of the covering tests, only the fast ones and those that changed the value at the mutation site in the recording runs were run, one at a time, and all of them passed. (The others did not change the value, so they were not run.)"
 
 // relPathInside makes name relative to dir and uses / as the separator. If it is outside dir, the
 // absolute path is kept.

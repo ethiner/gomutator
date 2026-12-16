@@ -26,13 +26,13 @@ var All = []string{RORName, AORName, CondName, StmtName, ZeroName}
 // is unknown.
 func Select(names []string) ([]string, error) {
 	if len(names) == 0 {
-		return nil, fmt.Errorf("mutator を 1 つ以上指定してください(%s)", strings.Join(All, ", "))
+		return nil, fmt.Errorf("specify at least one mutator (%s)", strings.Join(All, ", "))
 	}
 	want := map[string]bool{}
 	for _, n := range names {
 		u := strings.ToUpper(strings.TrimSpace(n))
 		if !slices.Contains(All, u) {
-			return nil, fmt.Errorf("不明な mutator です: %q(%s から選んでください)", n, strings.Join(All, ", "))
+			return nil, fmt.Errorf("unknown mutator: %q (choose from %s)", n, strings.Join(All, ", "))
 		}
 		want[u] = true
 	}

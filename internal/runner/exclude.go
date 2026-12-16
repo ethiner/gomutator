@@ -37,7 +37,7 @@ func newFileExcluder(dir string, patterns []string) (*fileExcluder, error) {
 	for _, text := range patterns {
 		p := filepath.ToSlash(text)
 		if p == "" || path.IsAbs(p) || filepath.IsAbs(text) || filepath.VolumeName(text) != "" {
-			return nil, fmt.Errorf("--exclude-files のパターンが正しくありません: %q(カレントディレクトリからの相対パスか、ファイル名で書いてください)", text)
+			return nil, fmt.Errorf("invalid --exclude-files pattern: %q (use a file name or a path relative to the current directory)", text)
 		}
 		// Decide whether to compare with the file name before removing ./ (./main.go is only the
 		// main.go of the current directory).
@@ -49,7 +49,7 @@ func newFileExcluder(dir string, patterns []string) (*fileExcluder, error) {
 		fp := filePattern{text: text, segments: strings.Split(p, "/"), base: base}
 		for _, s := range fp.segments {
 			if _, err := path.Match(s, ""); err != nil || s == "" || s == "." || s == ".." {
-				return nil, fmt.Errorf("--exclude-files のパターンが正しくありません: %q(カレントディレクトリからの相対パスか、ファイル名で書いてください。.. と空の要素は使えません)", text)
+				return nil, fmt.Errorf("invalid --exclude-files pattern: %q (use a file name or a path relative to the current directory; .. and empty elements are not allowed)", text)
 			}
 		}
 		ex.patterns = append(ex.patterns, fp)
@@ -111,7 +111,7 @@ func (ex *fileExcluder) unused() []string {
 	var out []string
 	for _, p := range ex.patterns {
 		if !p.used {
-			out = append(out, fmt.Sprintf("--exclude-files のパターン %s に当たるファイルがありません(/ を含むパターンはカレントディレクトリからの相対パスで、含まないパターンはファイル名で比べます。テストファイルと、対象のパッケージの外のファイルには当たりません)", p.text))
+			out = append(out, fmt.Sprintf("--exclude-files pattern %s matches no file (patterns that contain / are compared with paths relative to the current directory, others with file names; test files and files outside the target packages never match)", p.text))
 		}
 	}
 	return out

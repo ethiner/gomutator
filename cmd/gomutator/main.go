@@ -53,100 +53,107 @@ func run(args []string, stdout, stderr io.Writer, runMutation mutationRunner) in
 	case "run":
 		return runCmd(args[1:], stdout, stderr, runMutation)
 	default:
-		fmt.Fprintf(stderr, "不明なサブコマンドです: %s\n\n", args[0])
+		fmt.Fprintf(stderr, "unknown subcommand: %s\n\n", args[0])
 		usage(stderr)
 		return 1
 	}
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintf(w, `使い方: gomutator <サブコマンド> [引数]
+	fmt.Fprintf(w, `Usage: gomutator <subcommand> [arguments]
 
-サブコマンド:
-  run [フラグ] [パッケージ...]   ミューテーションテストを実行する(省略時は ./...)
-  version                       バージョンを表示する
-  help                          この説明を表示する
+Subcommands:
+  run [flags] [packages...]     run mutation testing (default: ./...)
+  version                       print the version
+  help                          print this help
 
-run のフラグ:
-  --no-cache           前回の結果(.gomutator/)を使わずに全部やり直す。今回の結果は保存し直す
-  --cross-package      各ミュータントを、自分のパッケージのテストに加えて、指定したパッケージのうちそれをリンクする
-                       ほかのパッケージのテスト(e2e のようなテストファイルだけのパッケージを含む)でも判定する
-                       (全部の範囲。--cross-package=all と書いても同じ)。自分のテストで生き残ったミュータントも、
-                       ほかのパッケージのテストで実行する。gomutator 自身では、付けないときの約 2 倍の時間で、
-                       NoCoverage が 294 個から 205 個に減る
+Flags for run:
+  --no-cache           ignore the previous results (.gomutator/) and redo everything. This run's results are still saved
+  --cross-package      evaluate each mutant not only with its own package's tests but also with the tests of the other
+                       specified packages that link it (including test-only packages such as e2e)
+                       (full mode; same as --cross-package=all). Mutants that survive their own package's tests
+                       are also run against the tests of the other packages. On gomutator itself this takes about
+                       twice as long as without the flag and reduces NoCoverage from 294 to 205
   --cross-package=uncovered
-                       ほかのパッケージのテストで判定するのを、自分のパッケージのテストが通らないミュータント
-                       (付けなければ NoCoverage になるもの)だけにする(速い範囲)。--since で、ほかのパッケージの
-                       カバレッジの測定を省けることがある。gomutator 自身では、付けないときの約 1.1 倍の時間で、
-                       全部の範囲より 46 個少なく検出
-  --no-infection       感染で選ばずに、通るテストをすべて 1 本ずつ単独で実行する(比べるときと、問題を切り分ける
-                       とき用)。既定では、通るテストを 1 つずつ記録のモードで実行して、変異の場所で値が元と変わる
-                       (感染する)テストと速いテストだけを 1 本ずつ単独で実行し、どのテストも感染しないものは
-                       速いテストが通れば Survived にする(記録では値が変わらない、と出す)。どちらも Killed は「通るテストのどれかを
-                       単独で実行すると落ちる」(単独で失敗するテストがあるパッケージは、全テストを一緒に実行する。
-                       カバレッジの測定で落ちたテストは、単独でもう一度実行して通れば、単独で失敗するとみなさない)。
-                       前回に感染で選んで出した判定は、付けた回では使い回さずにやり直す(付けた回の Survived は、
-                       付けない回でやり直す)。付けた回は「記録では値が変わらない」を出さない
-  --since <ref>        ref と HEAD の共通の祖先から作業ツリーまでの変更(コミットしていない変更と
-                       未追跡のファイルを含む)と交差するミュータントだけを判定する
-  --mutators <名前,…>  使う mutator をカンマ区切りで選ぶ(省略時はすべて)。大文字と小文字は区別しない
-                       ROR(比較演算子。ポインターやインターフェースなどの == と != は入れ替えだけ)、
-                       AOR(算術演算子と代入演算子)、COND(if と for の条件)、STMT(文の削除)、
-                       ZERO(戻り値のゼロ値)
-  --format <形式>      結果の形式(省略時は text)
-                       text   1 行に 1 ミュータントずつと、最後にスコア
-                       json   mutation-testing-elements の JSON(HTML のビューアで読める)
-                       github GitHub Actions のアノテーション(検出できなかったミュータントに警告を付ける)
-  --output <パス>      結果を標準出力ではなくファイルに UTF-8 で書く(PowerShell 5.1 の > は UTF-16 になるため)
-  --min-score <数>     スコア(0 から 100)がこの値を下回ったら、結果を書いたあとに終了コード 1 で終わる
-                       (省略時は 0。このときはスコアによらず終了コード 0 で終わる)。--since や --mutators を付けたときは、
-                       その回に判定したミュータントのスコアで比べる。判定するミュータントがなければ比べない
-  --timeout <時間>     テストバイナリの起動 1 回の上限(30s、2m など)。これを超えたら Timeout(検出した側)にする。
-                       テストを 1 本ずつ起動するので、ミュータント 1 個では、実行するテストの本数だけ待つことがある
-                       (省略時は起動ごとに決める。テスト 1 本の起動は、そのテストをカバレッジの測定で測った時間と、
-                       計装の入ったバイナリで変異なしにそのテストだけを実行した時間(自分のパッケージのテストでは、
-                       変異なしの全テストの時間 T まで)の、長いほうの 3 倍に 5 秒を足した値。
-                       全テストを一緒に実行する起動は、変異なしで全テストを 1 本だけ実行した時間 T と、
-                       測定で測った全テストの時間の合計 S と、並列の数 P から、3 × min(P × T, max(T, S)) + 5 秒。
-                       --cross-package のほかのパッケージのテストでは 3 × max(S, T) + 5 秒)。
-                       前回 Timeout だったものは、今回の上限のほうが長ければ、前回の結果を使わずにやり直す
-  --parallel <数>      同時に実行するテストバイナリの数。ミュータントの実行とカバレッジの測定の両方に効く
-                       (省略時は CPU の数の半分で、%d まで。この機械では %d)。パッケージは 1 つずつ順に処理する。
-                       多くすると、テストが遅くなって上限を超え、終わるはずのミュータントが Timeout になることがある
-  --dry-run            判定せずに、判定するミュータントの一覧と、mutator ごととパッケージごとの数だけを出す
-                       (ビルドもテストもせず、前回の結果も読み書きしない)。--since などの絞り込みはそのまま効く。
-                       --format は text と json だけ(json の状態は Pending)
-  --no-progress        進み具合を標準エラーに出さない。出すときは、標準エラーが端末なら 1 行を毎秒書き直し、
-                       端末でなければ(CI のログなど。環境変数 CI があるときと TERM=dumb も)、初めの 30 秒は
-                       何も出さず、そのあとは作業をするパッケージの始まりと 30 秒ごとに「gomutator 進み具合: 」で
-                       始まる 1 行を出す
-  --exclude-files <パターン,…>
-                       合うファイルにミュータントを作らない(結果には出さず、外した数を text と github の最後に
-                       1 行で出す)。何度でも書ける。/ を含まない
-                       パターンはファイル名(*_gen.go)、含むパターンはカレントディレクトリからの相対パス
-                       (internal/legacy/、cmd/**/main.go)で比べる。** は 0 個以上のディレクトリ、/ で終わると
-                       その下のすべて。どのファイルにも当たらないパターンは警告を出す
-  --skip-calls <パターン,…>
-                       呼ぶだけの文を STMT で判定しない関数(外した文は Ignored として出す)。何度でも書ける。
-                       受け手と引数の式に関数の呼び出し(型の変換と len などを除く)やチャネルの受信や関数
-                       リテラルがある文は、合っても判定する。パッケージパス
-                       (log/slog)か「パッケージパス.名前」(log.Print*、log.Logger.Print*。メソッドは 型.名前)で
-                       書き、名前には * などを使える(* は . を越えない)。どの文にも合わないパターンは警告を
-                       出す。default は既定のリスト、none は何も外さない。標準出力への表示も外すときは
-                       default,fmt.Print* と書く。省略時は default:
+                       use the tests of other packages only for mutants that their own package's tests do not cover
+                       (those that would be NoCoverage without the flag) (fast mode). With --since, this can avoid
+                       measuring the coverage of other packages. On gomutator itself this takes about 1.1 times as
+                       long as without the flag and detects 46 fewer mutants than full mode
+  --no-infection       do not select tests by infection; run every covering test, each one alone (for comparison and
+                       troubleshooting). By default, each covering test is first run in record mode, and only the tests
+                       that change the value at the mutation site (infect it) and the fast tests are run, each one alone.
+                       A mutant that no test infects is Survived if the fast tests pass
+                       (reported as "value unchanged while recording"). Either way, Killed means that one of the
+                       covering tests fails when run alone (in a package with a test that fails when run alone,
+                       all tests are run together. A test that fails during coverage measurement but passes when
+                       run alone once more does not count as failing alone).
+                       Verdicts that were selected by infection are not reused in a run with this flag, and Survived
+                       from a run with this flag is redone without it. A run with this flag never reports
+                       "value unchanged while recording"
+  --since <ref>        evaluate only the mutants that overlap the changes from the common ancestor of ref and HEAD to the
+                       working tree (including uncommitted changes and untracked files)
+  --mutators <name,…>  comma-separated mutators to use (default: all), case-insensitive
+                       ROR (comparison operators; for pointers, interfaces and the like, == and != are only swapped),
+                       AOR (arithmetic and assignment operators), COND (conditions of if and for),
+                       STMT (statement deletion), ZERO (zero return values)
+  --format <format>    output format (default: text)
+                       text   one mutant per line, with the score at the end
+                       json   mutation-testing-elements JSON (readable by its HTML viewer)
+                       github GitHub Actions annotations (a warning for each undetected mutant)
+  --output <path>      write the results to a file in UTF-8 instead of stdout (> in PowerShell 5.1 writes UTF-16)
+  --min-score <n>      exit with code 1 after writing the results if the score (0 to 100) is below this value
+                       (default: 0, which always exits with code 0 regardless of the score). With --since or --mutators,
+                       the score of the mutants evaluated in this run is used. Nothing is checked if there are no mutants
+  --timeout <duration> limit for one launch of a test binary (30s, 2m, ...). Exceeding it is Timeout (counted as detected).
+                       Tests are launched one at a time, so a single mutant can wait once per test it runs
+                       (default: decided per launch. A launch that runs one test gets 3 times the longer of the time
+                       measured for that test during coverage measurement and the time it took to run alone in the
+                       instrumented binary with no mutant active (for the package's own tests, capped at the time T of
+                       all tests with no mutant active), plus 5 seconds.
+                       A launch that runs all tests together gets 3 × min(P × T, max(T, S)) + 5 seconds, where T is the
+                       time of a single run of all tests with no mutant active, S is the sum of the measured test times,
+                       and P is the parallelism.
+                       For the tests of other packages under --cross-package it is 3 × max(S, T) + 5 seconds).
+                       A mutant that timed out last time is redone if this run's limit is longer
+  --parallel <n>       number of test binaries to run at once, both for mutants and for coverage measurement
+                       (default: half the number of CPUs, up to %d; %d on this machine). Packages are processed one by one.
+                       Too many slow the tests down, and mutants that would finish can exceed the limit and become Timeout
+  --dry-run            only list the mutants to evaluate and their counts per mutator and per package
+                       (builds and tests nothing, and does not read or write previous results). Filters such as --since
+                       still apply. Only text and json are available for --format (the json status is Pending)
+  --no-progress        do not print progress to stderr. By default, if stderr is a terminal, one line is rewritten every
+                       second; otherwise (CI logs and so on, or when the CI environment variable is set or TERM=dumb),
+                       nothing is printed for the first 30 seconds, and after that one line starting with
+                       "gomutator progress: " is printed when work on a package starts and every 30 seconds
+  --exclude-files <pattern,…>
+                       create no mutants in matching files (they do not appear in the results; text and github print the
+                       number of excluded files in one line at the end). Repeatable. A pattern without / is matched
+                       against the file name (*_gen.go), and one with / against the path relative to the current
+                       directory (internal/legacy/, cmd/**/main.go). ** matches zero or more directories, and a trailing
+                       / matches everything below. A pattern that matches no file produces a warning
+  --skip-calls <pattern,…>
+                       functions whose call-only statements STMT does not evaluate (they are reported as Ignored).
+                       Repeatable. A statement whose receiver or argument expressions contain a function call (other than
+                       type conversions, len and the like), a channel receive, or a function literal is evaluated even if
+                       it matches. Write a package path (log/slog) or <package path>.<name> (log.Print*,
+                       log.Logger.Print*; methods are <Type>.<Method>). Names can use wildcards such as *
+                       (* does not match .). A pattern that matches no statement produces a warning.
+                       default is the default list, and none skips nothing. To also skip output to stdout, write
+                       default,fmt.Print*. If omitted, default is used:
 %s
 
-変異を止めるソースの注釈(止めたミュータントは判定せず、Ignored として理由と一緒に出す。スコアには入れない):
-  //gomutator:ignore <mutator,…|all> <理由>
-                       行の末尾に書くとその行(とその行で始まるか終わる文の STMT)、関数(トップレベルの宣言)の
-                       doc コメントに書くとその全体、独立した行に書くと次の行(とその行で始まる文の全体)の
-                       ミュータントを止める。文は複数行の全体で、if や for や case は本体の前まで、関数リテラル
-                       の本体は除く。
-                       mutator は ROR,STMT のようにカンマで区切る。ROR:<= や COND:true のように、置換(結果の
-                       → の右側)を 1 つに絞れる。AOR:-→+ のように元も選べる(ROR と AOR。ROR:==→* は元が
-                       == のもののすべての置換)
-  //gomutator:file-ignore <mutator,…|all> <理由>
-                       ファイルの全体のミュータントを止める
+Source directives that ignore mutants (ignored mutants are not evaluated; they are reported as Ignored with the reason and do not count toward the score):
+  //gomutator:ignore <mutator,…|all> <reason>
+                       At the end of a line, ignores the mutants of that line (and the STMT mutants of statements that
+                       start or end there). In the doc comment of a function (a top-level declaration), ignores the whole
+                       declaration. On a line of its own, ignores the next line (and all of any statement that starts
+                       there). A statement includes all its lines, but if, for, case and the like stop before the body,
+                       and the bodies of function literals are excluded.
+                       Separate mutators with commas, as in ROR,STMT. A single replacement (the right-hand side of → in
+                       the results) can be selected, as in ROR:<= or COND:true, and the original too, as in AOR:-→+
+                       (ROR and AOR; ROR:==→* selects every replacement of ==)
+  //gomutator:file-ignore <mutator,…|all> <reason>
+                       ignores the mutants of the whole file
 `, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()), wrapList(mutators.DefaultSkipCalls, 23, 72))
 }
 
@@ -213,20 +220,20 @@ func parseRunArgs(args []string) (runOptions, error) {
 		takeValue := func(example string) error {
 			if !hasValue {
 				if i+1 >= len(args) {
-					return fmt.Errorf("--%s には値を指定してください(例: --%s %s)", name, name, example)
+					return fmt.Errorf("--%s requires a value (for example: --%s %s)", name, name, example)
 				}
 				i++
 				value = args[i]
 			}
 			if value == "" || strings.HasPrefix(value, "-") {
-				return fmt.Errorf("--%s の値が正しくありません: %q", name, value)
+				return fmt.Errorf("invalid value for --%s: %q", name, value)
 			}
 			return nil
 		}
 		switch name {
 		case "no-cache":
 			if hasValue {
-				return o, fmt.Errorf("--no-cache は値を取りません: %s", a)
+				return o, fmt.Errorf("--no-cache takes no value: %s", a)
 			}
 			o.noCache = true
 		case "cross-package":
@@ -236,30 +243,30 @@ func parseRunArgs(args []string) (runOptions, error) {
 			// Conflicting modes (--cross-package=uncovered together with --cross-package) are also
 			// an error.
 			if hasValue && value != "all" && value != "uncovered" {
-				return o, fmt.Errorf("--cross-package の値は all か uncovered だけです(省略すると全部の範囲): %s", a)
+				return o, fmt.Errorf("--cross-package accepts only all or uncovered (all if omitted): %s", a)
 			}
 			if !hasValue && i+1 < len(args) && (args[i+1] == "all" || args[i+1] == "uncovered") {
-				return o, fmt.Errorf("範囲は --cross-package=%s と書いてください(--cross-package %s の %s はパッケージのパターンになります)",
+				return o, fmt.Errorf("write the mode as --cross-package=%s (in --cross-package %s, %s is taken as a package pattern)",
 					args[i+1], args[i+1], args[i+1])
 			}
 			uncovered := hasValue && value == "uncovered"
 			if o.cross && o.uncovered != uncovered {
-				return o, fmt.Errorf("--cross-package の範囲を 2 つ指定しています(全部の範囲と =uncovered)。どちらか 1 つにしてください")
+				return o, fmt.Errorf("--cross-package is given with two different modes (all and uncovered); use only one")
 			}
 			o.cross, o.uncovered = true, uncovered
 		case "no-infection":
 			if hasValue {
-				return o, fmt.Errorf("--no-infection は値を取りません: %s", a)
+				return o, fmt.Errorf("--no-infection takes no value: %s", a)
 			}
 			o.noInf = true
 		case "no-progress":
 			if hasValue {
-				return o, fmt.Errorf("--no-progress は値を取りません: %s", a)
+				return o, fmt.Errorf("--no-progress takes no value: %s", a)
 			}
 			o.noProg = true
 		case "dry-run":
 			if hasValue {
-				return o, fmt.Errorf("--dry-run は値を取りません: %s", a)
+				return o, fmt.Errorf("--dry-run takes no value: %s", a)
 			}
 			o.dryRun = true
 		case "since":
@@ -295,7 +302,7 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, err
 			}
 			if !slices.Contains(formats, value) {
-				return o, fmt.Errorf("--format: 不明な形式です: %q(%s から選んでください)", value, strings.Join(formats, ", "))
+				return o, fmt.Errorf("--format: unknown format: %q (choose from %s)", value, strings.Join(formats, ", "))
 			}
 			o.format = value
 		case "output":
@@ -310,7 +317,7 @@ func parseRunArgs(args []string) (runOptions, error) {
 			v, err := strconv.ParseFloat(value, 64)
 			// ParseFloat also accepts NaN and Inf, so the range comparison rejects them.
 			if err != nil || !(v >= 0 && v <= 100) {
-				return o, fmt.Errorf("--min-score には 0 から 100 までの数を指定してください: %q", value)
+				return o, fmt.Errorf("--min-score must be a number from 0 to 100: %q", value)
 			}
 			o.minScore = v
 		case "timeout":
@@ -319,7 +326,7 @@ func parseRunArgs(args []string) (runOptions, error) {
 			}
 			d, err := time.ParseDuration(value)
 			if err != nil || d <= 0 {
-				return o, fmt.Errorf("--timeout には 30s や 2m のような、単位の付いた正の時間を指定してください: %q", value)
+				return o, fmt.Errorf("--timeout must be a positive duration with a unit, such as 30s or 2m: %q", value)
 			}
 			o.timeout = d
 		case "parallel":
@@ -328,11 +335,11 @@ func parseRunArgs(args []string) (runOptions, error) {
 			}
 			n, err := strconv.Atoi(value)
 			if err != nil || n < 1 {
-				return o, fmt.Errorf("--parallel には 1 以上の整数を指定してください: %q", value)
+				return o, fmt.Errorf("--parallel must be an integer of 1 or more: %q", value)
 			}
 			o.parallel = n
 		default:
-			return o, fmt.Errorf("不明なフラグです: %s", a)
+			return o, fmt.Errorf("unknown flag: %s", a)
 		}
 	}
 	if skipCalls == nil {
@@ -346,7 +353,7 @@ func parseRunArgs(args []string) (runOptions, error) {
 	if o.dryRun && o.format == "github" {
 		// Annotations are for undetected mutants, so they cannot be attached to a list that has not
 		// been evaluated.
-		return o, fmt.Errorf("--dry-run は --format github と一緒に使えません(text か json にしてください)")
+		return o, fmt.Errorf("--dry-run cannot be used with --format github (use text or json)")
 	}
 	return o, nil
 }
@@ -426,14 +433,14 @@ func belowMinScore(rep *runner.Report, minScore float64) string {
 	if scored == 0 || score >= minScore {
 		return ""
 	}
-	return fmt.Sprintf("スコア %.1f%%(%d 個のうち検出 %d 個)が --min-score %s を下回りました",
+	return fmt.Sprintf("score %.1f%% (mutants: %d, detected: %d) is below --min-score %s",
 		score, scored, detected, strconv.FormatFloat(minScore, 'f', -1, 64))
 }
 
 // printWarnings prints one warning per line.
 func printWarnings(w io.Writer, rep *runner.Report) {
 	for _, m := range rep.Warnings {
-		fmt.Fprintf(w, "警告: %s\n", m)
+		fmt.Fprintf(w, "warning: %s\n", m)
 	}
 }
 
@@ -458,7 +465,7 @@ func writeReport(ctx context.Context, stdout io.Writer, dir string, opts runOpti
 		return err
 	}
 	if err := os.WriteFile(opts.output, buf.Bytes(), 0o644); err != nil {
-		return fmt.Errorf("結果を書き出せませんでした: %w", err)
+		return fmt.Errorf("could not write the results: %w", err)
 	}
 	return nil
 }

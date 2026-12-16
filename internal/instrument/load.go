@@ -19,7 +19,7 @@ func Load(dir string, patterns []string) ([]*Package, error) {
 	}
 	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil {
-		return nil, fmt.Errorf("パッケージを読み込めませんでした: %w", err)
+		return nil, fmt.Errorf("could not load the packages: %w", err)
 	}
 	var msgs []string
 	packages.Visit(pkgs, nil, func(p *packages.Package) {
@@ -28,7 +28,7 @@ func Load(dir string, patterns []string) ([]*Package, error) {
 		}
 	})
 	if len(msgs) > 0 {
-		return nil, errors.New("パッケージにエラーがあります:\n" + strings.Join(msgs, "\n"))
+		return nil, errors.New("the packages contain errors:\n" + strings.Join(msgs, "\n"))
 	}
 	out := make([]*Package, 0, len(pkgs))
 	for _, p := range pkgs {
@@ -63,7 +63,7 @@ func Load(dir string, patterns []string) ([]*Package, error) {
 		})
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("対象のパッケージが見つかりません: %s", strings.Join(patterns, " "))
+		return nil, fmt.Errorf("no target packages found: %s", strings.Join(patterns, " "))
 	}
 	return out, nil
 }

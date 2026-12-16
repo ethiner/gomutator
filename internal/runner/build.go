@@ -17,7 +17,7 @@ import (
 const maxBuilds = 200
 
 // reasonBisect is the reason given when a mutation site found by bisection is excluded.
-const reasonBisect = "エラーの位置から特定できなかったので、二分探索で、ビルドを失敗させる変異の場所と特定しました"
+const reasonBisect = "found by bisection to be a mutation site that breaks the build (the error positions did not identify it)"
 
 // builder builds the switch test binary. If the build fails, it excludes the offending mutation
 // sites (Site) and tries again.
@@ -55,8 +55,8 @@ type builder struct {
 // mapRangeBuildWarning is the warning for when the build failed because of the wrappers of map
 // ranges and all of them were removed.
 func mapRangeBuildWarning(pkgPath string) string {
-	return fmt.Sprintf("%s のテストバイナリは、map の range を包むとビルドできなかったので、どのパッケージの map の range も包まずにビルドしました"+
-		"(感染の記録で map の順を変える回は、自然の順と同じになります)", pkgPath)
+	return fmt.Sprintf("%s: the test binary could not be built with map ranges wrapped, so it was built without wrapping the map ranges of any package"+
+		" (infection recording runs that vary the map order are then the same as the natural order)", pkgPath)
 }
 
 // regenerate creates a new overlay in which all mutation sites that are not excluded are embedded.
@@ -90,7 +90,7 @@ func (b *builder) write(include func(*instrument.Site) bool) (*instrument.Output
 // tryBuild builds once. On a compile error, ok is false and err is nil.
 func (b *builder) tryBuild(ctx context.Context, pkgPath, overlay, bin string) (ok bool, output string, err error) {
 	if b.builds >= maxBuilds {
-		return false, "", fmt.Errorf("ビルドの回数が上限(%d 回)に達したので止めます", maxBuilds)
+		return false, "", fmt.Errorf("stopping because the limit on the number of builds (%d) was reached", maxBuilds)
 	}
 	b.builds++
 	output, err = b.tc.buildSwitch(ctx, b.dir, pkgPath, overlay, bin)
@@ -155,8 +155,8 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 			continue
 		}
 		if !ok {
-			return fmt.Errorf("%s: ミュータントを 1 つも埋め込まず、ランタイムファイル(%s)を足しただけでもビルドが失敗します。"+
-				"テストファイルの識別子が %s で始まっていないか、go.mod の go が 1.18 以上かを確かめてください\n%s",
+			return fmt.Errorf("%s: the build fails even with no mutants embedded and only the runtime file (%s) added. "+
+				"Check that no identifier in the test files starts with %s and that go in go.mod is 1.18 or later\n%s",
 				pkgPath, instrument.RuntimeFileName, "_gomutator_", output)
 		}
 		var cands []*instrument.Site
@@ -171,7 +171,7 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 		}
 		if len(bad) == 0 {
 			// The build failed with everything embedded, but succeeded when tried again.
-			return fmt.Errorf("%s のテストバイナリのビルドが失敗しましたが、原因の変異の場所を特定できませんでした\n%s", pkgPath, output)
+			return fmt.Errorf("%s: the test binary failed to build, but the mutation site that causes it could not be identified\n%s", pkgPath, output)
 		}
 		for _, s := range bad {
 			b.excluded[s.ID] = reasonBisect

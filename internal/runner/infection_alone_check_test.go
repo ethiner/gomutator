@@ -30,7 +30,7 @@ func TestRunAloneTogetherTests(t *testing.T) {
 	}
 	all := []string{"TestA", "TestB", "TestC"}
 	if !sameStrings(r.Tests, all) || !r.AllTests {
-		t.Errorf("Pos >→<: Tests %v、AllTests %v, want %v、true(全テストを一緒に実行した)", r.Tests, r.AllTests, all)
+		t.Errorf("Pos >→<: Tests %v, AllTests %v, want %v, true (all tests ran together)", r.Tests, r.AllTests, all)
 	}
 	snap := readSnapshot(t, c.cacheDir)
 	for _, pkg := range snap.Packages {
@@ -41,7 +41,7 @@ func TestRunAloneTogetherTests(t *testing.T) {
 					keys = append(keys, k)
 				}
 				if !sameStrings(keys, all) || !e.AllTests {
-					t.Errorf("保存した記録のテストのハッシュ %v、AllTests %v, want %v、true", keys, e.AllTests, all)
+					t.Errorf("saved entry: test hashes %v, AllTests %v, want %v, true", keys, e.AllTests, all)
 				}
 			}
 		}
@@ -61,8 +61,8 @@ func TestRunAloneNoInfectionWarning(t *testing.T) {
 	cfg.NoInfection = true
 	rep, _ := c.runConfig(cfg)
 	want := aloneFailureWarning("example.com/inf", "TestB", true)
-	if !slices.Equal(rep.Warnings, []string{want}) || strings.Contains(want, "記録") {
-		t.Errorf("警告 = %q, want [%q](記録に触れない)", rep.Warnings, want)
+	if !slices.Equal(rep.Warnings, []string{want}) || strings.Contains(want, "recording") {
+		t.Errorf("Warnings = %q, want [%q] (without mentioning recording)", rep.Warnings, want)
 	}
 }
 
@@ -77,7 +77,7 @@ func TestRunAloneRecheckWarning(t *testing.T) {
 	c.cacheDir = ""
 	rep, _ := c.run()
 	if want := recheckWarning("example.com/inf", "TestB"); !slices.Equal(rep.Warnings, []string{want}) {
-		t.Errorf("警告 = %q, want [%q]", rep.Warnings, want)
+		t.Errorf("Warnings = %q, want [%q]", rep.Warnings, want)
 	}
 }
 
@@ -95,10 +95,10 @@ func TestRunAloneCheckTimeout(t *testing.T) {
 	cfg.aloneTimeout = 300 * time.Millisecond
 	rep, _ := c.runConfig(cfg)
 	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"*"}) {
-		t.Errorf("Pos >→< の起動 %v, want [*](単独で通ることを裏付けられないので、全テストを一緒に)", l)
+		t.Errorf("Pos >→< launches %v, want [*] (all tests together, since there is no evidence that TestB passes alone)", l)
 	}
 	if want := aloneFailureWarning("example.com/inf", "TestB", false); !slices.Equal(rep.Warnings, []string{want}) {
-		t.Errorf("警告 = %q, want [%q]", rep.Warnings, want)
+		t.Errorf("Warnings = %q, want [%q]", rep.Warnings, want)
 	}
 }
 
@@ -135,7 +135,7 @@ func TestTwo(t *testing.T) { _ = b.Unused(1) }
 	rep, _ := c.runConfig(c.crossConfig(true, "./..."))
 	want := []string{aloneFailureWarning("example.com/cross/e2e", "TestOne", false), aloneFailureWarning("example.com/cross/e2e", "TestTwo", false)}
 	if got := slices.Sorted(slices.Values(rep.Warnings)); !slices.Equal(got, want) {
-		t.Errorf("警告 = %q, want %q(テストごとに 1 回)", got, want)
+		t.Errorf("Warnings = %q, want %q (once per test)", got, want)
 	}
 }
 
@@ -154,13 +154,13 @@ func TestRunCrossPackageDroppedTogether(t *testing.T) {
 	for _, pkg := range snap.Packages {
 		for key, e := range pkg.Mutants {
 			if e.Together {
-				t.Errorf("%s: %s(%s) に Together の印(e2e は外したので、一緒に実行していない)", key, e.Status, e.KilledBy)
+				t.Errorf("%s: %s(%s) has Together set (e2e was dropped, so nothing ran together)", key, e.Status, e.KilledBy)
 			}
 			n++
 		}
 	}
 	if n == 0 {
-		t.Fatal("記録がありません")
+		t.Fatal("no entries")
 	}
 }
 

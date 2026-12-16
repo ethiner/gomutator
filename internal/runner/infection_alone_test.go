@@ -55,21 +55,21 @@ func TestRunAloneCancelHole(t *testing.T) {
 		_, got := c.runConfig(cfg)
 		r := byName(got)["Pos >→>="]
 		if r.Status != Survived {
-			t.Errorf("--no-infection %v: Pos >→>= は %s(%s), want Survived", noInf, r.Status, r.KilledBy)
+			t.Errorf("--no-infection %v: Pos >→>=: %s(%s), want Survived", noInf, r.Status, r.KilledBy)
 		}
 		c.f.mu.Lock()
 		for _, run := range c.f.runs {
 			if strings.Contains(run.tests, ",") || run.tests == "*" {
-				t.Errorf("--no-infection %v: %s をテスト %q と一緒に実行しました(1 本ずつのはず)", noInf, run.name, run.tests)
+				t.Errorf("--no-infection %v: %s ran tests %q together (want one at a time)", noInf, run.name, run.tests)
 			}
 		}
 		c.f.mu.Unlock()
 		if !noInf {
 			if l := c.f.launches("Pos >→>="); !slices.Equal(l, []string{"TestD", "TestV"}) {
-				t.Errorf("Pos >→>= の起動 %v, want [TestD TestV](感染しない TestE は実行しない)", l)
+				t.Errorf("Pos >→>= launches %v, want [TestD TestV] (the uninfected TestE does not run)", l)
 			}
 			if !r.Narrowed || r.Uninfected {
-				t.Errorf("Pos >→>=: Narrowed %v、Uninfected %v; want true、false", r.Narrowed, r.Uninfected)
+				t.Errorf("Pos >→>=: Narrowed %v, Uninfected %v; want true, false", r.Narrowed, r.Uninfected)
 			}
 		}
 	}
@@ -105,13 +105,13 @@ func TestRunAloneFastestFirst(t *testing.T) {
 		t.Errorf("F >→<: %s(%s), want Killed(TestCFast)", r.Status, r.KilledBy)
 	}
 	if l := c.f.launches("F >→<"); !slices.Equal(l, []string{"TestCFast"}) {
-		t.Errorf("F >→< の起動 %v, want [TestCFast](速いテストで落ちたら止める)", l)
+		t.Errorf("F >→< launches %v, want [TestCFast] (stop once the fast test fails)", l)
 	}
 	if r := res["F >→>="]; r.Status != Survived {
 		t.Errorf("F >→>=: %s, want Survived", r.Status)
 	}
 	if l := c.f.launches("F >→>="); !slices.Equal(l, []string{"TestCFast", "TestBMid", "TestASlow"}) {
-		t.Errorf("F >→>= の起動 %v, want [TestCFast TestBMid TestASlow](速い順に全部)", l)
+		t.Errorf("F >→>= launches %v, want [TestCFast TestBMid TestASlow] (all of them, fastest first)", l)
 	}
 	// The limit is 3 times the time of the test that the launch runs, plus 5 seconds (not computed
 	// from the 6 seconds that the unit's 3 tests take in total).
@@ -120,7 +120,7 @@ func TestRunAloneFastestFirst(t *testing.T) {
 	defer c.f.mu.Unlock()
 	for _, run := range c.f.runs {
 		if run.limit != want[run.tests] {
-			t.Errorf("%s(%s)の上限 %v, want %v(テスト 1 本の時間の 3 倍に 5 秒)", run.name, run.tests, run.limit, want[run.tests])
+			t.Errorf("%s(%s): limit %v, want %v (3 times the time of one test, plus 5 seconds)", run.name, run.tests, run.limit, want[run.tests])
 		}
 	}
 }
@@ -146,12 +146,12 @@ func TestRunAloneRecordFailChecked(t *testing.T) {
 	}
 	for _, run := range c.f.runs {
 		if strings.Contains(run.tests, ",") || run.tests == "*" {
-			t.Errorf("%s をテスト %q と一緒に実行しました(1 本ずつのはず)", run.name, run.tests)
+			t.Errorf("%s ran tests %q together (want one at a time)", run.name, run.tests)
 		}
 	}
 	c.f.mu.Unlock()
 	if checks != 1 || rep.AloneChecks != 1 {
-		t.Errorf("TestB の単独の確かめ %d 回、Report.AloneChecks %d 回, want 1 回と 1 回", checks, rep.AloneChecks)
+		t.Errorf("got %d alone checks of TestB and Report.AloneChecks %d, want 1 and 1", checks, rep.AloneChecks)
 	}
 }
 
@@ -171,16 +171,16 @@ func TestRunAloneSoloBroken(t *testing.T) {
 		t.Errorf("Pos >→<: %s(%s), want Killed(TestB)", r.Status, r.KilledBy)
 	}
 	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"*"}) {
-		t.Errorf("Pos >→< の起動 %v, want [*](全テストを一緒に 1 回)", l)
+		t.Errorf("Pos >→< launches %v, want [*] (all tests together, once)", l)
 	}
 	if r := res["Pos >→<"]; r.Narrowed {
-		t.Errorf("Pos >→<: 一緒に実行したのに Narrowed")
+		t.Errorf("Pos >→<: Narrowed although all tests ran together")
 	}
 	if l := c.f.launches("Neg <→>"); !slices.Equal(l, []string{"TestC"}) {
-		t.Errorf("Neg <→> の起動 %v, want [TestC](TestB を使わない単位は単独のまま)", l)
+		t.Errorf("Neg <→> launches %v, want [TestC] (units that do not use TestB still run tests alone)", l)
 	}
 	if want := aloneFailureWarning("example.com/inf", "TestB", false); !slices.Equal(rep.Warnings, []string{want}) {
-		t.Errorf("警告 = %q, want %q", rep.Warnings, want)
+		t.Errorf("Warnings = %q, want %q", rep.Warnings, want)
 	}
 }
 
@@ -198,7 +198,7 @@ func TestRunAloneSoloBrokenOnly(t *testing.T) {
 	_, got := c.run()
 	for name, r := range byName(got) {
 		if strings.HasPrefix(name, "Neg ") && r.Status != Survived {
-			t.Errorf("%s: %s(%s), want Survived(TestC は単独でだけ落ち、変異を検出しない)", name, r.Status, r.KilledBy)
+			t.Errorf("%s: %s(%s), want Survived (TestC fails only when run alone and detects no mutation)", name, r.Status, r.KilledBy)
 		}
 	}
 }
@@ -222,7 +222,7 @@ func TestRunAloneCacheTogether(t *testing.T) {
 	c := newFakeEnv(t, stateModule, world(true))
 	_, got := c.run()
 	if r := byName(got)["Pos >→>="]; r.Status != Killed || r.KilledBy != "TestV" {
-		t.Fatalf("TestE が単独で落ちる: Pos >→>= は %s(%s), want Killed(TestV)(全テストを一緒に実行する)", r.Status, r.KilledBy)
+		t.Fatalf("TestE fails alone: Pos >→>=: %s(%s), want Killed(TestV) (all tests run together)", r.Status, r.KilledBy)
 	}
 	// Fix only the function TestE (TestD and TestV do not change, so stage 2 could reuse
 	// Killed(TestV)).
@@ -233,7 +233,7 @@ func TestRunAloneCacheTogether(t *testing.T) {
 	fresh.cacheDir = ""
 	_, want := fresh.run()
 	if g, w := byName(cached)["Pos >→>="], byName(want)["Pos >→>="]; g.Status != w.Status || g.Status != Survived {
-		t.Errorf("TestE を直したあと: キャッシュあり %s(%s、使い回し %v)、--no-cache %s; want どちらも Survived",
+		t.Errorf("after fixing TestE: with the cache %s(%s, reused %v), with --no-cache %s; want Survived for both",
 			g.Status, g.KilledBy, g.Reused, w.Status)
 	}
 }
@@ -251,10 +251,10 @@ func TestRunAloneIsolatedFailureSource(t *testing.T) {
 		t.Errorf("Pos >→<: %s(%s), want Killed(TestB)", r.Status, r.KilledBy)
 	}
 	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"*"}) {
-		t.Errorf("Pos >→< の起動 %v, want [*](全テストを一緒に)", l)
+		t.Errorf("Pos >→< launches %v, want [*] (all tests together)", l)
 	}
 	if rep.RecordRuns != 0 || rep.AloneChecks != 0 {
-		t.Errorf("記録 %d 回、単独の確かめ %d 回, want 0 と 0", rep.RecordRuns, rep.AloneChecks)
+		t.Errorf("got %d recordings and %d alone checks, want 0 and 0", rep.RecordRuns, rep.AloneChecks)
 	}
 }
 
@@ -270,13 +270,13 @@ func TestRunAloneNoInfection(t *testing.T) {
 	cfg.NoInfection = true
 	rep, got := c.runConfig(cfg)
 	if r := byName(got)["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" || r.Narrowed {
-		t.Errorf("Pos >→<: %s(%s)、Narrowed %v, want Killed(TestB)、false", r.Status, r.KilledBy, r.Narrowed)
+		t.Errorf("Pos >→<: %s(%s), Narrowed %v, want Killed(TestB), false", r.Status, r.KilledBy, r.Narrowed)
 	}
 	if l := c.f.launches("Pos >→<"); !slices.Equal(l, []string{"TestA", "TestB"}) {
-		t.Errorf("Pos >→< の起動 %v, want [TestA TestB](全部を 1 本ずつ)", l)
+		t.Errorf("Pos >→< launches %v, want [TestA TestB] (all of them, one at a time)", l)
 	}
 	if rep.RecordRuns != 0 || rep.AloneChecks != 3 {
-		t.Errorf("記録 %d 回、単独の確かめ %d 回, want 0 と 3(テストごとに 1 回)", rep.RecordRuns, rep.AloneChecks)
+		t.Errorf("got %d recordings and %d alone checks, want 0 and 3 (one per test)", rep.RecordRuns, rep.AloneChecks)
 	}
 }
 

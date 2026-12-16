@@ -44,17 +44,17 @@ func TestText(t *testing.T) {
 	Text(&buf, "dir", rep)
 	out := buf.String()
 	for _, want := range []string{
-		"Killed       a.go:1:3 ROR < → <= (テスト 1 個)\n",
-		"Survived     a.go:2:3 ROR < → <= (テスト 2 個) [前回の結果]\n",
-		"Killed       a.go:3:3 ROR < → <= (全テスト)\n",
+		"Killed       a.go:1:3 ROR < → <= (tests: 1)\n",
+		"Survived     a.go:2:3 ROR < → <= (tests: 2) [reused]\n",
+		"Killed       a.go:3:3 ROR < → <= (all tests)\n",
 		"NoCoverage   a.go:4:3 ROR < → <=\n",
 		"CompileError a.go:5:3 ROR < → <= (cannot use x)\n",
 		// CompileError is not in the denominator, so 2 / 4 = 50%.
-		"ミュータント 5 個: Killed 2、Survived 1、Timeout 0、NoCoverage 1、CompileError 1、スコア 50.0%(CompileError を除く 4 個に対して)",
-		"ミュータントを有効にした実行 3 回、前回の結果を使ったミュータント 1 個",
+		"Mutants: 5 (Killed 2, Survived 1, Timeout 0, NoCoverage 1, CompileError 1). Score: 50.0% of 4 (excluding CompileError)",
+		"runs with a mutant active: 3, mutants reused from previous results: 1",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("出力に %q がありません:\n%s", want, out)
+			t.Errorf("output does not contain %q:\n%s", want, out)
 		}
 	}
 }
@@ -70,16 +70,16 @@ func TestTextOutsideDir(t *testing.T) {
 	}}}
 	var buf bytes.Buffer
 	Text(&buf, filepath.Join(root, "sub"), rep)
-	if want := "Survived     ../a.go:2:3 ROR < → <= (テスト 1 個)\n"; !strings.Contains(buf.String(), want) {
-		t.Errorf("出力に %q がありません:\n%s", want, buf.String())
+	if want := "Survived     ../a.go:2:3 ROR < → <= (tests: 1)\n"; !strings.Contains(buf.String(), want) {
+		t.Errorf("output does not contain %q:\n%s", want, buf.String())
 	}
 }
 
 func TestTextSince(t *testing.T) {
 	var buf bytes.Buffer
 	Text(&buf, "dir", &runner.Report{Since: "main", Total: 20})
-	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n"; got != want {
-		t.Errorf("出力 = %q, want %q", got, want)
+	if got, want := buf.String(), "--since main: none of the 20 mutants overlap the changes\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
 	}
 	// If the only changes are in files excluded by --exclude-files, the line with the number of
 	// excluded files is printed too (Text used to return after the line saying that no mutant
@@ -87,13 +87,13 @@ func TestTextSince(t *testing.T) {
 	// the changes).
 	buf.Reset()
 	Text(&buf, "dir", &runner.Report{Since: "main", Total: 20, ExcludedFiles: 1, ExcludedMutants: 2})
-	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n--exclude-files で外したファイル 1 個(ミュータント 2 個。判定せず、結果にも出していません)\n"; got != want {
-		t.Errorf("外したファイルだけ: 出力 = %q, want %q", got, want)
+	if got, want := buf.String(), "--since main: none of the 20 mutants overlap the changes\nFiles excluded by --exclude-files: 1 (mutants: 2; neither evaluated nor reported)\n"; got != want {
+		t.Errorf("only excluded files: output = %q, want %q", got, want)
 	}
 	buf.Reset()
 	Text(&buf, "dir", &runner.Report{Since: "main", Total: 20, Results: []runner.MutantResult{{Status: runner.Killed}}})
-	if !strings.HasPrefix(buf.String(), "--since main: 全体 20 個のうち、変更と交差する 1 個を判定しました\n") {
-		t.Errorf("出力 = %q", buf.String())
+	if !strings.HasPrefix(buf.String(), "--since main: of 20 mutants, evaluated the 1 that overlap the changes\n") {
+		t.Errorf("output = %q", buf.String())
 	}
 }
 
@@ -171,29 +171,29 @@ func checkSchema(t *testing.T, data []byte) int {
 		} `json:"testFiles"`
 	}
 	if err := json.Unmarshal(data, &r); err != nil {
-		t.Fatalf("JSON として読めません: %v\n%s", err, data)
+		t.Fatalf("invalid JSON: %v\n%s", err, data)
 	}
 	var raw map[string]json.RawMessage
 	_ = json.Unmarshal(data, &raw)
 	if string(raw["files"]) == "null" || r.Files == nil {
-		t.Fatalf("files はオブジェクトのはず: %s", raw["files"])
+		t.Fatalf("files must be an object: %s", raw["files"])
 	}
 	if r.SchemaVersion == nil || *r.SchemaVersion != "2" {
 		t.Errorf("schemaVersion = %v, want \"2\"", r.SchemaVersion)
 	}
 	if r.Thresholds == nil || r.Thresholds.High == nil || r.Thresholds.Low == nil ||
 		*r.Thresholds.Low < 0 || *r.Thresholds.High > 100 || *r.Thresholds.Low > *r.Thresholds.High {
-		t.Errorf("thresholds が正しくありません: %s", raw["thresholds"])
+		t.Errorf("invalid thresholds: %s", raw["thresholds"])
 	}
 	testIDs := map[string]bool{}
 	for key, tf := range r.TestFiles {
 		if tf == nil || tf.Tests == nil {
-			t.Errorf("testFiles[%q] に tests がありません", key)
+			t.Errorf("testFiles[%q] has no tests", key)
 			continue
 		}
 		for _, tt := range tf.Tests {
 			if tt.ID == nil || tt.Name == nil {
-				t.Errorf("testFiles[%q] のテストに id か name がありません", key)
+				t.Errorf("a test in testFiles[%q] has no id or name", key)
 				continue
 			}
 			testIDs[*tt.ID] = true
@@ -203,33 +203,33 @@ func checkSchema(t *testing.T, data []byte) int {
 	ids := map[string]bool{}
 	for name, f := range r.Files {
 		if strings.Contains(name, `\`) {
-			t.Errorf("ファイルのキーの区切りは / のはず: %q", name)
+			t.Errorf("file keys must use / as the separator: %q", name)
 		}
 		if f.Language == nil || f.Source == nil || f.Mutants == nil {
-			t.Errorf("files[%q] に language、source、mutants のどれかがありません", name)
+			t.Errorf("files[%q] lacks language, source or mutants", name)
 			continue
 		}
 		for _, m := range f.Mutants {
 			n++
 			if m.ID == nil || m.MutatorName == nil || m.Location == nil || m.Status == nil ||
 				m.Location.Start == nil || m.Location.End == nil {
-				t.Errorf("files[%q] のミュータントに必須の項目がありません", name)
+				t.Errorf("a mutant in files[%q] lacks a required field", name)
 				continue
 			}
 			if ids[*m.ID] {
-				t.Errorf("ミュータントの id が重なっています: %s", *m.ID)
+				t.Errorf("duplicate mutant id: %s", *m.ID)
 			}
 			ids[*m.ID] = true
 			if !slices.Contains(statuses, *m.Status) {
-				t.Errorf("status %q はスキーマにありません", *m.Status)
+				t.Errorf("status %q is not in the schema", *m.Status)
 			}
 			s, e := m.Location.Start, m.Location.End
 			if s.Line < 1 || s.Column < 1 || e.Line < s.Line || (e.Line == s.Line && e.Column <= s.Column) {
-				t.Errorf("location が正しくありません: %+v から %+v", *s, *e)
+				t.Errorf("invalid location: from %+v to %+v", *s, *e)
 			}
 			for _, id := range append(slices.Clone(m.CoveredBy), m.KilledBy...) {
 				if !testIDs[id] {
-					t.Errorf("テストの id %q が testFiles にありません", id)
+					t.Errorf("test id %q is not in testFiles", id)
 				}
 			}
 		}
@@ -249,7 +249,7 @@ func TestJSONCrossPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := checkSchema(t, buf.Bytes()); n != 4 {
-		t.Errorf("ミュータント %d 個, want 4", n)
+		t.Errorf("got %d mutants, want 4", n)
 	}
 	var got mteReport
 	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
@@ -257,7 +257,7 @@ func TestJSONCrossPackage(t *testing.T) {
 	}
 	m := got.Files["a.go"].Mutants[0]
 	if !slices.Equal(m.CoveredBy, []string{"example.com/p.TestA", "example.com/p/q.TestB"}) || !slices.Equal(m.KilledBy, []string{"example.com/p/q.TestB"}) {
-		t.Errorf("coveredBy = %q、killedBy = %q", m.CoveredBy, m.KilledBy)
+		t.Errorf("coveredBy = %q, killedBy = %q", m.CoveredBy, m.KilledBy)
 	}
 	p, q := got.TestFiles["example.com/p"], got.TestFiles["example.com/p/q"]
 	if len(got.TestFiles) != 2 || p == nil || !slices.Equal(p.Tests, []mteTest{{"example.com/p.TestA", "TestA"}}) ||
@@ -274,7 +274,7 @@ func TestJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := checkSchema(t, buf.Bytes()); n != 4 {
-		t.Errorf("ミュータント %d 個, want 4", n)
+		t.Errorf("got %d mutants, want 4", n)
 	}
 	var got mteReport
 	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
@@ -286,19 +286,19 @@ func TestJSON(t *testing.T) {
 	}
 	m := f.Mutants[0]
 	if m.ID != "k1" || m.Replacement != "<=" || m.Status != "Killed" || m.Description != "ROR: < → <=" {
-		t.Errorf("1 つ目のミュータント = %+v", m)
+		t.Errorf("first mutant = %+v", m)
 	}
 	if want := (mteLocation{Start: mtePosition{3, wantCol}, End: mtePosition{3, wantCol + 1}}); m.Location != want {
-		t.Errorf("location = %+v, want %+v(バイトの列は %d)", m.Location, want, rep.Results[0].Pos.Column)
+		t.Errorf("location = %+v, want %+v (byte column: %d)", m.Location, want, rep.Results[0].Pos.Column)
 	}
 	if !slices.Equal(m.CoveredBy, []string{"example.com/p.TestA", "example.com/p.TestB"}) || !slices.Equal(m.KilledBy, []string{"example.com/p.TestB"}) {
-		t.Errorf("coveredBy = %q、killedBy = %q", m.CoveredBy, m.KilledBy)
+		t.Errorf("coveredBy = %q, killedBy = %q", m.CoveredBy, m.KilledBy)
 	}
 	if f.Mutants[2].CoveredBy != nil || f.Mutants[3].StatusReason != "a: b, c" {
-		t.Errorf("NoCoverage と CompileError = %+v, %+v", f.Mutants[2], f.Mutants[3])
+		t.Errorf("NoCoverage and CompileError = %+v, %+v", f.Mutants[2], f.Mutants[3])
 	}
 	if got.Framework.Name != "gomutator" || got.Framework.Version != "1.2.3" || got.ProjectRoot != dir {
-		t.Errorf("framework = %+v、projectRoot = %q", got.Framework, got.ProjectRoot)
+		t.Errorf("framework = %+v, projectRoot = %q", got.Framework, got.ProjectRoot)
 	}
 	if tf := got.TestFiles["example.com/p"]; tf == nil || len(tf.Tests) != 2 || tf.Tests[0] != (mteTest{"example.com/p.TestA", "TestA"}) {
 		t.Errorf("testFiles = %+v", got.TestFiles)
@@ -333,7 +333,7 @@ func TestJSONTestFilesSorted(t *testing.T) {
 		}
 	}
 	if !slices.Equal(names, want) {
-		t.Errorf("testFiles のテスト = %q, want %q", names, want)
+		t.Errorf("tests in testFiles = %q, want %q", names, want)
 	}
 }
 
@@ -344,10 +344,10 @@ func TestJSONEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := checkSchema(t, buf.Bytes()); n != 0 {
-		t.Errorf("ミュータント %d 個, want 0", n)
+		t.Errorf("got %d mutants, want 0", n)
 	}
 	if strings.Contains(buf.String(), "testFiles") || !strings.Contains(buf.String(), `"files": {}`) {
-		t.Errorf("出力 = %s", buf.String())
+		t.Errorf("output = %s", buf.String())
 	}
 }
 
@@ -362,33 +362,33 @@ func TestGitHub(t *testing.T) {
 	want := []string{
 		// file= is relative to the root of the repository. Columns are counted in UTF-16 units.
 		"::warning file=sub/a.go,line=3,col=" + strconv.Itoa(wantCol) + ",endLine=3,endColumn=" + strconv.Itoa(wantCol+1) +
-			",title=gomutator Survived::ROR < → > が生き残りました(テスト 1 個がすべて通りました)",
+			",title=gomutator Survived::ROR < → > survived (1 test(s) ran and passed)",
 		"::warning file=sub/a.go,line=3,col=" + strconv.Itoa(wantCol) + ",endLine=3,endColumn=" + strconv.Itoa(wantCol+1) +
-			",title=gomutator NoCoverage::ROR < → >= は、どのテストも通らない位置にあります",
-		"::notice title=gomutator::ミュータント 4 個: Killed 1、Survived 1、Timeout 0、NoCoverage 1、CompileError 1、スコア 33.3%25(CompileError を除く 3 個に対して)",
-		"ビルド 1 回(カバレッジ用 1 回)、ミュータントを有効にした実行 2 回、前回の結果を使ったミュータント 0 個",
+			",title=gomutator NoCoverage::ROR < → >= is not covered by any test",
+		"::notice title=gomutator::Mutants: 4 (Killed 1, Survived 1, Timeout 0, NoCoverage 1, CompileError 1). Score: 33.3%25 of 3 (excluding CompileError)",
+		"Builds: 1 (for coverage: 1), runs with a mutant active: 2, mutants reused from previous results: 0",
 	}
 	if !slices.Equal(lines, want) {
-		t.Errorf("出力 =\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+		t.Errorf("output =\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }
 
 // TestStatsLineInfection checks that the numbers of infection recording runs and alone checks are
 // added to the statistics line only when there are any.
 func TestStatsLineInfection(t *testing.T) {
-	base := "ビルド 3 回(カバレッジ用 1 回)、ミュータントを有効にした実行 5 回、前回の結果を使ったミュータント 0 個"
+	base := "Builds: 3 (for coverage: 1), runs with a mutant active: 5, mutants reused from previous results: 0"
 	for _, tc := range []struct {
 		records, skips, checks int
 		want                   string
 	}{
 		{0, 0, 0, base},
-		{4, 0, 0, base + "、感染の記録 4 回"},
-		{4, 0, 2, base + "、感染の記録 4 回、単独の確かめ 2 回"},
-		{6, 2, 0, base + "、感染の記録 6 回(map の順を変えた回を 2 回省いた)"},
+		{4, 0, 0, base + ", infection recording runs: 4"},
+		{4, 0, 2, base + ", infection recording runs: 4, alone checks: 2"},
+		{6, 2, 0, base + ", infection recording runs: 6 (runs with varied map order skipped: 2)"},
 	} {
 		rep := &runner.Report{Builds: 3, CoverBuilds: 1, TestRuns: 5, RecordRuns: tc.records, RecordSkips: tc.skips, AloneChecks: tc.checks}
 		if got := statsLine(rep); got != tc.want {
-			t.Errorf("記録 %d 回、確かめ %d 回: %q, want %q", tc.records, tc.checks, got, tc.want)
+			t.Errorf("%d recording runs, %d alone checks: %q, want %q", tc.records, tc.checks, got, tc.want)
 		}
 	}
 }
@@ -407,7 +407,7 @@ func TestGitHubMultiline(t *testing.T) {
 		Mutant: instrument.Mutant{
 			Pos:     token.Position{Filename: path, Offset: start, Line: 4, Column: 2},
 			End:     token.Position{Filename: path, Offset: strings.Index(src, "2)") + 2, Line: 5, Column: 5},
-			Mutator: "STMT", Original: "文", Replacement: "削除",
+			Mutator: "STMT", Original: "statement", Replacement: "deleted",
 		},
 		Status: runner.Survived, Tests: []string{"TestF"},
 	}
@@ -415,9 +415,9 @@ func TestGitHubMultiline(t *testing.T) {
 	if err := GitHub(&buf, dir, "", &runner.Report{Results: []runner.MutantResult{r}}); err != nil {
 		t.Fatal(err)
 	}
-	want := "::warning file=a.go,line=4,endLine=5,title=gomutator Survived::STMT 文 → 削除 が生き残りました(テスト 1 個がすべて通りました)\n"
+	want := "::warning file=a.go,line=4,endLine=5,title=gomutator Survived::STMT statement → deleted survived (1 test(s) ran and passed)\n"
 	if got := strings.SplitAfter(buf.String(), "\n")[0]; got != want {
-		t.Errorf("1 行目 = %q, want %q", got, want)
+		t.Errorf("first line = %q, want %q", got, want)
 	}
 }
 
@@ -428,8 +428,8 @@ func TestGitHubSinceNone(t *testing.T) {
 	if err := GitHub(&buf, t.TempDir(), "", &runner.Report{Since: "main", Total: 20}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n"; got != want {
-		t.Errorf("出力 = %q, want %q", got, want)
+	if got, want := buf.String(), "--since main: none of the 20 mutants overlap the changes\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
 	}
 	// If the only changes are in files excluded by --exclude-files, the line with the number of
 	// excluded files is printed too.
@@ -437,8 +437,8 @@ func TestGitHubSinceNone(t *testing.T) {
 	if err := GitHub(&buf, t.TempDir(), "", &runner.Report{Since: "main", Total: 20, ExcludedFiles: 1, ExcludedMutants: 2}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := buf.String(), "--since main: 全体 20 個のうち、変更と交差するミュータントはありません\n--exclude-files で外したファイル 1 個(ミュータント 2 個。判定せず、結果にも出していません)\n"; got != want {
-		t.Errorf("外したファイルだけ: 出力 = %q, want %q", got, want)
+	if got, want := buf.String(), "--since main: none of the 20 mutants overlap the changes\nFiles excluded by --exclude-files: 1 (mutants: 2; neither evaluated nor reported)\n"; got != want {
+		t.Errorf("only excluded files: output = %q, want %q", got, want)
 	}
 }
 
@@ -456,7 +456,7 @@ func TestEscape(t *testing.T) {
 // verdicts are the same as in the text output.
 func TestJSONSample(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "sample"))
 	if err != nil {
@@ -471,7 +471,7 @@ func TestJSONSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := checkSchema(t, buf.Bytes()); n != 34 {
-		t.Errorf("ミュータント %d 個, want 34(testdata/sample/README.md)", n)
+		t.Errorf("got %d mutants, want 34 (testdata/sample/README.md)", n)
 	}
 	var got mteReport
 	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
@@ -482,7 +482,7 @@ func TestJSONSample(t *testing.T) {
 		count[m.Status]++
 	}
 	if count["Survived"] != 4 || count["Killed"] != 30 {
-		t.Errorf("判定ごとの数 = %v, want Survived 4、Killed 30", count)
+		t.Errorf("counts per status = %v, want Survived 4, Killed 30", count)
 	}
 }
 
@@ -503,18 +503,18 @@ func TestTextUninfected(t *testing.T) {
 	out := buf.String()
 	for _, want := range []string{
 		"Survived     a.go:3:",
-		" ROR < → > (テスト 1 個。記録では値が変わらない)",
-		"Survived 1 個のうち 1 個は、通るテストはあるが、記録した実行では、どのテストでも変異の場所の値が元と変わらなかったものです(遅いテストは実行せず、速いテストは実行して通りました。値を変える入力がテストにないか、その式が評価されていないかもしれません。map の順や時刻で値が変わる場所では、記録しなかった実行で変わることもあります)",
+		" ROR < → > (tests: 1; value unchanged while recording)",
+		"Survived: 1, of which 1 are covered by tests but had no test change the value at the mutation site in the recording runs (slow tests were not run; fast tests were run and passed). The tests may lack an input that changes the value, or the expression may never be evaluated. If the value at the site depends on map order or time, it may still change in runs that were not recorded.",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("出力に %q がありません:\n%s", want, out)
+			t.Errorf("output does not contain %q:\n%s", want, out)
 		}
 	}
 	// Without the mark, the count line is not printed.
 	buf.Reset()
 	Text(&buf, dir, &runner.Report{Results: wideResults(t, dir)})
-	if strings.Contains(buf.String(), "値が変わらない") || strings.Contains(buf.String(), "値が元と変わらなかった") {
-		t.Errorf("印がないのに出しました:\n%s", buf.String())
+	if strings.Contains(buf.String(), "value unchanged while recording") || strings.Contains(buf.String(), "had no test change the value") {
+		t.Errorf("printed without the mark:\n%s", buf.String())
 	}
 }
 
@@ -527,7 +527,7 @@ func TestJSONUninfected(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := checkSchema(t, buf.Bytes()); n != 4 {
-		t.Errorf("ミュータント %d 個, want 4", n)
+		t.Errorf("got %d mutants, want 4", n)
 	}
 	var got mteReport
 	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
@@ -538,7 +538,7 @@ func TestJSONUninfected(t *testing.T) {
 		t.Errorf("Survived = %+v", m)
 	}
 	if r := got.Files["a.go"].Mutants[0].StatusReason; r != "" {
-		t.Errorf("Killed の statusReason = %q", r)
+		t.Errorf("statusReason of Killed = %q", r)
 	}
 }
 
@@ -550,9 +550,9 @@ func TestGitHubUninfected(t *testing.T) {
 	if err := GitHub(&buf, dir, "", &runner.Report{Results: uninfectedResults(t, dir)}); err != nil {
 		t.Fatal(err)
 	}
-	want := ",title=gomutator Survived::ROR < → > が生き残りました(テスト 1 個が通りますが、記録した実行では、どのテストでも値が元と変わりませんでした。値を変える入力がテストにないか、その式が評価されていないかもしれません。map の順や時刻で値が変わる場所では、記録しなかった実行で変わることもあります)"
+	want := ",title=gomutator Survived::ROR < → > survived (covered by 1 test(s), but no test changed the value in the recording runs. The tests may lack an input that changes the value, or the expression may never be evaluated. If the value at the site depends on map order or time, it may still change in runs that were not recorded.)"
 	if !strings.Contains(buf.String(), want) {
-		t.Errorf("出力に %q がありません:\n%s", want, buf.String())
+		t.Errorf("output does not contain %q:\n%s", want, buf.String())
 	}
 }
 
@@ -568,14 +568,14 @@ func TestNarrowedSurvived(t *testing.T) {
 	if err := GitHub(&gh, dir, "", rep); err != nil {
 		t.Fatal(err)
 	}
-	want := "ROR < → > が生き残りました(テスト 1 個のうち、記録で値が変わったものと速いものを実行して、どれも通りました。ほかは記録で値が変わらなかったので実行していません)"
+	want := "ROR < → > survived (covered by 1 test(s); only the fast tests and those that changed the value in the recording runs were run, and all of them passed. The others did not change the value in the recording runs, so they were not run)"
 	if !strings.Contains(gh.String(), want) {
-		t.Errorf("GitHub の出力に %q がありません:\n%s", want, gh.String())
+		t.Errorf("GitHub output does not contain %q:\n%s", want, gh.String())
 	}
 	var txt bytes.Buffer
 	Text(&txt, dir, rep)
-	if want := " ROR < → > (テスト 1 個。値が変わるものと速いものだけ実行)"; !strings.Contains(txt.String(), want) {
-		t.Errorf("テキストの出力に %q がありません:\n%s", want, txt.String())
+	if want := " ROR < → > (tests: 1; only infected and fast tests were run)"; !strings.Contains(txt.String(), want) {
+		t.Errorf("text output does not contain %q:\n%s", want, txt.String())
 	}
 	var js bytes.Buffer
 	if err := JSON(&js, dir, rep, "1.2.3"); err != nil {
@@ -597,7 +597,7 @@ func TestTextDryRun(t *testing.T) {
 		return runner.MutantResult{
 			Mutant: instrument.Mutant{
 				PkgPath: pkg, Pos: token.Position{Filename: filepath.Join("dir", file), Line: line, Column: 2},
-				Mutator: mutator, Original: "文", Replacement: "削除",
+				Mutator: mutator, Original: "statement", Replacement: "deleted",
 			},
 			Status: runner.Pending,
 		}
@@ -611,30 +611,30 @@ func TestTextDryRun(t *testing.T) {
 	Text(&buf, "dir", rep)
 	out := buf.String()
 	for _, want := range []string{
-		"Pending      a.go:1:2 STMT 文 → 削除\n",
-		"Pending      b/b.go:3:2 STMT 文 → 削除\n",
-		"dry-run: 判定するミュータント 3 個(ROR 1、AOR 0、COND 0、STMT 2、ZERO 0)。ビルドもテストもしていません\n",
-		"  example.com/a 2 個\n  example.com/b 1 個\n",
+		"Pending      a.go:1:2 STMT statement → deleted\n",
+		"Pending      b/b.go:3:2 STMT statement → deleted\n",
+		"dry-run: mutants to evaluate: 3 (ROR 1, AOR 0, COND 0, STMT 2, ZERO 0). Nothing was built or tested\n",
+		"  example.com/a: 2\n  example.com/b: 1\n",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("出力に %q がありません:\n%s", want, out)
+			t.Errorf("output does not contain %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "スコア") {
-		t.Errorf("dry-run にスコアを出しました:\n%s", out)
+	if strings.Contains(out, "Score:") {
+		t.Errorf("dry-run printed a score:\n%s", out)
 	}
 
 	// Together with --since.
 	buf.Reset()
 	rep.Since, rep.Total = "main", 10
 	Text(&buf, "dir", rep)
-	if !strings.HasPrefix(buf.String(), "--since main: 全体 10 個のうち、変更と交差するのは 3 個です\n") {
-		t.Errorf("出力 = %q", buf.String())
+	if !strings.HasPrefix(buf.String(), "--since main: of 10 mutants, 3 overlap the changes\n") {
+		t.Errorf("output = %q", buf.String())
 	}
 	buf.Reset()
 	Text(&buf, "dir", &runner.Report{DryRun: true, Since: "main", Total: 10})
-	if got, want := buf.String(), "--since main: 全体 10 個のうち、変更と交差するミュータントはありません\n"; got != want {
-		t.Errorf("出力 = %q, want %q", got, want)
+	if got, want := buf.String(), "--since main: none of the 10 mutants overlap the changes\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
 	}
 }
 
@@ -652,7 +652,7 @@ func TestJSONDryRun(t *testing.T) {
 	}
 	checkSchema(t, buf.Bytes())
 	if n := strings.Count(buf.String(), `"status": "Pending"`); n != len(results) {
-		t.Errorf("Pending の数 = %d, want %d:\n%s", n, len(results), buf.String())
+		t.Errorf("got %d Pending, want %d:\n%s", n, len(results), buf.String())
 	}
 }
 
@@ -663,23 +663,23 @@ func TestTextIgnored(t *testing.T) {
 		return runner.MutantResult{
 			Mutant: instrument.Mutant{
 				Pos:     token.Position{Filename: filepath.Join("dir", "a.go"), Line: line, Column: 2},
-				Mutator: "STMT", Original: "文", Replacement: "削除",
+				Mutator: "STMT", Original: "statement", Replacement: "deleted",
 			},
 			Status: st, Reason: reason, Tests: []string{"TestA"},
 		}
 	}
-	ig := mk(2, runner.Ignored, "ログは確かめない")
+	ig := mk(2, runner.Ignored, "logging is not checked")
 	ig.Tests = nil
 	rep := &runner.Report{Results: []runner.MutantResult{mk(1, runner.Killed, ""), ig}}
 	var buf bytes.Buffer
 	Text(&buf, "dir", rep)
 	out := buf.String()
 	for _, want := range []string{
-		"Ignored      a.go:2:2 STMT 文 → 削除 (注釈: ログは確かめない)\n",
-		"ミュータント 2 個: Killed 1、Survived 0、Timeout 0、NoCoverage 0、CompileError 0、Ignored 1、スコア 100.0%(CompileError と Ignored を除く 1 個に対して)",
+		"Ignored      a.go:2:2 STMT statement → deleted (directive: logging is not checked)\n",
+		"Mutants: 2 (Killed 1, Survived 0, Timeout 0, NoCoverage 0, CompileError 0, Ignored 1). Score: 100.0% of 1 (excluding CompileError and Ignored)",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("出力に %q がありません:\n%s", want, out)
+			t.Errorf("output does not contain %q:\n%s", want, out)
 		}
 	}
 
@@ -689,15 +689,15 @@ func TestTextIgnored(t *testing.T) {
 	buf.Reset()
 	rep.Since, rep.Total = "main", 9
 	Text(&buf, "dir", rep)
-	if want := "--since main: 全体 9 個のうち、変更と交差するのは 2 個で、1 個を判定しました(Ignored の 1 個は判定していません)\n"; !strings.HasPrefix(buf.String(), want) {
-		t.Errorf("出力 = %q, want %q で始まる", buf.String(), want)
+	if want := "--since main: of 9 mutants, 2 overlap the changes and 1 were evaluated (1 Ignored were not)\n"; !strings.HasPrefix(buf.String(), want) {
+		t.Errorf("output = %q, want prefix %q", buf.String(), want)
 	}
 	only := *rep
 	only.Results = rep.Results[1:] // only the ignored one
 	buf.Reset()
 	Text(&buf, "dir", &only)
-	if want := "--since main: 全体 9 個のうち、変更と交差するのは 1 個で、0 個を判定しました(Ignored の 1 個は判定していません)\n"; !strings.HasPrefix(buf.String(), want) {
-		t.Errorf("止めたものだけ: 出力 = %q, want %q で始まる", buf.String(), want)
+	if want := "--since main: of 9 mutants, 1 overlap the changes and 0 were evaluated (1 Ignored were not)\n"; !strings.HasPrefix(buf.String(), want) {
+		t.Errorf("only ignored: output = %q, want prefix %q", buf.String(), want)
 	}
 
 	// dry-run: the number of ignored mutants is added after the number to evaluate.
@@ -706,8 +706,8 @@ func TestTextIgnored(t *testing.T) {
 	rep.DryRun = true
 	rep.Results[0].Status, rep.Results[0].Tests = runner.Pending, nil
 	Text(&buf, "dir", rep)
-	if want := "dry-run: 判定するミュータント 1 個(ROR 0、AOR 0、COND 0、STMT 1、ZERO 0)。ほかに止めたもの 1 個(注釈 1 個)。ビルドもテストもしていません\n"; !strings.Contains(buf.String(), want) {
-		t.Errorf("出力に %q がありません:\n%s", want, buf.String())
+	if want := "dry-run: mutants to evaluate: 1 (ROR 0, AOR 0, COND 0, STMT 1, ZERO 0); also ignored: 1 (directives 1). Nothing was built or tested\n"; !strings.Contains(buf.String(), want) {
+		t.Errorf("output does not contain %q:\n%s", want, buf.String())
 	}
 }
 
@@ -716,15 +716,15 @@ func TestTextIgnored(t *testing.T) {
 func TestJSONIgnored(t *testing.T) {
 	dir := t.TempDir()
 	results := wideResults(t, dir)[:1]
-	results[0].Status, results[0].Tests, results[0].KilledBy, results[0].Reason = runner.Ignored, nil, "", "表の値"
+	results[0].Status, results[0].Tests, results[0].KilledBy, results[0].Reason = runner.Ignored, nil, "", "table value"
 	var buf bytes.Buffer
 	if err := JSON(&buf, dir, &runner.Report{Results: results}, "test"); err != nil {
 		t.Fatal(err)
 	}
 	checkSchema(t, buf.Bytes())
-	for _, want := range []string{`"status": "Ignored"`, `"statusReason": "表の値"`} {
+	for _, want := range []string{`"status": "Ignored"`, `"statusReason": "table value"`} {
 		if !strings.Contains(buf.String(), want) {
-			t.Errorf("JSON に %s がありません:\n%s", want, buf.String())
+			t.Errorf("JSON does not contain %s:\n%s", want, buf.String())
 		}
 	}
 }
@@ -734,13 +734,13 @@ func TestJSONIgnored(t *testing.T) {
 func TestGitHubIgnored(t *testing.T) {
 	dir := t.TempDir()
 	results := wideResults(t, dir)[:1]
-	results[0].Status, results[0].Reason = runner.Ignored, "表の値"
+	results[0].Status, results[0].Reason = runner.Ignored, "table value"
 	var buf bytes.Buffer
 	if err := GitHub(&buf, dir, "", &runner.Report{Results: results}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(buf.String(), "::warning") || !strings.Contains(buf.String(), "Ignored 1") {
-		t.Errorf("出力 = %q", buf.String())
+		t.Errorf("output = %q", buf.String())
 	}
 }
 
@@ -759,13 +759,13 @@ func skippedCallResult(t *testing.T, dir string) runner.MutantResult {
 func TestSkippedCallsAllFormats(t *testing.T) {
 	dir := t.TempDir()
 	rep := &runner.Report{Results: []runner.MutantResult{skippedCallResult(t, dir)}}
-	line := "Ignored のうち 1 個は、--skip-calls で STMT の判定から外したログなどの呼び出しの文です(判定するときは --skip-calls none)"
+	line := "Ignored by --skip-calls: 1 (statements that only make a call such as logging, not evaluated by STMT; use --skip-calls none to evaluate them)"
 
 	var buf bytes.Buffer
 	Text(&buf, dir, rep)
 	for _, want := range []string{" (--skip-calls: log.Println)\n", line + "\n"} {
 		if !strings.Contains(buf.String(), want) {
-			t.Errorf("text に %q がありません:\n%s", want, buf.String())
+			t.Errorf("text does not contain %q:\n%s", want, buf.String())
 		}
 	}
 
@@ -774,9 +774,9 @@ func TestSkippedCallsAllFormats(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkSchema(t, buf.Bytes())
-	for _, want := range []string{`"status": "Ignored"`, `"statusReason": "--skip-calls で外した、log.Println を呼ぶだけの文(STMT を判定していない)"`} {
+	for _, want := range []string{`"status": "Ignored"`, `"statusReason": "statement that only calls log.Println, skipped by --skip-calls (STMT was not evaluated)"`} {
 		if !strings.Contains(buf.String(), want) {
-			t.Errorf("json に %s がありません:\n%s", want, buf.String())
+			t.Errorf("json does not contain %s:\n%s", want, buf.String())
 		}
 	}
 
@@ -785,17 +785,17 @@ func TestSkippedCallsAllFormats(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(buf.String(), line+"\n") || strings.Contains(buf.String(), "::warning") {
-		t.Errorf("github に数の行がないか、アノテーションがあります:\n%s", buf.String())
+		t.Errorf("github has no count line, or has an annotation:\n%s", buf.String())
 	}
 
 	// The count line of a dry run counts directives and --skip-calls separately.
 	buf.Reset()
 	ann := skippedCallResult(t, dir)
-	ann.SkippedCall, ann.Reason = "", "表の値"
+	ann.SkippedCall, ann.Reason = "", "table value"
 	rep = &runner.Report{DryRun: true, Results: []runner.MutantResult{rep.Results[0], ann}}
 	Text(&buf, dir, rep)
-	if want := "ほかに止めたもの 2 個(注釈 1 個、--skip-calls 1 個)"; !strings.Contains(buf.String(), want) {
-		t.Errorf("dry-run の text に %q がありません:\n%s", want, buf.String())
+	if want := "also ignored: 2 (directives 1, --skip-calls 1)"; !strings.Contains(buf.String(), want) {
+		t.Errorf("dry-run text does not contain %q:\n%s", want, buf.String())
 	}
 }
 
@@ -804,19 +804,19 @@ func TestSkippedCallsAllFormats(t *testing.T) {
 // broad gets noticed). Nothing is printed if nothing was excluded.
 func TestExcludedFilesLine(t *testing.T) {
 	dir := t.TempDir()
-	line := "--exclude-files で外したファイル 2 個(ミュータント 7 個。判定せず、結果にも出していません)\n"
+	line := "Files excluded by --exclude-files: 2 (mutants: 7; neither evaluated nor reported)\n"
 	for _, dry := range []bool{false, true} {
 		rep := &runner.Report{DryRun: dry, ExcludedFiles: 2, ExcludedMutants: 7}
 		var buf bytes.Buffer
 		Text(&buf, dir, rep)
 		if !strings.Contains(buf.String(), line) {
-			t.Errorf("dry-run %v: text に %q がありません:\n%s", dry, line, buf.String())
+			t.Errorf("dry-run %v: text does not contain %q:\n%s", dry, line, buf.String())
 		}
 		rep.ExcludedFiles, rep.ExcludedMutants = 0, 0
 		buf.Reset()
 		Text(&buf, dir, rep)
 		if strings.Contains(buf.String(), "--exclude-files") {
-			t.Errorf("dry-run %v: 外したものがないのに出しました:\n%s", dry, buf.String())
+			t.Errorf("dry-run %v: printed although nothing was excluded:\n%s", dry, buf.String())
 		}
 	}
 	var buf bytes.Buffer
@@ -824,6 +824,6 @@ func TestExcludedFilesLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(buf.String(), line) {
-		t.Errorf("github に %q がありません:\n%s", line, buf.String())
+		t.Errorf("github does not contain %q:\n%s", line, buf.String())
 	}
 }

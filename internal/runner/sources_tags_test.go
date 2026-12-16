@@ -39,11 +39,11 @@ func TestSourcesForBuildConstraints(t *testing.T) {
 	}}
 	got := slices.Sorted(maps.Keys(sourcesFor(pkgs, deps, false).byPath))
 	if want := []string{"example.com/a", "example.com/c", "example.com/d"}; !slices.Equal(got, want) {
-		t.Errorf("テスト元 = %v, want %v", got, want)
+		t.Errorf("test sources = %v, want %v", got, want)
 	}
 	got = slices.Sorted(maps.Keys(sourcesFor(pkgs, depSums{}, false).byPath))
 	if want := []string{"example.com/a", "example.com/b", "example.com/c", "example.com/d"}; !slices.Equal(got, want) {
-		t.Errorf("go list の結果がないときのテスト元 = %v, want %v", got, want)
+		t.Errorf("test sources without go list results = %v, want %v", got, want)
 	}
 }
 
@@ -67,19 +67,19 @@ var tagsModule = map[string]string{
 // and appears exactly once, also in runs that reuse previous results.
 func TestRunBuildConstraintsReal(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	parallelRun(t)
 	dir := t.TempDir()
 	writeModule(t, dir, tagsModule)
-	warning := "example.com/tg/integ のテストファイルは、今のビルドの設定(GOFLAGS の -tags、GOOS など)ですべて外れるので、テストのないパッケージとして判定します(タグの付いたテストを使うなら、GOFLAGS=-tags=… を付けて実行してください)"
+	warning := "example.com/tg/integ: all test files are excluded by the current build settings (-tags in GOFLAGS, GOOS and so on), so the package is evaluated as one without tests (to use the tagged tests, run with GOFLAGS=-tags=…)"
 	for _, c := range []struct {
 		name  string
 		cache string
 	}{
-		{"キャッシュあり", filepath.Join(dir, ".gomutator")},
-		{"キャッシュあり(使い回す回)", filepath.Join(dir, ".gomutator")},
-		{"キャッシュなし", ""},
+		{"with cache", filepath.Join(dir, ".gomutator")},
+		{"with cache (reusing run)", filepath.Join(dir, ".gomutator")},
+		{"without cache", ""},
 	} {
 		rep, err := Run(context.Background(), Config{Parallel: testParallel, Dir: dir, CacheDir: c.cache})
 		if err != nil {
@@ -89,7 +89,7 @@ func TestRunBuildConstraintsReal(t *testing.T) {
 		for _, r := range rep.Results {
 			switch {
 			case r.PkgPath == "example.com/tg/integ" && r.Status != NoCoverage:
-				t.Errorf("%s: integ の %s %s→%s が %v, want NoCoverage", c.name, r.Mutator, r.Original, r.Replacement, r.Status)
+				t.Errorf("%s: integ %s %s→%s is %v, want NoCoverage", c.name, r.Mutator, r.Original, r.Replacement, r.Status)
 			case r.PkgPath == "example.com/tg/integ":
 				integ++
 			case r.Status == Killed:
@@ -97,10 +97,10 @@ func TestRunBuildConstraintsReal(t *testing.T) {
 			}
 		}
 		if integ == 0 || killed == 0 {
-			t.Errorf("%s: integ の NoCoverage %d 個、a の Killed %d 個; want どちらも 1 個以上", c.name, integ, killed)
+			t.Errorf("%s: NoCoverage in integ %d, Killed in a %d; want at least 1 of each", c.name, integ, killed)
 		}
 		if n := slices.Index(rep.Warnings, warning); n < 0 || slices.Index(rep.Warnings[n+1:], warning) >= 0 {
-			t.Errorf("%s: 警告 = %q, want %q を 1 度", c.name, rep.Warnings, warning)
+			t.Errorf("%s: warnings = %q, want %q exactly once", c.name, rep.Warnings, warning)
 		}
 	}
 }
@@ -156,11 +156,11 @@ func TestRunTestHashesBuildConstraints(t *testing.T) {
 	c.f.list = memoList(realToolchain{}.listDeps)
 	_, got := c.run()
 	if len(got) == 0 {
-		t.Fatal("ミュータントがありません")
+		t.Fatal("no mutants")
 	}
 	for _, r := range got {
 		if r.Status != Survived {
-			t.Fatalf("1 回目: %s %s→%s が %v, want Survived(TestPos は何も確かめない)", r.Mutator, r.Original, r.Replacement, r.Status)
+			t.Fatalf("first run: %s %s→%s is %v, want Survived (TestPos checks nothing)", r.Mutator, r.Original, r.Replacement, r.Status)
 		}
 	}
 	// Rewrite the TestPos in use so that it checks Pos.
@@ -169,14 +169,14 @@ func TestRunTestHashesBuildConstraints(t *testing.T) {
 	_, got = c.run()
 	for _, r := range got {
 		if r.Status != Killed || r.Reused {
-			t.Errorf("TestPos を書き換えたあと: %s %s→%s が %v(使い回し %v), want 実行し直して Killed", r.Mutator, r.Original, r.Replacement, r.Status, r.Reused)
+			t.Errorf("after rewriting TestPos: %s %s→%s is %v (reused %v), want Killed from a new run", r.Mutator, r.Original, r.Replacement, r.Status, r.Reused)
 		}
 	}
 	c.edit("b_off_test.go", "t.Fatal(\"Pos\")", "t.Fatal(\"Pos!\")")
 	_, got = c.run()
 	for _, r := range got {
 		if r.Status != Killed || !r.Reused {
-			t.Errorf("外れる b_off_test.go を変えたあと: %s %s→%s が %v(使い回し %v), want 前回の Killed を使い回す", r.Mutator, r.Original, r.Replacement, r.Status, r.Reused)
+			t.Errorf("after changing the excluded b_off_test.go: %s %s→%s is %v (reused %v), want the previous Killed reused", r.Mutator, r.Original, r.Replacement, r.Status, r.Reused)
 		}
 	}
 }
@@ -201,7 +201,7 @@ func TestRunIgnoredBrokenTestFile(t *testing.T) {
 		"example.com/ib/ok": {{name: "TestPos", covers: []string{"Pos"}}},
 	})
 	c.f.list = memoList(realToolchain{}.listDeps)
-	for _, step := range []string{"1 回目", "2 回目(使い回す回)"} {
+	for _, step := range []string{"first run", "second run (reusing run)"} {
 		rep, err := Run(context.Background(), c.config())
 		if err != nil {
 			t.Fatalf("%s: %v", step, err)
@@ -214,11 +214,11 @@ func TestRunIgnoredBrokenTestFile(t *testing.T) {
 			case r.PkgPath == "example.com/ib/only" && r.Status == NoCoverage:
 				only++
 			default:
-				t.Errorf("%s: %s の %s %s→%s が %v", step, r.PkgPath, r.Mutator, r.Original, r.Replacement, r.Status)
+				t.Errorf("%s: %s: %s %s→%s is %v", step, r.PkgPath, r.Mutator, r.Original, r.Replacement, r.Status)
 			}
 		}
 		if ok == 0 || only == 0 {
-			t.Errorf("%s: ok の Killed %d 個、only の NoCoverage %d 個; want どちらも 1 個以上", step, ok, only)
+			t.Errorf("%s: Killed in ok %d, NoCoverage in only %d; want at least 1 of each", step, ok, only)
 		}
 	}
 }
@@ -244,11 +244,11 @@ func TestRunConstrainedWarningSince(t *testing.T) {
 		}
 	}
 	c.f.list = memoList(realToolchain{}.listDeps)
-	warning := "example.com/sample/integ のテストファイルは、今のビルドの設定(GOFLAGS の -tags、GOOS など)ですべて外れるので、テストのないパッケージとして判定します(タグの付いたテストを使うなら、GOFLAGS=-tags=… を付けて実行してください)"
+	warning := "example.com/sample/integ: all test files are excluded by the current build settings (-tags in GOFLAGS, GOOS and so on), so the package is evaluated as one without tests (to use the tagged tests, run with GOFLAGS=-tags=…)"
 	if rep := c.since("HEAD"); slices.Contains(rep.Warnings, warning) {
-		t.Errorf("--since(integ は変えていない): 警告 = %q, want integ の警告なし", rep.Warnings)
+		t.Errorf("--since (integ unchanged): warnings = %q, want none for integ", rep.Warnings)
 	}
 	if rep, _ := c.run(); !slices.Contains(rep.Warnings, warning) {
-		t.Errorf("--since なし: 警告 = %q, want %q を含む", rep.Warnings, warning)
+		t.Errorf("without --since: warnings = %q, want %q among them", rep.Warnings, warning)
 	}
 }

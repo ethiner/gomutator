@@ -24,12 +24,12 @@ func TestRunEscapedGrandchild(t *testing.T) {
 		t.Fatalf("err = %v\n%s", err, out)
 	}
 	if elapsed > 30*time.Second {
-		t.Errorf("%v かかりました。読み切りの上限で戻っていません", elapsed)
+		t.Errorf("took %v; did not return at the drain limit", elapsed)
 	}
 	if g.Gone(t, 0) {
-		t.Errorf("setsid した孫(PID %d)が止まっています。テストの前提が崩れています", g.PID())
+		t.Errorf("the grandchild that called setsid (PID %d) is gone; the premise of this test no longer holds", g.PID())
 	}
 	if !strings.Contains(out, "child\n") {
-		t.Errorf("子の出力が読めていません: %q", out)
+		t.Errorf("the output of the child was not read: %q", out)
 	}
 }

@@ -68,12 +68,12 @@ func TestRunCrossPackageWrapBroken(t *testing.T) {
 	cfg.CrossPackage = true
 	rep, got := c.runConfig(cfg)
 	for _, w := range rep.Warnings {
-		if strings.Contains(w, "変異なしの単独の実行でも失敗しました") || strings.Contains(w, "変異なしの実行で失敗しました") {
-			t.Errorf("誤った警告: %q", w)
+		if strings.Contains(w, "failed both while recording infection and when run alone with no mutant active") || strings.Contains(w, "failed in the baseline run") {
+			t.Errorf("false warning: %q", w)
 		}
 	}
-	if !slices.ContainsFunc(rep.Warnings, func(w string) bool { return strings.Contains(w, "包まずにビルドし直しました") }) {
-		t.Errorf("包みを外した警告がありません: %q", rep.Warnings)
+	if !slices.ContainsFunc(rep.Warnings, func(w string) bool { return strings.Contains(w, "rebuilt without wrapping") }) {
+		t.Errorf("no warning about removing the wrapping: %q", rep.Warnings)
 	}
 	g := byName(got)
 	for name, want := range map[string]Status{"Pos >→>=": Survived, "Pos >→<": Killed} {
@@ -81,7 +81,7 @@ func TestRunCrossPackageWrapBroken(t *testing.T) {
 			t.Errorf("%s = %v, want %v", name, r.Status, want)
 		}
 		if l := c.f.launches(name); !slices.Equal(l, []string{"TestSign"}) {
-			t.Errorf("%s の起動 = %q, want [TestSign]", name, l)
+			t.Errorf("%s: launches = %q, want [TestSign]", name, l)
 		}
 	}
 }
@@ -124,7 +124,7 @@ func TestB(t *testing.T) {
 	_, got := c.runConfig(cfg)
 	r := byName(got)["Pos >→>="]
 	if r.Status != Survived || !r.Narrowed || !r.Uninfected || !slices.Equal(r.Tests, []string{"TestB"}) {
-		t.Errorf("Pos >→>= = %v、Narrowed %v、Uninfected %v、Tests %q, want Survived、印 2 つ、[TestB]", r.Status, r.Narrowed, r.Uninfected, r.Tests)
+		t.Errorf("Pos >→>= = %v, Narrowed %v, Uninfected %v, Tests %q, want Survived, both marks, [TestB]", r.Status, r.Narrowed, r.Uninfected, r.Tests)
 	}
 }
 
@@ -142,25 +142,25 @@ func TestRunNoInfectionHidesUninfected(t *testing.T) {
 	c := newFakeEnv(t, infModule, world)
 	_, got := c.run()
 	if r := byName(got)["Pos >→>="]; r.Status != Survived || !r.Uninfected || r.Narrowed {
-		t.Fatalf("1 回目: %s、Uninfected %v、Narrowed %v; want Survived、true、false", r.Status, r.Uninfected, r.Narrowed)
+		t.Fatalf("first run: %s, Uninfected %v, Narrowed %v; want Survived, true, false", r.Status, r.Uninfected, r.Narrowed)
 	}
 	cfg := c.config()
 	cfg.NoInfection = true
 	_, got = c.runConfig(cfg)
 	for name, r := range byName(got) {
 		if r.Uninfected {
-			t.Errorf("--no-infection の回: %s に Uninfected があります(%s、使い回し %v)", name, r.Status, r.Reused)
+			t.Errorf("--no-infection run: %s has Uninfected set (%s, reused %v)", name, r.Status, r.Reused)
 		}
 	}
 	if r := byName(got)["Pos >→>="]; r.Status != Survived {
-		t.Errorf("--no-infection の回: Pos >→>= = %s, want Survived", r.Status)
+		t.Errorf("--no-infection run: Pos >→>= = %s, want Survived", r.Status)
 	}
 	c.f.takeRuns()
 	_, got = c.run()
 	if r := byName(got)["Pos >→>="]; r.Status != Survived || !r.Uninfected || !r.Reused {
-		t.Errorf("既定に戻した回: %s、Uninfected %v、使い回し %v; want Survived、true、true", r.Status, r.Uninfected, r.Reused)
+		t.Errorf("back to the default: %s, Uninfected %v, reused %v; want Survived, true, true", r.Status, r.Uninfected, r.Reused)
 	}
 	if runs := c.f.takeRuns(); len(runs) != 0 {
-		t.Errorf("既定に戻した回で起動しました: %q", runs)
+		t.Errorf("back to the default: unexpected launches: %q", runs)
 	}
 }

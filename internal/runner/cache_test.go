@@ -88,7 +88,7 @@ func editFile(t *testing.T, dir, name, old, new string) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(b), old) {
-		t.Fatalf("%s に %q がありません", name, old)
+		t.Fatalf("%s does not contain %q", name, old)
 	}
 	if err := os.WriteFile(path, []byte(strings.Replace(string(b), old, new, 1)), 0o644); err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func editFile(t *testing.T, dir, name, old, new string) {
 func expectRuns(t *testing.T, step string, rep *Report, builds, coverBuilds, runs int) {
 	t.Helper()
 	if rep.Builds != builds || rep.CoverBuilds != coverBuilds || rep.TestRuns != runs {
-		t.Errorf("%s: ビルド %d 回(カバレッジ用 %d 回)、実行 %d 回; want %d、%d、%d",
+		t.Errorf("%s: builds %d (for coverage %d), runs %d; want %d, %d, %d",
 			step, rep.Builds, rep.CoverBuilds, rep.TestRuns, builds, coverBuilds, runs)
 	}
 }
@@ -109,12 +109,12 @@ func expectRuns(t *testing.T, step string, rep *Report, builds, coverBuilds, run
 func sameStatus(t *testing.T, step string, want, got map[string]MutantResult, changed ...string) {
 	t.Helper()
 	if len(want) != len(got) {
-		t.Errorf("%s: ミュータントの数 = %d, want %d", step, len(got), len(want))
+		t.Errorf("%s: got %d mutants, want %d", step, len(got), len(want))
 	}
 	for k, w := range want {
 		g, ok := got[k]
 		if !ok {
-			t.Errorf("%s: %s %s がありません", step, w.Scope, key(w))
+			t.Errorf("%s: %s %s is missing", step, w.Scope, key(w))
 			continue
 		}
 		skip := false
@@ -151,7 +151,7 @@ var chainModule = map[string]string{
 
 import "example.com/dd/b"
 
-// Fit は、n と d の上限の 2 倍の小さいほうが 100 を超えるときだけ Other まで進みます。
+// Fit reaches Other only when the smaller of n and twice the limit of d exceeds 100.
 func Fit(n int) bool {
 	if b.Clamp(n) > 100 {
 		return Other(n)
@@ -172,7 +172,7 @@ import (
 func TestFit(t *testing.T) {
 	helper.Check(t, !Fit(1))
 	if Fit(500) {
-		t.Log("Other まで進んだ")
+		t.Log("reached Other")
 	}
 }
 `,
@@ -199,7 +199,7 @@ func Limit() int { return 10 }
 
 func Unit() string { return unit }
 `,
-	"d/unit.txt": "個",
+	"d/unit.txt": "pcs",
 	"d/d_test.go": `package d
 
 import "testing"
@@ -231,7 +231,7 @@ import "testing"
 
 func Fail(t *testing.T) {
 	t.Helper()
-	t.Fatal("失敗")
+	t.Fatal("failed")
 }
 `,
 }
@@ -245,7 +245,7 @@ var replaceModule = map[string]string{
 
 import "example.com/lib"
 
-// Fit は、n と lib の上限の小さいほうが 100 を超えるときだけ Other まで進みます。
+// Fit reaches Other only when the smaller of n and the limit of lib exceeds 100.
 func Fit(n int) bool {
 	if lib.Clamp(n) > 100 {
 		return Other(n)
@@ -266,7 +266,7 @@ import (
 func TestFit(t *testing.T) {
 	check.True(t, !Fit(1))
 	if Fit(500) {
-		t.Log("Other まで進んだ")
+		t.Log("reached Other")
 	}
 }
 `,
@@ -288,7 +288,7 @@ import "testing"
 func True(t *testing.T, ok bool) {
 	t.Helper()
 	if !ok {
-		t.Fatal("失敗")
+		t.Fatal("failed")
 	}
 }
 `,
@@ -304,7 +304,7 @@ var workspaceModule = map[string]string{
 
 import "example.com/b"
 
-// Fit は、n と b の上限の小さいほうが 100 を超えるときだけ Other まで進みます。
+// Fit reaches Other only when the smaller of n and the limit of b exceeds 100.
 func Fit(n int) bool {
 	if b.Clamp(n) > 100 {
 		return Other(n)
@@ -320,7 +320,7 @@ import "testing"
 
 func TestFit(t *testing.T) {
 	if Fit(1) || Fit(500) {
-		t.Log("Other まで進んだ")
+		t.Log("reached Other")
 	}
 }
 `,
@@ -372,7 +372,7 @@ import "testing"
 func Check(t *testing.T, ok bool) {
 	t.Helper()
 	if !ok {
-		t.Fatal("失敗")
+		t.Fatal("failed")
 	}
 }
 `,

@@ -52,19 +52,19 @@ func TestFileExcluder(t *testing.T) {
 		}
 		slices.Sort(got)
 		if !slices.Equal(got, c.want) {
-			t.Errorf("%s: 合うファイル = %v, want %v", c.pattern, got, c.want)
+			t.Errorf("%s: matching files = %v, want %v", c.pattern, got, c.want)
 		}
 	}
 	if runtime.GOOS == "windows" {
 		// On Windows, \ is also read as a separator.
 		ex, err := newFileExcluder(dir, []string{`internal\legacy\*.go`})
 		if err != nil || !ex.match(files["legacy"]) {
-			t.Errorf(`internal\legacy\*.go が合いません(エラー %v)`, err)
+			t.Errorf(`internal\legacy\*.go does not match (error %v)`, err)
 		}
 	}
 	for _, bad := range []string{"", "[", "../x.go", "a/../b.go", "/abs/x.go", filepath.Join(dir, "a.go")} {
 		if _, err := newFileExcluder(dir, []string{bad}); err == nil {
-			t.Errorf("%q をエラーにしません", bad)
+			t.Errorf("got no error for %q", bad)
 		}
 	}
 
@@ -75,11 +75,11 @@ func TestFileExcluder(t *testing.T) {
 	}
 	ex.match(files["gen"])
 	ex.match(files["mock"])
-	if got := ex.unused(); len(got) != 1 || !strings.Contains(got[0], "--exclude-files のパターン nothing_*.go に当たるファイルがありません") {
-		t.Errorf("知らせ = %q", got)
+	if got := ex.unused(); len(got) != 1 || !strings.Contains(got[0], "--exclude-files pattern nothing_*.go matches no file") {
+		t.Errorf("notices = %q", got)
 	}
 	if ex, _ := newFileExcluder(dir, nil); ex != nil {
-		t.Error("パターンがないのに nil ではありません")
+		t.Error("got a non-nil excluder without any patterns")
 	}
 }
 
@@ -131,51 +131,51 @@ func TestRunExcludeFiles(t *testing.T) {
 	// IsAdult, IsChild and Positive each have 5 ROR and 1 ZERO.
 	rep, first := run()
 	if len(first) != 18 || rep.Builds != 2 {
-		t.Fatalf("1 回目: 結果 %d 個、ビルド %d 回; want 18 と 2", len(first), rep.Builds)
+		t.Fatalf("first run: results %d, builds %d; want 18 and 2", len(first), rep.Builds)
 	}
 
 	if rep.ExcludedFiles != 0 || rep.ExcludedMutants != 0 {
-		t.Errorf("1 回目: 除外したファイル %d 個、ミュータント %d 個; want 0 と 0", rep.ExcludedFiles, rep.ExcludedMutants)
+		t.Errorf("first run: excluded files %d, mutants %d; want 0 and 0", rep.ExcludedFiles, rep.ExcludedMutants)
 	}
 
 	rep, got := run("b.go")
 	if f := files(got); !slices.Equal(f, []string{"a.go", "c.go"}) || rep.Total != 12 || rep.Builds != 0 || rep.Reused != 12 {
-		t.Errorf("b.go を除外: ファイル %v、全体 %d、ビルド %d、使い回し %d; want [a.go c.go]、12、0、12", f, rep.Total, rep.Builds, rep.Reused)
+		t.Errorf("b.go excluded: files %v, total %d, builds %d, reused %d; want [a.go c.go], 12, 0, 12", f, rep.Total, rep.Builds, rep.Reused)
 	}
 	// The excluded ones are not in the results, but Report counts them.
 	if rep.ExcludedFiles != 1 || rep.ExcludedMutants != 6 {
-		t.Errorf("b.go を除外: 除外したファイル %d 個、ミュータント %d 個; want 1 と 6", rep.ExcludedFiles, rep.ExcludedMutants)
+		t.Errorf("b.go excluded: excluded files %d, mutants %d; want 1 and 6", rep.ExcludedFiles, rep.ExcludedMutants)
 	}
 	if len(rep.Warnings) != 0 {
-		t.Errorf("b.go を除外: 警告 %q", rep.Warnings)
+		t.Errorf("b.go excluded: warnings %q", rep.Warnings)
 	}
 
 	// After the exclusion is removed, only the mutants of b.go are evaluated (because the entries
 	// were not merged).
 	rep, got = run()
-	sameStatus(t, "除外を外した", first, got)
+	sameStatus(t, "exclusion removed", first, got)
 	if rep.Builds != 1 || rep.Reused != 12 {
-		t.Errorf("除外を外した: ビルド %d、使い回し %d; want 1 と 12(b.go の 6 個だけを判定)", rep.Builds, rep.Reused)
+		t.Errorf("exclusion removed: builds %d, reused %d; want 1 and 12 (only the 6 of b.go are evaluated)", rep.Builds, rep.Reused)
 	}
 
 	// Excluding all files of a package does not touch the entries of that package.
 	rep, got = run("sub/")
 	if f := files(got); !slices.Equal(f, []string{"a.go", "b.go"}) || rep.Builds != 0 {
-		t.Errorf("sub/ を除外: ファイル %v、ビルド %d; want [a.go b.go] と 0", f, rep.Builds)
+		t.Errorf("sub/ excluded: files %v, builds %d; want [a.go b.go] and 0", f, rep.Builds)
 	}
 	if rep.ExcludedFiles != 1 || rep.ExcludedMutants != 6 {
-		t.Errorf("sub/ を除外: 除外したファイル %d 個、ミュータント %d 個; want 1 と 6", rep.ExcludedFiles, rep.ExcludedMutants)
+		t.Errorf("sub/ excluded: excluded files %d, mutants %d; want 1 and 6", rep.ExcludedFiles, rep.ExcludedMutants)
 	}
 	rep, got = run()
-	sameStatus(t, "sub/ の除外を外した", first, got)
+	sameStatus(t, "exclusion of sub/ removed", first, got)
 	if rep.Builds != 0 || rep.Reused != 18 {
-		t.Errorf("sub/ の除外を外した: ビルド %d、使い回し %d; want 0 と 18", rep.Builds, rep.Reused)
+		t.Errorf("exclusion of sub/ removed: builds %d, reused %d; want 0 and 18", rep.Builds, rep.Reused)
 	}
 
 	// A pattern that matches nothing causes a warning.
 	rep, _ = run("nothing_*.go", "b.go")
 	if len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "nothing_*.go") {
-		t.Errorf("当たらないパターン: 警告 %q", rep.Warnings)
+		t.Errorf("pattern that matches nothing: warnings %q", rep.Warnings)
 	}
 
 	// A dry run excludes files in the same way.
@@ -183,17 +183,17 @@ func TestRunExcludeFiles(t *testing.T) {
 	cfg.Mutators, cfg.ExcludeFiles, cfg.DryRun = nil, []string{"b.go"}, true
 	rep, got = c.runConfig(cfg)
 	if f := files(got); !slices.Equal(f, []string{"a.go", "c.go"}) || rep.Count(Pending) != 12 {
-		t.Errorf("dry-run: ファイル %v、Pending %d; want [a.go c.go] と 12", f, rep.Count(Pending))
+		t.Errorf("dry-run: files %v, Pending %d; want [a.go c.go] and 12", f, rep.Count(Pending))
 	}
 	if rep.ExcludedFiles != 1 || rep.ExcludedMutants != 6 {
-		t.Errorf("dry-run: 除外したファイル %d 個、ミュータント %d 個; want 1 と 6", rep.ExcludedFiles, rep.ExcludedMutants)
+		t.Errorf("dry-run: excluded files %d, mutants %d; want 1 and 6", rep.ExcludedFiles, rep.ExcludedMutants)
 	}
 
 	// An invalid pattern is an error.
 	cfg = c.config()
 	cfg.ExcludeFiles = []string{"../x.go"}
 	if _, err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "--exclude-files") {
-		t.Errorf("誤ったパターン: エラー %v", err)
+		t.Errorf("invalid pattern: error %v", err)
 	}
 }
 
@@ -251,25 +251,25 @@ func Hello(name string) string {
 
 	rep, first := run(mutators.DefaultSkipCalls)
 	if l, s := stmts(first), skipped(first); !slices.Equal(l, []int{9}) || !slices.Equal(s, []string{"8:log.Println:"}) {
-		t.Fatalf("既定: STMT の行 %v、外した呼び出し %q; want [9] と 8 行の log.Println", l, s)
+		t.Fatalf("default: STMT lines %v, skipped calls %q; want [9] and log.Println on line 8", l, s)
 	}
 	// Without skipping, only STMT on log.Println is evaluated.
 	rep, got := run(nil)
 	if l := stmts(got); !slices.Equal(l, []int{8, 9}) || len(skipped(got)) != 0 || rep.Builds != 1 || rep.Reused != len(first)-1 {
-		t.Errorf("外さない: STMT の行 %v、外した呼び出し %q、ビルド %d、使い回し %d; want [8 9]、なし、1、%d", l, skipped(got), rep.Builds, rep.Reused, len(first)-1)
+		t.Errorf("not skipped: STMT lines %v, skipped calls %q, builds %d, reused %d; want [8 9], none, 1, %d", l, skipped(got), rep.Builds, rep.Reused, len(first)-1)
 	}
 	// Back at the default, results are reused in stage 1 (Ignored for the skipped statements is not
 	// read from the cache, but determined from the source every time).
 	rep, got = run(mutators.DefaultSkipCalls)
-	sameStatus(t, "既定に戻した", first, got)
+	sameStatus(t, "back to the default", first, got)
 	if rep.Builds != 0 || !slices.Equal(skipped(got), []string{"8:log.Println:"}) {
-		t.Errorf("既定に戻した: ビルド %d、外した呼び出し %q; want 0 と 8 行の log.Println", rep.Builds, skipped(got))
+		t.Errorf("back to the default: builds %d, skipped calls %q; want 0 and log.Println on line 8", rep.Builds, skipped(got))
 	}
 
 	cfg := c.config()
 	cfg.SkipCalls = []string{"fmt.Print["}
 	if _, err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "--skip-calls") {
-		t.Errorf("誤ったパターン: エラー %v", err)
+		t.Errorf("invalid pattern: error %v", err)
 	}
 }
 
@@ -288,16 +288,16 @@ func TestRunSkipCallsUnused(t *testing.T) {
 	cfg := c.config()
 	cfg.Mutators = nil
 	cfg.SkipCalls = append(slices.Clone(mutators.DefaultSkipCalls), "log.Println", "example.com/metrics.Inc")
-	want := []string{"--skip-calls のパターン example.com/metrics.Inc は、どの呼び出しの文にも合いませんでした(書き誤りか、いらなくなったパターンかもしれません。パッケージはパスで、メソッドは 型.名前 で書きます)"}
-	for _, name := range []string{"初回", "使い回す回"} {
+	want := []string{"--skip-calls pattern example.com/metrics.Inc matched no call statement (it may be misspelled or no longer needed; write packages by path and methods as Type.Method)"}
+	for _, name := range []string{"first run", "reusing run"} {
 		rep, _ := c.runConfig(cfg)
 		if !slices.Equal(rep.Warnings, want) {
-			t.Errorf("%s: 警告 %q, want %q", name, rep.Warnings, want)
+			t.Errorf("%s: warnings %q, want %q", name, rep.Warnings, want)
 		}
 	}
 	cfg.Mutators = []string{mutators.RORName, mutators.AORName}
 	if rep, _ := c.runConfig(cfg); len(rep.Warnings) != 0 {
-		t.Errorf("STMT を作らない回: 警告 %q, want なし", rep.Warnings)
+		t.Errorf("run without STMT: warnings %q, want none", rep.Warnings)
 	}
 }
 
@@ -312,7 +312,7 @@ func TestRunExcludeFilesSince(t *testing.T) {
 		cfg.DryRun, cfg.Since, cfg.ExcludeFiles = dry, "HEAD", []string{"sample.go"}
 		rep, got := c.runConfig(cfg)
 		if len(got) != 0 || rep.ExcludedFiles != 1 || rep.ExcludedMutants != 5 {
-			t.Errorf("dry-run %v: 結果 %d 個、除外したファイル %d 個、ミュータント %d 個; want 0、1、5", dry, len(got), rep.ExcludedFiles, rep.ExcludedMutants)
+			t.Errorf("dry-run %v: results %d, excluded files %d, mutants %d; want 0, 1, 5", dry, len(got), rep.ExcludedFiles, rep.ExcludedMutants)
 		}
 	}
 }

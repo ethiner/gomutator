@@ -53,11 +53,11 @@ func TestRunCoverRetryLimitQuickFail(t *testing.T) {
 		}
 		n++
 		if r.limit != want[r.tests] {
-			t.Errorf("%s(%s)の上限 %v, want %v", r.name, r.tests, r.limit, want[r.tests])
+			t.Errorf("%s(%s): limit %v, want %v", r.name, r.tests, r.limit, want[r.tests])
 		}
 	}
 	if n == 0 {
-		t.Fatal("Pos のミュータントを実行していません")
+		t.Fatal("no mutant of Pos was run")
 	}
 }
 
@@ -73,17 +73,17 @@ func TestRunCoverRetryLimitCross(t *testing.T) {
 	cfg := c.config("./...")
 	cfg.Mutators, cfg.CrossPackage, cfg.Parallel = nil, true, 2
 	rep, _ := c.runConfig(cfg)
-	checkCross(t, "e2e が測定ですぐ落ちた", rep, crossAll)
+	checkCross(t, "e2e failed quickly during measurement", rep, crossAll)
 	// The limit of launches of TestZero is 3 times 6s (the 3s of the retry multiplied by the
 	// parallelism, 2), plus 5s.
 	want := 3*(6*time.Second) + 5*time.Second
 	limits := c.f.limitsOf("example.com/cross/e2e", "Pos")
 	if len(limits) == 0 {
-		t.Fatal("e2e で Pos のミュータントを実行していません")
+		t.Fatal("e2e ran no mutant of Pos")
 	}
 	for _, l := range limits {
 		if l != want {
-			t.Errorf("e2e での Pos の上限 %v, want %v", l, want)
+			t.Errorf("limit of Pos in e2e: %v, want %v", l, want)
 		}
 	}
 }
@@ -100,7 +100,7 @@ func TestRunCoverRetryWarningStage2(t *testing.T) {
 	c := newFakeEnv(t, infModule, world)
 	want := coverRetryWarning("example.com/inf", "TestB")
 	if rep, _ := c.run(); !slices.Equal(rep.Warnings, []string{want}) {
-		t.Fatalf("1 回目の警告 = %q, want [%q]", rep.Warnings, want)
+		t.Fatalf("first run: Warnings = %q, want [%q]", rep.Warnings, want)
 	}
 	// Second run: TestB passes its measurement on the first try. Only Neg in the file changes, so
 	// this is stage 2, and the verdicts of Pos are reused.
@@ -108,19 +108,19 @@ func TestRunCoverRetryWarningStage2(t *testing.T) {
 	c.edit("inf.go", "func Neg(x int) bool { return x < 0 }", "func Neg(x int) bool { return 0 > x }")
 	rep, got := c.run()
 	if r := byName(got)["Pos >→<"]; !r.Reused {
-		t.Fatalf("2 回目: Pos >→< を使い回していません(2 段目の形になっていない)")
+		t.Fatalf("second run: Pos >→< was not reused (this is not stage 2)")
 	}
 	if !slices.Equal(rep.Warnings, []string{want}) {
-		t.Errorf("2 回目(2 段目で使い回す)の警告 = %q, want [%q]", rep.Warnings, want)
+		t.Errorf("second run (reused in stage 2): Warnings = %q, want [%q]", rep.Warnings, want)
 	}
 	if rep, _ := c.run(); !slices.Equal(rep.Warnings, []string{want}) {
-		t.Errorf("3 回目(1 段目)の警告 = %q, want [%q]", rep.Warnings, want)
+		t.Errorf("third run (stage 1): Warnings = %q, want [%q]", rep.Warnings, want)
 	}
 	// Fourth run: change Pos so that it is evaluated again (TestB passes on the first try). No
 	// warning is given.
 	c.edit("inf.go", "func Pos(x int) bool { return x > 0 }", "func Pos(x int) bool { return x > 0 && x < 1000 }")
 	if rep, _ := c.run(); len(rep.Warnings) != 0 {
-		t.Errorf("4 回目(判定し直した)の警告 = %q, want なし", rep.Warnings)
+		t.Errorf("fourth run (evaluated again): Warnings = %q, want none", rep.Warnings)
 	}
 }
 
@@ -139,34 +139,34 @@ func TestRunCoverRetryWarningPartial(t *testing.T) {
 	c := newFakeEnv(t, infModule, world)
 	want := coverRetryWarning("example.com/inf", "TestB")
 	if rep, _ := c.run(); !slices.Equal(rep.Warnings, []string{want}) {
-		t.Fatalf("1 回目の警告 = %q, want [%q]", rep.Warnings, want)
+		t.Fatalf("first run: Warnings = %q, want [%q]", rep.Warnings, want)
 	}
 	// Second run: TestB passes its measurement on the first try. Ignore Pos with a directive, and
 	// change Neg so that it is evaluated.
 	c.f.test("example.com/inf", "TestB").coverFlaky = false
-	c.edit("inf.go", "func Pos(x int) bool { return x > 0 }", "//gomutator:ignore all テスト\nfunc Pos(x int) bool { return x > 0 }")
+	c.edit("inf.go", "func Pos(x int) bool { return x > 0 }", "//gomutator:ignore all test\nfunc Pos(x int) bool { return x > 0 }")
 	c.edit("inf.go", "func Neg(x int) bool { return x < 0 }", "func Neg(x int) bool { return 0 > x }")
 	rep, got := c.run()
 	if r := byName(got)["Pos >→<"]; r.Status != Ignored {
-		t.Fatalf("2 回目: Pos >→< は %v, want Ignored", r.Status)
+		t.Fatalf("second run: Pos >→<: %v, want Ignored", r.Status)
 	}
 	if len(rep.Warnings) != 0 {
-		t.Errorf("2 回目(Pos は判定しない)の警告 = %q, want なし", rep.Warnings)
+		t.Errorf("second run (Pos is not evaluated): Warnings = %q, want none", rep.Warnings)
 	}
 	// Running again with no change reuses everything in stage 1. The warnings are the same as in
 	// the second run (the kept warning is given only when stage 2 reuses the verdicts).
 	if rep, _ := c.run(); len(rep.Warnings) != 0 {
-		t.Errorf("2 回目と同じ入力の回(1 段目)の警告 = %q, want なし(2 回目と同じ)", rep.Warnings)
+		t.Errorf("run with the same input as the second run (stage 1): Warnings = %q, want none (same as the second run)", rep.Warnings)
 	}
 	// Third run: remove the directive. Stage 2 reuses the first run's verdicts of Pos, so the
 	// warning is repeated.
-	c.edit("inf.go", "//gomutator:ignore all テスト\n", "")
+	c.edit("inf.go", "//gomutator:ignore all test\n", "")
 	rep, got = c.run()
 	if r := byName(got)["Pos >→<"]; !r.Reused {
-		t.Fatalf("3 回目: Pos >→< を使い回していません(2 段目の形になっていない)")
+		t.Fatalf("third run: Pos >→< was not reused (this is not stage 2)")
 	}
 	if !slices.Equal(rep.Warnings, []string{want}) {
-		t.Errorf("3 回目(注釈を外して 2 段目で使い回す)の警告 = %q, want [%q]", rep.Warnings, want)
+		t.Errorf("third run (directive removed, reused in stage 2): Warnings = %q, want [%q]", rep.Warnings, want)
 	}
 	// Warnings for tests used only by entries that were evaluated again are not kept. If, after the
 	// first run, Neg is ignored with a directive and TestB is changed, Pos is evaluated again with
@@ -180,21 +180,21 @@ func TestRunCoverRetryWarningPartial(t *testing.T) {
 	c = newFakeEnv(t, infModule, world)
 	c.run()
 	c.f.test("example.com/inf", "TestB").coverFlaky = false
-	c.edit("inf.go", "func Neg(x int) bool { return x < 0 }", "//gomutator:ignore all テスト\nfunc Neg(x int) bool { return x < 0 }")
+	c.edit("inf.go", "func Neg(x int) bool { return x < 0 }", "//gomutator:ignore all test\nfunc Neg(x int) bool { return x < 0 }")
 	c.edit("inf_test.go", "func TestB(t *testing.T) {}", "func TestB(t *testing.T) { _ = 1 }")
 	rep, got = c.run()
 	if r := byName(got)["Pos >→<"]; r.Reused || r.Status != Killed {
-		t.Fatalf("TestB を変えた回: Pos >→< は %v(使い回し %v), want 判定し直して Killed", r.Status, r.Reused)
+		t.Fatalf("run after changing TestB: Pos >→<: %v (reused %v), want Killed, evaluated again", r.Status, r.Reused)
 	}
 	if len(rep.Warnings) != 0 {
-		t.Errorf("Pos を判定し直した回の警告 = %q, want なし", rep.Warnings)
+		t.Errorf("run that evaluated Pos again: Warnings = %q, want none", rep.Warnings)
 	}
-	c.edit("inf.go", "//gomutator:ignore all テスト\n", "")
+	c.edit("inf.go", "//gomutator:ignore all test\n", "")
 	rep, got = c.run()
 	if r := byName(got)["Neg <→>"]; !r.Reused {
-		t.Fatalf("注釈を外した回: Neg <→> を使い回していません")
+		t.Fatalf("run after removing the directive: Neg <→> was not reused")
 	}
 	if len(rep.Warnings) != 0 {
-		t.Errorf("注釈を外した回(使い回す判定は、どれも揺れていないテストで出したもの)の警告 = %q, want なし", rep.Warnings)
+		t.Errorf("run after removing the directive (all reused verdicts were obtained with tests that are not flaky): Warnings = %q, want none", rep.Warnings)
 	}
 }

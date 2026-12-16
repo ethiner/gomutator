@@ -100,10 +100,10 @@ func TestMapRanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := in.MapRanges(); n != 0 {
-		t.Errorf("go 1.22 で包んだ range = %d, want 0", n)
+		t.Errorf("got %d wrapped ranges with go 1.22, want 0", n)
 	}
 	if src := write(in); strings.Contains(src, identSeq) {
-		t.Errorf("go 1.22 なのに包んでいます:\n%s", src)
+		t.Errorf("ranges are wrapped with go 1.22:\n%s", src)
 	}
 
 	p.GoVersion = "1.23"
@@ -112,7 +112,7 @@ func TestMapRanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := in.MapRanges(); n != 6 {
-		t.Errorf("包んだ range = %d, want 6", n)
+		t.Errorf("got %d wrapped ranges, want 6", n)
 	}
 	src := write(in)
 	for _, want := range []string{
@@ -127,32 +127,32 @@ func TestMapRanges(t *testing.T) {
 		"for range _gomutator_seq(m2) {",
 	} {
 		if !strings.Contains(src, want) {
-			t.Errorf("変換後のソースに %q がありません:\n%s", want, src)
+			t.Errorf("the transformed source does not contain %q:\n%s", want, src)
 		}
 	}
 	// Line numbers do not change.
 	if strings.Count(src, "\n") != strings.Count(mapRangeSrc, "\n") {
-		t.Errorf("行の数が変わりました")
+		t.Errorf("the number of lines changed")
 	}
 	// Mutation sites can still be looked up when there are wraps, and the position of a wrap is not
 	// a mutation site.
 	lines := strings.Split(src, "\n")
 	if s := out.SiteAt(out.Overlay[orig], 27, strings.Index(lines[26], "x ")+1); s == nil {
-		t.Errorf("x < 0 の場所が見つかりません: %q", lines[26])
+		t.Errorf("no site found for x < 0: %q", lines[26])
 	}
 	if s := out.SiteAt(out.Overlay[orig], 6, strings.Index(lines[5], identSeq)+1); s != nil {
-		t.Errorf("包みの場所がミュータントの場所 %d になりました", s.ID)
+		t.Errorf("the position of a wrap resolves to mutation site %d", s.ID)
 	}
 
 	if in.DropMapRanges("example.com/other") != nil || in.MapRanges() != 6 {
-		t.Errorf("ほかのパッケージの包みを外したのに、このパッケージの包みが %d になりました", in.MapRanges())
+		t.Errorf("unwrapping another package left this package with %d wraps", in.MapRanges())
 	}
 	restore := in.DropMapRanges("example.com/p")
 	if restore == nil || in.MapRanges() != 0 || in.DropMapRanges("") != nil {
-		t.Fatalf("包みを外せません(残り %d)", in.MapRanges())
+		t.Fatalf("the ranges were not unwrapped (%d left)", in.MapRanges())
 	}
 	if src := write(in); strings.Contains(src, identSeq+"(") {
-		t.Errorf("包みを外したのに包んでいます:\n%s", src)
+		t.Errorf("ranges are still wrapped after unwrapping:\n%s", src)
 	}
 	// A position inside a wrap points to the mutation site around the wrap (the zero value of the
 	// function literal that H returns). If wraps counted as ranges, the innermost range would be a
@@ -166,15 +166,15 @@ func TestMapRanges(t *testing.T) {
 		return strings.Contains(l, "range _gomutator_seq(m) {") && strings.HasPrefix(l, "\t\t")
 	})
 	if ln < 0 {
-		t.Fatalf("H の包みがありません")
+		t.Fatalf("no wrap found in H")
 	}
 	if s := out.SiteAt(out.Overlay[orig], ln+1, strings.Index(allLines[ln], identSeq)+1); s == nil {
-		t.Errorf("包みの中の位置で、囲む場所が見つかりません: %q", allLines[ln])
+		t.Errorf("no enclosing site found for a position inside a wrap: %q", allLines[ln])
 	}
 	// The wraps can be restored when unwrapping did not help.
 	restore()
 	if in.MapRanges() != 6 || !strings.Contains(write(in), "range _gomutator_seq(m2)") {
-		t.Errorf("戻したのに包みが %d です", in.MapRanges())
+		t.Errorf("got %d wraps after restoring them", in.MapRanges())
 	}
 }
 
@@ -203,7 +203,7 @@ func sum(m map[int]int) int {
 	return n
 }
 
-// longest は、本体が大きく、break と continue と return があり、キーが文字列の range です。
+// longest has a range with a large body, break, continue and return, and string keys.
 func longest(m map[string]int, limit int) (string, int) {
 	best, n := "", 0
 	for k, v := range _gomutator_seq(m) {
@@ -300,7 +300,7 @@ func main() {
 // overwritten during it are seen with their new value.
 func TestMapOrderRuntime(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go build を使う")
+		t.Skip("uses go build")
 	}
 	dir := t.TempDir()
 	files := map[string]string{
@@ -336,7 +336,7 @@ func TestMapOrderRuntime(t *testing.T) {
 		}
 		out, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("%s で実行: %v", order, err)
+			t.Fatalf("run (order %s): %v", order, err)
 		}
 		got := map[string]string{}
 		for _, l := range strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n") {
@@ -368,7 +368,7 @@ func TestMapOrderRuntime(t *testing.T) {
 		got["float"] = strings.NewReplacer("NaN 2", "NaN", "NaN 4", "NaN").Replace(got["float"])
 		for name, w := range want[order] {
 			if got[name] != w {
-				t.Errorf("%s の %s = %q, want %q", order, name, got[name], w)
+				t.Errorf("%s: %s = %q, want %q", order, name, got[name], w)
 			}
 		}
 	}
@@ -376,12 +376,12 @@ func TestMapOrderRuntime(t *testing.T) {
 	got := run("")
 	fields := strings.Fields(got["ints"])
 	if len(fields) != 13 || got["named"] == "" {
-		t.Errorf("自然の順: %v", got)
+		t.Errorf("natural order: %v", got)
 	}
 	// In natural order a wrapped range adds no allocations (_gomutator_seq and the function it
 	// returns are inlined).
 	if got["allocs"] != "0 0 0" {
-		t.Errorf("自然の順で、包んだ range 1 回の割り当て = %s, want 0", got["allocs"])
+		t.Errorf("allocations per wrapped range in natural order = %s, want 0", got["allocs"])
 	}
 }
 
@@ -400,7 +400,7 @@ func main() {
 		}
 		return
 	}
-	_gomutator_on(5) // 感染の行を 1 つ書く(map の行と並ぶことを確かめる)
+	_gomutator_on(5) // writes one infection line (to check that it appears next to the map lines)
 	if len(os.Args) > 1 && os.Args[1] == "range" {
 		for range _gomutator_seq(map[int]int{1: 1, 2: 2}) {
 		}
@@ -421,7 +421,7 @@ func main() {
 // natural-order passes has a map line). Nothing is written when not recording.
 func TestRecordMapRange(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go build を使う")
+		t.Skip("uses go build")
 	}
 	dir := t.TempDir()
 	files := map[string]string{
@@ -473,7 +473,7 @@ func TestRecordMapRange(t *testing.T) {
 		{"none", "desc", "5"},
 	} {
 		if got := run(tc.arg, tc.order); got != tc.want {
-			t.Errorf("%s(順 %q): 記録 %q, want %q", tc.arg, tc.order, got, tc.want)
+			t.Errorf("%s (order %q): recorded %q, want %q", tc.arg, tc.order, got, tc.want)
 		}
 	}
 }
@@ -507,7 +507,7 @@ func R(m map[int]int) (x int) {
 		x += k + len(debug.Stack())
 	}
 	for k := range m {
-		x += k + max(runtime.Stack(nil, false), len(make([]int, 1))) // 後ろの引数の呼び出しで、見つけた印を消さない
+		x += k + max(runtime.Stack(nil, false), len(make([]int, 1))) // the call in the later argument must not clear the mark already found
 	}
 	for k := range m {
 		debug.PrintStack()
@@ -538,6 +538,6 @@ func TestMapRangesFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := in.MapRanges(); n != 1 {
-		t.Errorf("包んだ range = %d, want 1(関数リテラルの中の recover だけ)", n)
+		t.Errorf("got %d wrapped ranges, want 1 (only the one with recover inside a function literal)", n)
 	}
 }

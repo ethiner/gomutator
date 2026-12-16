@@ -33,28 +33,28 @@ func GitHub(w io.Writer, dir, dirFromRoot string, rep *runner.Report) error {
 		var msg string
 		switch r.Status {
 		case runner.Survived:
-			tests := fmt.Sprintf("テスト %d 個", len(r.Tests))
+			tests := fmt.Sprintf("%d test(s)", len(r.Tests))
 			if r.AllTests {
-				tests = "全テスト"
+				tests = "all tests"
 			}
-			msg = fmt.Sprintf("%s %s → %s が生き残りました(%sがすべて通りました)", r.Mutator, r.Original, r.Replacement, tests)
+			msg = fmt.Sprintf("%s %s → %s survived (%s ran and passed)", r.Mutator, r.Original, r.Replacement, tests)
 			if r.Narrowed {
 				// Some tests were not run, so do not say that all of them passed.
-				msg = fmt.Sprintf("%s %s → %s が生き残りました(%sのうち、記録で値が変わったものと速いものを実行して、どれも通りました。ほかは記録で値が変わらなかったので実行していません)",
+				msg = fmt.Sprintf("%s %s → %s survived (covered by %s; only the fast tests and those that changed the value in the recording runs were run, and all of them passed. The others did not change the value in the recording runs, so they were not run)",
 					r.Mutator, r.Original, r.Replacement, tests)
 			}
 			if r.Uninfected {
-				msg = fmt.Sprintf("%s %s → %s が生き残りました(%sが通りますが、記録した実行では、どのテストでも値が元と変わりませんでした。%s)",
+				msg = fmt.Sprintf("%s %s → %s survived (covered by %s, but no test changed the value in the recording runs. %s)",
 					r.Mutator, r.Original, r.Replacement, tests, uninfectedHint)
 			}
 		case runner.NoCoverage:
-			msg = fmt.Sprintf("%s %s → %s は、どのテストも通らない位置にあります", r.Mutator, r.Original, r.Replacement)
+			msg = fmt.Sprintf("%s %s → %s is not covered by any test", r.Mutator, r.Original, r.Replacement)
 		default:
 			continue
 		}
 		b, err := src.read(r.Pos.Filename)
 		if err != nil {
-			return fmt.Errorf("レポートのためにソースを読めませんでした: %w", err)
+			return fmt.Errorf("could not read the source for the report: %w", err)
 		}
 		loc := fmt.Sprintf("line=%d,endLine=%d", r.Pos.Line, r.End.Line)
 		if r.Pos.Line == r.End.Line {

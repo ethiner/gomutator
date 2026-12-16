@@ -45,22 +45,22 @@ func TestRunInfectionSkipOrder(t *testing.T) {
 		// have 4.
 		skipped []string
 	}{
-		{"どれも来ない", func(a, b *fakeTest) { a.noMap, b.noMap = true, true }, []string{"TestA", "TestB"}},
-		{"TestB だけ来ない", func(a, b *fakeTest) { b.noMap = true }, []string{"TestB"}},
-		{"1 回目だけ来る", func(a, b *fakeTest) { a.noMap, b.mapOnly = true, 1 }, []string{"TestA"}},
-		{"2 回目だけ来る", func(a, b *fakeTest) { a.noMap, b.mapOnly = true, 2 }, []string{"TestA"}},
+		{"neither reaches", func(a, b *fakeTest) { a.noMap, b.noMap = true, true }, []string{"TestA", "TestB"}},
+		{"only TestB does not reach", func(a, b *fakeTest) { b.noMap = true }, []string{"TestB"}},
+		{"reaches only in pass 1", func(a, b *fakeTest) { a.noMap, b.mapOnly = true, 1 }, []string{"TestA"}},
+		{"reaches only in pass 2", func(a, b *fakeTest) { a.noMap, b.mapOnly = true, 2 }, []string{"TestA"}},
 		// For a test that failed a natural-order pass, it is unknown whether it reached a wrapped
 		// range, so its passes are not skipped (the alone check is the evidence that it passes
 		// alone).
-		{"来ないが 1 回目の記録が落ちる", func(a, b *fakeTest) { a.noMap, b.noMap, b.recordFailPass = true, true, 1 }, []string{"TestA"}},
-		{"来ないが 2 回目の記録が落ちる", func(a, b *fakeTest) { a.noMap, b.noMap, b.recordFailPass = true, true, 2 }, []string{"TestA"}},
+		{"does not reach but recording 1 fails", func(a, b *fakeTest) { a.noMap, b.noMap, b.recordFailPass = true, true, 1 }, []string{"TestA"}},
+		{"does not reach but recording 2 fails", func(a, b *fakeTest) { a.noMap, b.noMap, b.recordFailPass = true, true, 2 }, []string{"TestA"}},
 		// If the two natural-order passes disagree, the safeguard works even with passes skipped
 		// (nothing is dropped from the unit).
-		{"来ないが 1 回目だけ感染", func(a, b *fakeTest) {
+		{"does not reach but infected only in pass 1", func(a, b *fakeTest) {
 			a.noMap, b.noMap = true, true
 			b.uninfected, b.firstOnly = nil, []string{"Pos >→>="}
 		}, []string{"TestA", "TestB"}},
-		{"来ないが 2 回目だけ感染", func(a, b *fakeTest) {
+		{"does not reach but infected only in pass 2", func(a, b *fakeTest) {
 			a.noMap, b.noMap = true, true
 			b.uninfected, b.secondOnly = nil, []string{"Pos >→>="}
 		}, []string{"TestA", "TestB"}},
@@ -76,7 +76,7 @@ func TestRunInfectionSkipOrder(t *testing.T) {
 				}
 			})
 			if got != want {
-				t.Errorf("判定 %+v, want 省かないときと同じ %+v", got, want)
+				t.Errorf("verdict %+v, want %+v as without skipping", got, want)
 			}
 			skips := 0
 			for _, n := range []string{"TestA", "TestB", "TestC"} {
@@ -87,12 +87,12 @@ func TestRunInfectionSkipOrder(t *testing.T) {
 					}
 				}
 				if calls[n] != want {
-					t.Errorf("%s の記録 %d 回, want %d", n, calls[n], want)
+					t.Errorf("%s: got %d recordings, want %d", n, calls[n], want)
 				}
 				skips += recordPasses - want
 			}
 			if rep.RecordSkips != skips || rep.RecordRuns != 3*recordPasses-skips {
-				t.Errorf("記録 %d 回、省いた回 %d, want %d と %d", rep.RecordRuns, rep.RecordSkips, 3*recordPasses-skips, skips)
+				t.Errorf("got %d recordings and %d skipped passes, want %d and %d", rep.RecordRuns, rep.RecordSkips, 3*recordPasses-skips, skips)
 			}
 		})
 	}

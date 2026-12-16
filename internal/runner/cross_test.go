@@ -89,12 +89,12 @@ func crossKey(r MutantResult) string {
 func checkCross(t *testing.T, step string, rep *Report, want map[string]crossWant) {
 	t.Helper()
 	if len(rep.Results) != len(want) {
-		t.Errorf("%s: ミュータントの数 = %d, want %d", step, len(rep.Results), len(want))
+		t.Errorf("%s: got %d mutants, want %d", step, len(rep.Results), len(want))
 	}
 	for _, r := range rep.Results {
 		w, ok := want[crossKey(r)]
 		if !ok {
-			t.Errorf("%s: 思っていないミュータント %s", step, crossKey(r))
+			t.Errorf("%s: unexpected mutant %s", step, crossKey(r))
 			continue
 		}
 		if killedBy := strings.TrimPrefix(r.KilledBy, "example.com/cross/"); r.Status != w.status || killedBy != w.killedBy {
@@ -108,17 +108,17 @@ func checkCross(t *testing.T, step string, rep *Report, want map[string]crossWan
 // Pos other than >→>= are detected by a.TestSign, and >→>= gets past a.TestSign and is detected by
 // e2e.TestZero. No test covers Unused.
 var crossAll = map[string]crossWant{
-	"a/Sign:条件→true":      {Killed, "TestSign"},
-	"a/Sign:条件→false":     {Killed, "TestSign"},
-	"a/Sign:return→ゼロ値":   {Killed, "TestSign"},
-	"b/Pos:>→<":           {Killed, "a.TestSign"},
-	"b/Pos:>→<=":          {Killed, "a.TestSign"},
-	"b/Pos:>→>=":          {Killed, "e2e.TestZero"},
-	"b/Pos:>→==":          {Killed, "a.TestSign"},
-	"b/Pos:>→!=":          {Killed, "a.TestSign"},
-	"b/Pos:return→ゼロ値":    {Killed, "a.TestSign"},
-	"b/Unused:+→-":        {NoCoverage, ""},
-	"b/Unused:return→ゼロ値": {NoCoverage, ""},
+	"a/Sign:condition→true":      {Killed, "TestSign"},
+	"a/Sign:condition→false":     {Killed, "TestSign"},
+	"a/Sign:return→zero value":   {Killed, "TestSign"},
+	"b/Pos:>→<":                  {Killed, "a.TestSign"},
+	"b/Pos:>→<=":                 {Killed, "a.TestSign"},
+	"b/Pos:>→>=":                 {Killed, "e2e.TestZero"},
+	"b/Pos:>→==":                 {Killed, "a.TestSign"},
+	"b/Pos:>→!=":                 {Killed, "a.TestSign"},
+	"b/Pos:return→zero value":    {Killed, "a.TestSign"},
+	"b/Unused:+→-":               {NoCoverage, ""},
+	"b/Unused:return→zero value": {NoCoverage, ""},
 }
 
 // withoutE2E is crossAll as expected when the tests of e2e are not used. >→>= gets past a.TestSign
@@ -203,13 +203,13 @@ func TestRunCrossPackage(t *testing.T) {
 	// ./... without the flag: one build of each kind for a, and runs for the 3 mutants of a. go
 	// list is launched even without the cache.
 	rep, _ := c.runConfig(c.crossConfig(false, "./..."))
-	checkCross(t, "フラグなし", rep, crossOff())
-	expectRuns(t, "フラグなし", rep, 1, 1, 3)
+	checkCross(t, "without the flag", rep, crossOff())
+	expectRuns(t, "without the flag", rep, 1, 1, 3)
 	if listed != 1 {
-		t.Errorf("フラグなし: go list を %d 回起こした, want 1", listed)
+		t.Errorf("without the flag: go list was launched %d times, want 1", listed)
 	}
 	if score, _, _ := rep.Score(); score < 27.2 || score > 27.3 {
-		t.Errorf("フラグなし: スコア = %.1f%%, want 27.3%%(11 個中 3 個)", score)
+		t.Errorf("without the flag: score = %.1f%%, want 27.3%% (3 of 11)", score)
 	}
 
 	// ./...: 2 switch builds and 2 coverage builds, for a and e2e. There are 10 runs: 3 mutants of
@@ -219,17 +219,17 @@ func TestRunCrossPackage(t *testing.T) {
 	checkCross(t, "./...", rep, crossAll)
 	expectRuns(t, "./...", rep, 2, 2, 10)
 	if listed != 1 {
-		t.Errorf("./...: go list を %d 回起こした, want 1(同じパターンなので、前の回の結果を使う)", listed)
+		t.Errorf("./...: go list was launched %d times, want 1 (the pattern is the same, so the output from the previous run is used)", listed)
 	}
 	if score, _, _ := rep.Score(); score < 81.8 || score > 81.9 {
-		t.Errorf("./...: スコア = %.1f%%, want 81.8%%(11 個中 9 個)", score)
+		t.Errorf("./...: score = %.1f%%, want 81.8%% (9 of 11)", score)
 	}
 	// Both a.TestSign and e2e.TestZero cover the mutants of Pos in b (listed in the order of the
 	// test sources).
 	for _, r := range rep.Results {
 		if strings.HasSuffix(r.Scope, " Pos") {
 			if got := strings.Join(r.Tests, ","); got != "example.com/cross/a.TestSign,example.com/cross/e2e.TestZero" || r.AllTests {
-				t.Errorf("./...: %s: 判定に使ったテスト = %q(全テスト=%v)", crossKey(r), got, r.AllTests)
+				t.Errorf("./...: %s: tests used for the verdict = %q (AllTests=%v)", crossKey(r), got, r.AllTests)
 			}
 		}
 	}
@@ -241,7 +241,7 @@ func TestRunCrossPackage(t *testing.T) {
 		}
 	}
 	if !slices.Equal(e2e, []string{"Pos 3:>→>="}) {
-		t.Errorf("./...: e2e で実行したミュータント = %q", e2e)
+		t.Errorf("./...: mutants run in e2e = %q", e2e)
 	}
 
 	// ./a ./b: e2e is not used, so >→>= is Survived. There is one build of each kind for a, and
@@ -291,35 +291,35 @@ func TestRunCrossPackageCache(t *testing.T) {
 		return rep
 	}
 	rep := run("./...")
-	checkCross(t, "1 回目", rep, crossAll)
+	checkCross(t, "first run", rep, crossAll)
 
 	// With no changes, nothing is built or run.
 	rep = run("./...")
-	expectRuns(t, "2 回目", rep, 0, 0, 0)
-	checkCross(t, "2 回目", rep, crossAll)
+	expectRuns(t, "second run", rep, 0, 0, 0)
+	checkCross(t, "second run", rep, crossAll)
 
 	// When a comment is added to b, a is reused in stage 1 (the hash of a's code is based on the
 	// AST, so it does not change). b is a test-only dependency of e2e, and test-only dependencies
 	// are tracked by their raw files, so the tests of e2e count as changed. b goes to stage 2,
 	// which reuses the 5 mutants detected by a.TestSign and runs >→>=, detected by e2e.TestZero,
 	// again (gets past a, detected by e2e).
-	c.edit("b/b.go", "package b\n", "// Package b はテスト用です。\npackage b\n")
+	c.edit("b/b.go", "package b\n", "// Package b is for testing.\npackage b\n")
 	rep = run("./...")
-	checkCross(t, "b のコメント", rep, crossAll)
-	expectRuns(t, "b のコメント", rep, 2, 2, 2)
+	checkCross(t, "after adding a comment to b", rep, crossAll)
+	expectRuns(t, "after adding a comment to b", rep, 2, 2, 2)
 	got := results(rep)
 	if r, n := countReused(got, "Sign"); r != 3 || n != 3 {
-		t.Errorf("b のコメント: Sign の使い回し %d / %d, want 3 / 3", r, n)
+		t.Errorf("after adding a comment to b: reused %d / %d in Sign, want 3 / 3", r, n)
 	}
 	if r, n := countReused(got, "Pos"); r != 5 || n != 6 {
-		t.Errorf("b のコメント: Pos の使い回し %d / %d, want 5 / 6", r, n)
+		t.Errorf("after adding a comment to b: reused %d / %d in Pos, want 5 / 6", r, n)
 	}
 
 	// Changing the test of e2e also runs only >→>= again.
 	c.edit("e2e/e2e_test.go", "\tif b.Pos(0) {", "\t_ = b.Pos(1)\n\tif b.Pos(0) {")
 	rep = run("./...")
-	checkCross(t, "e2e の編集", rep, crossAll)
-	expectRuns(t, "e2e の編集", rep, 2, 2, 2)
+	checkCross(t, "after editing e2e", rep, crossAll)
+	expectRuns(t, "after editing e2e", rep, 2, 2, 2)
 
 	// Change the non-test code of a (Sign does not change, so the 3 mutants of a are reused). The
 	// results of b evaluated with a.TestSign cannot be trusted once the code of a changes, so they
@@ -327,31 +327,31 @@ func TestRunCrossPackageCache(t *testing.T) {
 	// e2e.TestZero, is reused because neither the tests nor the code of e2e changed.
 	c.edit("a/a.go", "func Sign", "var _ = 0\n\nfunc Sign")
 	rep = run("./...")
-	checkCross(t, "a のコードの編集", rep, crossAll)
-	expectRuns(t, "a のコードの編集", rep, 1, 2, 5)
+	checkCross(t, "after editing the code of a", rep, crossAll)
+	expectRuns(t, "after editing the code of a", rep, 1, 2, 5)
 	got = results(rep)
 	if r, n := countReused(got, "Sign"); r != 3 || n != 3 {
-		t.Errorf("a のコードの編集: Sign の使い回し %d / %d, want 3 / 3", r, n)
+		t.Errorf("after editing the code of a: reused %d / %d in Sign, want 3 / 3", r, n)
 	}
 	if r, n := countReused(got, "Pos"); r != 1 || n != 6 {
-		t.Errorf("a のコードの編集: Pos の使い回し %d / %d, want 1 / 6", r, n)
+		t.Errorf("after editing the code of a: reused %d / %d in Pos, want 1 / 6", r, n)
 	}
 
 	// Running only ./b does not use the tests of a and e2e, so the entries evaluated with them are
 	// not used.
 	rep = run("./b")
 	if n := rep.Count(NoCoverage); n != 8 || rep.Reused != 0 {
-		t.Errorf("./b: NoCoverage %d 個、使い回し %d 個, want 8 と 0", n, rep.Reused)
+		t.Errorf("./b: NoCoverage = %d, reused = %d, want 8 and 0", n, rep.Reused)
 	}
 	expectRuns(t, "./b", rep, 0, 0, 0)
 	// The following ./... reuses a in stage 1, runs the 6 mutants of Pos in b again, and returns to
 	// the original verdicts (coverage and switch builds for a and e2e; 5 mutants run once each in
 	// a, and >→>= runs twice).
 	rep = run("./...")
-	checkCross(t, "./b のあとの ./...", rep, crossAll)
-	expectRuns(t, "./b のあとの ./...", rep, 2, 2, 7)
+	checkCross(t, "./... after ./b", rep, crossAll)
+	expectRuns(t, "./... after ./b", rep, 2, 2, 7)
 	if r, n := countReused(results(rep), "Sign"); r != 3 || n != 3 {
-		t.Errorf("./b のあとの ./...: Sign の使い回し %d / %d, want 3 / 3", r, n)
+		t.Errorf("./... after ./b: reused %d / %d in Sign, want 3 / 3", r, n)
 	}
 }
 
@@ -369,26 +369,26 @@ func TestRunCrossPackageToggle(t *testing.T) {
 		return rep
 	}
 	rep := run(false)
-	checkCross(t, "フラグなし", rep, crossOff())
-	expectRuns(t, "フラグなし", rep, 1, 1, 3)
+	checkCross(t, "without the flag", rep, crossOff())
+	expectRuns(t, "without the flag", rep, 1, 1, 3)
 
 	// With the flag, neither package is used in stage 1. The 3 mutants of a have the same covering
 	// tests, so stage 2 reuses them. The 6 mutants of b were NoCoverage before (which is not
 	// reused), so they are run (6 runs in a, and 1 in e2e for >→>=, which gets past a).
 	rep = run(true)
-	checkCross(t, "フラグあり", rep, crossAll)
-	expectRuns(t, "フラグあり", rep, 2, 2, 7)
+	checkCross(t, "with the flag", rep, crossAll)
+	expectRuns(t, "with the flag", rep, 2, 2, 7)
 	if r, n := countReused(results(rep), "Sign"); r != 3 || n != 3 {
-		t.Errorf("フラグあり: Sign の使い回し %d / %d, want 3 / 3", r, n)
+		t.Errorf("with the flag: reused %d / %d in Sign, want 3 / 3", r, n)
 	}
 
 	// Without the flag again, stage 1 is again not used. a is reused in stage 2, and b goes back to
 	// NoCoverage.
 	rep = run(false)
-	checkCross(t, "フラグなしに戻す", rep, crossOff())
-	expectRuns(t, "フラグなしに戻す", rep, 0, 1, 0)
+	checkCross(t, "back to no flag", rep, crossOff())
+	expectRuns(t, "back to no flag", rep, 0, 1, 0)
 	if rep.Reused != 3 {
-		t.Errorf("フラグなしに戻す: 使い回し %d 個, want 3", rep.Reused)
+		t.Errorf("back to no flag: reused = %d, want 3", rep.Reused)
 	}
 }
 
@@ -402,16 +402,16 @@ func TestRunCrossPackageBrokenSource(t *testing.T) {
 	cfg := c.config("./...")
 	cfg.Mutators, cfg.CrossPackage = nil, true
 	rep, _ := c.runConfig(cfg)
-	checkCross(t, "e2e が落ちる", rep, withoutE2E())
+	checkCross(t, "e2e fails", rep, withoutE2E())
 	// e2e also fails when run alone (its coverage is not trusted), so that warning is emitted too.
 	wantWarn := baselineFailureWarning("example.com/cross/e2e", "TestZero")
 	if !slices.Contains(rep.Warnings, wantWarn) || !slices.Contains(rep.Warnings, isolatedFailureWarning("example.com/cross/e2e", []string{"TestZero"}, true)) {
-		t.Errorf("警告 = %q", rep.Warnings)
+		t.Errorf("warnings = %q", rep.Warnings)
 	}
 	// The tests of a dropped test source do not remain in the tests used for the verdict.
 	for _, r := range rep.Results {
 		if crossKey(r) == "b/Pos:>→>=" && strings.Join(r.Tests, ",") != "example.com/cross/a.TestSign" {
-			t.Errorf(">→>=: 判定に使ったテスト = %q", r.Tests)
+			t.Errorf(">→>=: tests used for the verdict = %q", r.Tests)
 		}
 	}
 	// Entries made after dropping a failed test source are not used in stage 1 (if it failed
@@ -419,10 +419,10 @@ func TestRunCrossPackageBrokenSource(t *testing.T) {
 	// are reused, and >→>= is run again in a because its set of covering tests (which includes e2e)
 	// differs from the entry. e2e fails again, so it is dropped and the warning is emitted again.
 	rep, _ = c.runConfig(cfg)
-	checkCross(t, "2 回目", rep, withoutE2E())
-	expectRuns(t, "2 回目", rep, 2, 2, 1)
+	checkCross(t, "second run", rep, withoutE2E())
+	expectRuns(t, "second run", rep, 2, 2, 1)
 	if !slices.Contains(rep.Warnings, wantWarn) {
-		t.Errorf("2 回目: 警告 = %q", rep.Warnings)
+		t.Errorf("second run: warnings = %q", rep.Warnings)
 	}
 
 	// If the tests of the own package, a, fail, stop with an error.
@@ -430,7 +430,7 @@ func TestRunCrossPackageBrokenSource(t *testing.T) {
 	c.f.test("example.com/cross/a", "TestSign").broken = true
 	cfg.CacheDir = ""
 	if _, err := Run(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "example.com/cross/a: ") {
-		t.Errorf("a が落ちるときのエラー = %v", err)
+		t.Errorf("error when a fails = %v", err)
 	}
 }
 
@@ -440,7 +440,7 @@ func TestRunCrossPackageBrokenSource(t *testing.T) {
 // the test binaries of a and e2e contain the transformed code of b.
 func TestRunCrossPackageReal(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("skipped with -short because it runs go test -c")
 	}
 	parallelRun(t)
 	dir := t.TempDir()
@@ -458,7 +458,7 @@ func TestRunCrossPackageReal(t *testing.T) {
 	expectRuns(t, "./...", rep, 2, 2, 9)
 	for _, r := range rep.Results {
 		if crossKey(r) == "b/Pos:>→>=" && (r.Uninfected || !r.Narrowed) {
-			t.Errorf("b.Pos >→>=: Uninfected %v、Narrowed %v; want false、true(a のテストを省いて Killed)", r.Uninfected, r.Narrowed)
+			t.Errorf("b.Pos >→>=: Uninfected = %v, Narrowed = %v; want false, true (Killed with the tests of a left out)", r.Uninfected, r.Narrowed)
 		}
 	}
 }
@@ -474,18 +474,18 @@ func TestRunCrossPackageBrokenSourceRecovers(t *testing.T) {
 	cfg := c.config("./...")
 	cfg.Mutators, cfg.CrossPackage = nil, true
 	rep, _ := c.runConfig(cfg)
-	checkCross(t, "e2e が落ちる", rep, withoutE2E())
+	checkCross(t, "e2e fails", rep, withoutE2E())
 	c.f.test("example.com/cross/e2e", "TestZero").broken = false
 	rep, _ = c.runConfig(cfg)
-	checkCross(t, "e2e が直った", rep, crossAll)
+	checkCross(t, "e2e works again", rep, crossAll)
 	if len(rep.Warnings) != 0 {
-		t.Errorf("e2e が直った: 警告 = %q", rep.Warnings)
+		t.Errorf("e2e works again: warnings = %q", rep.Warnings)
 	}
 	// a is reused in stage 1. In stage 2, b reuses the 5 mutants detected by a and runs >→>= again
 	// in a and e2e.
-	expectRuns(t, "e2e が直った", rep, 2, 2, 2)
+	expectRuns(t, "e2e works again", rep, 2, 2, 2)
 	if r, n := countReused(results(rep), "Pos"); r != 5 || n != 6 {
-		t.Errorf("e2e が直った: Pos の使い回し %d / %d, want 5 / 6", r, n)
+		t.Errorf("e2e works again: reused %d / %d in Pos, want 5 / 6", r, n)
 	}
 }
 
@@ -510,7 +510,7 @@ func TestRunCrossPackagePatternAndImports(t *testing.T) {
 		return rep
 	}
 	rep := run("./...")
-	checkCross(t, "1 回目", rep, crossAll)
+	checkCross(t, "first run", rep, crossAll)
 
 	// Changing only the patterns, without changing files, means that c is no longer loaded (its
 	// representation in the hash of a's code changes from the AST of the declarations to the
@@ -521,19 +521,19 @@ func TestRunCrossPackagePatternAndImports(t *testing.T) {
 		rep = run(patterns...)
 		checkCross(t, step, rep, crossAll)
 		if rep.TestRuns != 0 {
-			t.Errorf("%s: 実行 %d 回, want 0", step, rep.TestRuns)
+			t.Errorf("%s: test runs = %d, want 0", step, rep.TestRuns)
 		}
 		if r, n := countReused(results(rep), "Pos"); r != 6 || n != 6 {
-			t.Errorf("%s: Pos の使い回し %d / %d, want 6 / 6", step, r, n)
+			t.Errorf("%s: reused %d / %d in Pos, want 6 / 6", step, r, n)
 		}
 	}
 
 	// Changing c, which a imports, still reuses the results of b evaluated with the tests of a.
 	c.edit("c/c.go", "type T struct{}", "type T struct{ X int }")
 	rep = run("./...")
-	checkCross(t, "c の編集", rep, crossAll)
+	checkCross(t, "after editing c", rep, crossAll)
 	if rep.TestRuns != 0 {
-		t.Errorf("c の編集: 実行 %d 回, want 0", rep.TestRuns)
+		t.Errorf("after editing c: test runs = %d, want 0", rep.TestRuns)
 	}
 }
 
@@ -556,7 +556,7 @@ func TestRunCrossPackageOwnTimeout(t *testing.T) {
 	}
 	for _, run := range c.f.runs {
 		if run.name == "Pos 3:>→<" && run.src != "example.com/cross/b" {
-			t.Errorf("b/Pos:>→< を %s のテストでも実行しました", run.src)
+			t.Errorf("b/Pos:>→< was also run with the tests of %s", run.src)
 		}
 	}
 }
@@ -580,15 +580,15 @@ func TestRunCrossPackageCanceled(t *testing.T) {
 	cfg := c.config("./...")
 	cfg.Mutators, cfg.CrossPackage = nil, true
 	if _, err := Run(ctx, cfg); err == nil {
-		t.Fatal("取り消したのにエラーになりません")
+		t.Fatal("no error although Run was canceled")
 	}
 	// Nothing was saved, so the next run evaluates everything again and also uses e2e.
 	c.f.onBaseline, c.f.onRecord = nil, nil
 	c.f.takeRuns()
 	rep, _ := c.runConfig(cfg)
-	checkCross(t, "取り消しのあと", rep, crossAll)
+	checkCross(t, "after the cancellation", rep, crossAll)
 	if rep.Reused != 0 || len(rep.Warnings) != 0 {
-		t.Errorf("取り消しのあと: 使い回し %d 個、警告 %q", rep.Reused, rep.Warnings)
+		t.Errorf("after the cancellation: reused = %d, warnings = %q", rep.Reused, rep.Warnings)
 	}
 }
 
@@ -628,31 +628,31 @@ func TestRunCrossPackageBrokenCover(t *testing.T) {
 			c.f.coverFail = map[string]string{"example.com/cross/e2e": stage}
 			cfg := c.config("./...")
 			cfg.Mutators, cfg.CrossPackage = nil, true
-			wantWarn := coverFailureWarning("example.com/cross/e2e", map[string]string{"build": "カバレッジ用のビルド", "list": "テストの一覧の取得"}[stage])
-			for _, step := range []string{"1 回目", "2 回目"} {
+			wantWarn := coverFailureWarning("example.com/cross/e2e", map[string]string{"build": "building for coverage", "list": "listing the tests"}[stage])
+			for _, step := range []string{"first run", "second run"} {
 				c.f.takeRuns()
 				rep, _ := c.runConfig(cfg)
 				checkCross(t, step, rep, withoutE2E())
 				if !slices.Equal(rep.Warnings, []string{wantWarn}) {
-					t.Errorf("%s: 警告 = %q, want %q", step, rep.Warnings, wantWarn)
+					t.Errorf("%s: warnings = %q, want %q", step, rep.Warnings, wantWarn)
 				}
 				for _, r := range rep.Results {
 					if crossKey(r) == "b/Pos:>→>=" && strings.Join(r.Tests, ",") != "example.com/cross/a.TestSign" {
-						t.Errorf("%s: >→>=: 判定に使ったテスト = %q", step, r.Tests)
+						t.Errorf("%s: >→>=: tests used for the verdict = %q", step, r.Tests)
 					}
 				}
 				// Entries made without e2e are not used in stage 1, so b goes to stage 2 in the
 				// second run as well and tries the coverage of e2e again.
 				if !slices.Contains(c.f.coverBuilds, "example.com/cross/e2e") {
-					t.Errorf("%s: e2e のカバレッジ用のビルドを試していません(%q)", step, c.f.coverBuilds)
+					t.Errorf("%s: the coverage build of e2e was not tried (%q)", step, c.f.coverBuilds)
 				}
 			}
 			// Once fixed, e2e is used to evaluate again.
 			c.f.coverFail = nil
 			rep, _ := c.runConfig(cfg)
-			checkCross(t, "直った", rep, crossAll)
+			checkCross(t, "fixed", rep, crossAll)
 			if len(rep.Warnings) != 0 {
-				t.Errorf("直った: 警告 = %q", rep.Warnings)
+				t.Errorf("fixed: warnings = %q", rep.Warnings)
 			}
 		})
 	}
@@ -666,28 +666,28 @@ func TestRunCrossPackageBrokenCover(t *testing.T) {
 			c.f.coverFail = map[string]string{"example.com/cross/e2e": stage}
 			cfg := c.config("./...")
 			cfg.Mutators, cfg.CrossPackage = nil, true
-			if _, err := Run(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "起動できません") {
-				t.Fatalf("e2e を起動できないときのエラー = %v", err)
+			if _, err := Run(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "could not start") {
+				t.Fatalf("error when e2e cannot be started = %v", err)
 			}
 			// Nothing was saved, so once e2e can be started, it is used to evaluate.
 			c.f.coverFail = nil
 			rep, _ := c.runConfig(cfg)
-			checkCross(t, "起動できるようになった", rep, crossAll)
+			checkCross(t, "e2e can be started again", rep, crossAll)
 			if rep.Reused != 0 || len(rep.Warnings) != 0 {
-				t.Errorf("起動できるようになった: 使い回し %d 個、警告 %q", rep.Reused, rep.Warnings)
+				t.Errorf("e2e can be started again: reused = %d, warnings = %q", rep.Reused, rep.Warnings)
 			}
 		})
 	}
 
-	t.Run("自分のパッケージ", func(t *testing.T) {
+	t.Run("own package", func(t *testing.T) {
 		c := newCrossEnv(t)
 		c.f.coverFail = map[string]string{"example.com/cross/a": "build"}
 		if _, err := Run(context.Background(), c.crossConfig(true, "./...")); err == nil || !strings.Contains(err.Error(), "example.com/cross/a") {
-			t.Errorf("a のカバレッジ用のビルドが失敗したときのエラー = %v", err)
+			t.Errorf("error when the coverage build of a fails = %v", err)
 		}
 	})
 
-	t.Run("取り消し", func(t *testing.T) {
+	t.Run("canceled", func(t *testing.T) {
 		c := newCrossEnv(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -699,14 +699,14 @@ func TestRunCrossPackageBrokenCover(t *testing.T) {
 		cfg := c.config("./...")
 		cfg.Mutators, cfg.CrossPackage = nil, true
 		if _, err := Run(ctx, cfg); err == nil {
-			t.Fatal("取り消したのにエラーになりません")
+			t.Fatal("no error although Run was canceled")
 		}
 		// Nothing was saved, so the next run evaluates everything again and also uses e2e.
 		c.f.onCover = nil
 		rep, _ := c.runConfig(cfg)
-		checkCross(t, "取り消しのあと", rep, crossAll)
+		checkCross(t, "after the cancellation", rep, crossAll)
 		if rep.Reused != 0 || len(rep.Warnings) != 0 {
-			t.Errorf("取り消しのあと: 使い回し %d 個、警告 %q", rep.Reused, rep.Warnings)
+			t.Errorf("after the cancellation: reused = %d, warnings = %q", rep.Reused, rep.Warnings)
 		}
 	})
 }
@@ -739,9 +739,9 @@ func TestRunCrossPackagePartialBaseline(t *testing.T) {
 	// An unused test fails: e2e is not run together with no mutant active (the recording shows that
 	// TestZero passes alone), and it detects >→>=.
 	rep, f := run("TestOther")
-	checkCross(t, "TestOther が落ちる", rep, crossAll)
+	checkCross(t, "TestOther fails", rep, crossAll)
 	if len(rep.Warnings) != 0 {
-		t.Errorf("TestOther が落ちる: 警告 = %q", rep.Warnings)
+		t.Errorf("TestOther fails: warnings = %q", rep.Warnings)
 	}
 	var e2e []string
 	for _, b := range f.baselines {
@@ -750,17 +750,17 @@ func TestRunCrossPackagePartialBaseline(t *testing.T) {
 		}
 	}
 	if len(e2e) != 0 {
-		t.Errorf("e2e の変異なしの実行 = %q, want なし", e2e)
+		t.Errorf("baseline runs of e2e = %q, want none", e2e)
 	}
 
 	// A used test fails: e2e is dropped as before.
 	rep, _ = run("TestZero")
-	checkCross(t, "TestZero が落ちる", rep, withoutE2E())
+	checkCross(t, "TestZero fails", rep, withoutE2E())
 	// TestZero fails both the recording and the alone check, but e2e was dropped, so the warning
 	// about running the tests together is not emitted (it would contradict the warning about
 	// dropping e2e).
 	if want := []string{baselineFailureWarning("example.com/cross/e2e", "TestZero")}; !slices.Equal(rep.Warnings, want) {
-		t.Errorf("TestZero が落ちる: 警告 = %q, want %q", rep.Warnings, want)
+		t.Errorf("TestZero fails: warnings = %q, want %q", rep.Warnings, want)
 	}
 }
 
@@ -783,23 +783,23 @@ func TestDefaultLimitPartialBaseline(t *testing.T) {
 		Durations: map[string]time.Duration{"TestA": time.Second, "TestB": 2 * time.Second, "TestC": 4 * time.Second}}}
 	for _, own := range []bool{false, true} {
 		if got, want := testLimit(s, "TestB", own), 3*2*time.Second+5*time.Second; got != want {
-			t.Errorf("単独の起動(own %v): 上限 = %v, want %v(TestB の 2 秒の 3 倍に 5 秒)", own, got, want)
+			t.Errorf("launch of one test alone (own %v): limit = %v, want %v (3 times the 2s of TestB plus 5s)", own, got, want)
 		}
 	}
 	if got, want := togetherLimit(s, false, 2), 3*7*time.Second+5*time.Second; got != want {
-		t.Errorf("全テストの実行なし: 上限 = %v, want %v(合計 7 秒の 3 倍に 5 秒)", got, want)
+		t.Errorf("without a run of all tests: limit = %v, want %v (3 times the total of 7s plus 5s)", got, want)
 	}
 	s.took, s.baselined = 3*time.Second, true
 	for _, p := range []int{1, 2, 6} {
 		if got, want := togetherLimit(s, false, p), 3*7*time.Second+5*time.Second; got != want {
-			t.Errorf("ほかのテスト元、T < S、並列 %d: 上限 = %v, want %v(並列によらず S。P × T では縮めない)", p, got, want)
+			t.Errorf("other test source, T < S, parallelism %d: limit = %v, want %v (S regardless of the parallelism, not shortened with P × T)", p, got, want)
 		}
 	}
 	for _, own := range []bool{false, true} {
 		// Even if T (3 seconds) is available in the own test source, the measured time of 2 seconds
 		// is not lowered (T caps only the time in the switch binary).
 		if got, want := testLimit(s, "TestB", own), 3*2*time.Second+5*time.Second; got != want {
-			t.Errorf("単独の起動、全テストの実行あり(own %v): 上限 = %v, want %v", own, got, want)
+			t.Errorf("launch of one test alone, with a run of all tests (own %v): limit = %v, want %v", own, got, want)
 		}
 	}
 	for _, tc := range []struct {
@@ -812,21 +812,21 @@ func TestDefaultLimitPartialBaseline(t *testing.T) {
 		{6, 3*7*time.Second + 5*time.Second}, // P × T = 18 seconds is capped at max(T, S) = 7 seconds
 	} {
 		if got := togetherLimit(s, true, tc.parallel); got != tc.want {
-			t.Errorf("自分のテスト元、並列 %d: 上限 = %v, want %v", tc.parallel, got, tc.want)
+			t.Errorf("own test source, parallelism %d: limit = %v, want %v", tc.parallel, got, tc.want)
 		}
 	}
 	// When T is longer than S, P × T is reduced no further than to T (the limit is not shorter than
 	// 3T+5).
 	s.took = 10 * time.Second
 	if got, want := togetherLimit(s, true, 2), 3*10*time.Second+5*time.Second; got != want {
-		t.Errorf("自分のテスト元、T > S: 上限 = %v, want %v(T の 3 倍に 5 秒)", got, want)
+		t.Errorf("own test source, T > S: limit = %v, want %v (3 times T plus 5s)", got, want)
 	}
 	// For another test source too, T is used if it is longer than S (so that the launch that runs
 	// all tests together with no mutant active does not time out even if they take more than 3
 	// times S in the switch binary).
 	for _, p := range []int{1, 2, 6} {
 		if got, want := togetherLimit(s, false, p), 3*10*time.Second+5*time.Second; got != want {
-			t.Errorf("ほかのテスト元、T > S、並列 %d: 上限 = %v, want %v(T の 3 倍に 5 秒)", p, got, want)
+			t.Errorf("other test source, T > S, parallelism %d: limit = %v, want %v (3 times T plus 5s)", p, got, want)
 		}
 	}
 }
@@ -866,9 +866,9 @@ func TestRunCrossPackageScope(t *testing.T) {
 	}
 	ownWant := map[string]crossWant{
 		"b/Pos:>→<": {Killed, "TestPos"}, "b/Pos:>→<=": {Killed, "TestPos"}, "b/Pos:>→==": {Killed, "TestPos"},
-		"b/Pos:>→!=": {Killed, "TestPos"}, "b/Pos:return→ゼロ値": {Killed, "TestPos"},
-		"b/Unused:+→-": {Killed, "a.TestSign"}, "b/Unused:return→ゼロ値": {Killed, "a.TestSign"},
-		"a/Sign:条件→true": {Killed, "TestSign"}, "a/Sign:条件→false": {Killed, "TestSign"}, "a/Sign:return→ゼロ値": {Killed, "TestSign"},
+		"b/Pos:>→!=": {Killed, "TestPos"}, "b/Pos:return→zero value": {Killed, "TestPos"},
+		"b/Unused:+→-": {Killed, "a.TestSign"}, "b/Unused:return→zero value": {Killed, "a.TestSign"},
+		"a/Sign:condition→true": {Killed, "TestSign"}, "a/Sign:condition→false": {Killed, "TestSign"}, "a/Sign:return→zero value": {Killed, "TestSign"},
 	}
 	fast := maps.Clone(ownWant)
 	fast["b/Pos:>→>="] = crossWant{Survived, ""}
@@ -892,37 +892,37 @@ func TestRunCrossPackageScope(t *testing.T) {
 	c.f.takeRuns()
 	c.runConfig(cfg)
 	if slices.Contains(c.f.coverBuilds, "example.com/cross/e2e") {
-		t.Errorf("速い範囲(ROR だけ): e2e のカバレッジを測った(%q)", c.f.coverBuilds)
+		t.Errorf("fast mode (ROR only): the coverage of e2e was measured (%q)", c.f.coverBuilds)
 	}
 
 	// Fast mode: >→>= is evaluated only with TestPos and is Survived. The mutants of Pos, which the
 	// own tests cover, are not run in other test sources. Unused, which the own tests do not cover,
 	// is evaluated with the tests of a.
 	rep := run(false)
-	checkCross(t, "速い範囲", rep, fast)
+	checkCross(t, "fast mode", rep, fast)
 	if got := ranElsewhere(); len(got) != 0 {
-		t.Errorf("速い範囲: b のミュータントを %q で実行した", got)
+		t.Errorf("fast mode: mutants of b were run in %q", got)
 	}
 	for _, r := range rep.Results {
 		if crossKey(r) == "b/Pos:>→>=" && strings.Join(r.Tests, ",") != "TestPos" {
-			t.Errorf("速い範囲: >→>= の判定に使ったテスト = %q, want TestPos だけ", r.Tests)
+			t.Errorf("fast mode: tests used for the verdict of >→>= = %q, want only TestPos", r.Tests)
 		}
 	}
 
 	// Switch to full mode: >→>= is evaluated again with a and e2e, and e2e detects it (the Survived
 	// of fast mode is not reused).
 	rep = run(true)
-	checkCross(t, "全部の範囲", rep, all)
+	checkCross(t, "full mode", rep, all)
 	if got := ranElsewhere(); !slices.Equal(got, []string{"example.com/cross/a", "example.com/cross/e2e"}) {
-		t.Errorf("全部の範囲: b のミュータントをほかで実行したテスト元 = %q", got)
+		t.Errorf("full mode: other test sources that ran mutants of b = %q", got)
 	}
 
 	// Back to fast mode: the Killed detected by e2e is not reused; >→>= is evaluated again with
 	// TestPos only and is Survived.
 	rep = run(false)
-	checkCross(t, "速い範囲に戻す", rep, fast)
+	checkCross(t, "back to fast mode", rep, fast)
 	if got := c.f.takeRuns(); !slices.Equal(got, []string{"Pos 3:>→>="}) {
-		t.Errorf("速い範囲に戻す: 実行したミュータント = %q, want >→>= だけ", got)
+		t.Errorf("back to fast mode: mutants run = %q, want only >→>=", got)
 	}
 }
 
@@ -957,19 +957,19 @@ func TestRunCrossPackageOrderAcrossBatches(t *testing.T) {
 	for _, r := range rep.Results {
 		switch {
 		case r.PkgPath == "example.com/order/c" && (r.Status != Killed || r.KilledBy != "example.com/order/e2e.TestUse"):
-			t.Errorf("c のミュータント %s: %s(%s), want Killed(example.com/order/e2e.TestUse。単独で実行して変異で落ちる)", crossKey(r), r.Status, r.KilledBy)
+			t.Errorf("mutant %s of c: %s(%s), want Killed(example.com/order/e2e.TestUse) because the test is run alone and fails due to the mutation", crossKey(r), r.Status, r.KilledBy)
 		case r.PkgPath == "example.com/order/b" && r.Status != Survived:
-			t.Errorf("b のミュータント %s: %s, want Survived(TestSetup は単独で通り、何も検出しない)", crossKey(r), r.Status)
+			t.Errorf("mutant %s of b: %s, want Survived (TestSetup passes alone and detects nothing)", crossKey(r), r.Status)
 		}
 	}
 	if len(rep.Warnings) != 0 {
-		t.Errorf("警告 = %q, want なし(一緒に実行しない)", rep.Warnings)
+		t.Errorf("warnings = %q, want none (nothing is run together)", rep.Warnings)
 	}
 	c.f.mu.Lock()
 	defer c.f.mu.Unlock()
 	for _, run := range c.f.runs {
 		if strings.Contains(run.tests, ",") || run.tests == "*" {
-			t.Errorf("%s をテスト %q と一緒に実行しました(1 本ずつのはず)", run.name, run.tests)
+			t.Errorf("%s was run with tests %q together, want one test at a time", run.name, run.tests)
 		}
 	}
 }
@@ -1012,19 +1012,19 @@ func TestRunCrossPackageOrderCacheMatchesNoCache(t *testing.T) {
 	fresh, _ := c2.runConfig(c2.crossConfig(true, "./b", "./e2e"))
 
 	if got, want := statuses(cached), statuses(fresh); !maps.Equal(got, want) {
-		t.Errorf("キャッシュあり = %v\n--no-cache = %v", got, want)
+		t.Errorf("with the cache = %v\n--no-cache = %v", got, want)
 	}
 	for _, r := range fresh.Results {
 		if strings.HasPrefix(crossKey(r), "b/Pos:") && r.Status != Killed {
-			t.Errorf("%s: %s, want Killed(TestZero だけなら変異なしで通る)", crossKey(r), r.Status)
+			t.Errorf("%s: %s, want Killed (TestZero by itself passes with no mutant active)", crossKey(r), r.Status)
 		}
 		if strings.HasPrefix(crossKey(r), "b/Unused:") && r.Status != Killed {
-			t.Errorf("%s: %s, want Killed(TestUnused と TestOrder は単独なら通り、変異で落ちる)", crossKey(r), r.Status)
+			t.Errorf("%s: %s, want Killed (TestUnused and TestOrder pass alone and fail due to the mutation)", crossKey(r), r.Status)
 		}
 	}
 	for _, rep := range []*Report{cached, fresh} {
 		if len(rep.Warnings) != 0 {
-			t.Errorf("警告 = %q, want なし(一緒に実行しない)", rep.Warnings)
+			t.Errorf("warnings = %q, want none (nothing is run together)", rep.Warnings)
 		}
 	}
 }

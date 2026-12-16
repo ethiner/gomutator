@@ -27,10 +27,10 @@ func (*NotFound) Error() string { return "not found" }
 
 var missing = &NotFound{}
 
-// Same はポインターが同じかを返す。
+// Same reports whether two pointers are equal.
 func Same(p, q *int) bool { return p == q }
 
-// Check はエラーを分類する。nil、sentinel(インターフェースどうし)、具体型のポインター。
+// Check classifies errors: nil, a sentinel (both sides are interfaces), and a pointer to a concrete type.
 func Check(err error) int {
 	if err == nil {
 		return 0
@@ -44,7 +44,7 @@ func Check(err error) int {
 	return 3
 }
 
-// Recv はチャネルから受け取る。nil なら -1。
+// Recv receives from a channel. It returns -1 for nil.
 func Recv(ch chan int) int {
 	if ch != nil {
 		return <-ch
@@ -52,19 +52,19 @@ func Recv(ch chan int) int {
 	return -1
 }
 
-// IsOrigin は構造体の比較。
+// IsOrigin compares structs.
 func IsOrigin(p Point) bool { return p == Point{} }
 
-// Differ は配列の比較。
+// Differ compares arrays.
 func Differ(a, b [2]int) bool { return a != b }
 
-// Xor は bool の比較。
+// Xor compares bools.
 func Xor(a, b bool) bool { return a != b }
 
-// IsZero は複素数の比較。
+// IsZero compares complex numbers.
 func IsZero(z complex128) bool { return z == 0 }
 
-// Size は map の nil との比較。nil なら 0。
+// Size compares a map with nil. It returns 0 for nil.
 func Size(m map[string]int) int {
 	if m == nil {
 		return 0
@@ -72,7 +72,7 @@ func Size(m map[string]int) int {
 	return len(m)
 }
 
-// Call は関数の nil との比較。
+// Call compares a function with nil.
 func Call(f func() int) int {
 	if f == nil {
 		return 0
@@ -80,7 +80,7 @@ func Call(f func() int) int {
 	return f()
 }
 
-// Index は型パラメータの比較。
+// Index compares values of a type parameter.
 func Index[T comparable](xs []T, v T) int {
 	for i, x := range xs {
 		if x == v {
@@ -90,16 +90,16 @@ func Index[T comparable](xs []T, v T) int {
 	return -1
 }
 
-// Match はインターフェースの比較。動的な型が比較できない(スライスなど)と panic する。
+// Match compares interfaces. It panics if the dynamic type is not comparable (such as a slice).
 func Match(a, b any) bool { return a == b }
 
-// Valid は結果が名前付きの bool 型として使われる比較。
+// Valid has a comparison whose result is used as a named bool type.
 func Valid(p *Point) MyBool { return p != nil }
 
-// SameOrder は比較の結果どうしの比較。内側の 2 つは順序のある型の比較。
+// SameOrder compares the results of two comparisons. The two inner ones compare ordered types.
 func SameOrder(a, b, c, d int) bool { return a < b == (c < d) }
 
-// Unused はテストから呼ばない。
+// Unused is not called from the tests.
 func Unused(p *int) bool { return p != nil }
 `,
 	"a_test.go": `package eq
@@ -127,7 +127,7 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// nil のチャネルからは受け取らない(止まるため)。
+// TestRecv does not receive from a nil channel (it would hang).
 func TestRecv(t *testing.T) {
 	ch := make(chan int, 1)
 	ch <- 5
@@ -157,7 +157,7 @@ func TestValues(t *testing.T) {
 	}
 }
 
-// 空でない map を試していないので、m == nil を m != nil にしても気づかない。
+// TestSize does not try a non-empty map, so it does not notice m == nil becoming m != nil.
 func TestSize(t *testing.T) {
 	if Size(nil) != 0 || Size(map[string]int{}) != 0 {
 		t.Fatal("Size")
@@ -176,11 +176,11 @@ func TestIndex(t *testing.T) {
 	}
 }
 
-// Match は panic することしか試していない。入れ替えても元の比較を実行するので、同じく panic する。
+// TestMatchPanics only tests that Match panics. The swapped mutant also runs the original comparison, so it panics too.
 func TestMatchPanics(t *testing.T) {
 	defer func() {
 		if recover() == nil {
-			t.Fatal("panic しなかった")
+			t.Fatal("did not panic")
 		}
 	}()
 	Match([]int{1}, []int{1})
@@ -193,7 +193,7 @@ func TestMatchPanics(t *testing.T) {
 // derived by hand.
 func TestRunEquality(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	parallelRun(t)
 	dir := t.TempDir()
@@ -203,7 +203,7 @@ func TestRunEquality(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rep.Builds != 1 {
-		t.Errorf("ビルドの回数 = %d, want 1", rep.Builds)
+		t.Errorf("got %d builds, want 1", rep.Builds)
 	}
 	for _, r := range rep.Results {
 		if r.Status == CompileError {
@@ -213,7 +213,7 @@ func TestRunEquality(t *testing.T) {
 	keys := map[string]bool{}
 	for _, r := range rep.Results {
 		if keys[r.Key] {
-			t.Errorf("MutantKey が重なっています: %s %s", r.Scope, key(r))
+			t.Errorf("duplicate MutantKey: %s %s", r.Scope, key(r))
 		}
 		keys[r.Key] = true
 	}
@@ -240,7 +240,7 @@ func TestRunEquality(t *testing.T) {
 	for _, c := range checks {
 		got := find(rep.Results, c.scope, "ROR", c.original, c.replacement)
 		if len(got) != c.n {
-			t.Errorf("%s %s→%s: %d 個, want %d", c.scope, c.original, c.replacement, len(got), c.n)
+			t.Errorf("%s %s→%s: got %d, want %d", c.scope, c.original, c.replacement, len(got), c.n)
 			continue
 		}
 		for _, r := range got {
@@ -258,6 +258,6 @@ func TestRunEquality(t *testing.T) {
 		}
 	}
 	if n != 16+10 {
-		t.Errorf("ROR のミュータント = %d, want 26", n)
+		t.Errorf("got %d ROR mutants, want 26", n)
 	}
 }

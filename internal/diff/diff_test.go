@@ -29,7 +29,7 @@ index 9405325..6dcb1d1 100644
 +f
 +g
 @@ -8,0 +10 @@
-+++ 中身が ++ で始まる追加行(見出しではない)
++++ added line whose content starts with ++ (not a header)
 @@ -9 +12 @@
 -old
 +new
@@ -85,13 +85,13 @@ func TestIntersects(t *testing.T) {
 		start, end int
 		want       bool
 	}{
-		{"同じ行", f, 10, 10, true},
-		{"複数行の比較の 2 行目だけを変えた", f, 9, 10, true},
-		{"範囲が変更を包む", f, 8, 12, true},
-		{"隣の行だけ", f, 11, 11, false},
-		{"前の行だけ", f, 9, 9, false},
-		{"別のファイル", filepath.Join(dir, "b.go"), 10, 10, false},
-		{"未追跡のファイル", filepath.Join(dir, "new.go"), 1, 1, true},
+		{"same line", f, 10, 10, true},
+		{"only the second line of a multi-line comparison changed", f, 9, 10, true},
+		{"range contains the change", f, 8, 12, true},
+		{"only the next line", f, 11, 11, false},
+		{"only the previous line", f, 9, 9, false},
+		{"another file", filepath.Join(dir, "b.go"), 10, 10, false},
+		{"untracked file", filepath.Join(dir, "new.go"), 1, 1, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -106,7 +106,7 @@ func TestIntersects(t *testing.T) {
 func gitRepo(t *testing.T, dir string, files map[string]string) func(args ...string) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git がない")
+		t.Skip("git not found")
 	}
 	run := func(args ...string) {
 		t.Helper()
@@ -145,13 +145,13 @@ func TestChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !c.Intersects(filepath.Join(dir, "a.go"), 2, 2) || c.Intersects(filepath.Join(dir, "a.go"), 1, 1) {
-		t.Error("a.go の 2 行目だけが変更のはず")
+		t.Error("want only line 2 of a.go to be changed")
 	}
 	if c.Intersects(filepath.Join(dir, "sub", "b.go"), 1, 1) {
-		t.Error("sub/b.go は変えていない")
+		t.Error("sub/b.go was not changed, but is reported as changed")
 	}
 	if !c.Intersects(filepath.Join(dir, "sub", "new.go"), 1, 1) {
-		t.Error("未追跡の sub/new.go は変更のはず")
+		t.Error("want the untracked sub/new.go to be changed")
 	}
 
 	// Calling from a subdirectory does not shift the paths.
@@ -160,7 +160,7 @@ func TestChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !c.Intersects(filepath.Join(dir, "sub", "new.go"), 1, 1) || c.Intersects(filepath.Join(dir, "sub", "b.go"), 1, 1) {
-		t.Error("サブディレクトリからの結果が違います")
+		t.Error("wrong result when called from a subdirectory")
 	}
 }
 
@@ -169,10 +169,10 @@ func TestChangedErrors(t *testing.T) {
 	gitRepo(t, dir, map[string]string{"a.go": "1\n"})
 	for _, ref := range []string{"no-such-branch", "--output=x", ""} {
 		if _, err := Changed(context.Background(), dir, ref); err == nil {
-			t.Errorf("ref %q でエラーにならない", ref)
+			t.Errorf("ref %q did not return an error", ref)
 		}
 	}
-	if _, err := Changed(context.Background(), t.TempDir(), "HEAD"); err == nil || !strings.Contains(err.Error(), "git のリポジトリの中ではありません") {
-		t.Errorf("git の外: err = %v", err)
+	if _, err := Changed(context.Background(), t.TempDir(), "HEAD"); err == nil || !strings.Contains(err.Error(), "is not inside a git repository") {
+		t.Errorf("outside a git repository: err = %v", err)
 	}
 }

@@ -101,35 +101,35 @@ func TestRunInfectionSelect(t *testing.T) {
 	res := byName(got)
 	runs := c.f.runsOf()
 	if r := res["Pos >→>="]; r.Status != Survived || !r.Uninfected || !r.Narrowed || !slices.Equal(r.Tests, []string{"TestA", "TestB"}) {
-		t.Errorf("Pos >→>=: %s、Uninfected %v、Narrowed %v、Tests %v; want Survived、true、true、[TestA TestB]", r.Status, r.Uninfected, r.Narrowed, r.Tests)
+		t.Errorf("Pos >→>=: %s, Uninfected %v, Narrowed %v, Tests %v; want Survived, true, true, [TestA TestB]", r.Status, r.Uninfected, r.Narrowed, r.Tests)
 	}
 	if _, ran := runs["Pos >→>="]; ran {
-		t.Errorf("Pos >→>= を実行しました")
+		t.Errorf("Pos >→>= was run")
 	}
 	if r := res["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" || runs["Pos >→<"] != "TestB" || r.Uninfected || !r.Narrowed {
-		t.Errorf("Pos >→<: %s(%s)、実行したテスト %q、Uninfected %v、Narrowed %v; want Killed(TestB)、TestB、false、true",
+		t.Errorf("Pos >→<: %s(%s), ran %q, Uninfected %v, Narrowed %v; want Killed(TestB), TestB, false, true",
 			r.Status, r.KilledBy, runs["Pos >→<"], r.Uninfected, r.Narrowed)
 	}
 	if r := res["Pos >→!="]; r.Status != Survived || runs["Pos >→!="] != "TestB" || !r.Narrowed || r.Uninfected {
-		t.Errorf("Pos >→!=: %s、実行したテスト %q、Narrowed %v、Uninfected %v; want Survived、TestB、true、false(一部を実行した)",
+		t.Errorf("Pos >→!=: %s, ran %q, Narrowed %v, Uninfected %v; want Survived, TestB, true, false (only some tests run)",
 			r.Status, runs["Pos >→!="], r.Narrowed, r.Uninfected)
 	}
 	if r := res["Pos >→<="]; r.Status != Killed || runs["Pos >→<="] != "TestA TestB" {
-		t.Errorf("Pos >→<=: %s、実行したテスト %q; want Killed、TestA と TestB を 1 本ずつ", r.Status, runs["Pos >→<="])
+		t.Errorf("Pos >→<=: %s, ran %q; want Killed, TestA and TestB one at a time", r.Status, runs["Pos >→<="])
 	}
 	if r := res["Neg <→>"]; r.Status != Killed || runs["Neg <→>"] != "TestC" {
-		t.Errorf("Neg <→>: %s、実行したテスト %q; want Killed、TestC", r.Status, runs["Neg <→>"])
+		t.Errorf("Neg <→>: %s, ran %q; want Killed, TestC", r.Status, runs["Neg <→>"])
 	}
 	// One launch per test: one each for Pos >→< and >→!=, two each for >→<= and >→==, and one each
 	// for the 5 mutants of Neg.
 	if rep.TestRuns != 11 {
-		t.Errorf("ミュータントを有効にした実行 %d 回, want 11", rep.TestRuns)
+		t.Errorf("got %d runs with a mutant active, want 11", rep.TestRuns)
 	}
 	// Each test is recorded exactly 4 times (twice in natural order, then ascending and
 	// descending).
 	for _, test := range []string{"TestA", "TestB", "TestC"} {
 		if n := c.f.recordCalls["example.com/inf "+test]; n != recordPasses {
-			t.Errorf("%s の記録 %d 回, want %d", test, n, recordPasses)
+			t.Errorf("%s: got %d recordings, want %d", test, n, recordPasses)
 		}
 	}
 	c.f.takeRuns()
@@ -142,10 +142,10 @@ func TestRunInfectionSelect(t *testing.T) {
 	rep, got = c.runConfig(cfg)
 	res = byName(got)
 	if r := res["Pos >→>="]; r.Status != Killed || r.KilledBy != "TestB" || r.Uninfected || r.Narrowed {
-		t.Errorf("--no-infection: Pos >→>=: %s(%s)、Uninfected %v、Narrowed %v; want Killed(TestB)", r.Status, r.KilledBy, r.Uninfected, r.Narrowed)
+		t.Errorf("--no-infection: Pos >→>=: %s(%s), Uninfected %v, Narrowed %v; want Killed(TestB)", r.Status, r.KilledBy, r.Uninfected, r.Narrowed)
 	}
 	if rep.TestRuns != 15 || len(c.f.records) != 0 || rep.AloneChecks != 3 {
-		t.Errorf("--no-infection: 実行 %d 回、記録 %d 回、単独の確かめ %d 回; want 15、0、3", rep.TestRuns, len(c.f.records), rep.AloneChecks)
+		t.Errorf("--no-infection: %d runs, %d recordings, %d alone checks; want 15, 0, 3", rep.TestRuns, len(c.f.records), rep.AloneChecks)
 	}
 }
 
@@ -169,32 +169,32 @@ func TestRunInfectionUnnarrowed(t *testing.T) {
 		// pass alone (a test that failed only in the passes with a varied order is not checked).
 		checks int
 	}{
-		{"絞る", func(a, b *fakeTest) {}, "", Survived, true, true, 0},
+		{"narrowed", func(a, b *fakeTest) {}, "", Survived, true, true, 0},
 		// If a test disagrees between passes, nothing is dropped from the unit (TestA runs too,
 		// although it was not infected in either pass).
-		{"1 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.firstOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
-		{"2 回目だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.secondOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
+		{"infected only in pass 1", func(a, b *fakeTest) { b.uninfected = nil; b.firstOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
+		{"infected only in pass 2", func(a, b *fakeTest) { b.uninfected = nil; b.secondOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
 		// If the recordings of any test of the unit disagree, the site may not be deterministic, so
 		// nothing is dropped from the unit (TestB runs too, although it was not infected in either
 		// pass; at a site that depends on map order, a test that was not infected in either pass
 		// can fail in an evaluation launch).
-		{"別のテストの記録が食い違う", func(a, b *fakeTest) { a.uninfected = nil; a.firstOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
-		{"記録が落ちる", func(a, b *fakeTest) { a.recordFail = true }, "TestA", Survived, true, true, 1},
+		{"recordings of another test disagree", func(a, b *fakeTest) { a.uninfected = nil; a.firstOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
+		{"recording fails", func(a, b *fakeTest) { a.recordFail = true }, "TestA", Survived, true, true, 1},
 		// A test that failed only one of the two recordings is not considered uninfected on the
 		// strength of the one that passed (it gets an alone check and runs).
-		{"1 回目の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 1 }, "TestB", Killed, true, true, 1},
-		{"2 回目の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 2 }, "TestB", Killed, true, true, 1},
+		{"only recording 1 fails", func(a, b *fakeTest) { b.recordFailPass = 1 }, "TestB", Killed, true, true, 1},
+		{"only recording 2 fails", func(a, b *fakeTest) { b.recordFailPass = 2 }, "TestB", Killed, true, true, 1},
 		// If a test is infected only in the passes that vary the map order (ascending and
 		// descending), the site depends on map order even though the two natural-order passes
 		// agree, so nothing is dropped from the unit.
-		{"順を変えた回だけ感染", func(a, b *fakeTest) { b.uninfected = nil; b.orderOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
-		{"別のテストが順を変えた回だけ感染", func(a, b *fakeTest) { a.uninfected = nil; a.orderOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
+		{"infected only with varied order", func(a, b *fakeTest) { b.uninfected = nil; b.orderOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
+		{"another test infected only with varied order", func(a, b *fakeTest) { a.uninfected = nil; a.orderOnly = []string{"Pos >→>="} }, "TestA TestB", Killed, false, true, -1},
 		// A test that failed a recording with a varied order does not have a complete set of
 		// recordings, so it is not dropped (the two natural-order passes are the evidence that it
 		// passes alone).
-		{"昇順の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 3 }, "TestB", Killed, true, true, 0},
-		{"降順の記録だけが落ちる", func(a, b *fakeTest) { b.recordFailPass = 4 }, "TestB", Killed, true, true, 0},
-		{"単独で落ちるテストがある", func(a, b *fakeTest) { a.alone = true }, "*", Killed, false, false, -1},
+		{"only ascending recording fails", func(a, b *fakeTest) { b.recordFailPass = 3 }, "TestB", Killed, true, true, 0},
+		{"only descending recording fails", func(a, b *fakeTest) { b.recordFailPass = 4 }, "TestB", Killed, true, true, 0},
+		{"a test fails alone", func(a, b *fakeTest) { a.alone = true }, "*", Killed, false, false, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			world := infWorld()
@@ -209,17 +209,17 @@ func TestRunInfectionUnnarrowed(t *testing.T) {
 			ran, ok := c.f.runsOf()["Pos >→>="]
 			if tc.want == "" {
 				if ok || r.Status != Survived || !r.Uninfected {
-					t.Errorf("実行 %q、%s、Uninfected %v; want 実行しない Survived(Uninfected)", ran, r.Status, r.Uninfected)
+					t.Errorf("ran %q, %s, Uninfected %v; want no run and Survived (Uninfected)", ran, r.Status, r.Uninfected)
 				}
 			} else if ran != tc.want || r.Status != tc.status || r.Uninfected || r.Narrowed != tc.narrowed {
-				t.Errorf("実行したテスト %q、%s、Uninfected %v、Narrowed %v; want %q、%s、Narrowed %v",
+				t.Errorf("ran %q, %s, Uninfected %v, Narrowed %v; want %q, %s, Narrowed %v",
 					ran, r.Status, r.Uninfected, r.Narrowed, tc.want, tc.status, tc.narrowed)
 			}
 			if got := len(c.f.records) > 0; got != tc.records {
-				t.Errorf("記録した: %v, want %v", got, tc.records)
+				t.Errorf("recorded = %v, want %v", got, tc.records)
 			}
 			if tc.checks >= 0 && rep.AloneChecks != tc.checks {
-				t.Errorf("単独の確かめ %d 回, want %d", rep.AloneChecks, tc.checks)
+				t.Errorf("got %d alone checks, want %d", rep.AloneChecks, tc.checks)
 			}
 		})
 	}
@@ -248,11 +248,11 @@ func TestRunInfectionLimit(t *testing.T) {
 		}
 		found = true
 		if r.tests != "TestB" || r.limit != 8*time.Second {
-			t.Errorf("Pos >→>=: 実行したテスト %q、上限 %v; want TestB、8s(TestB の 3×1s+5s)", r.tests, r.limit)
+			t.Errorf("Pos >→>=: ran %q, limit %v; want TestB, 8s (3×1s+5s for TestB)", r.tests, r.limit)
 		}
 	}
 	if !found {
-		t.Error("Pos >→>= を実行していません")
+		t.Error("Pos >→>= was not run")
 	}
 }
 
@@ -276,47 +276,47 @@ func TestRunInfectionCache(t *testing.T) {
 			t.Fatal(err)
 		}
 		if s.Format != 9 {
-			t.Errorf("%s: 形式の版 %d, want 9", step, s.Format)
+			t.Errorf("%s: format version %d, want 9", step, s.Format)
 		}
 		for _, e := range s.Packages["example.com/inf"].Mutants {
 			if e.Uninfected {
 				return e
 			}
 		}
-		t.Fatalf("%s: 印の付いた記録がありません", step)
+		t.Fatalf("%s: no entry has the mark", step)
 		return cache.Entry{}
 	}
 	check := func(step string, got map[string]MutantResult, reused bool) {
 		t.Helper()
 		r := byName(got)["Pos >→>="]
 		if r.Status != Survived || !r.Uninfected || !r.Narrowed || r.Reused != reused {
-			t.Errorf("%s: Pos >→>= は %s、Uninfected %v、Narrowed %v、Reused %v; want Survived、true、true、%v", step, r.Status, r.Uninfected, r.Narrowed, r.Reused, reused)
+			t.Errorf("%s: Pos >→>=: %s, Uninfected %v, Narrowed %v, Reused %v; want Survived, true, true, %v", step, r.Status, r.Uninfected, r.Narrowed, r.Reused, reused)
 		}
 	}
 
 	_, got := c.run()
-	check("1 回目", got, false)
-	if e := saved("1 回目"); !e.Narrowed || e.Status != "Survived" {
-		t.Errorf("1 回目: 記録 %+v", e)
+	check("first run", got, false)
+	if e := saved("first run"); !e.Narrowed || e.Status != "Survived" {
+		t.Errorf("first run: entry %+v", e)
 	}
 	c.f.takeRuns()
 
 	// Nothing changed: stage 1 reuses everything and keeps the mark.
 	rep, got := c.run()
-	check("2 回目", got, true)
-	saved("2 回目")
+	check("second run", got, true)
+	saved("second run")
 	if rep.TestRuns != 0 || len(c.f.takeRuns()) != 0 {
-		t.Errorf("2 回目: 実行 %d 回, want 0", rep.TestRuns)
+		t.Errorf("second run: TestRuns = %d, want 0", rep.TestRuns)
 	}
 
 	// Rewrite Neg: the package hash changes, so this is stage 2. The entries of Pos are reused in
 	// stage 2 and keep the mark.
 	c.edit("inf.go", "x < 0", "x < 0 && true")
 	_, got = c.run()
-	check("Neg の書き換えのあと", got, true)
-	saved("Neg の書き換えのあと")
+	check("after rewriting Neg", got, true)
+	saved("after rewriting Neg")
 	if runs := c.f.runsOf(); runs["Pos >→>="] != "" {
-		t.Errorf("Neg の書き換えのあと: Pos >→>= を実行しました")
+		t.Errorf("after rewriting Neg: Pos >→>= was run")
 	}
 	c.f.takeRuns()
 
@@ -327,20 +327,20 @@ func TestRunInfectionCache(t *testing.T) {
 	rep, got = c.runConfig(cfg)
 	r := byName(got)["Pos >→>="]
 	if r.Status != Killed || r.KilledBy != "TestB" || r.Reused {
-		t.Errorf("--no-infection: Pos >→>= は %s(%s)、Reused %v; want Killed(TestB)、実行し直し", r.Status, r.KilledBy, r.Reused)
+		t.Errorf("--no-infection: Pos >→>=: %s(%s), Reused %v; want Killed(TestB), run again", r.Status, r.KilledBy, r.Reused)
 	}
 	if runs := c.f.takeRuns(); len(runs) != 1 || rep.Reused != 9 {
-		t.Errorf("--no-infection: 実行 %v、使い回し %d; want Pos >→>= の 1 回と 9", runs, rep.Reused)
+		t.Errorf("--no-infection: runs %v, Reused %d; want 1 run of Pos >→>= and 9", runs, rep.Reused)
 	}
 	// The same --no-infection again: the entries come from running everything, so stage 1 reuses
 	// them.
 	if rep, _ = c.runConfig(cfg); rep.TestRuns != 0 || rep.Reused != 10 {
-		t.Errorf("--no-infection の 2 回目: 実行 %d 回、使い回し %d; want 0 と 10", rep.TestRuns, rep.Reused)
+		t.Errorf("second --no-infection run: TestRuns %d, Reused %d; want 0 and 10", rep.TestRuns, rep.Reused)
 	}
 	// Back to the default: entries that come from running everything may be used (without the
 	// mark).
 	if rep, _ = c.run(); rep.TestRuns != 0 || rep.Reused != 10 {
-		t.Errorf("既定に戻した回: 実行 %d 回、使い回し %d; want 0 と 10", rep.TestRuns, rep.Reused)
+		t.Errorf("back to the default: TestRuns %d, Reused %d; want 0 and 10", rep.TestRuns, rep.Reused)
 	}
 }
 
@@ -355,8 +355,8 @@ func TestRunInfectionCrossPackage(t *testing.T) {
 		want       Status
 		uninfected bool
 	}{
-		{"e2e だけが感染する", true, Killed, false},
-		{"どのテスト元でも感染しない", false, Survived, true},
+		{"only e2e is infected", true, Killed, false},
+		{"no test source is infected", false, Survived, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			world := crossWorld()
@@ -378,16 +378,16 @@ func TestRunInfectionCrossPackage(t *testing.T) {
 				}
 			}
 			if r.Status != tc.want || r.Uninfected != tc.uninfected {
-				t.Errorf("b.Pos >→>=: %s、Uninfected %v; want %s、%v", r.Status, r.Uninfected, tc.want, tc.uninfected)
+				t.Errorf("b.Pos >→>=: %s, Uninfected %v; want %s, %v", r.Status, r.Uninfected, tc.want, tc.uninfected)
 			}
 			for _, run := range c.f.runs {
 				if strings.HasSuffix(run.name, ":>→>=") && strings.HasPrefix(run.name, "Pos ") && run.src == "example.com/cross/a" {
-					t.Errorf("感染しない a のテストで実行しました: %+v", run)
+					t.Errorf("ran the uninfected tests of a: %+v", run)
 				}
 			}
 			for k, n := range c.f.recordCalls {
 				if n != recordPasses {
-					t.Errorf("%s の記録 %d 回, want %d", k, n, recordPasses)
+					t.Errorf("%s: got %d recordings, want %d", k, n, recordPasses)
 				}
 			}
 		})
@@ -431,7 +431,7 @@ func TestRunInfectionUnknownPosition(t *testing.T) {
 	res := byName(got)
 	r, ok := res["limit >→>="]
 	if !ok {
-		t.Fatalf("limit >→>= がありません: %v", slices.Collect(func(yield func(string) bool) {
+		t.Fatalf("limit >→>= not found: %v", slices.Collect(func(yield func(string) bool) {
 			for k := range res {
 				if !yield(k) {
 					return
@@ -440,16 +440,16 @@ func TestRunInfectionUnknownPosition(t *testing.T) {
 		}))
 	}
 	if r.Status != Survived || !r.Uninfected || !r.AllTests || !slices.Equal(r.Tests, []string{"TestA", "TestB"}) {
-		t.Errorf("limit >→>=: %s、Uninfected %v、AllTests %v、Tests %v; want Survived、true、true、[TestA TestB]", r.Status, r.Uninfected, r.AllTests, r.Tests)
+		t.Errorf("limit >→>=: %s, Uninfected %v, AllTests %v, Tests %v; want Survived, true, true, [TestA TestB]", r.Status, r.Uninfected, r.AllTests, r.Tests)
 	}
 	runs := c.f.runsOf()
 	if _, ran := runs["limit >→>="]; ran {
-		t.Error("limit >→>= を実行しました")
+		t.Error("limit >→>= was run")
 	}
 	// Both tests are infected by the other mutants without a position, so both run, one at a time
 	// (neither detects them).
 	if got := runs["limit >→<"]; got != "TestA TestB" {
-		t.Errorf("limit >→<: 実行したテスト %q, want TestA と TestB を 1 本ずつ", got)
+		t.Errorf("limit >→<: ran %q, want TestA and TestB one at a time", got)
 	}
 }
 
@@ -462,7 +462,7 @@ func TestEnvironRecord(t *testing.T) {
 	t.Setenv("GOMUTATOR_MAPORDER", "asc")
 	for _, kv := range environ(3) {
 		if u := strings.ToUpper(kv); strings.HasPrefix(u, "GOMUTATOR_RECORD=") || strings.HasPrefix(u, "GOMUTATOR_MAPORDER=") {
-			t.Errorf("記録の環境変数が残っています: %s", kv)
+			t.Errorf("recording environment variable left in place: %s", kv)
 		}
 	}
 }
@@ -481,17 +481,17 @@ func expectUninfected(t *testing.T, rep *Report, before int) {
 			n++
 			// Fast tests run even when they are not infected, so Narrowed is not always set (plan).
 			if r.Status != Survived {
-				t.Errorf("%s %s: 印が付いているのに %s", r.Scope, key(r), r.Status)
+				t.Errorf("%s %s: has the mark but is %s", r.Scope, key(r), r.Status)
 			}
 		case !r.Reused && r.Status != NoCoverage && r.Status != CompileError:
 			ran++
 		}
 	}
 	if ran+n != before {
-		t.Errorf("実行したミュータント %d 個と、実行しなかった %d 個の和が %d, want %d", ran, n, ran+n, before)
+		t.Errorf("%d mutants run and %d not run add up to %d, want %d", ran, n, ran+n, before)
 	}
 	if rep.TestRuns < ran {
-		t.Errorf("起動 %d 回が、実行したミュータント %d 個より少ない", rep.TestRuns, ran)
+		t.Errorf("%d launches, fewer than the %d mutants run", rep.TestRuns, ran)
 	}
 }
 
@@ -572,7 +572,7 @@ func TestChild(t *testing.T) {
 	cmd.Env = append(os.Environ(), "RINF_CHILD=1")
 	out, err := cmd.Output()
 	if err != nil || string(out) != "4" {
-		t.Fatalf("子: %q %v", out, err)
+		t.Fatalf("child: %q %v", out, err)
 	}
 }
 `,
@@ -583,7 +583,7 @@ func TestChild(t *testing.T) {
 // exactly the mutants derived by hand have the mark.
 func TestRunInfectionReal(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	parallelRun(t)
 	dir := t.TempDir()
@@ -603,17 +603,17 @@ func TestRunInfectionReal(t *testing.T) {
 	}
 	inf, all := run(false), run(true)
 	if len(inf.Results) != len(all.Results) || len(inf.Results) == 0 {
-		t.Fatalf("ミュータントの数 %d と %d", len(inf.Results), len(all.Results))
+		t.Fatalf("number of mutants: %d and %d", len(inf.Results), len(all.Results))
 	}
 	var uninfected []string
 	for i, r := range inf.Results {
 		a := all.Results[i]
 		name := strings.TrimPrefix(r.Scope, "func ") + " " + key(r)
 		if r.Key != a.Key || r.Status != a.Status {
-			t.Errorf("%s: 感染で選ぶと %s、すべて実行すると %s", name, r.Status, a.Status)
+			t.Errorf("%s: %s when selected by infection, %s when all tests run", name, r.Status, a.Status)
 		}
 		if a.Narrowed || a.Uninfected {
-			t.Errorf("%s: --no-infection なのに印が付いています", name)
+			t.Errorf("%s: has the mark despite --no-infection", name)
 		}
 		if r.Uninfected {
 			uninfected = append(uninfected, name)
@@ -637,15 +637,15 @@ func TestRunInfectionReal(t *testing.T) {
 		"var Limit 3:>→!=", "var Limit 3:>→>=",
 	}
 	if !slices.Equal(uninfected, want) {
-		t.Errorf("印の付いたミュータント:\n got %q\nwant %q", uninfected, want)
+		t.Errorf("marked mutants:\n got %q\nwant %q", uninfected, want)
 	}
 	for _, r := range inf.Results {
 		if strings.HasSuffix(r.Scope, " Half") && r.Mutator == "AOR" && r.Status != Killed {
-			t.Errorf("Half の %s: %s, want Killed(子の感染を記録していない)", key(r), r.Status)
+			t.Errorf("Half %s: %s, want Killed (the child's infection was not recorded)", key(r), r.Status)
 		}
 	}
 	if inf.TestRuns >= all.TestRuns {
-		t.Errorf("実行 %d 回(すべて実行すると %d 回)。減っていない", inf.TestRuns, all.TestRuns)
+		t.Errorf("got %d runs (%d when all tests run), want fewer", inf.TestRuns, all.TestRuns)
 	}
 }
 
@@ -663,17 +663,17 @@ func TestRunInfectionMarkFirst(t *testing.T) {
 	c := newFakeEnv(t, infModule, world)
 	_, got := c.run()
 	if r := byName(got)["Pos >→<"]; r.ID != 0 || !r.Uninfected {
-		t.Fatalf("1 回目: Pos >→< は ID %d、Uninfected %v; want 0、true", r.ID, r.Uninfected)
+		t.Fatalf("first run: Pos >→<: ID %d, Uninfected %v; want 0, true", r.ID, r.Uninfected)
 	}
 	if r := byName(got)["Pos >→<="]; r.Status != Killed || !r.Narrowed || r.Uninfected {
-		t.Errorf("1 回目: Pos >→<= は %s、Narrowed %v、Uninfected %v; want Killed、true、false", r.Status, r.Narrowed, r.Uninfected)
+		t.Errorf("first run: Pos >→<=: %s, Narrowed %v, Uninfected %v; want Killed, true, false", r.Status, r.Narrowed, r.Uninfected)
 	}
 	// After Neg is rewritten, the mutants of Neg run and are detected, and Pos is reused in stage
 	// 2.
 	c.edit("inf.go", "x < 0", "x < 0 && true")
 	_, got = c.run()
 	if r := byName(got)["Pos >→<"]; r.Status != Survived || !r.Reused || !r.Uninfected || !r.Narrowed {
-		t.Errorf("Neg の書き換えのあと: Pos >→< は %s、Reused %v、Uninfected %v、Narrowed %v; want Survived、true、true、true", r.Status, r.Reused, r.Uninfected, r.Narrowed)
+		t.Errorf("after rewriting Neg: Pos >→<: %s, Reused %v, Uninfected %v, Narrowed %v; want Survived, true, true, true", r.Status, r.Reused, r.Uninfected, r.Narrowed)
 	}
 	c.f.takeRuns()
 	cfg := c.config()
@@ -681,11 +681,11 @@ func TestRunInfectionMarkFirst(t *testing.T) {
 	_, got = c.runConfig(cfg)
 	for _, name := range []string{"Pos >→<", "Pos >→<="} {
 		if r := byName(got)[name]; r.Status != Killed || r.KilledBy != "TestB" || r.Reused {
-			t.Errorf("--no-infection: %s は %s(%s)、Reused %v; want Killed(TestB)、実行し直し", name, r.Status, r.KilledBy, r.Reused)
+			t.Errorf("--no-infection: %s: %s(%s), Reused %v; want Killed(TestB), run again", name, r.Status, r.KilledBy, r.Reused)
 		}
 	}
 	if runs := c.f.runsOf(); runs["Pos >→<="] != "TestA TestB" {
-		t.Errorf("--no-infection: Pos >→<= で実行したテスト %q, want TestA と TestB を 1 本ずつ", runs["Pos >→<="])
+		t.Errorf("--no-infection: Pos >→<=: ran %q, want TestA and TestB one at a time", runs["Pos >→<="])
 	}
 }
 
@@ -710,11 +710,11 @@ func TestRunInfectionLongPattern(t *testing.T) {
 	_, got := c.run()
 	r := byName(got)["Less <→<="]
 	if r.Status != Survived || !r.Narrowed || r.Uninfected {
-		t.Errorf("Less <→<=: %s、Narrowed %v、Uninfected %v; want Survived、true、false", r.Status, r.Narrowed, r.Uninfected)
+		t.Errorf("Less <→<=: %s, Narrowed %v, Uninfected %v; want Survived, true, false", r.Status, r.Narrowed, r.Uninfected)
 	}
 	l := c.f.launches("Less <→<=")
 	if len(l) != len(tests)-1 || slices.Contains(l, tests[0].name) {
-		t.Errorf("Less <→<=: 起動 %d 回(%s を含む: %v), want %d 回(感染しない %s を外して 1 本ずつ)",
+		t.Errorf("Less <→<=: %d launches (includes %s: %v), want %d launches (the uninfected %s dropped, the rest one at a time)",
 			len(l), tests[0].name, slices.Contains(l, tests[0].name), len(tests)-1, tests[0].name)
 	}
 }
@@ -725,7 +725,7 @@ func TestRunInfectionLongPattern(t *testing.T) {
 func TestReadRecord(t *testing.T) {
 	dir := t.TempDir()
 	if r := readRecord(filepath.Join(dir, "none.txt")); r == nil || r.infects(instrumentMutant(0)) {
-		t.Errorf("ファイルがない: %v; want 空の集合", r)
+		t.Errorf("no file: %v; want an empty set", r)
 	}
 	for _, tc := range []struct {
 		name, data string
@@ -747,20 +747,20 @@ func TestReadRecord(t *testing.T) {
 		}
 		r := readRecord(p)
 		if (r != nil) != tc.ok {
-			t.Errorf("%s: %v, want 読める %v", tc.name, r, tc.ok)
+			t.Errorf("%s: %v, want readable %v", tc.name, r, tc.ok)
 			continue
 		}
 		for id := 0; id < 200 && r != nil; id++ {
 			if got := r.infects(instrumentMutant(id)); got != slices.Contains(tc.want, id) {
-				t.Errorf("%s: ID %d の感染 %v", tc.name, id, got)
+				t.Errorf("%s: infected by ID %d = %v", tc.name, id, got)
 			}
 		}
 		if r != nil && r.reachedMap() != (tc.name == "map.txt") {
-			t.Errorf("%s: 包んだ range に来た %v", tc.name, r.reachedMap())
+			t.Errorf("%s: reached a wrapped range = %v", tc.name, r.reachedMap())
 		}
 	}
 	if r := readRecord(filepath.Join(dir, "none.txt")); r == nil || r.reachedMap() {
-		t.Errorf("ファイルがない: 包んだ range に来たことになっています")
+		t.Errorf("no file: reported as having reached a wrapped range")
 	}
 }
 
@@ -772,7 +772,7 @@ func instrumentMutant(id int) instrument.Mutant { return instrument.Mutant{ID: i
 // GOMUTATOR_MAPORDER (TestOrder writes depending on it).
 func TestRecordTestReal(t *testing.T) {
 	if testing.Short() {
-		t.Skip("go test -c を実行するので -short では飛ばす")
+		t.Skip("runs go test -c; skipped with -short")
 	}
 	parallelRun(t)
 	dir := t.TempDir()
@@ -835,26 +835,26 @@ func TestHang(t *testing.T) { time.Sleep(time.Hour) }
 			t.Fatalf("%s: %v", tc.test, err)
 		}
 		if (r != nil) != tc.ok {
-			t.Errorf("%s: %v, want 読める %v", tc.test, r, tc.ok)
+			t.Errorf("%s: %v, want readable %v", tc.test, r, tc.ok)
 			continue
 		}
 		if r != nil && took <= 0 {
-			t.Errorf("%s(%q): かかった時間 %v, want 0 より長い(判定の起動の上限の下限に使う)", tc.test, tc.order, took)
+			t.Errorf("%s(%q): took %v, want more than 0 (used as the floor of the limit of evaluation launches)", tc.test, tc.order, took)
 		}
 		if r != nil && tc.id >= 0 && !r.infects(instrumentMutant(tc.id)) {
-			t.Errorf("%s(%q): ID %d に感染していない", tc.test, tc.order, tc.id)
+			t.Errorf("%s(%q): not infected by ID %d", tc.test, tc.order, tc.id)
 		}
 		if r != nil && tc.id < 0 && r.infects(instrumentMutant(7)) {
-			t.Errorf("%s(%q): ID 7 に感染した", tc.test, tc.order)
+			t.Errorf("%s(%q): infected by ID 7", tc.test, tc.order)
 		}
 		if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s: 記録のファイルが残っています", tc.test)
+			t.Errorf("%s: recording file left behind", tc.test)
 		}
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, _, err := recordTest(cctx, bin, dir, "TestNone", filepath.Join(dir, "c.txt"), "", time.Minute); err == nil {
-		t.Error("取り消したのにエラーにならない")
+		t.Error("got no error after cancellation")
 	}
 }
 
@@ -870,7 +870,7 @@ func TestRunInfectionMarkAfterNoInfection(t *testing.T) {
 	world["example.com/inf"][1].survive = []string{"Pos >→>="}
 	c := newFakeEnv(t, infModule, world)
 	if r := byName(func() map[string]MutantResult { _, g := c.run(); return g }())["Pos >→>="]; !r.Uninfected {
-		t.Fatalf("1 回目: Pos >→>= の印がない")
+		t.Fatalf("first run: Pos >→>= has no mark")
 	}
 	cfg := c.config()
 	cfg.NoInfection = true
@@ -879,9 +879,9 @@ func TestRunInfectionMarkAfterNoInfection(t *testing.T) {
 	rep, got := c.run()
 	r := byName(got)["Pos >→>="]
 	if r.Status != Survived || !r.Uninfected || r.Reused {
-		t.Errorf("--no-infection のあとの既定: Pos >→>= は %s、Uninfected %v、Reused %v; want Survived、true、判定し直し", r.Status, r.Uninfected, r.Reused)
+		t.Errorf("default run after --no-infection: Pos >→>=: %s, Uninfected %v, Reused %v; want Survived, true, evaluated again", r.Status, r.Uninfected, r.Reused)
 	}
 	if rep.Reused != 9 {
-		t.Errorf("--no-infection のあとの既定: 使い回し %d 個, want 9(Pos >→>= のほかは Killed)", rep.Reused)
+		t.Errorf("default run after --no-infection: Reused = %d, want 9 (all but Pos >→>= are Killed)", rep.Reused)
 	}
 }

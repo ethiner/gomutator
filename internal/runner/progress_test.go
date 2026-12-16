@@ -26,7 +26,7 @@ func TestRunProgress(t *testing.T) {
 
 	rep, states, last := run()
 	if last.Packages != 2 || last.Index != 2 || last.Package != "example.com/ex/sub" || last.Runs != rep.TestRuns || last.Elapsed <= 0 {
-		t.Errorf("最後の状態 = %+v; want 2 つのうち 2 つ目の sub、起動 %d 回", last, rep.TestRuns)
+		t.Errorf("last state = %+v; want sub, the second of 2, with %d launches", last, rep.TestRuns)
 	}
 	phases := map[string][]string{}
 	var order []string
@@ -37,38 +37,38 @@ func TestRunProgress(t *testing.T) {
 		if !slices.Contains(order, s.Package) {
 			order = append(order, s.Package)
 			if s.Phase != "" || s.Mutants == 0 {
-				t.Errorf("%s の始まりの状態 = %+v; want 段階なし、ミュータントあり", s.Package, s)
+				t.Errorf("%s: state at the start = %+v; want no phase and some mutants", s.Package, s)
 			}
 		}
 		if s.Phase != "" && !slices.Contains(phases[s.Package], s.Phase) {
 			phases[s.Package] = append(phases[s.Package], s.Phase)
 		}
 		if s.Done > s.Batch {
-			t.Errorf("終わった数が組の数を超えました: %+v", s)
+			t.Errorf("more mutants done than the batch has: %+v", s)
 		}
 	}
 	if !slices.Equal(order, []string{"example.com/ex", "example.com/ex/sub"}) {
-		t.Errorf("パッケージの順 = %v", order)
+		t.Errorf("package order = %v", order)
 	}
 	for _, pkg := range order {
-		for _, want := range []string{"カバレッジの測定", "ビルド", "判定"} {
+		for _, want := range []string{"measuring coverage", "building", "evaluating"} {
 			if !slices.Contains(phases[pkg], want) {
-				t.Errorf("%s の段階 %v に %s がありません", pkg, phases[pkg], want)
+				t.Errorf("%s: phases %v do not include %s", pkg, phases[pkg], want)
 			}
 		}
 	}
 	if last.Batch == 0 || last.Done != last.Batch {
-		t.Errorf("最後の判定の組: 終わった %d / %d", last.Done, last.Batch)
+		t.Errorf("last batch: %d / %d done", last.Done, last.Batch)
 	}
 
 	// The second run reuses everything in stage 1, so the packages advance but no phase is written.
 	_, states, last = run()
 	if last.Index != 2 || last.Runs != 0 {
-		t.Errorf("2 回目の最後の状態 = %+v", last)
+		t.Errorf("last state of the second run = %+v", last)
 	}
 	for _, s := range states {
-		if s.Phase != "" && s.Phase != "読み込み" {
-			t.Errorf("2 回目に段階 %q を書きました: %+v", s.Phase, s)
+		if s.Phase != "" && s.Phase != "loading" {
+			t.Errorf("the second run wrote phase %q: %+v", s.Phase, s)
 		}
 	}
 }
@@ -77,39 +77,39 @@ func TestRunProgress(t *testing.T) {
 // has not finished yet.
 func TestProgressPhases(t *testing.T) {
 	var pg *Progress
-	pg.enter("ビルド") // does nothing on nil
-	pg.leave("ビルド")
+	pg.enter("building") // does nothing on nil
+	pg.leave("building")
 	if s := pg.State(); s != (ProgressState{}) {
-		t.Errorf("nil の状態 = %+v", s)
+		t.Errorf("state of nil = %+v", s)
 	}
 
 	pg = NewProgress()
 	pg.begin(1)
 	pg.startPackage("p", 3)
-	pg.enter("ビルド")
-	pg.enter("カバレッジの測定")
-	if s := pg.State(); s.Phase != "カバレッジの測定" {
-		t.Errorf("段階 = %q, want カバレッジの測定", s.Phase)
+	pg.enter("building")
+	pg.enter("measuring coverage")
+	if s := pg.State(); s.Phase != "measuring coverage" {
+		t.Errorf("phase = %q, want measuring coverage", s.Phase)
 	}
-	pg.leave("カバレッジの測定")
-	if s := pg.State(); s.Phase != "ビルド" {
-		t.Errorf("測定が終わったあとの段階 = %q, want まだ終わっていないビルド", s.Phase)
+	pg.leave("measuring coverage")
+	if s := pg.State(); s.Phase != "building" {
+		t.Errorf("phase after the measurement finished = %q, want building, which has not finished yet", s.Phase)
 	}
-	pg.leave("ビルド")
-	if s := pg.State(); s.Phase != "ビルド" {
-		t.Errorf("どれも終わったあとの段階 = %q, want 最後のビルドのまま", s.Phase)
+	pg.leave("building")
+	if s := pg.State(); s.Phase != "building" {
+		t.Errorf("phase after everything finished = %q, want it to stay at the last one, building", s.Phase)
 	}
 	pg.batchStart(2)
 	pg.mutantDone()
-	if s := pg.State(); s.Phase != "判定" || s.Batch != 2 || s.Done != 1 {
-		t.Errorf("判定の組 = %+v", s)
+	if s := pg.State(); s.Phase != "evaluating" || s.Batch != 2 || s.Done != 1 {
+		t.Errorf("batch = %+v", s)
 	}
 	pg.startPackage("q", 5)
 	if s := pg.State(); s.Phase != "" || s.Batch != 0 || s.Done != 0 || s.Index != 2 || s.Seq != 2 {
-		t.Errorf("次のパッケージの始まり = %+v", s)
+		t.Errorf("start of the next package = %+v", s)
 	}
 	time.Sleep(time.Millisecond)
 	if pg.State().Elapsed <= 0 {
-		t.Error("経過時間が 0 です")
+		t.Error("elapsed time is 0")
 	}
 }

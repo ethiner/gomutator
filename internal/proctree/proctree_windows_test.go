@@ -19,6 +19,6 @@ func TestJobExtendedLimitSize(t *testing.T) {
 		want = 112
 	}
 	if got := unsafe.Sizeof(jobExtendedLimit{}); got != want {
-		t.Errorf("JOBOBJECT_EXTENDED_LIMIT_INFORMATION の大きさ = %d, want %d", got, want)
+		t.Errorf("size of JOBOBJECT_EXTENDED_LIMIT_INFORMATION = %d, want %d", got, want)
 	}
 }

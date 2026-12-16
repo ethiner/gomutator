@@ -268,17 +268,17 @@ func (w vWorld) candidates(c vConfig, id int) []string {
 }
 
 func (w vWorld) String() string {
-	a := fmt.Sprintf("A のテスト(版 %d)は変異なしで通る", w.tvA)
+	a := fmt.Sprintf("A's tests (version %d) pass with no mutant active", w.tvA)
 	if w.brokenA {
-		a = fmt.Sprintf("A のテスト(版 %d)は変異なしで落ちる", w.tvA)
+		a = fmt.Sprintf("A's tests (version %d) fail with no mutant active", w.tvA)
 	}
-	g := "A のコードは F0 を呼ぶ"
+	g := "A's code calls F0"
 	if w.acode != 0 {
-		g = "A のコードは F0 を呼ばない"
+		g = "A's code does not call F0"
 	}
-	tb := "TestB は M0 を通る"
+	tb := "TestB covers M0"
 	if w.bver != 0 {
-		tb = "TestB は M0 を通らない"
+		tb = "TestB does not cover M0"
 	}
 	inf := ""
 	if w.inf0B != "" || w.inf0A != "" || w.inf1A != "" {
@@ -288,18 +288,18 @@ func (w vWorld) String() string {
 			}
 			return m
 		}
-		inf = fmt.Sprintf("。感染は M0 が TestB で %s、TestA で %s、M1 が TestA で %s", mode(w.inf0B), mode(w.inf0A), mode(w.inf1A))
+		inf = fmt.Sprintf(". Infection: M0 %s with TestB, %s with TestA; M1 %s with TestA", mode(w.inf0B), mode(w.inf0A), mode(w.inf1A))
 	}
 	if w.trio {
-		inf += fmt.Sprintf("。M0 は TestBE で %s(感染 %s)、TestBV で %s(感染 %s)", w.outBE, vMode(w.infBE), w.outBV, vMode(w.infBV))
+		inf += fmt.Sprintf(". M0: %s with TestBE (infection %s), %s with TestBV (infection %s)", w.outBE, vMode(w.infBE), w.outBV, vMode(w.infBV))
 		if w.dirty {
-			inf += "。TestB が汚し、TestBE が戻し、TestBV は汚れていると落ちる"
+			inf += ". TestB dirties the state, TestBE cleans it, TestBV fails when it is dirty"
 		}
 	}
 	if w.fast {
-		inf += "。TestB は速い(記録で感染しなくても実行する)"
+		inf += ". TestB is fast (it runs even if recording shows no infection)"
 	}
-	return fmt.Sprintf("F0 は版 %d、B のテストは版 %d、%s、%s、%s。M0 は TestB で %s、TestA で %s。M1 は TestA で %s%s",
+	return fmt.Sprintf("F0 version %d, B's tests version %d, %s, %s, %s. M0: %s with TestB, %s with TestA. M1: %s with TestA%s",
 		w.sv0, w.tvB, tb, a, g, w.out0B, w.out0A, w.out1A, inf)
 }
 
@@ -314,15 +314,15 @@ func (c vConfig) String() string {
 		parts = append(parts, "--timeout 1s")
 	}
 	if c.only0 {
-		parts = append(parts, "M0 だけ")
+		parts = append(parts, "M0 only")
 	}
 	if c.noInf {
 		parts = append(parts, "--no-infection")
 	}
 	if len(parts) == 0 {
-		return "フラグなし"
+		return "no flags"
 	}
-	return strings.Join(parts, "、")
+	return strings.Join(parts, ", ")
 }
 
 func (c vConfig) limit() time.Duration {
@@ -405,7 +405,7 @@ func main() {
 			selected = append(selected, f[0])
 		}
 	}
-	// broken.txt があれば、このテスト元のテストは変異なしで落ちる(記録でも、変異なしの起動でも)。
+	// If broken.txt exists, the tests of this test source fail with no mutant active (when recording and when run with no mutant active).
 	_, err := os.Stat("broken.txt")
 	broken := err == nil
 	if rec := os.Getenv("GOMUTATOR_RECORD"); rec != "" {
@@ -418,7 +418,7 @@ func main() {
 			outcomes[f[2]] = f[1]
 		}
 	}
-	// failhang のテストは、変異なしでそのテストだけを実行すると止まらない(単独の確かめの時間切れ)。
+	// A failhang test never finishes when it runs alone with no mutant active (the alone check times out).
 	if id == "" && len(selected) == 1 {
 		for _, f := range lines("infect.txt") {
 			if len(f) == 3 && f[1] == "failhang" && f[2] == selected[0] {
@@ -494,8 +494,8 @@ func main() {
 	log.Close()
 }
 
-// record は記録のモードです(テストは 1 つ)。infect.txt のそのテストの感染を rec に書きます。この実行の 1 回目の
-// 記録かどうかは、テストごとの印のファイルを先に作れたかで決めます。
+// record is record mode (one test). It writes the infections of that test in infect.txt to rec. This is the first
+// recording of the run if it is the one that creates the marker file of the test.
 func record(rec string, selected []string, broken bool) {
 	if len(selected) != 1 {
 		os.Exit(4)
@@ -526,9 +526,9 @@ func record(rec string, selected []string, broken bool) {
 		if len(f) != 3 || f[2] != test {
 			continue
 		}
-		// 感染しない(no)ほかは、包んだ map の range に来るテストとみなす(順を変えた回だけ感染する order は、来なければ
-		// ありえない。来ないテストは、runner が順を変えた回を省く)。map2 は、自然の順の 2 回目と順を変えた回でだけ来る
-		// (自然の順の 1 回目は来ない)。順を変えた回は、自然の順の 1 回目のあとなので、first にならない。
+		// Every mode but no counts as reaching a wrapped map range (order infects only in reordered passes, so it must
+		// reach one: the runner skips those passes for tests that do not). map2 reaches one only in the second natural-order
+		// pass and the reordered passes, not in the first pass. first is false in reordered passes: they come after it.
 		reordered := os.Getenv("GOMUTATOR_MAPORDER") != ""
 		if f[1] != "no" && (f[1] != "map2" || !first) {
 			maps = true
@@ -619,7 +619,7 @@ func newVHarness(t *testing.T) *vHarness {
 	cmd := exec.Command("go", "build", "-o", h.fake, ".")
 	cmd.Dir = src
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("偽のテストバイナリをビルドできません: %v\n%s", err, out)
+		t.Fatalf("failed to build the fake test binary: %v\n%s", err, out)
 	}
 	for sv0 := 0; sv0 < 2; sv0++ {
 		for acode := 0; acode < 2; acode++ {
@@ -859,7 +859,7 @@ func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
 				case len(f) == 3 && f[0] == "start":
 					id, _ = strconv.Atoi(f[1])
 					if f[2] != "*" && !strings.HasPrefix(f[2], "^(") {
-						return nil, fmt.Errorf("%s: 想定していない -test.run %q", p, f[2])
+						return nil, fmt.Errorf("%s: unexpected -test.run %q", p, f[2])
 					}
 					alone = strings.HasPrefix(f[2], "^(") && !strings.Contains(f[2], "|")
 				case len(f) == 2 && f[0] == "start":
@@ -1044,13 +1044,13 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 		})
 	}
 	if v.status != "Survived" && v.uninfected {
-		return "印の裏付け", fmt.Sprintf("%s なのに Uninfected の印がある", v.status)
+		return "marks are backed", fmt.Sprintf("%s, but marked Uninfected", v.status)
 	}
 	if v.narrowed && c.noInf {
-		return "印の裏付け", fmt.Sprintf("--no-infection の回に、感染で絞って出した %s(Narrowed)がある", v.status)
+		return "marks are backed", fmt.Sprintf("a --no-infection run has a %s narrowed by infection (Narrowed)", v.status)
 	}
 	if v.uninfected && c.noInf {
-		return "印の裏付け", fmt.Sprintf("--no-infection の回に、記録の印 Uninfected のある %s がある", v.status)
+		return "marks are backed", fmt.Sprintf("a --no-infection run has a %s with the recording mark Uninfected", v.status)
 	}
 	// In worlds where nothing is slow or hangs, what this run evaluated must be the same as when
 	// each candidate test runs alone, one at a time (this catches the hole where only the narrowed
@@ -1060,52 +1060,52 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	// again, but the hash of A's tests is an approximation that does not follow edits of imported
 	// packages, so a reused verdict may differ from the results of the current world.
 	if v.fresh && w.timeless() && (v.status == "Killed" || v.status == "Survived") && v.status != w.truth(c, v.id) {
-		return "単独の実行との一致", fmt.Sprintf("%s だが、判定に使うべきテスト %v を 1 本ずつ単独で実行すると %s", v.status, cand, w.truth(c, v.id))
+		return "verdict matches running alone", fmt.Sprintf("%s, but running each of the candidate tests %v alone gives %s", v.status, cand, w.truth(c, v.id))
 	}
 	switch v.status {
 	case "Survived":
 		if len(cand) == 0 {
-			return "Survived の裏付け", "判定に使えるテストがないのに Survived"
+			return "Survived is backed", "Survived, but there are no candidate tests"
 		}
 		if !vSameSet(v.tests, cand) {
-			return "Survived の裏付け", fmt.Sprintf("Tests が %v で、判定に使うべきテスト %v と違う", v.tests, cand)
+			return "Survived is backed", fmt.Sprintf("Tests is %v, not the candidate tests %v", v.tests, cand)
 		}
 		if w.fast && slices.Contains(cand, vTestB) && !ran("pass", vTestB, 0) {
-			return "速いテストの実行", fmt.Sprintf("%s は速いのに、いまの内容で、このミュータントに対して実行して通したことがない", vTestB)
+			return "fast tests are run", fmt.Sprintf("%s is fast, but it never ran and passed with its current content against this mutant", vTestB)
 		}
 		for _, t := range cand {
 			switch {
 			case v.uninfected:
 				if !uninfected(w, v.id, t, ledger) {
-					return "印の裏付け", fmt.Sprintf("Uninfected だが、%s を、いまの内容で 4 回記録して、このミュータントに感染しなかったことがない", t)
+					return "marks are backed", fmt.Sprintf("Uninfected, but %s was never recorded 4 times with its current content without infecting this mutant", t)
 				}
 			case ran("pass", t, 0):
 			case v.narrowed && uninfected(w, v.id, t, ledger):
 			default:
-				return "Survived の裏付け", fmt.Sprintf("%s を、いまの内容で、このミュータントに対して通したことがない(感染しなかった記録もない)", t)
+				return "Survived is backed", fmt.Sprintf("%s never passed with its current content against this mutant (and no recording shows that it was not infected)", t)
 			}
 		}
 	case "Killed":
 		if !slices.Contains(cand, v.killedBy) {
-			return "Killed の裏付け", fmt.Sprintf("失敗したテスト %q が、いま判定に使うべきテスト %v にない", v.killedBy, cand)
+			return "Killed is backed", fmt.Sprintf("the failed test %q is not among the current candidate tests %v", v.killedBy, cand)
 		}
 		if !ran("fail", v.killedBy, 0) {
-			return "Killed の裏付け", fmt.Sprintf("%s が、いまの内容で、このミュータントに対して単独で失敗したことがない", v.killedBy)
+			return "Killed is backed", fmt.Sprintf("%s never failed alone with its current content against this mutant", v.killedBy)
 		}
 		if !passedAlone(w, v.killedBy, ledger) && !aloneFailed(w, v.killedBy, ledger) {
-			return "単独で通ることの裏付け", fmt.Sprintf("%s が、いまの内容で、変異なしに単独で通ったことがない(2 回の記録も単独の確かめもない)", v.killedBy)
+			return "passing alone is backed", fmt.Sprintf("%s never passed alone with its current content and no mutant active (there are neither two recordings nor an alone check)", v.killedBy)
 		}
 	case "Timeout":
 		l := c.limit()
 		if !slices.ContainsFunc(cand, func(t string) bool { return ran("timeout", t, l-slack(l)) }) {
-			return "Timeout の裏付け", fmt.Sprintf("判定に使うべきテスト %v のどれも、いまの上限 %v のあいだ終わらなかったことがない", cand, l)
+			return "Timeout is backed", fmt.Sprintf("none of the candidate tests %v ever ran for the current limit %v without finishing", cand, l)
 		}
 	case "NoCoverage":
 		if len(cand) > 0 {
-			return "NoCoverage の裏付け", fmt.Sprintf("判定に使うべきテスト %v があるのに NoCoverage", cand)
+			return "NoCoverage is backed", fmt.Sprintf("NoCoverage, but there are candidate tests %v", cand)
 		}
 	default:
-		return "判定の種類", "想定していない判定 " + v.status
+		return "verdict kind is known", "unexpected verdict " + v.status
 	}
 	return "", ""
 }
@@ -1139,12 +1139,12 @@ func check(steps []vStep, idle bool) map[string]string {
 		want = 1
 	}
 	if len(last.run.results) != want {
-		fail("判定の数", fmt.Sprintf("判定が %d 個(%d 個のはず)", len(last.run.results), want))
+		fail("number of verdicts is right", fmt.Sprintf("got %d verdicts, want %d", len(last.run.results), want))
 	}
 	for _, r := range last.run.results {
 		v := verdict{id: r.ID, status: r.Status.String(), tests: r.Tests, killedBy: r.KilledBy, narrowed: r.Narrowed, uninfected: r.Uninfected, fresh: !r.Reused}
 		if rule, why := backed(last.w, last.c, v, ledger); rule != "" {
-			fail(rule, fmt.Sprintf("報告した M%d の %s: %s", r.ID, v.status, why))
+			fail(rule, fmt.Sprintf("reported M%d %s: %s", r.ID, v.status, why))
 		}
 	}
 	// Stage 1 uses an entry without any check if the package hash of the entry is the same as this
@@ -1152,7 +1152,7 @@ func check(steps []vStep, idle bool) map[string]string {
 	// run's) must be backed in this run's world.
 	snap := &cache.Snapshot{}
 	if err := json.Unmarshal(last.run.snap, snap); err != nil {
-		fail("保存", err.Error())
+		fail("snapshot is readable", err.Error())
 		return broken
 	}
 	if p := snap.Packages[vPkgB]; p != nil {
@@ -1168,7 +1168,7 @@ func check(steps []vStep, idle bool) map[string]string {
 			c := last.c
 			c.noInf = false
 			if rule, why := backed(last.w, c, v, ledger); rule != "" {
-				fail(rule, fmt.Sprintf("今回のハッシュで保存した M%d の記録 %s: %s", id, v.status, why))
+				fail(rule, fmt.Sprintf("entry of M%d saved with this run's hash, %s: %s", id, v.status, why))
 			}
 		}
 	}
@@ -1177,7 +1177,7 @@ func check(steps []vStep, idle bool) map[string]string {
 	// So while A fails under --cross-package, test binaries may be launched even when nothing
 	// changed.
 	if idle && !(last.c.cross && last.w.brokenA) && len(last.run.execs) > 0 {
-		fail("何も変えなければ何も実行しない", fmt.Sprintf("前回と同じ世界と設定なのに、テストバイナリを %d 回起動した", len(last.run.execs)))
+		fail("nothing runs when nothing changes", fmt.Sprintf("launched the test binary %d times although the world and the configuration are the same as in the previous run", len(last.run.execs)))
 	}
 	return broken
 }
@@ -1193,25 +1193,25 @@ func passFail() []string { return []string{"pass", "fail"} }
 // changes returns every change from w. The results of tests that the change may affect are picked
 // again as pass or fail (the second run introduces no new result that never finishes).
 func changes(w vWorld) []vChange {
-	cs := []vChange{{"変更なし", w}}
+	cs := []vChange{{"no change", w}}
 	for _, o0B := range passFail() {
 		for _, o0A := range passFail() {
 			n := w
 			n.sv0, n.out0B, n.out0A = 1-w.sv0, o0B, o0A
-			cs = append(cs, vChange{"F0 を書き換える", n})
+			cs = append(cs, vChange{"rewrite F0", n})
 		}
 	}
 	for _, o0B := range passFail() {
 		n := w
 		n.tvB, n.out0B = w.tvB+1, o0B
-		cs = append(cs, vChange{"B のテストを書き換える", n})
+		cs = append(cs, vChange{"rewrite B's tests", n})
 	}
 	for _, br := range []bool{false, true} {
 		for _, o0A := range passFail() {
 			for _, o1A := range passFail() {
 				n := w
 				n.tvA, n.brokenA, n.out0A, n.out1A = w.tvA+1, br, o0A, o1A
-				cs = append(cs, vChange{"A のテストを書き換える", n})
+				cs = append(cs, vChange{"rewrite A's tests", n})
 			}
 		}
 	}
@@ -1219,7 +1219,7 @@ func changes(w vWorld) []vChange {
 		for _, o1A := range passFail() {
 			n := w
 			n.acode, n.out0A, n.out1A = 1-w.acode, o0A, o1A
-			cs = append(cs, vChange{"A のコードを書き換える", n})
+			cs = append(cs, vChange{"rewrite A's code", n})
 		}
 	}
 	// Rewrite another function of B (F2) to change whether TestB covers M0 (the content of TestB
@@ -1227,7 +1227,7 @@ func changes(w vWorld) []vChange {
 	for _, o0A := range passFail() {
 		n := w
 		n.bver, n.out0A = 1-w.bver, o0A
-		cs = append(cs, vChange{"B の別の関数を書き換える", n})
+		cs = append(cs, vChange{"rewrite another function of B", n})
 	}
 	// A, which failed with no mutant active, is fixed without changing any file (the environment
 	// was the cause). The opposite direction (A starts to fail without any file changing) is not
@@ -1238,7 +1238,7 @@ func changes(w vWorld) []vChange {
 			for _, o1A := range passFail() {
 				n := w
 				n.brokenA, n.out0A, n.out1A = false, o0A, o1A
-				cs = append(cs, vChange{"A が環境で直る", n})
+				cs = append(cs, vChange{"A is fixed by the environment", n})
 			}
 		}
 	}
@@ -1328,17 +1328,17 @@ func timeoutScope() vScope {
 		ws = append(ws, vWorld{out0B: "pass", out0A: slow, out1A: "pass"}, vWorld{out0B: "pass", out0A: "pass", out1A: slow})
 	}
 	change := func(w vWorld) []vChange {
-		cs := []vChange{{"変更なし", w}}
+		cs := []vChange{{"no change", w}}
 		for _, o0B := range passFail() {
 			n := w
 			n.tvB, n.out0B = w.tvB+1, o0B
-			cs = append(cs, vChange{"B のテストを書き換える", n})
+			cs = append(cs, vChange{"rewrite B's tests", n})
 		}
 		for _, o0A := range passFail() {
 			for _, o1A := range passFail() {
 				n := w
 				n.tvA, n.out0A, n.out1A = w.tvA+1, o0A, o1A
-				cs = append(cs, vChange{"A のテストを書き換える", n})
+				cs = append(cs, vChange{"rewrite A's tests", n})
 			}
 		}
 		return cs
@@ -1392,56 +1392,56 @@ func TestVerifyReuseLedger(t *testing.T) {
 	}{
 		// Guard 3: a test whose check timed out or failed in another run is used alone in this run
 		// without checking it.
-		{"守り 3、Killed", hangF, vConfig{}, []vExec{base(hangF, 0, vTestB, "timeout"), run(hangF, 1, 0, vTestB, "fail", true, 0)},
-			killed(vTestB, vTestB), "Killed の裏付け"},
-		{"守り 3、Survived", hangP, vConfig{}, []vExec{base(hangP, 0, vTestB, "timeout"), run(hangP, 1, 0, vTestB, "pass", true, 0)},
-			survived(0, vTestB), "Survived の裏付け"},
-		{"守り 3、A が変異なしで落ちていた実行のあとで直った実行", plainP, vConfig{cross: true},
-			[]vExec{base(plainP, 0, vTestA, "fail"), run(plainP, 1, 1, vTestA, "pass", true, 0)}, survived(1, vTestA), "Survived の裏付け"},
-		{"守り 3 の対照、同じ実行の時間切れと一緒の起動", hangF, vConfig{},
+		{"guard 3, Killed", hangF, vConfig{}, []vExec{base(hangF, 0, vTestB, "timeout"), run(hangF, 1, 0, vTestB, "fail", true, 0)},
+			killed(vTestB, vTestB), "Killed is backed"},
+		{"guard 3, Survived", hangP, vConfig{}, []vExec{base(hangP, 0, vTestB, "timeout"), run(hangP, 1, 0, vTestB, "pass", true, 0)},
+			survived(0, vTestB), "Survived is backed"},
+		{"guard 3, run where A is fixed after a run where it failed with no mutant active", plainP, vConfig{cross: true},
+			[]vExec{base(plainP, 0, vTestA, "fail"), run(plainP, 1, 1, vTestA, "pass", true, 0)}, survived(1, vTestA), "Survived is backed"},
+		{"control for guard 3, timeout and together launch in the same run", hangF, vConfig{},
 			[]vExec{base(hangF, 1, vTestB, "timeout"), run(hangF, 1, 0, vTestB, "fail", false, 0)}, killed(vTestB, vTestB), ok},
 		// Guard 2 (same run): even if the test passed alone in an earlier run, the tests may run
 		// together if the check of this run stalls.
-		{"守り 2、同じ実行の止まりで一緒の起動を認める", plainF, vConfig{},
+		{"guard 2, stall in the same run allows a together launch", plainF, vConfig{},
 			[]vExec{base(plainF, 0, vTestB, "pass"), base(plainF, 1, vTestB, "timeout"), run(plainF, 1, 0, vTestB, "fail", false, 0)},
 			killed(vTestB, vTestB), ok},
-		{"守り 2、止まりのない実行の一緒の起動は認めない", plainF, vConfig{},
-			[]vExec{base(plainF, 0, vTestB, "pass"), run(plainF, 1, 0, vTestB, "fail", false, 0)}, killed(vTestB, vTestB), "Killed の裏付け"},
-		{"守り 2、止まった実行の単独の起動は認めない", plainF, vConfig{},
+		{"guard 2, run without a stall does not allow a together launch", plainF, vConfig{},
+			[]vExec{base(plainF, 0, vTestB, "pass"), run(plainF, 1, 0, vTestB, "fail", false, 0)}, killed(vTestB, vTestB), "Killed is backed"},
+		{"guard 2, run with a stall does not allow an alone launch", plainF, vConfig{},
 			[]vExec{base(plainF, 0, vTestB, "pass"), base(plainF, 1, vTestB, "timeout"), run(plainF, 1, 0, vTestB, "fail", true, 0)},
-			killed(vTestB, vTestB), "Killed の裏付け"},
+			killed(vTestB, vTestB), "Killed is backed"},
 		// Guard 2 (per unit): the tests may run together if the check of another test of the same
 		// test source stalls. A stall in another test source does not allow it.
-		{"守り 2、単位のほかのテストの止まりで一緒の起動を認める", trio, vConfig{},
+		{"guard 2, stall of another test of the unit allows a together launch", trio, vConfig{},
 			[]vExec{base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "timeout"), base(trio, 0, vTestBV, "pass"),
 				run(trio, 0, 0, vTestBV, "fail", false, 0)}, killed(vTestBV, vTestB, vTestBE, vTestBV), ok},
-		{"守り 2、単位に止まりがなければ一緒の起動は認めない", trio, vConfig{},
+		{"guard 2, unit without a stall does not allow a together launch", trio, vConfig{},
 			[]vExec{base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "pass"), base(trio, 0, vTestBV, "pass"),
-				run(trio, 0, 0, vTestBV, "fail", false, 0)}, killed(vTestBV, vTestB, vTestBE, vTestBV), "Killed の裏付け"},
-		{"守り 2、ほかのテスト元の止まりでは一緒の起動を認めない", crossW, vConfig{cross: true, all: true},
+				run(trio, 0, 0, vTestBV, "fail", false, 0)}, killed(vTestBV, vTestB, vTestBE, vTestBV), "Killed is backed"},
+		{"guard 2, stall in another test source does not allow a together launch", crossW, vConfig{cross: true, all: true},
 			[]vExec{base(crossW, 0, vTestB, "timeout"), base(crossW, 0, vTestA, "pass"), run(crossW, 0, 0, vTestA, "fail", false, 0)},
-			killed(vTestA, vTestB, vTestA), "Killed の裏付け"},
+			killed(vTestA, vTestB, vTestA), "Killed is backed"},
 		// Timeout: the line of an alone timeout with no mutant active (including the lines added
 		// for stalls) does not back Timeout. The timeout of a together launch is accepted only if
 		// the same run has a stall.
-		{"Timeout、変異なしの行だけ(既定の上限)", plainP, vConfig{},
+		{"Timeout, only a line with no mutant active (default limit)", plainP, vConfig{},
 			[]vExec{{id: -1, test: vTestB, version: plainP.version(vTestB), result: "timeout", base: true, alone: true, ran: 6 * time.Second}},
-			timeout(vTestB), "Timeout の裏付け"},
-		{"Timeout、変異なしの行だけ(--timeout 1s)", plainP, vConfig{short: true},
+			timeout(vTestB), "Timeout is backed"},
+		{"Timeout, only a line with no mutant active (--timeout 1s)", plainP, vConfig{short: true},
 			[]vExec{{id: -1, test: vTestB, version: plainP.version(vTestB), result: "timeout", base: true, alone: true, ran: 6 * time.Second}},
-			timeout(vTestB), "Timeout の裏付け"},
-		{"Timeout、単独の起動", plainP, vConfig{}, []vExec{run(plainP, 0, 0, vTestB, "timeout", true, 4900*time.Millisecond)},
+			timeout(vTestB), "Timeout is backed"},
+		{"Timeout, alone launch", plainP, vConfig{}, []vExec{run(plainP, 0, 0, vTestB, "timeout", true, 4900*time.Millisecond)},
 			timeout(vTestB), ok},
-		{"Timeout、同じ実行の止まりと一緒の起動", plainP, vConfig{},
+		{"Timeout, together launch with a stall in the same run", plainP, vConfig{},
 			[]vExec{base(plainP, 0, vTestB, "timeout"), run(plainP, 0, 0, vTestB, "timeout", false, 4900*time.Millisecond)}, timeout(vTestB), ok},
-		{"Timeout、止まりのない一緒の起動", plainP, vConfig{}, []vExec{run(plainP, 0, 0, vTestB, "timeout", false, 4900*time.Millisecond)},
-			timeout(vTestB), "Timeout の裏付け"},
-		{"Timeout、ほかの実行の止まりと一緒の起動", plainP, vConfig{},
+		{"Timeout, together launch without a stall", plainP, vConfig{}, []vExec{run(plainP, 0, 0, vTestB, "timeout", false, 4900*time.Millisecond)},
+			timeout(vTestB), "Timeout is backed"},
+		{"Timeout, together launch with a stall in another run", plainP, vConfig{},
 			[]vExec{base(plainP, 0, vTestB, "timeout"), run(plainP, 1, 0, vTestB, "timeout", false, 4900*time.Millisecond)},
-			timeout(vTestB), "Timeout の裏付け"},
+			timeout(vTestB), "Timeout is backed"},
 	} {
 		if rule, why := backed(x.w, x.c, x.v, x.ledger); rule != x.want {
-			t.Errorf("%s: 破れた性質が「%s」(%s)で、期待は「%s」", x.name, rule, why, x.want)
+			t.Errorf("%s: violated property = \"%s\" (%s), want \"%s\"", x.name, rule, why, x.want)
 		}
 	}
 	// Guard 1: the line saying that the killed check passed is removed, a timeout line is added,
@@ -1452,7 +1452,7 @@ func TestVerifyReuseLedger(t *testing.T) {
 	if slices.ContainsFunc(got, func(e vExec) bool { return e.test == vTestB && e.result == "pass" }) ||
 		!slices.ContainsFunc(got, func(e vExec) bool { return e.test == vTestB && e.base && e.alone && e.result == "timeout" }) ||
 		!slices.ContainsFunc(got, func(e vExec) bool { return e.test == vTestBE && e.result == "pass" }) {
-		t.Errorf("守り 1: withStops が、止められた TestB の通った行を時間切れに替え、TestBE の行を残していない: %+v", got)
+		t.Errorf("guard 1: withStops did not replace the pass line of the killed TestB with a timeout line and keep the line of TestBE: %+v", got)
 	}
 }
 
@@ -1477,10 +1477,10 @@ func TestVerifyReuseAloneStall(t *testing.T) {
 				// The stall must take effect: the alone check times out and M0 is evaluated by
 				// running the tests together (otherwise this test checks nothing).
 				if !slices.ContainsFunc(r.results, func(m MutantResult) bool { return m.ID == 0 && m.together }) {
-					t.Errorf("%s で止まる。%s。%s: M0 を一緒に実行していない(単独の確かめが止まっていない): %s", pos, c, w, describe(r.results))
+					t.Errorf("stall at %s; %s; %s: M0 was not run together (the alone check did not stall): %s", pos, c, w, describe(r.results))
 				}
 				for rule, why := range check([]vStep{{w, c, r}}, false) {
-					t.Errorf("%s で止まる。%s。%s: 性質「%s」が破れました: %s", pos, c, w, rule, why)
+					t.Errorf("stall at %s; %s; %s: property \"%s\" violated: %s", pos, c, w, rule, why)
 				}
 			}
 		}
@@ -1496,10 +1496,10 @@ func TestVerifyReuseAloneStall(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !slices.ContainsFunc(r.results, func(m MutantResult) bool { return m.ID == 0 && m.together }) {
-				t.Errorf("%s で TestBE だけ止まる。%s。%s: M0 を一緒に実行していない: %s", pos, c, w, describe(r.results))
+				t.Errorf("stall at %s of TestBE only; %s; %s: M0 was not run together: %s", pos, c, w, describe(r.results))
 			}
 			for rule, why := range check([]vStep{{w, c, r}}, false) {
-				t.Errorf("%s で TestBE だけ止まる。%s。%s: 性質「%s」が破れました: %s", pos, c, w, rule, why)
+				t.Errorf("stall at %s of TestBE only; %s; %s: property \"%s\" violated: %s", pos, c, w, rule, why)
 			}
 		}
 		// The first run does not stall, and the test passes alone in its recordings. Only the
@@ -1522,10 +1522,10 @@ func TestVerifyReuseAloneStall(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !slices.ContainsFunc(r2.results, func(m MutantResult) bool { return m.ID == 0 && m.together && !m.Reused }) {
-				t.Errorf("%s で止まる。%s → %s: 2 回目に M0 を一緒に実行していない: %s", pos, w1, w2, describe(r2.results))
+				t.Errorf("stall at %s; %s -> %s: M0 was not run together in the second run: %s", pos, w1, w2, describe(r2.results))
 			}
 			for rule, why := range check([]vStep{{w1, c1, r1}, {w2, c2, r2}}, false) {
-				t.Errorf("%s で止まる。%s → %s: 性質「%s」が破れました: %s", pos, w1, w2, rule, why)
+				t.Errorf("stall at %s; %s -> %s: property \"%s\" violated: %s", pos, w1, w2, rule, why)
 			}
 		}
 	}
@@ -1587,9 +1587,9 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 			}
 			var b strings.Builder
 			for i, s := range steps {
-				fmt.Fprintf(&b, "\n  %d. %s。%s。%s\n     結果: %s", i+1, names[i], s.c, s.w, describe(s.run.results))
+				fmt.Fprintf(&b, "\n  %d. %s; %s; %s\n     results: %s", i+1, names[i], s.c, s.w, describe(s.run.results))
 			}
-			found[rule] = fmt.Sprintf("%s\n  破れたところ: %s", b.String(), why)
+			found[rule] = fmt.Sprintf("%s\n  violation: %s", b.String(), why)
 		}
 	}
 	// Queue the first runs, and queue the second runs as each first run finishes.
@@ -1604,10 +1604,10 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 				}
 				r1, err := h.run(w, c, nil)
 				if err != nil {
-					return fmt.Errorf("1 回目(%s。%s): %w", c, w, err)
+					return fmt.Errorf("first run (%s; %s): %w", c, w, err)
 				}
 				s1 := vStep{w, c, r1}
-				record([]vStep{s1}, []string{"キャッシュなしで実行"}, check([]vStep{s1}, false))
+				record([]vStep{s1}, []string{"run without a cache"}, check([]vStep{s1}, false))
 				for _, ch := range sc.change(w) {
 					second := sc.second
 					if sc.secondFor != nil {
@@ -1623,11 +1623,11 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 								}
 								r2, err := h.run(ch.w, c2, r1.snap)
 								if err != nil {
-									return fmt.Errorf("2 回目(%s → %s。%s): %w", c, ch.name, c2, err)
+									return fmt.Errorf("second run (%s -> %s; %s): %w", c, ch.name, c2, err)
 								}
 								steps := []vStep{s1, {ch.w, c2, r2}}
-								idle := ch.name == "変更なし" && c2 == c
-								record(steps, []string{"キャッシュなしで実行", ch.name + "、実行"}, check(steps, idle))
+								idle := ch.name == "no change" && c2 == c
+								record(steps, []string{"run without a cache", ch.name + ", run"}, check(steps, idle))
 								return nil
 							}
 						}()
@@ -1643,14 +1643,14 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 	if err := errors.Join(errs...); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("%d 通りの実行の列を確かめました", transitions)
+	t.Logf("checked %d execution sequences", transitions)
 	rules := make([]string, 0, len(found))
 	for r := range found {
 		rules = append(rules, r)
 	}
 	slices.Sort(rules)
 	for _, r := range rules {
-		t.Errorf("性質「%s」が破れました。最短ではないが、最初に見つかった例:%s", r, found[r])
+		t.Errorf("property \"%s\" violated; first example found (not necessarily the shortest):%s", r, found[r])
 	}
 }
 
@@ -1803,7 +1803,7 @@ func infectionScope() vScope {
 	lws = append(lws, vWorld{fast: true, out0B: "pass", inf0B: "no", out0A: "pass", inf0A: "no", out1A: "pass", inf1A: "no"})
 	ws = append(lws, ws...)
 	change := func(w vWorld) []vChange {
-		cs := []vChange{{"変更なし", w}}
+		cs := []vChange{{"no change", w}}
 		if w.inf0B == "failhang" || w.fast || slices.ContainsFunc(limited, func(b pair) bool { return b.inf == w.inf0B }) {
 			// Worlds with a test that never finishes wait for the limit at every alone check, so
 			// use only "no change" for them (to save time). The same goes for the limited pairs.
@@ -1815,32 +1815,32 @@ func infectionScope() vScope {
 			}
 			n := w
 			n.tvB, n.out0B, n.inf0B = w.tvB+1, b.out, b.inf
-			cs = append(cs, vChange{"B のテストを書き換える", n})
+			cs = append(cs, vChange{"rewrite B's tests", n})
 		}
 		for _, a0 := range a0Pairs {
 			for _, a1 := range a1Pairs {
 				n := w
 				n.tvA, n.out0A, n.inf0A, n.out1A, n.inf1A = w.tvA+1, a0.out, a0.inf, a1.out, a1.inf
-				cs = append(cs, vChange{"A のテストを書き換える", n})
+				cs = append(cs, vChange{"rewrite A's tests", n})
 			}
 		}
 		for _, b := range simple {
 			for _, a0 := range simple {
 				n := w
 				n.sv0, n.out0B, n.inf0B, n.out0A, n.inf0A = 1-w.sv0, b.out, b.inf, a0.out, a0.inf
-				cs = append(cs, vChange{"F0 を書き換える", n})
+				cs = append(cs, vChange{"rewrite F0", n})
 			}
 		}
 		if w.brokenA {
 			n := w
 			n.brokenA = false
-			cs = append(cs, vChange{"A が環境で直る", n})
+			cs = append(cs, vChange{"A is fixed by the environment", n})
 		}
 		return cs
 	}
 	first := configsInf(both, offOnly, offOnly, both)
 	secondFor := func(c vConfig, ch vChange) []vConfig {
-		if ch.name == "変更なし" {
+		if ch.name == "no change" {
 			return first
 		}
 		var cs []vConfig
@@ -1879,10 +1879,10 @@ func stateScope() vScope {
 		}
 	}
 	change := func(w vWorld) []vChange {
-		cs := []vChange{{"変更なし", w}}
+		cs := []vChange{{"no change", w}}
 		n := w
 		n.tvB, n.dirty = w.tvB+1, !w.dirty
-		cs = append(cs, vChange{"B のテストを書き換える(状態)", n})
+		cs = append(cs, vChange{"rewrite B's tests (state)", n})
 		n = w
 		n.tvB = w.tvB + 1
 		if n.infBE == "no" {
@@ -1890,7 +1890,7 @@ func stateScope() vScope {
 		} else {
 			n.infBE, n.outBE = "no", "pass"
 		}
-		cs = append(cs, vChange{"B のテストを書き換える(TestBE の感染)", n})
+		cs = append(cs, vChange{"rewrite B's tests (infection of TestBE)", n})
 		if w.infBV == "" {
 			n = w
 			n.tvB = w.tvB + 1
@@ -1899,13 +1899,13 @@ func stateScope() vScope {
 			} else {
 				n.outBV = "pass"
 			}
-			cs = append(cs, vChange{"B のテストを書き換える(TestBV の結果)", n})
+			cs = append(cs, vChange{"rewrite B's tests (result of TestBV)", n})
 		}
 		return cs
 	}
 	first := []vConfig{{}, {noInf: true}, {cross: true, all: true}, {cross: true, all: true, noInf: true}}
 	secondFor := func(c vConfig, ch vChange) []vConfig {
-		if ch.name == "変更なし" {
+		if ch.name == "no change" {
 			return first
 		}
 		c1, c2 := c, c
@@ -1925,15 +1925,15 @@ func vSameSet(a, b []string) bool {
 func describe(rs []MutantResult) string {
 	var parts []string
 	for _, r := range rs {
-		s := fmt.Sprintf("M%d は %s", r.ID, r.Status)
+		s := fmt.Sprintf("M%d %s", r.ID, r.Status)
 		if r.Status == Killed {
 			s += "(" + r.KilledBy + ")"
 		}
 		if r.Reused {
-			s += "、使い回し"
+			s += ", reused"
 		}
-		s += fmt.Sprintf("、Tests %v", r.Tests)
+		s += fmt.Sprintf(", Tests %v", r.Tests)
 		parts = append(parts, s)
 	}
-	return strings.Join(parts, "。")
+	return strings.Join(parts, "; ")
 }
