@@ -73,6 +73,12 @@ type fakeToolchain struct {
 	covLinks map[string][]string // coverage binary path → measured packages (-coverpkg)
 	dirs     map[string]string   // loaded package path → directory
 
+	// crowd makes each launch of a switch binary wait until it overlaps another one, or for
+	// crowdWait if none comes, so that launches that can run at the same time do (overlaps). The
+	// tests with crowdFails and crowdPasses then behave differently.
+	crowd   bool
+	waiting chan struct{} // if not nil, closed when another launch overlaps the one that waits for it
+
 	// Log of calls.
 	coverBuilds, switchBuilds []string // packages built
 	runs                      []fakeRun
@@ -81,6 +87,40 @@ type fakeToolchain struct {
 	records                   []string       // runs in record mode ("package test")
 	recordCalls               map[string]int // "package test" → number of recording passes (counted across Runs)
 	naturalCalls              map[string]int // "package test" → number of natural-order recording passes (tells the first from the second)
+	mutantCalls               map[string]int // "package test mutant" → number of launches that selected the test with the mutant active
+}
+
+// crowdWait is how long a launch waits for another one to overlap it (fakeToolchain.crowd).
+const crowdWait = 20 * time.Millisecond
+
+// overlaps waits as described for crowd and reports whether another launch was running at the same
+// time.
+func (f *fakeToolchain) overlaps() bool {
+	if !f.crowd {
+		return false
+	}
+	f.mu.Lock()
+	if other := f.waiting; other != nil {
+		close(other)
+		f.waiting = nil
+		f.mu.Unlock()
+		return true
+	}
+	met := make(chan struct{})
+	f.waiting = met
+	f.mu.Unlock()
+	select {
+	case <-met:
+		return true
+	case <-time.After(crowdWait):
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.waiting != met {
+		return true // another launch came just now
+	}
+	f.waiting = nil
+	return false
 }
 
 // fakeBaseline is the log entry of one run with no mutant active.
@@ -125,6 +165,16 @@ type fakeTest struct {
 	// coverFlakyTook is the time a coverFlaky test takes the first time in the measurement, when it
 	// fails (took is the time of the retry).
 	coverFlakyTook time.Duration
+	// crowdFails makes the test fail in every launch of the switch binary that overlaps another one
+	// (fakeToolchain.crowd), with or without a mutant active. It stands in for a test that uses a
+	// fixed port. crowdPasses makes it pass with any mutant active in such a launch (a test that
+	// connects to the server that a test in the other launch has started on that port). With both, a
+	// mutant that it detects makes it pass, and it fails otherwise.
+	crowdFails, crowdPasses bool
+	// script gives, for a mutant, what the test does in the first launches with it, one letter for
+	// each: P (passes), F (fails), or S (waits until the limit without using the CPU). After that, the
+	// test behaves as configured.
+	script map[string]string
 	// failName, if not empty, is the first "--- FAIL:" name in the output when this test fails (the
 	// case where the output of go test from a child process started by the test is mixed in).
 	failName string
@@ -498,6 +548,7 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 	if f.onBaseline != nil {
 		f.onBaseline(f.binPkg(bin))
 	}
+	crowded := f.overlaps()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if ctx.Err() != nil {
@@ -553,7 +604,7 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 		}
 		for _, t := range selected {
 			if t.broken || t.baselineBroken || (t.soloBroken || t.alone) && len(selected) == 1 || t.after != "" && ran[t.after] || t.failsIfDirty && dirty ||
-				t.wrapBroken && f.wrapped[bin] {
+				t.wrapBroken && f.wrapped[bin] || t.crowdFails && crowded {
 				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)%w", errBaselineFailed, t.name, fakeExit{})
 			}
 			ran[t.name] = true
@@ -617,6 +668,7 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 	if f.onRecord != nil {
 		f.onRecord(f.binPkg(bin))
 	}
+	crowded := f.overlaps()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -656,7 +708,8 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 		if t.name != test {
 			continue
 		}
-		if t.recordFail || t.broken || t.alone || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == pass || t.wrapBroken && f.wrapped[bin] {
+		if t.recordFail || t.broken || t.alone || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == pass || t.wrapBroken && f.wrapped[bin] ||
+			t.crowdFails && crowded {
 			return nil, t.recordTime(), nil
 		}
 		return fakeInfections{t: t, src: src, pass: pass}, t.recordTime(), nil
@@ -693,6 +746,7 @@ func (t *fakeTest) verdict(src string, m instrument.Mutant) fakeVerdict {
 }
 
 func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument.Mutant, args []string, timeout time.Duration) (launchResult, error) {
+	crowded := f.overlaps()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	src, ok := f.bins[bin]
@@ -745,6 +799,21 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 	}
 	for _, t := range selected {
 		v := t.verdict(src, m)
+		if f.mutantCalls == nil {
+			f.mutantCalls = map[string]int{}
+		}
+		calls := src + " " + t.name + " " + name
+		f.mutantCalls[calls]++
+		switch n, script := f.mutantCalls[calls], t.script[name]; {
+		case n <= len(script) && script[n-1] == 'S':
+			return launchResult{status: Timeout, took: timeout}, nil
+		case n <= len(script):
+			v = map[byte]fakeVerdict{'P': fakePass, 'F': fakeFail}[script[n-1]]
+		case crowded && t.crowdPasses && v == fakeFail:
+			v = fakePass
+		case crowded && t.crowdFails:
+			v = fakeFail
+		}
 		if t.after != "" && ran[t.after] || t.failsIfDirty && dirty || (t.soloBroken || t.alone) && len(selected) == 1 || t.wrapBroken && f.wrapped[bin] {
 			v = fakeFail // fails regardless of the mutation: order dependency, dirty state, flaky when alone, or wrapping
 		}

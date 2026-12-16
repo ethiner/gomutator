@@ -199,7 +199,7 @@ Neither flag is part of the key of the previous results. When you stop excluding
 3. **Measure coverage.** A coverage binary is built from the original sources, and each test of the package is run alone to find the tests that cover each mutant. Previous results are then reused for the mutants whose function and covering tests have not changed (for a Killed mutant, the test that detected it is enough).
 4. **Build.** One test binary that contains all mutants of the package is built. If the build fails, the site that causes the error is excluded (its mutants become CompileError), and the build is tried again.
 5. **Record.** The covering tests are run alone with no mutant active to find the mutants whose value each test changes.
-6. **Evaluate.** For each mutant, those tests and the fast ones are run alone, one at a time, with the mutant selected by an environment variable. The first failure or timeout ends the evaluation of that mutant.
+6. **Evaluate.** For each mutant, those tests and the fast ones are run alone, one at a time, with the mutant selected by an environment variable. The first failure or timeout ends the evaluation of that mutant. Several mutants are evaluated at the same time, and each failure is then [confirmed with nothing else running](#tests-that-disturb-each-other).
 
 Steps 2 to 6 are done for one package at a time. The results are then saved in `.gomutator/`.
 
@@ -234,17 +234,36 @@ Tests that do not pass reliably are handled as follows.
 - A test that fails alone (and fails again when retried), or that failed both the recording and the check alone, may depend on what other tests leave behind. Such a test is never run alone to evaluate a mutant. A mutant that it covers is first evaluated with the other covering tests as usual. If it survives them, all tests of the package are run together once in one process, with nothing else running at the same time. If that run fails, the mutant is Killed, which then means "fails when all tests run together". A warning names these tests, and all tests of the package count as used for the verdict of such a mutant.
 - What a test that fails alone covers cannot be measured by running it alone. Instead, all tests are run together once with and once without these tests, and the code whose execution counts differ is taken to be covered by them.
 
-`--no-infection` turns off the selection and runs every covering test, each one alone (for comparison and troubleshooting). Previous verdicts that were selected by infection (Killed, Survived, Timeout) are not reused in such a run. Conversely, Survived from a run with `--no-infection` is evaluated again without it so that the mark can be shown. A run with the flag does not record, so it never reports `value unchanged while recording`.
+### Tests that disturb each other
+
+gomutator runs several test binaries at once (`--parallel`). Tests that use the same fixed port or file can then make each other fail, and tests that depend on timing can fail under load. Such a failure says nothing about the mutation, so it does not count. "With nothing else running" below means that gomutator runs no other test binary at that time.
+
+- If a test fails while others are running, it is run again with nothing else running. If it fails again, the mutant is Killed. If it passes 3 times in a row, the failure is discarded, and the evaluation of the mutant goes on with the next test.
+- A test that fails only because of others may also pass only because of them, for example by connecting to a server that another test has started on the same port. For the mutants that survived, the passes of such a test are therefore repeated with nothing else running. This takes at most 10 seconds plus 10% of the time spent on these mutants so far. A warning names the tests for which it would take longer.
+- If a test binary reaches its limit but has used the CPU for less than half of that time, something outside the mutated code may have held it up. It is run again, and only a second timeout counts.
+- Recordings and checks with no mutant active that fail while others are running are also repeated with nothing else running.
+
+Warnings name these tests. With `--parallel 1`, nothing ever runs at the same time, so failures are not confirmed and count at once.
+
+Some cases remain:
+
+- A test that passes because of another one, but never fails because of one, is not noticed. `--parallel 1` avoids this.
+- gomutator does not know about other programs, such as a development server that uses the same port.
+- If a mutation makes a test fail only sometimes, the mutant is a little more likely to survive than with `--parallel 1`, because the failure has to happen twice.
+
+### Turning off the selection
+
+`--no-infection` turns off the selection by infection and runs every covering test, each one alone (for comparison and troubleshooting). Previous verdicts that were selected by infection (Killed, Survived, Timeout) are not reused in such a run. Conversely, Survived from a run with `--no-infection` is evaluated again without it so that the mark can be shown. A run with the flag does not record, so it never reports `value unchanged while recording`.
 
 ### Fixed cost per launch
 
-Each launch of a test binary costs time (TestMain and package initialization), and tests are launched one at a time: 2 to 4 launches per test for recording, and, for each mutant, up to as many launches as there are tests that infect it and fast tests. Earlier versions launched once per mutant.
+Each launch of a test binary costs time (TestMain and package initialization), and tests are launched one at a time: 2 to 4 launches per test for recording, and, for each mutant, up to as many launches as there are tests that infect it and fast tests, plus one that confirms the failure. Earlier versions launched once per mutant.
 
 gomutator itself became faster, because its TestMain is light, but packages with a heavy TestMain are slower than before. For a package with 13 tests, 28 mutants, and a TestMain that sleeps for 0.7 seconds, the earlier version took 17.5 seconds, this one takes 36.3 seconds, and `--no-infection` takes 43.0 seconds.
 
 ### Timeouts and parallelism
 
-The limit applies to one launch of a test binary and is decided from the tests that the launch runs. Because tests are launched one at a time, a single mutant can wait as many times as it has tests to run. A launch that exceeds its limit results in Timeout (counted as detected).
+The limit applies to one launch of a test binary and is decided from the tests that the launch runs. Because tests are launched one at a time, a single mutant can wait as many times as it has tests to run. A launch that exceeds its limit results in Timeout (counted as detected), except that one that hardly used the CPU is [made again first](#tests-that-disturb-each-other).
 
 - **A launch with a single test:** 3 times the time of that test in the coverage measurement, plus 5 seconds.
   - The measurement runs as many tests at once as when running mutants, so the slowdown under parallel load is included. For a test that failed in the measurement and passed when run alone once more, the longer of the following is used: the time of the failed run, and the time of the retry (which ran without load) multiplied by the number of tests run at once.
@@ -279,7 +298,7 @@ gomutator run --cross-package ./...
 | `--cross-package=uncovered` (fast mode) | Only those that no test of their own package covers (they would be NoCoverage without the flag) | 1274 seconds |
 | `--cross-package`, `--cross-package=all` (full mode) | Also those that survived the tests of their own package | 2253 seconds |
 
-These times were measured on 2026-12-06. On the same day, the version before tests were selected by infection took 9751 seconds in full mode.
+These times were measured on 2026-12-06, before each failure was confirmed by another launch, which takes additional time. On the same day, the version before tests were selected by infection took 9751 seconds in full mode.
 
 - Code that is covered by the tests of another package is not NoCoverage even if its own package has no tests (code that no test covers is still NoCoverage). On gomutator itself, full mode reduces NoCoverage from 294 to 205 mutants and detects a little over 100 more mutants. Fast mode detects 46 fewer mutants than full mode.
 - Use fast mode with `--since` to avoid measuring the coverage of the other packages that link the changed package.

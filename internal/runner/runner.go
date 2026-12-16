@@ -2,7 +2,6 @@ package runner
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,11 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
-	"github.com/ethiner/gomutator/internal/coverage"
 	"github.com/ethiner/gomutator/internal/diff"
 	"github.com/ethiner/gomutator/internal/instrument"
 	"github.com/ethiner/gomutator/internal/mutators"
@@ -197,10 +194,10 @@ type Report struct {
 	// were searched for.
 	Builds      int
 	CoverBuilds int // number of times coverage test binaries were built
-	TestRuns    int // number of test binary launches with a mutant active (one per test run alone; launches for recording infection and for alone checks are not included)
-	RecordRuns  int // number of test binary launches for recording infection (2 or 4 per test; see recordPasses, and skipOrder for skipping the runs that vary the order; tests recorded again after the wrappers were removed are counted again)
+	TestRuns    int // number of test binary launches with a mutant active, including those that confirm a failure (one per test run alone; launches for recording infection and for alone checks are not included)
+	RecordRuns  int // number of test binary launches for recording infection (2 or 4 per test; see recordPasses, and skipOrder for skipping the runs that vary the order; runs made again because they failed while others were running, and tests recorded again after the wrappers were removed, are counted again)
 	RecordSkips int // number of recording runs with varied map order that were skipped (2 for each test that did not reach a wrapped map range in its two natural-order runs)
-	AloneChecks int // number of test binary launches for checking tests alone with no mutant active (tests that could not be recorded and tests used with --no-infection; one per test)
+	AloneChecks int // number of test binary launches for checking tests alone with no mutant active (tests that could not be recorded and tests used with --no-infection; one per test, and one more if it failed while others were running)
 	Reused      int // number of mutants whose previous result was used
 	// Total is the number of mutants before narrowing with --since. Since is the value of --since.
 	Total int
@@ -591,6 +588,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	// Removal of the wrappers of map ranges (build and unwrapMapRanges). Not kept in the cache (a
 	// run that reuses results does not build).
 	rep.warn(b.mapWarnings...)
+	for _, s := range sources.sorted {
+		rep.warn(s.contentionWarnings()...)
+	}
 	// Mutants of excluded mutation sites become CompileError whether or not they were run (a site
 	// of a package without tests may be excluded by the build of a package that imports it).
 	for i := range rep.Results {
@@ -884,100 +884,6 @@ func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
 	r := MutantResult{Mutant: m}
 	r.useUnits(units)
 	return r
-}
-
-// runMutants runs the elements of results whose indexes are in toRun with the binary of the test
-// source s, fills in Status and KilledBy (and together, for Killed), and returns the number of test
-// binary launches with a mutant active. The unit of results[i] for s must have been decided
-// beforehand (by selectTests, with plan deciding the tests to run). own means that s is the test
-// source of the package of the mutants being evaluated. timeout is --timeout (0 means the default
-// limit for each launch).
-//
-// For each mutant, the tests in pick are run alone, one at a time (-test.run=^(TestX)$), in the
-// order of pick (shortest measured time first), and the first failure or timeout is the verdict.
-// Up to parallel mutants run at once. The default limit of a launch is decided from the time of its
-// test (testLimit).
-//
-// After that, for each mutant that survived and whose unit is together, all tests of the test
-// source are run together in one process with -test.failfast (the default limit is togetherLimit).
-// Nothing else runs at the same time, because such a launch contains every test and would collide
-// with any other.
-//
-// A mutant that gets through everything gets the Status Survived, and its KilledBy stays empty. On
-// a timeout, the limit and the default limit of that launch are stored in limit and defaultLimit
-// (Entry.Limit and DefaultLimit in the cache).
-//
-// The size of the batch and each finished mutant are recorded in pg (only for display; nothing is
-// recorded if it is nil).
-func runMutants(ctx context.Context, tc toolchain, s *testSource, results []MutantResult, toRun []int, parallel int, own bool, timeout time.Duration, pg *Progress) (int, error) {
-	pg.batchStart(len(toRun))
-	var launches atomic.Int64
-	// launch runs the test binary once for r and stores the verdict in it. test is the test to run
-	// alone, or empty to run all tests together.
-	launch := func(r *MutantResult, test string) error {
-		launches.Add(1)
-		args, def := []string{"-test.failfast"}, togetherLimit(s)
-		if test != "" {
-			args, def = []string{"-test.run=" + coverage.RunPattern([]string{test})}, testLimit(s, test, own)
-		}
-		limit := cmp.Or(timeout, def)
-		res, err := tc.runMutant(ctx, s.bin, s.dir, r.Mutant, args, limit)
-		if err != nil {
-			return err
-		}
-		r.Status = res.status
-		switch res.status {
-		case Timeout:
-			r.limit, r.defaultLimit, r.took, r.cpu = limit, def, res.took, res.cpu
-		case Killed:
-			r.together = test == ""
-			// If the test was run alone, it is this one that failed (the "--- FAIL:" line in the
-			// output is not used, because it can have a different name if the output of a child
-			// process started by the test is mixed in).
-			if name := cmp.Or(test, res.failed); name != "" {
-				r.KilledBy = s.testName(r.PkgPath, name)
-			}
-		}
-		return nil
-	}
-	errs := make([]error, len(toRun))
-	sem := make(chan struct{}, parallel)
-	var wg sync.WaitGroup
-	for j, i := range toRun {
-		r := &results[i]
-		u := r.unit(s)
-		r.Status, r.KilledBy = Survived, ""
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			for _, t := range u.pick {
-				if errs[j] = launch(r, t); errs[j] != nil {
-					return
-				}
-				if r.Status != Survived {
-					break
-				}
-			}
-			if r.Status != Survived || !u.together {
-				pg.mutantDone()
-			}
-		}()
-	}
-	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
-		return 0, err
-	}
-	for _, i := range toRun {
-		if r := &results[i]; r.Status == Survived && r.unit(s).together {
-			if err := launch(r, ""); err != nil {
-				return 0, err
-			}
-			pg.mutantDone()
-		}
-	}
-	return int(launches.Load()), nil
 }
 
 // launchResult is the result of one launch of a test binary with a mutant active.

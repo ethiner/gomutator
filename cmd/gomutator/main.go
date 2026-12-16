@@ -114,7 +114,9 @@ Flags for run:
                        A mutant that timed out last time is redone if this run's limit is longer
   --parallel <n>       number of test binaries to run at once, both for mutants and for coverage measurement
                        (default: half the number of CPUs, up to %d; %d on this machine). Packages are processed one by one.
-                       Too many slow the tests down, and mutants that would finish can exceed the limit and become Timeout
+                       Too many slow the tests down, and mutants that would finish can exceed the limit and become Timeout.
+                       With more than 1, a test that fails is run again with nothing else running, and only a failure that
+                       happens again counts as Killed (tests that use the same port or file make each other fail)
   --dry-run            only list the mutants to evaluate and their counts per mutator and per package
                        (builds and tests nothing, and does not read or write previous results). Filters such as --since
                        still apply. Only text and json are available for --format (the json status is Pending)

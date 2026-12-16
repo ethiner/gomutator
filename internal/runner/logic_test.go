@@ -35,9 +35,11 @@ func newFakeEnv(t *testing.T, module map[string]string, world map[string][]*fake
 	return c
 }
 
-// config returns the configuration to pass to Run in this environment (ROR only).
+// config returns the configuration to pass to Run in this environment (ROR only). It runs one
+// launch at a time so that the number of launches does not depend on the machine: with more, each
+// failure is confirmed by another launch.
 func (c *fakeEnv) config(patterns ...string) Config {
-	return Config{Mutators: rorOnly, Dir: c.dir, Patterns: patterns, CacheDir: c.cacheDir, ToolVersion: "test", tools: c.f}
+	return Config{Mutators: rorOnly, Dir: c.dir, Patterns: patterns, CacheDir: c.cacheDir, ToolVersion: "test", Parallel: 1, tools: c.f}
 }
 
 func (c *fakeEnv) runConfig(cfg Config) (*Report, map[string]MutantResult) {
@@ -1215,10 +1217,10 @@ func TestRunParallelDefault(t *testing.T) {
 		"a_test.go": "package pd\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {\n\tif !Less(1, 2) {\n\t\tt.Fatal()\n\t}\n}\n",
 	}, map[string][]*fakeTest{"example.com/pd": {{name: "TestLess", covers: []string{"Less"}}}})
 	c.cacheDir = ""
-	c.runConfig(c.config())
 	cfg := c.config()
-	cfg.Parallel = 3
-	c.runConfig(cfg)
+	for _, cfg.Parallel = range []int{0, 3} {
+		c.runConfig(cfg)
+	}
 	if got, want := c.f.measureParallel, []int{DefaultParallel(runtime.NumCPU()), 3}; !slices.Equal(got, want) {
 		t.Errorf("numbers passed to the measurement = %v, want %v", got, want)
 	}

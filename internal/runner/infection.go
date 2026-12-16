@@ -18,7 +18,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ethiner/gomutator/internal/coverage"
@@ -219,7 +218,9 @@ func (s *testSource) candidates(results []MutantResult, batch []int, want func(t
 // yet recordPasses times in the record mode (once per test per Run; the first natural-order run of
 // all tests finishes before the remaining runs start; for a test that passed both natural-order
 // runs without reaching a wrapped map range, the two runs that vary the order are skipped;
-// skipOrder).
+// skipOrder). A run that fails while others are running is made again with nothing else running, so
+// that tests that disturb each other do not change which tests are run for a mutant. (One that
+// reaches its limit is not, because that would take too long.)
 func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
 	tests := s.candidates(results, batch, func(t string) bool { return s.rec[t] == nil })
 	if len(tests) == 0 {
@@ -230,26 +231,34 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 		return err
 	}
 	recs := make([]testRecord, len(tests))
-	errs := make([]error, recordPasses*len(tests))
-	sem := make(chan struct{}, e.cfg.Parallel)
-	runs := 0
 	// wave records pairs of a test index and a run in parallel.
 	type job struct{ i, pass int }
+	var errs []error
 	wave := func(jobs []job) {
-		var wg sync.WaitGroup
-		for _, j := range jobs {
-			wg.Add(1)
-			sem <- struct{}{}
-			go func() {
-				defer wg.Done()
-				defer func() { <-sem }()
-				t := tests[j.i]
-				file := filepath.Join(work, fmt.Sprintf("%d.%d.txt", len(s.rec)+j.i, j.pass))
-				recs[j.i].runs[j.pass], recs[j.i].took[j.pass], errs[recordPasses*j.i+j.pass] = e.tc.record(ctx, s.bin, s.dir, t, file, passOrders[j.pass], recordTimeout(s.cov.Durations[t]))
-			}()
+		one := func(n int) error {
+			j := jobs[n]
+			t, rec := tests[j.i], &recs[j.i]
+			file := filepath.Join(work, fmt.Sprintf("%d.%d.txt", len(s.rec)+j.i, j.pass))
+			var err error
+			rec.runs[j.pass], rec.took[j.pass], err = e.tc.record(ctx, s.bin, s.dir, t, file, passOrders[j.pass], recordTimeout(s.cov.Durations[t]))
+			return err
 		}
-		wg.Wait()
-		runs += len(jobs)
+		errs = append(errs, forEach(e.cfg.Parallel, len(jobs), one))
+		e.rep.RecordRuns += len(jobs)
+		if isQuiet(e.cfg.Parallel, len(jobs)) {
+			return
+		}
+		for n, j := range jobs {
+			t, rec := tests[j.i], &recs[j.i]
+			if rec.runs[j.pass] != nil || rec.took[j.pass] >= recordTimeout(s.cov.Durations[t]) {
+				continue
+			}
+			errs = append(errs, one(n))
+			e.rep.RecordRuns++
+			if rec.runs[j.pass] != nil {
+				s.contend(t)
+			}
+		}
 	}
 	// Finish the first natural-order run of all tests before starting the remaining runs. If the
 	// two natural-order runs of a test ran at the same time, a test that branches on time would
@@ -286,7 +295,6 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%s: infection recording: %w", s.path, err)
 	}
-	e.rep.RecordRuns += runs
 	if s.rec == nil {
 		s.rec = map[string]*testRecord{}
 	}
@@ -310,8 +318,10 @@ func (s *testSource) recordedAlone(t string) bool {
 // recording failed, timed out, or could not be read; with --no-infection, which does not record,
 // all tests). It runs each of them alone with the switch binary and no mutant active and remembers
 // the result in s.alone (once per test per Run). The limit is the same as for recording
-// (recordTimeout), and exceeding it counts as a failure. Cancellation and failure to launch are
-// errors.
+// (recordTimeout), and exceeding it counts as a failure. A test that fails while others are running
+// is checked again with nothing else running, and only that result counts: a test that fails alone
+// is evaluated in a different way, so a wrong result here can change verdicts. Cancellation and
+// failure to launch are errors.
 func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
 	tests := s.candidates(results, batch, func(t string) bool {
 		_, done := s.alone[t]
@@ -322,37 +332,43 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 	}
 	ok := make([]bool, len(tests))
 	took := make([]time.Duration, len(tests))
-	errs := make([]error, len(tests))
-	sem := make(chan struct{}, e.cfg.Parallel)
-	var wg sync.WaitGroup
-	for j, t := range tests {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			tctx, cancel := context.WithTimeout(ctx, cmp.Or(e.cfg.aloneTimeout, recordTimeout(s.cov.Durations[t])))
-			defer cancel()
-			var err error
-			took[j], err = e.tc.baseline(tctx, s.bin, s.dir, []string{"-test.run=" + coverage.RunPattern([]string{t})})
-			var exitErr *exec.ExitError
-			switch {
-			case ctx.Err() != nil:
-				errs[j] = ctx.Err()
-			case err == nil:
-				ok[j] = true
-			case tctx.Err() != nil, errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr):
-				// Timed out or failed.
-			default:
-				errs[j] = fmt.Errorf("%s: alone check of test %s: %w", s.path, t, err)
-			}
-		}()
+	one := func(j int) error {
+		t := tests[j]
+		tctx, cancel := context.WithTimeout(ctx, cmp.Or(e.cfg.aloneTimeout, recordTimeout(s.cov.Durations[t])))
+		defer cancel()
+		var err error
+		took[j], err = e.tc.baseline(tctx, s.bin, s.dir, []string{"-test.run=" + coverage.RunPattern([]string{t})})
+		var exitErr *exec.ExitError
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case err == nil:
+			ok[j] = true
+		case tctx.Err() != nil, errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr):
+			// Timed out or failed.
+		default:
+			return fmt.Errorf("%s: alone check of test %s: %w", s.path, t, err)
+		}
+		return nil
 	}
-	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
+	if err := forEach(e.cfg.Parallel, len(tests), one); err != nil {
 		return err
 	}
 	e.rep.AloneChecks += len(tests)
+	if !isQuiet(e.cfg.Parallel, len(tests)) {
+		for j, t := range tests {
+			if ok[j] {
+				continue
+			}
+			if err := one(j); err != nil {
+				return err
+			}
+			e.rep.AloneChecks++
+			if ok[j] {
+				s.contend(t)
+			}
+		}
+	}
 	if s.alone == nil {
 		s.alone, s.aloneTook = map[string]bool{}, map[string]time.Duration{}
 	}

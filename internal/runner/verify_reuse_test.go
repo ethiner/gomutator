@@ -5,9 +5,10 @@ package runner
 // This file checks verdicts and the reuse of previous results in every case of a fixed scope. Run
 // it before committing a change to how verdicts are decided, how previous results are reused, or
 // how they are saved. It is excluded from go test ./... by the build tag verify because the whole
-// check takes about 20 minutes on a machine with 20 logical CPUs.
+// check takes a little over an hour on a machine with 20 logical CPUs. To run one scope only, add its
+// name (see TestVerifyReuse) to -run, as in -run TestVerifyReuse/contention.
 //
-//	go test -tags verify -run TestVerifyReuse -count=1 -timeout 60m ./internal/runner
+//	go test -tags verify -run TestVerifyReuse -count=1 -timeout 180m ./internal/runner
 //
 // It uses the real fingerprints, sourceSet.linking, testHashesFor, reuseAll, pkgRun.run
 // (selectTests, useUnits, runMutants, testLimit, togetherLimit, execTest), cache.Entry.Reusable and
@@ -16,8 +17,9 @@ package runner
 // records the mutant and the tests that ran and how far it got (the ledger). In record mode
 // (selecting tests by infection) it writes infections given from outside (infects, does not infect,
 // only in the first pass, only in the second and later passes, only in the passes that vary the map
-// order, recording fails), and records those in the ledger too. The test checks that the verdicts
-// and the saved entries are backed by the ledger.
+// order, recording fails), and records those in the ledger too. Its tests can depend on each other,
+// and they can behave differently while another launch is running, which the ledger shows as well.
+// The test checks that the verdicts and the saved entries are backed by the ledger.
 //
 // It does not cover a third or later run (the saved entries are checked after every run instead),
 // the coverage measurement and the retry after it (the coverage maps are made by hand), how Run
@@ -25,6 +27,7 @@ package runner
 // breakage, set GOMUTATOR_VERIFY_FAST=1, which stops at the first violation.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -99,7 +102,9 @@ type vWorld struct {
 	// the same. Version 2 is like 0 (the dependent scope uses it to change depB without changing
 	// the tests).
 	bver int
-	// Test results: pass, fail, slow (finishes if the limit is extended), hang (never finishes).
+	// Test results: pass, fail, slow (finishes if the limit is extended), hang (never finishes),
+	// stall (does not finish in the first launch with the mutant of a run, and passes after that),
+	// stallfail (the same, but fails after that).
 	out0B, out0A, out1A string
 	// Infection in record mode (selecting tests by infection):
 	//
@@ -139,6 +144,12 @@ type vWorld struct {
 	// so that it fails when run alone. depA means the same for A: TestA fails unless TestA0 ran
 	// before it. The coverage measurement finds such tests (coverage.Map.Failed).
 	depB, depA bool
+	// crowdA and crowdBV (with trio) say what TestA and TestBV do while another launch is running,
+	// as tests that use the same fixed port do:
+	//
+	//   - fails: the test fails, also when recording and with no mutant active.
+	//   - flips: it also passes if it would fail otherwise.
+	crowdA, crowdBV string
 }
 
 // failsAlone reports whether test t fails when run alone with no mutant active because it depends
@@ -195,7 +206,7 @@ func vMode(m string) string {
 // tests.txt (test names in declaration order), outcome.txt ("ID result test-name"), infect.txt ("ID
 // infection test-name" for record mode) and state.txt (state shared between tests: "dirty name",
 // "clean name", "fails name", and "needs name other-name" for a test that fails unless the other one
-// ran before it).
+// ran before it) and crowd.txt ("fails name" or "flips name").
 func (w vWorld) srcFiles(dir string, a bool) map[string]string {
 	if a {
 		files := map[string]string{
@@ -210,6 +221,9 @@ func (w vWorld) srcFiles(dir string, a bool) map[string]string {
 		}
 		if w.brokenA {
 			files[filepath.Join(dir, "broken.txt")] = "TestA\n"
+		}
+		if w.crowdA != "" {
+			files[filepath.Join(dir, "crowd.txt")] = w.crowdA + " TestA\n"
 		}
 		return files
 	}
@@ -235,6 +249,9 @@ func (w vWorld) srcFiles(dir string, a bool) map[string]string {
 	if state != "" {
 		files[filepath.Join(dir, "state.txt")] = state
 	}
+	if w.crowdBV != "" {
+		files[filepath.Join(dir, "crowd.txt")] = w.crowdBV + " TestBV\n"
+	}
 	return files
 }
 
@@ -245,7 +262,7 @@ func (w vWorld) srcFiles(dir string, a bool) map[string]string {
 // in worlds where nothing is slow or hangs (timeless).
 func (w vWorld) truth(c vConfig, id int) string {
 	for _, t := range w.candidates(c, id) {
-		if w.outcome(id, t) == "fail" {
+		if o := w.outcome(id, t); o == "fail" || o == "stallfail" {
 			return "Killed"
 		}
 	}
@@ -352,6 +369,12 @@ func (w vWorld) String() string {
 	if w.depA {
 		inf += ". TestA fails unless TestA0 ran before it"
 	}
+	if w.crowdBV != "" {
+		inf += fmt.Sprintf(". TestBV %s while another launch is running", w.crowdBV)
+	}
+	if w.crowdA != "" {
+		inf += fmt.Sprintf(". TestA %s while another launch is running", w.crowdA)
+	}
 	if w.fast {
 		inf += ". TestB is fast (it runs even if recording shows no infection)"
 	}
@@ -401,6 +424,8 @@ type vExec struct {
 	// failed alone in the coverage measurement (added by vHarness.run, because the coverage maps are
 	// made by hand).
 	alone, base, cov bool
+	// loud means that another launch was running at some point during this one.
+	loud bool
 	// rec means a launch in record mode (no mutant active). Then sv0 is the version of F0 in that
 	// run, and infected holds the IDs of the mutants that were written (infected). step is the
 	// number of the run that the launch belongs to (set by check). reordered means a recording pass
@@ -425,6 +450,10 @@ type vExec struct {
 // log and before it exits (both stand for a stall of the machine's file operations;
 // TestVerifyReuseAloneStall). Appending a test name, as in "start TestBE", stalls only the alone
 // check of that test.
+//
+// A launch that selects a test of crowd.txt waits for up to 150 milliseconds until there are two
+// files in the directory busy, next to the working directory. There is one for each running launch
+// (vToolchain).
 const vFake = `package main
 
 import (
@@ -444,6 +473,25 @@ func lines(name string) [][]string {
 		}
 	}
 	return out
+}
+
+// crowds returns what the selected tests do because another launch is running now. It is empty if none is.
+func crowds(selected []string) map[string]string {
+	crowd := map[string]string{}
+	for _, f := range lines("crowd.txt") {
+		for _, t := range selected {
+			if t == f[1] {
+				crowd[t] = f[0]
+			}
+		}
+	}
+	for i := 0; i < 15 && len(crowd) > 0; i++ {
+		if es, _ := os.ReadDir("../busy"); len(es) > 1 {
+			return crowd
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return nil
 }
 
 func main() {
@@ -512,6 +560,7 @@ func main() {
 		time.Sleep(time.Second)
 	}
 	fmt.Fprintf(log, "start %s %s\n", id, run)
+	crowd := crowds(selected)
 	dirty, failed := false, false
 	ran := map[string]bool{}
 	for _, t := range selected {
@@ -524,6 +573,12 @@ func main() {
 			sleep = SLOWMS * time.Millisecond
 		case "hang":
 			sleep = time.Hour
+		case "stall", "stallfail":
+			if f, err := os.OpenFile("stall-"+id+"-"+t+".mark", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644); err == nil {
+				f.Close()
+				sleep = time.Hour
+			}
+			outcome = map[string]string{"stall": "pass", "stallfail": "fail"}[outcome]
 		}
 		for time.Since(start) < sleep {
 			time.Sleep(20 * time.Millisecond)
@@ -531,6 +586,12 @@ func main() {
 		}
 		res := "pass"
 		if outcome == "fail" || t == state["fails"] && dirty || needs[t] != "" && !ran[needs[t]] || broken[t] && id == "" {
+			res = "fail"
+		}
+		switch {
+		case crowd[t] == "flips" && res == "fail":
+			res = "pass"
+		case crowd[t] != "":
 			res = "fail"
 		}
 		ran[t] = true
@@ -587,6 +648,12 @@ func record(rec string, selected []string, broken bool) {
 		order = "-"
 	}
 	fmt.Fprintf(log, "rec %s %s\n", test, order)
+	if crowds(selected) != nil {
+		fmt.Println("--- FAIL: " + test + " (0.00s)")
+		fmt.Fprintln(log, "end fail")
+		log.Close()
+		os.Exit(1)
+	}
 	var ids []string
 	maps := false
 	for _, f := range lines("infect.txt") {
@@ -860,6 +927,12 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	}
 	b := &builder{excluded: map[int]string{}}
 	tc := &vToolchain{}
+	if w.crowdA != "" || w.crowdBV != "" {
+		tc.busy = filepath.Join(dir, "busy")
+		if err := os.MkdirAll(tc.busy, 0o755); err != nil {
+			return nil, err
+		}
+	}
 	env := &runEnv{cfg: cfg, dir: dir, tmp: dir, rep: &Report{}, b: b, tc: tc}
 	var results []MutantResult
 	var warnings []string
@@ -891,11 +964,14 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		return nil, err
 	}
 	ledgerDirs := map[string]string{dirB: "", dirA: vPkgA + "."}
-	execs, err := readLedger(w, ledgerDirs)
+	logs, err := readLogs(w, ledgerDirs)
 	if err != nil {
 		return nil, err
 	}
-	execs = tc.withStops(w, ledgerDirs, execs)
+	execs, err := tc.ledger(w, ledgerDirs, logs)
+	if err != nil {
+		return nil, err
+	}
 	for _, t := range []string{vTestBV, vTestA} {
 		if !done && w.failsAlone(t) {
 			execs = append(execs, vExec{id: -1, test: t, version: w.version(t), result: "fail", base: true, alone: true, cov: true})
@@ -904,155 +980,227 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	return &vRun{results: results, fp: fps[vPkgB], snap: saved, execs: execs}, nil
 }
 
-// readLedger reads the logs that the fake test binary wrote to dirs (directory -> prefix of the
-// test IDs of that test source). It turns each test of a launch with a mutant active, each launch
-// in record mode, and each launch that ran exactly one test with no mutant active (an alone check)
-// into one line of the ledger.
-func readLedger(w vWorld, dirs map[string]string) ([]vExec, error) {
-	var execs []vExec
+// vLog is what one launch of the fake test binary wrote to its log.
+type vLog struct {
+	dir   string    // working directory
+	at    time.Time // when the log was created
+	id    int       // active mutant; -1 if none
+	test  string    // the test selected by -test.run, or * for all tests
+	rec   bool      // record mode
+	order string    // map order in record mode; - for the natural order
+	execs []vExec
+}
+
+// readLogs reads the logs that the fake test binary wrote to dirs (directory -> prefix of the test
+// IDs of that test source). It leaves out the logs without a first line.
+func readLogs(w vWorld, dirs map[string]string) ([]vLog, error) {
+	var logs []vLog
 	for dir, prefix := range dirs {
-		logs, err := filepath.Glob(filepath.Join(dir, "x-*.log"))
+		files, err := filepath.Glob(filepath.Join(dir, "x-*.log"))
 		if err != nil {
 			return nil, err
 		}
-		for _, p := range logs {
+		for _, p := range files {
 			data, err := os.ReadFile(p)
 			if err != nil {
 				return nil, err
 			}
-			id := -1
-			alone := false
-			var cur *vExec
-			var rec *vExec
-			var got []vExec
+			_, at, _ := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), "x-"), ".log"), "-")
+			ns, err := strconv.ParseInt(at, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", p, err)
+			}
+			l := vLog{dir: dir, at: time.Unix(0, ns), id: -1}
+			// cur returns the line of the test that is running.
+			cur := func() *vExec { return &l.execs[len(l.execs)-1] }
 			for _, line := range strings.Split(string(data), "\n") {
 				f := strings.Fields(line)
 				switch {
 				case len(f) == 3 && f[0] == "rec":
-					test := prefix + f[1]
-					rec = &vExec{id: -1, test: test, version: w.version(test), result: "timeout", rec: true, reordered: f[2] != "-", order: f[2], sv0: w.sv0}
-				case len(f) == 1 && f[0] == "map" && rec != nil:
-					rec.maps = true
-				case len(f) == 2 && f[0] == "inf" && rec != nil:
+					l.test, l.rec, l.order = f[1], true, f[2]
+					l.execs = []vExec{{id: -1, test: prefix + f[1], version: w.version(prefix + f[1]), result: "timeout",
+						rec: true, reordered: f[2] != "-", order: f[2], sv0: w.sv0}}
+				case len(f) == 1 && f[0] == "map" && l.rec:
+					cur().maps = true
+				case len(f) == 2 && f[0] == "inf" && l.rec:
 					x, err := strconv.Atoi(f[1])
 					if err != nil {
 						return nil, fmt.Errorf("%s: %q", p, line)
 					}
-					rec.infected = append(rec.infected, x)
-				case len(f) == 2 && f[0] == "end" && rec != nil:
-					rec.result = f[1]
-				case len(f) == 3 && f[0] == "start":
-					id, _ = strconv.Atoi(f[1])
-					if f[2] != "*" && !strings.HasPrefix(f[2], "^(") {
-						return nil, fmt.Errorf("%s: unexpected -test.run %q", p, f[2])
+					cur().infected = append(cur().infected, x)
+				case len(f) == 2 && f[0] == "end" && l.rec:
+					cur().result = f[1]
+				case len(f) >= 2 && f[0] == "start":
+					if len(f) == 3 {
+						if l.id, err = strconv.Atoi(f[1]); err != nil {
+							return nil, fmt.Errorf("%s: %q", p, line)
+						}
 					}
-					alone = strings.HasPrefix(f[2], "^(") && !strings.Contains(f[2], "|")
-				case len(f) == 2 && f[0] == "start":
-					id = -1 // launch with no mutant active
-					alone = strings.HasPrefix(f[1], "^(") && !strings.Contains(f[1], "|")
+					if l.test = selectedTest("-test.run=" + f[len(f)-1]); l.test == "" {
+						return nil, fmt.Errorf("%s: unexpected -test.run in %q", p, line)
+					}
 				case len(f) == 2 && f[0] == "b":
-					if cur != nil {
-						got = append(got, *cur)
+					e := vExec{id: l.id, test: prefix + f[1], version: w.version(prefix + f[1]), result: "timeout", alone: l.test != "*", base: l.id < 0}
+					if l.id >= 0 {
+						e.sv = w.sv(l.id)
 					}
-					test := prefix + f[1]
-					cur = &vExec{id: id, test: test, version: w.version(test), result: "timeout"}
-				case len(f) == 2 && f[0] == "h" && cur != nil:
+					l.execs = append(l.execs, e)
+				case len(f) == 2 && f[0] == "h" && len(l.execs) > 0:
 					if ms, err := strconv.Atoi(f[1]); err == nil {
-						cur.ran = time.Duration(ms) * time.Millisecond
+						cur().ran = time.Duration(ms) * time.Millisecond
 					}
-				case len(f) == 3 && f[0] == "t" && cur != nil:
-					cur.result = f[2]
-					got = append(got, *cur)
-					cur = nil
+				case len(f) == 3 && f[0] == "t" && len(l.execs) > 0:
+					cur().result = f[2]
 				}
 			}
-			if cur != nil {
-				got = append(got, *cur) // killed (still timeout)
-			}
-			if rec != nil {
-				execs = append(execs, *rec)
-				continue
-			}
-			if id < 0 {
-				// A launch with no mutant active. Put it in the ledger only if it ran exactly one
-				// test (an alone check).
-				if alone && len(got) == 1 {
-					e := got[0]
-					e.base, e.alone = true, true
-					execs = append(execs, e)
-				}
-				continue
-			}
-			for _, e := range got {
-				e.sv, e.alone = w.sv(e.id), alone
-				execs = append(execs, e)
+			if l.test != "" {
+				logs = append(logs, l)
 			}
 		}
 	}
-	return execs, nil
+	return logs, nil
 }
 
-// vToolchain is the real toolchain, except that it remembers which alone checks (a baseline that
-// runs exactly one test with no mutant active) were killed at the limit. The fake test binary
-// writes a log on every launch, but if it is killed before it creates the log or before it writes
-// the first line, nothing is left in the ledger. On 2026-12-15, file operations stalled for about 1
-// second on a Windows PC, and an alone check with a limit of 0.8 seconds (vAloneTimeout) left only
-// an empty log. As designed, the runner found no evidence that the test passes alone and ran all
-// tests together, but the timeout was not visible in the ledger, so the verdicts of the tests run
-// together could not be backed, and "Killed is backed" and "Survived is backed" were violated.
-// Conversely, if a check is killed after it writes the last line of the log and before it exits,
-// the runner treats it as a timeout, but the ledger says that it passed.
+// selectedTest returns the test that the argument arg of a test binary selects: * if it is empty or
+// -test.failfast, and an empty string if it selects anything but exactly one test.
+func selectedTest(arg string) string {
+	pat, ok := strings.CutPrefix(arg, "-test.run=")
+	if !ok || pat == "*" {
+		return "*"
+	}
+	test, ok1 := strings.CutPrefix(pat, "^(")
+	test, ok2 := strings.CutSuffix(test, ")$")
+	if !ok1 || !ok2 || strings.Contains(test, "|") {
+		return ""
+	}
+	return test
+}
+
+// vToolchain is the real toolchain, except that it remembers every launch of the fake test binary:
+// what it ran, when it started and ended, whether another one was running at some point in between
+// (loud), and whether it was killed at the limit. ledger adds this to what the launch itself wrote.
+//
+// The fake test binary writes a log on every launch, but if it is killed before it creates the log
+// or before it writes the first line, nothing is left in the ledger. On 2026-12-15, file operations
+// stalled for about 1 second on a Windows PC, and an alone check with a limit of 0.8 seconds
+// (vAloneTimeout) left only an empty log. As designed, the runner found no evidence that the test
+// passes alone and ran all tests together, but the timeout was not visible in the ledger, so the
+// verdicts of the tests run together could not be backed, and "Killed is backed" and "Survived is
+// backed" were violated. Conversely, if a check is killed after it writes the last line of the log
+// and before it exits, the runner treats it as a timeout, but the ledger says that it passed.
 //
 // So an alone check that was killed at the limit after running for at least the lower side of the
-// limit (vAloneTimeout minus slack) becomes a "timeout" of an alone launch with no mutant active in
-// the ledger (withStops). If the ledger of that run has a line saying that the alone check of the
-// test passed, it comes from the log of the killed check, so it is removed and the timeout line is
-// added (the runner remembers the result of an alone check in testSource.alone and never checks the
-// same test twice in one run; the path that unwraps and starts over does not exist in the world of
-// this check). Launches that were not killed are backed only by the log of the fake binary, as
-// before. A breakage that runs tests together without an alone check is still caught, because there
-// is no line to change. A breakage that treats a timeout as a pass is still caught, because this
-// only adds timeout lines.
+// limit (vAloneTimeout minus slack) is a "timeout" of an alone launch with no mutant active in the
+// ledger, whatever its log says. All other launches have the result from the log, as before. A
+// breakage that runs tests together without an alone check is still caught, because there is no such
+// launch. A breakage that treats a timeout as a pass is still caught, because this only adds
+// timeouts.
 type vToolchain struct {
 	realToolchain
-	mu    sync.Mutex
-	stops [][2]string // (working directory, test name)
+	// busy, if not empty, is the directory that has one file for each running launch (vFake).
+	busy     string
+	mu       sync.Mutex
+	launches []*vLaunch
+	running  map[*vLaunch]bool
+}
+
+// vLaunch is a launch of the fake test binary. The fields up to order are those of vLog.
+type vLaunch struct {
+	dir          string
+	id           int
+	test         string
+	rec          bool
+	order        string
+	start, end   time.Time
+	loud, killed bool
+}
+
+// enter remembers that the launch l starts, and returns a function to call when it has ended.
+func (tc *vToolchain) enter(l *vLaunch) func() {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	if tc.running == nil {
+		tc.running = map[*vLaunch]bool{}
+	}
+	for o := range tc.running {
+		o.loud, l.loud = true, true
+	}
+	tc.running[l] = true
+	tc.launches = append(tc.launches, l)
+	mark := ""
+	if tc.busy != "" {
+		mark = filepath.Join(tc.busy, strconv.Itoa(len(tc.launches)))
+		if err := os.WriteFile(mark, nil, 0o644); err != nil {
+			panic(err)
+		}
+	}
+	l.start = time.Now()
+	return func() {
+		tc.mu.Lock()
+		defer tc.mu.Unlock()
+		l.end = time.Now()
+		if mark != "" {
+			if err := os.Remove(mark); err != nil {
+				panic(err)
+			}
+		}
+		delete(tc.running, l)
+	}
+}
+
+func (tc *vToolchain) record(ctx context.Context, bin, dir, test, file, order string, timeout time.Duration) (infections, time.Duration, error) {
+	defer tc.enter(&vLaunch{dir: dir, id: -1, test: test, rec: true, order: cmp.Or(order, "-")})()
+	return tc.realToolchain.record(ctx, bin, dir, test, file, order, timeout)
 }
 
 func (tc *vToolchain) baseline(ctx context.Context, bin, pkgDir string, args []string) (time.Duration, error) {
-	start := time.Now()
+	l := &vLaunch{dir: pkgDir, id: -1, test: selectedTest(strings.Join(args, " "))}
+	leave := tc.enter(l)
 	took, err := tc.realToolchain.baseline(ctx, bin, pkgDir, args)
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && time.Since(start) >= vAloneTimeout-slack(vAloneTimeout) && len(args) == 1 {
-		if pat, ok := strings.CutPrefix(args[0], "-test.run=^("); ok {
-			if test, ok := strings.CutSuffix(pat, ")$"); ok && !strings.Contains(test, "|") {
-				tc.mu.Lock()
-				tc.stops = append(tc.stops, [2]string{pkgDir, test})
-				tc.mu.Unlock()
-			}
-		}
-	}
+	leave()
+	l.killed = err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && l.end.Sub(l.start) >= vAloneTimeout-slack(vAloneTimeout)
 	return took, err
 }
 
-// withStops returns execs, the ledger of one run, with the alone checks that were killed at the
-// limit added as alone launches with no mutant active (timeouts). Lines saying that the alone check
-// of a killed test passed are removed. dirs is the same as in readLedger (directory -> prefix of
-// the test IDs of that test source).
-func (tc *vToolchain) withStops(w vWorld, dirs map[string]string, execs []vExec) []vExec {
-	tc.mu.Lock()
-	defer tc.mu.Unlock()
-	for _, st := range tc.stops {
-		prefix, ok := dirs[st[0]]
-		if !ok {
+func (tc *vToolchain) runMutant(ctx context.Context, bin, dir string, m instrument.Mutant, args []string, timeout time.Duration) (launchResult, error) {
+	defer tc.enter(&vLaunch{dir: dir, id: m.ID, test: selectedTest(strings.Join(args, " "))})()
+	return tc.realToolchain.runMutant(ctx, bin, dir, m, args, timeout)
+}
+
+// ledger returns the ledger of one run: the lines of logs, completed with what tc knows about the
+// launches. Launches that run all tests with no mutant active are left out. dirs is the same as in
+// readLogs.
+func (tc *vToolchain) ledger(w vWorld, dirs map[string]string, logs []vLog) ([]vExec, error) {
+	var execs []vExec
+	logged := map[*vLaunch]bool{}
+	for _, g := range logs {
+		// No two launches with the same mutant, the same tests, and the same order run at the same
+		// time.
+		i := slices.IndexFunc(tc.launches, func(l *vLaunch) bool {
+			return l.dir == g.dir && l.id == g.id && l.test == g.test && l.rec == g.rec && l.order == g.order && !g.at.Before(l.start) && !g.at.After(l.end)
+		})
+		if i < 0 {
+			return nil, fmt.Errorf("the log of a launch of %s in %s (mutant %d) belongs to no launch of the runner", g.test, g.dir, g.id)
+		}
+		l := tc.launches[i]
+		logged[l] = true
+		if l.id < 0 && l.test == "*" {
 			continue
 		}
-		test := prefix + st[1]
-		execs = slices.DeleteFunc(execs, func(e vExec) bool {
-			return e.base && e.alone && e.test == test && e.result == "pass"
-		})
-		execs = append(execs, vExec{id: -1, test: test, version: w.version(test), result: "timeout", base: true, alone: true})
+		for _, e := range g.execs {
+			e.loud = l.loud
+			if l.killed {
+				e.result = "timeout"
+			}
+			execs = append(execs, e)
+		}
 	}
-	return execs
+	for _, l := range tc.launches {
+		if prefix, ok := dirs[l.dir]; ok && l.killed && !logged[l] && l.test != "*" {
+			execs = append(execs, vExec{id: -1, test: prefix + l.test, version: w.version(prefix + l.test), result: "timeout", base: true, alone: true, loud: l.loud})
+		}
+	}
+	return execs, nil
 }
 
 // slack is how much shorter than l a launch killed at limit l may appear in the ledger (the time to
@@ -1088,7 +1236,9 @@ type verdict struct {
 //     cancel the effect). Reused verdicts and saved entries are backed only by the ledger of the
 //     earlier run: when a model change rewrites B, which A imports, it also picks A's results again,
 //     but the hash of A's tests is an approximation that does not follow edits of imported packages,
-//     so a reused verdict may differ from the results of the current world.
+//     so a reused verdict may differ from the results of the current world. There is one exception: a
+//     test that passes only because another launch is running, but never failed only because of one
+//     in this run, cannot be noticed (missed).
 //   - The uninfected mark is only on Survived (fast tests run even when they are not infected, so
 //     it does not imply narrowed). In a --no-infection run no verdict has a mark of narrowing by
 //     infection (such verdicts are not reused).
@@ -1102,7 +1252,7 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	if v.uninfected && c.noInf {
 		return "marks are backed", fmt.Sprintf("a --no-infection run has a %s with the recording mark Uninfected", v.status)
 	}
-	if v.fresh && w.timeless() && (v.status == "Killed" || v.status == "Survived") && v.status != w.truth(c, v.id) {
+	if v.fresh && w.timeless() && (v.status == "Killed" || v.status == "Survived") && v.status != w.truth(c, v.id) && !missed(w, c, v, ledger) {
 		return "verdict matches running alone", fmt.Sprintf("%s, but running each of the candidate tests %v alone gives %s", v.status, w.candidates(c, v.id), w.truth(c, v.id))
 	}
 	runs := map[int][]vExec{0: nil}
@@ -1115,6 +1265,29 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 		}
 	}
 	return rule, why // of the last run
+}
+
+// missed reports whether v is a Survived that only a test with flips (vWorld.crowdA) contradicts that
+// the last run in ledger did not know to be contended.
+func missed(w vWorld, c vConfig, v verdict, ledger []vExec) bool {
+	last := slices.DeleteFunc(slices.Clone(ledger), func(e vExec) bool { return e.step != ledger[len(ledger)-1].step })
+	flips := map[string]string{vTestA: w.crowdA, vTestBV: w.crowdBV}
+	return v.status == "Survived" && !slices.ContainsFunc(w.candidates(c, v.id), func(t string) bool {
+		return w.outcome(v.id, t) == "fail" && (flips[t] != "flips" || contended(w, t, last))
+	})
+}
+
+// contended reports whether ledger, the ledger of one run, shows that test t fails only while other
+// launches are running: a launch failed then, and the same launch passed with nothing else running.
+func contended(w vWorld, t string, ledger []vExec) bool {
+	is := func(e vExec, loud bool, result string) bool {
+		return !e.cov && e.test == t && e.version == w.version(t) && e.loud == loud && e.result == result
+	}
+	return slices.ContainsFunc(ledger, func(f vExec) bool {
+		return is(f, true, "fail") && slices.ContainsFunc(ledger, func(p vExec) bool {
+			return is(p, false, "pass") && p.id == f.id && p.base == f.base && p.rec == f.rec && p.order == f.order
+		})
+	})
 }
 
 // backedIn checks whether verdict v is backed by ledger, the ledger of one run, under the current w
@@ -1132,19 +1305,25 @@ func backed(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 // A test in neither state (for example, one that failed alone in the coverage measurement of that
 // run but passes now, or one whose alone check is missing) backs nothing.
 //
+// A failure while another launch was running (vExec.loud) backs nothing, and neither does a launch
+// of all tests together while another one was running.
+//
 //   - Survived: there is at least one candidate test. Every one that passes alone ran alone with its
 //     current content against this mutant (in its current scope) and passed. With the mark of
 //     narrowing by infection (narrowed), or if all tests of its test source ran together too, a test
 //     that did not run alone may instead have been recorded with its current content and the current
 //     scope without infecting this mutant (uninfected). With the uninfected mark, this holds for
 //     every test. If some do not pass alone, all tests of their test source passed together. Tests
-//     is exactly the candidate tests and all tests of the test sources that ran together.
+//     is exactly the candidate tests and all tests of the test sources that ran together. A test
+//     that failed against this mutant while another launch was running passed confirmRuns times with
+//     nothing else running, and one that is contended passed at least once that way.
 //   - Killed: the test that failed is a candidate test that passes alone, and it failed alone with
 //     its current content against this mutant. Or it failed when all tests of its test source ran
 //     together, some candidate test of that test source does not pass alone, and those that do all
 //     passed alone or were left out (running together comes last).
-//   - Timeout: a launch of a candidate test (alone, or together, as above) ran for at least the
-//     current limit (minus slack) without finishing.
+//   - Timeout: two launches of a candidate test (alone, or together, as above) ran for at least the
+//     current limit (minus slack) without finishing (the fake test binary uses no CPU while it
+//     waits).
 //   - NoCoverage: there is no candidate test.
 func backedIn(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string) {
 	cand := w.candidates(c, v.id)
@@ -1156,11 +1335,23 @@ func backedIn(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string)
 			return slices.Contains(w.testsOf(t), u) && (w.failsAlone(u) || aloneFailed(w, u, ledger))
 		})
 	}
-	ran := func(alone bool, result, test string, least time.Duration) bool {
-		return slices.ContainsFunc(ledger, func(e vExec) bool {
-			return !e.rec && !e.base && e.alone == alone && e.id == v.id && e.sv == w.sv(v.id) && e.test == test &&
-				e.version == w.version(test) && e.result == result && e.ran >= least
-		})
+	// count returns the number of launches of test against this mutant with the given result that ran
+	// for at least least, or only of those with nothing else running if quiet is set.
+	count := func(alone, quiet bool, result, test string, least time.Duration) int {
+		n := 0
+		for _, e := range ledger {
+			if !e.rec && !e.base && e.alone == alone && e.id == v.id && e.sv == w.sv(v.id) && e.test == test &&
+				e.version == w.version(test) && e.result == result && e.ran >= least && !(quiet && e.loud) {
+				n++
+			}
+		}
+		return n
+	}
+	ran := func(alone bool, result, test string) bool {
+		return count(alone, !alone || result == "fail", result, test, 0) > 0
+	}
+	timedOut := func(alone bool, test string) bool {
+		return count(alone, !alone, "timeout", test, c.limit()-slack(c.limit())) >= 2
 	}
 	// survived explains why the candidate test t, which passes alone, does not back that the mutant
 	// survived it. It returns an empty string if it does.
@@ -1168,7 +1359,11 @@ func backedIn(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string)
 		switch {
 		case v.uninfected && !uninfected(w, v.id, t, ledger):
 			return fmt.Sprintf("Uninfected, but %s was not recorded in all the passes it needs with its current content without infecting this mutant", t)
-		case ran(true, "pass", t, 0), (v.narrowed || v.uninfected || together(t)) && uninfected(w, v.id, t, ledger):
+		case count(true, false, "fail", t, 0) > 0 && count(true, true, "pass", t, 0) < confirmRuns:
+			return fmt.Sprintf("%s failed against this mutant, but did not then pass %d times with nothing else running", t, confirmRuns)
+		case ran(true, "pass", t) && contended(w, t, ledger) && count(true, true, "pass", t, 0) == 0:
+			return fmt.Sprintf("%s fails only while other launches are running, but passed against this mutant only while one was running", t)
+		case ran(true, "pass", t), (v.narrowed || v.uninfected || together(t)) && uninfected(w, v.id, t, ledger):
 			return ""
 		}
 		return fmt.Sprintf("%s did not pass alone with its current content against this mutant (and no recording shows that it was not infected)", t)
@@ -1178,7 +1373,7 @@ func backedIn(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string)
 		if len(cand) == 0 {
 			return "Survived is backed", "Survived, but there are no candidate tests"
 		}
-		if w.fast && slices.Contains(cand, vTestB) && !ran(true, "pass", vTestB, 0) {
+		if w.fast && slices.Contains(cand, vTestB) && !ran(true, "pass", vTestB) {
 			return "fast tests are run", fmt.Sprintf("%s is fast, but it did not run and pass with its current content against this mutant", vTestB)
 		}
 		tests := slices.Clone(cand)
@@ -1198,7 +1393,7 @@ func backedIn(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string)
 				return "marks are backed", fmt.Sprintf("Uninfected, but %s does not pass alone, so it was not recorded", t)
 			}
 			for _, u := range w.testsOf(t) {
-				if !ran(false, "pass", u, 0) {
+				if !ran(false, "pass", u) {
 					return "Survived is backed", fmt.Sprintf("%s does not pass alone, and %s did not pass together with all tests of its test source against this mutant", t, u)
 				}
 				if !slices.Contains(tests, u) {
@@ -1210,11 +1405,11 @@ func backedIn(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string)
 			return "Survived is backed", fmt.Sprintf("Tests is %v, not %v", v.tests, tests)
 		}
 	case "Killed":
-		if slices.Contains(cand, v.killedBy) && alone(v.killedBy) && ran(true, "fail", v.killedBy, 0) {
+		if slices.Contains(cand, v.killedBy) && alone(v.killedBy) && ran(true, "fail", v.killedBy) {
 			return "", ""
 		}
-		if !together(v.killedBy) || !ran(false, "fail", v.killedBy, 0) {
-			return "Killed is backed", fmt.Sprintf("%q did not fail with its current content against this mutant in a launch that counts (alone if it passes alone, or else together with all tests; candidate tests %v)", v.killedBy, cand)
+		if !together(v.killedBy) || !ran(false, "fail", v.killedBy) {
+			return "Killed is backed", fmt.Sprintf("%q did not fail with its current content against this mutant in a launch that counts (with nothing else running, and alone if it passes alone, or else together with all tests; candidate tests %v)", v.killedBy, cand)
 		}
 		for _, t := range cand {
 			if alone(t) && slices.Contains(w.testsOf(v.killedBy), t) {
@@ -1224,11 +1419,10 @@ func backedIn(w vWorld, c vConfig, v verdict, ledger []vExec) (rule, why string)
 			}
 		}
 	case "Timeout":
-		l := c.limit()
 		if !slices.ContainsFunc(cand, func(t string) bool {
-			return alone(t) && ran(true, "timeout", t, l-slack(l)) || together(t) && ran(false, "timeout", t, l-slack(l))
+			return alone(t) && timedOut(true, t) || together(t) && timedOut(false, t)
 		}) {
-			return "Timeout is backed", fmt.Sprintf("none of the candidate tests %v ran for the current limit %v without finishing", cand, l)
+			return "Timeout is backed", fmt.Sprintf("none of the candidate tests %v ran twice for the current limit %v without finishing", cand, c.limit())
 		}
 	case "NoCoverage":
 		if len(cand) > 0 {
@@ -1480,8 +1674,8 @@ func timeoutScope() vScope {
 // which launches count (backedIn), in particular when an alone check stalls (vToolchain). It uses
 // only ledgers, so it depends neither on time nor on the machine.
 //
-//  1. A killed alone check becomes a timeout in the ledger of that run (withStops; lines saying
-//     that it passed are removed).
+//  1. A killed alone check is a timeout in the ledger of that run, whatever its log says
+//     (vToolchain.ledger).
 //  2. A together launch is accepted only if the ledger of the same run shows that there was no
 //     evidence that some candidate test of the same test source passes alone (a stall in another
 //     test source does not count), and that the tests that do pass alone did not detect the mutant.
@@ -1489,6 +1683,8 @@ func timeoutScope() vScope {
 //     alone.
 //  4. For a test that fails alone in the coverage measurement, what counts is whether it does in the
 //     current world.
+//  5. What happens while another launch is running backs neither a failure nor, for a test that
+//     fails only then, a pass. A timeout counts only if it happens twice.
 func TestVerifyReuseLedger(t *testing.T) {
 	// base makes the line of an alone check with no mutant active, and run the line of an
 	// evaluation launch of mutant id. step is the number of the run.
@@ -1523,6 +1719,20 @@ func TestVerifyReuseLedger(t *testing.T) {
 	failed := vExec{id: -1, test: vTestBV, version: depP.version(vTestBV), result: "fail", base: true, alone: true, cov: true}
 	passAll := []vExec{run(depP, 0, 0, vTestB, "pass", false, 0), run(depP, 0, 0, vTestBE, "pass", false, 0), run(depP, 0, 0, vTestBV, "pass", false, 0)}
 	crossW := vWorld{out0B: "pass", out0A: "fail", out1A: "pass"}
+	// loud marks lines as launches during which another one was running.
+	loud := func(es ...vExec) []vExec {
+		for i := range es {
+			es[i].loud = true
+		}
+		return es
+	}
+	// passB holds n lines of TestB passing against M0 with nothing else running, after its alone
+	// check.
+	passB := func(n int) []vExec {
+		return append(slices.Repeat([]vExec{run(plainP, 0, 0, vTestB, "pass", true, 0)}, n), base(plainP, 0, vTestB, "pass"))
+	}
+	hung := run(plainP, 0, 0, vTestB, "timeout", true, 4900*time.Millisecond)
+	hungAll := run(plainP, 0, 0, vTestB, "timeout", false, 4900*time.Millisecond)
 	const ok = "" // nothing violated
 	for _, x := range []struct {
 		name   string
@@ -1591,29 +1801,63 @@ func TestVerifyReuseLedger(t *testing.T) {
 		{"Timeout, only a line with no mutant active (--timeout 1s)", plainP, vConfig{short: true},
 			[]vExec{{id: -1, test: vTestB, version: plainP.version(vTestB), result: "timeout", base: true, alone: true, ran: 6 * time.Second}},
 			timeout(vTestB), "Timeout is backed"},
-		{"Timeout, alone launch", plainP, vConfig{}, []vExec{base(plainP, 0, vTestB, "pass"), run(plainP, 0, 0, vTestB, "timeout", true, 4900*time.Millisecond)},
-			timeout(vTestB), ok},
+		{"Timeout, alone launch", plainP, vConfig{}, []vExec{base(plainP, 0, vTestB, "pass"), hung, hung}, timeout(vTestB), ok},
+		{"Timeout, only one launch", plainP, vConfig{}, []vExec{base(plainP, 0, vTestB, "pass"), hung}, timeout(vTestB), "Timeout is backed"},
 		{"Timeout, together launch with a stall in the same run", plainP, vConfig{},
-			[]vExec{base(plainP, 0, vTestB, "timeout"), run(plainP, 0, 0, vTestB, "timeout", false, 4900*time.Millisecond)}, timeout(vTestB), ok},
-		{"Timeout, together launch without a stall", plainP, vConfig{}, []vExec{run(plainP, 0, 0, vTestB, "timeout", false, 4900*time.Millisecond)},
-			timeout(vTestB), "Timeout is backed"},
+			[]vExec{base(plainP, 0, vTestB, "timeout"), hungAll, hungAll}, timeout(vTestB), ok},
+		{"Timeout, together launch without a stall", plainP, vConfig{}, []vExec{hungAll, hungAll}, timeout(vTestB), "Timeout is backed"},
 		{"Timeout, together launch with a stall in another run", plainP, vConfig{},
-			[]vExec{base(plainP, 0, vTestB, "timeout"), run(plainP, 1, 0, vTestB, "timeout", false, 4900*time.Millisecond)},
+			[]vExec{base(plainP, 0, vTestB, "timeout"), run(plainP, 1, 0, vTestB, "timeout", false, 4900*time.Millisecond), run(plainP, 1, 0, vTestB, "timeout", false, 4900*time.Millisecond)},
 			timeout(vTestB), "Timeout is backed"},
+		// While another launch is running.
+		{"loud failure", plainF, vConfig{}, append(loud(run(plainF, 0, 0, vTestB, "fail", true, 0)), base(plainF, 0, vTestB, "pass")),
+			killed(vTestB, vTestB), "Killed is backed"},
+		{"loud failure, then a quiet one", plainF, vConfig{},
+			append(loud(run(plainF, 0, 0, vTestB, "fail", true, 0)), base(plainF, 0, vTestB, "pass"), run(plainF, 0, 0, vTestB, "fail", true, 0)),
+			killed(vTestB, vTestB), ok},
+		{"loud failure, then 3 quiet passes", plainP, vConfig{}, append(loud(run(plainP, 0, 0, vTestB, "fail", true, 0)), passB(3)...), survived(0, vTestB), ok},
+		{"loud failure, then 2 quiet passes", plainP, vConfig{}, append(loud(run(plainP, 0, 0, vTestB, "fail", true, 0)), passB(2)...), survived(0, vTestB), "Survived is backed"},
+		{"loud pass", plainP, vConfig{}, append(loud(run(plainP, 0, 0, vTestB, "pass", true, 0)), passB(0)...), survived(0, vTestB), ok},
+		{"loud pass of a test that fails only while others run", plainP, vConfig{},
+			append(loud(run(plainP, 0, 0, vTestB, "pass", true, 0), base(plainP, 0, vTestB, "fail")), passB(0)...), survived(0, vTestB), "Survived is backed"},
+		{"loud pass of such a test, then a quiet one", plainP, vConfig{},
+			append(loud(run(plainP, 0, 0, vTestB, "pass", true, 0), base(plainP, 0, vTestB, "fail")), passB(1)...), survived(0, vTestB), ok},
+		{"loud failure of the alone check does not allow a together launch", plainF, vConfig{},
+			append(loud(base(plainF, 0, vTestB, "fail")), run(plainF, 0, 0, vTestB, "fail", false, 0)), killed(vTestB, vTestB), "Killed is backed"},
+		{"loud together launch", depP, vConfig{}, slices.Concat(pass2, []vExec{failed}, loud(slices.Clone(passAll)...)),
+			survived(0, vTestB, vTestBE, vTestBV), "Survived is backed"},
 	} {
 		if rule, why := backed(x.w, x.c, x.v, x.ledger); rule != x.want {
 			t.Errorf("%s: violated property = \"%s\" (%s), want \"%s\"", x.name, rule, why, x.want)
 		}
 	}
-	// Guard 1: the line saying that the killed check passed is removed, a timeout line is added,
-	// and the lines of other tests are kept.
-	tc := &vToolchain{stops: [][2]string{{"dirB", vTestB}}}
-	got := tc.withStops(trio, map[string]string{"dirB": "", "dirA": vPkgA + "."},
-		[]vExec{base(trio, 0, vTestB, "pass"), base(trio, 0, vTestBE, "pass")})
-	if slices.ContainsFunc(got, func(e vExec) bool { return e.test == vTestB && e.result == "pass" }) ||
-		!slices.ContainsFunc(got, func(e vExec) bool { return e.test == vTestB && e.base && e.alone && e.result == "timeout" }) ||
-		!slices.ContainsFunc(got, func(e vExec) bool { return e.test == vTestBE && e.result == "pass" }) {
-		t.Errorf("guard 1: withStops did not replace the pass line of the killed TestB with a timeout line and keep the line of TestBE: %+v", got)
+	// Guard 1: a killed check is a timeout, even if its log says that it passed (TestB) or has no
+	// first line (TestBV), and the lines of other launches are kept (TestBE, and TestB when it ran
+	// again).
+	at := func(sec int64) time.Time { return time.Unix(sec, 0) }
+	check := func(test string, start int64, killed, loud bool) *vLaunch {
+		return &vLaunch{dir: "dirB", id: -1, test: test, start: at(start), end: at(start + 10), killed: killed, loud: loud}
+	}
+	log := func(test string, sec int64) vLog {
+		return vLog{dir: "dirB", at: at(sec), id: -1, test: test, execs: []vExec{base(trio, 0, test, "pass")}}
+	}
+	tc := &vToolchain{launches: []*vLaunch{check(vTestB, 0, true, true), check(vTestBE, 0, false, true), check(vTestBV, 0, true, true), check(vTestB, 20, false, false)}}
+	dirs := map[string]string{"dirB": "", "dirA": vPkgA + "."}
+	got, err := tc.ledger(trio, dirs, []vLog{log(vTestB, 1), log(vTestBE, 2), log(vTestB, 21)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, e := range got {
+		lines = append(lines, fmt.Sprintf("%s %s base %v alone %v loud %v", e.test, e.result, e.base, e.alone, e.loud))
+	}
+	want := []string{"TestB timeout base true alone true loud true", "TestBE pass base true alone true loud true",
+		"TestB pass base true alone true loud false", "TestBV timeout base true alone true loud true"}
+	if !slices.Equal(lines, want) {
+		t.Errorf("guard 1: ledger %q, want %q", lines, want)
+	}
+	if _, err := tc.ledger(trio, dirs, []vLog{log(vTestBE, 15)}); err == nil {
+		t.Error("guard 1: a log that belongs to no launch is not an error")
 	}
 }
 
@@ -1702,6 +1946,7 @@ func TestVerifyReuse(t *testing.T) {
 		{"infection", infectionScope()},
 		{"state", stateScope()},
 		{"dependent", dependentScope()},
+		{"contention", contentionScope()},
 	} {
 		t.Run(sc.name, func(t *testing.T) {
 			verifyScope(t, h, sc.scope)
@@ -1838,11 +2083,11 @@ func passedAlone(w vWorld, t string, ledger []vExec) bool {
 
 // aloneFailed reports whether ledger, the ledger of one run, shows that there was no evidence that
 // test t passes alone with its current content: an alone check with no mutant active failed or timed
-// out, and nothing else shows that it passes. A failure in the coverage measurement does not count
-// (whether the test fails there now depends on the current world).
+// out with nothing else running, and nothing else shows that it passes. A failure in the coverage
+// measurement does not count (whether the test fails there now depends on the current world).
 func aloneFailed(w vWorld, t string, ledger []vExec) bool {
 	return !passedAlone(w, t, ledger) && slices.ContainsFunc(ledger, func(e vExec) bool {
-		return e.base && !e.cov && e.test == t && e.version == w.version(t) && e.result != "pass"
+		return e.base && !e.cov && !e.loud && e.test == t && e.version == w.version(t) && e.result != "pass"
 	})
 }
 
@@ -1856,10 +2101,12 @@ func aloneFailed(w vWorld, t string, ledger []vExec) bool {
 // ascending and the descending pass are needed (this catches the breakage that substitutes another
 // order for one of the two, and the breakage that skips them after looking at only one of the
 // natural-order passes).
+//
+// A recording that failed while another launch was running is made again, so it does not count.
 func uninfected(w vWorld, id int, t string, ledger []vExec) bool {
 	natural, maps, reordered := 0, false, map[string]bool{}
 	for _, e := range ledger {
-		if !e.rec || e.test != t || e.version != w.version(t) || id == 0 && e.sv0 != w.sv0 {
+		if !e.rec || e.loud && e.result == "fail" || e.test != t || e.version != w.version(t) || id == 0 && e.sv0 != w.sv0 {
 			continue
 		}
 		if e.result != "pass" || slices.Contains(e.infected, id) {
@@ -2093,6 +2340,63 @@ func dependentScope() vScope {
 		if ch.name == "no change" {
 			return first
 		}
+		c1, c2 := c, c
+		c1.noInf, c2.noInf = false, true
+		return []vConfig{c1, c2}
+	}
+	return vScope{first: ws, firstCfg: first, change: change, secondFor: secondFor}
+}
+
+// contentionScope is the case where launches that run at the same time affect each other, and the
+// case where a launch stalls once. In the first run, TestA (which runs against M0 and M1 at the same
+// time) and TestBV (which is recorded and checked alone at the same time as B's other tests) fail, or
+// behave the other way round, while another launch is running. This is combined with the results of
+// both tests and with whether the mutants infect them. In the other worlds, each of the launches
+// stalls once. The changes are: none, rewriting the tests so that they start or stop to behave that
+// way, and rewriting F0. The second run uses the same --cross-package as the first run, with and
+// without --no-infection.
+func contentionScope() vScope {
+	type pair struct{ out, inf string }
+	var ws []vWorld
+	for _, crowd := range [][2]string{{"fails", ""}, {"flips", ""}, {"", "fails"}, {"fails", "flips"}, {"flips", "fails"}} {
+		for _, a0 := range passFail() {
+			for _, a1 := range []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}} {
+				for _, v := range []pair{{"pass", ""}, {"fail", ""}, {"pass", "no"}} {
+					ws = append(ws, vWorld{trio: true, crowdA: crowd[0], crowdBV: crowd[1], out0B: "pass", inf0B: "no", outBE: "pass", infBE: "no",
+						outBV: v.out, infBV: v.inf, out0A: a0, out1A: a1.out, inf1A: a1.inf})
+				}
+			}
+		}
+	}
+	for _, stall := range []string{"stall", "stallfail"} {
+		for _, w := range []vWorld{
+			{out0B: stall, out0A: "pass", out1A: "pass"},
+			{out0B: "pass", out0A: stall, out1A: "pass"},
+			{out0B: "pass", out0A: "fail", out1A: stall},
+			{out0B: "pass", out0A: "pass", out1A: stall, crowdA: "flips"},
+			{out0B: "pass", out0A: stall, out1A: "fail", depA: true},
+		} {
+			ws = append(ws, w)
+		}
+	}
+	toggle := map[string]string{"": "flips", "fails": "", "flips": "fails"}
+	change := func(w vWorld) []vChange {
+		cs := []vChange{{"no change", w}}
+		n := w
+		n.tvA, n.crowdA = w.tvA+1, toggle[w.crowdA]
+		cs = append(cs, vChange{"rewrite A's tests", n})
+		if w.trio {
+			n = w
+			n.tvB, n.crowdBV = w.tvB+1, toggle[w.crowdBV]
+			cs = append(cs, vChange{"rewrite B's tests", n})
+		}
+		n = w
+		n.sv0 = 1 - w.sv0
+		return append(cs, vChange{"rewrite F0", n})
+	}
+	// The limit is short because of the launches that stall.
+	first := []vConfig{{short: true}, {short: true, noInf: true}, {cross: true, all: true, short: true}, {cross: true, all: true, short: true, noInf: true}}
+	secondFor := func(c vConfig, _ vChange) []vConfig {
 		c1, c2 := c, c
 		c1.noInf, c2.noInf = false, true
 		return []vConfig{c1, c2}

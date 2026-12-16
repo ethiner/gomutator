@@ -41,14 +41,27 @@
 // (internal/coverage). A test that passed the retry (coverage.Map.Retried) is used like any other
 // test, and a warning names it (coverRetryWarning).
 //
+// Launches that run at the same time (evaluate.go): tests that use the same fixed port or file, or
+// that depend on timing, can fail, hang, or pass because of another test that is running. So a
+// failure that happens while other test binaries are running does not count. It is confirmed by a
+// launch with nothing else running, and discarded if the test then passes confirmRuns times. Once a
+// test is known to fail only because of others (contention), its passes are made again for the
+// mutants that survived it, as far as the time allows. A launch that reaches its limit almost
+// without using the CPU is made again once. Recordings and alone checks that fail while others are
+// running are made again too, because they decide which tests are run for a mutant and how. Launches
+// that run all tests together always have nothing else running. With a parallelism of 1, a failure
+// counts at once. Warnings name the tests (contentionWarnings).
+//
 // Verdicts:
 //   - No covering tests: NoCoverage (nothing is run)
 //   - There are covering tests, but none infects the mutant: Survived (slow tests are not run; fast
 //     tests were run and passed. Uninfected; a run with --no-infection does not show the mark, even
 //     on reused verdicts)
-//   - A test failed, either alone or when all tests were run together: Killed
-//   - All launches passed: Survived
-//   - Timeout: Timeout (the whole process tree is killed)
+//   - A test failed with nothing else running, either alone or when all tests were run together:
+//     Killed
+//   - All launches passed, or their failures were discarded: Survived
+//   - A launch reached its limit (twice, if it hardly used the CPU): Timeout (the whole process
+//     tree is killed)
 //   - The build fails with the mutant embedded: CompileError (not run, and not part of the score)
 //
 // If the switch build fails, the offending mutation site (Site; a comparison, arithmetic, a
@@ -75,9 +88,10 @@
 //
 // The go command and the test binaries are launched through the toolchain seam (toolchain.go). The
 // default is the real implementation. Tests check the decision logic (reusing the cache, selecting
-// with --since, limits and the recording of Timeout, tests that fail alone, failures with no mutant
-// active, excluding mutation sites after a build failure, and selecting by infection) with a fake
-// implementation (fake_test.go) in logic_test.go and infection_test.go. By default, every test
+// with --since, limits and the recording of Timeout, tests that fail alone, tests that disturb each
+// other, failures with no mutant active, excluding mutation sites after a build failure, and
+// selecting by infection) with a fake implementation (fake_test.go) in logic_test.go,
+// infection_test.go, and contention_test.go. By default, every test
 // infects every mutant in the recordings of the fake (so the execution is the same as without
 // selection), and tests specify the pairs that do not infect. The fake returns results from a
 // "world of tests" defined by the test and starts no processes. Loading packages (instrument.Load)
