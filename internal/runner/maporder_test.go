@@ -290,22 +290,34 @@ var unwrapModule = map[string]string{
 	"u_test.go": "package unwrap\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) {\n\tif F(map[int]int{1: 1}) != 1 {\n\t\tt.Fatal()\n\t}\n}\n",
 }
 
-// TestUnwrapMapRangesFlaky checks the case where the baseline run fails just once, regardless of
-// wrapping (flakiness). Even if the unwrapped binary passes, when the wrapped binary also passes on
-// one more run, the failure is not blamed on wrapping: the wrapping and the binary are restored, no
-// warning is issued, and the source is treated as failing with no mutant active, as the first run
-// showed (the same as for a package with nothing wrapped; flakiness does not pass silently).
+// TestUnwrapMapRangesFlaky checks that baseline runs that fail regardless of wrapping are not blamed
+// on wrapping, and do not stop the run either, if the tests then pass. After one failure, the same
+// binary is just run again. After two, the unwrapped binary passes, and so does the wrapped one when
+// it is run once more: the wrapping and the binary are restored. Both are remembered for the warning
+// about tests that do not do the same in every launch, and the time comes from the run that passed.
 func TestUnwrapMapRangesFlaky(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs go list")
 	}
 	parallelRun(t)
-	tc := &unwrapTC{flaky: 1, wrapped: map[string]bool{"orig": false}}
-	e, in, dir := newUnwrapEnv(t, unwrapModule, tc)
-	s := &testSource{path: "example.com/unwrap", dir: dir, bin: "orig"}
-	err := e.baseline(context.Background(), s)
-	if err == nil || s.baselined || s.baselineErr == nil || s.bin != "orig" || in.MapRanges() != 1 || len(e.b.mapWarnings) != 0 {
-		t.Errorf("flaky: err %v, passed %v, bin %s, remaining wrapped ranges %d, warnings %q", err, s.baselined, s.bin, in.MapRanges(), e.b.mapWarnings)
+	for i, want := range []string{"orig orig", "orig orig nomap0 orig"} {
+		flaky := i + 1
+		var bins []string
+		tc := &unwrapTC{flaky: flaky, wrapped: map[string]bool{"orig": false}, onBaseline: func(bin string) {
+			if strings.Contains(bin, "nomap0") {
+				bin = "nomap0"
+			}
+			bins = append(bins, bin)
+		}}
+		e, in, dir := newUnwrapEnv(t, unwrapModule, tc)
+		s := &testSource{path: "example.com/unwrap", dir: dir, bin: "orig"}
+		err := e.baseline(context.Background(), s)
+		if err != nil || !s.baselined || s.took != time.Millisecond || s.baselineErr != nil || s.baselineWarning != "" || s.bin != "orig" || in.MapRanges() != 1 || len(e.b.mapWarnings) != 0 || s.behavior("").discarded != 1 {
+			t.Errorf("%d failures: err %v, passed %v, time %v, bin %s, remaining wrapped ranges %d, warnings %q, discarded %d", flaky, err, s.baselined, s.took, s.bin, in.MapRanges(), e.b.mapWarnings, s.behavior("").discarded)
+		}
+		if got := strings.Join(bins, " "); got != want {
+			t.Errorf("%d failures: baseline runs of %q, want %q", flaky, got, want)
+		}
 	}
 }
 

@@ -49,9 +49,9 @@
 // (evaluator.decide). This is the same at any parallelism. The passes of such a test (behavior)
 // that happened while others were running are made again for the mutants that survived it, as far as
 // the time allows. Alone checks that fail, and recordings that fail while others are running, are
-// made again too, because they decide which tests are run for a mutant and how. Launches that run
-// all tests together always have nothing else running. Warnings name the tests
-// (contentionWarnings).
+// made again too, because they decide which tests are run for a mutant and how, and so is a run of
+// all tests with no mutant active that fails (baseline). Launches that run all tests together always
+// have nothing else running. Warnings name the tests (contentionWarnings).
 //
 // Verdicts:
 //   - No covering tests: NoCoverage (nothing is run)

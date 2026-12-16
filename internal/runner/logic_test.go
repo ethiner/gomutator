@@ -1062,7 +1062,7 @@ func TestNeedsSet(t *testing.T) {
 	}
 }
 
-// TestRunBaselineFails checks that, if the baseline run fails, Run stops with an error without
+// TestRunBaselineFails checks that, if the baseline run fails twice, Run stops with an error without
 // running any mutant.
 func TestRunBaselineFails(t *testing.T) {
 	parallelRun(t)
@@ -1076,8 +1076,8 @@ func TestRunBaselineFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "example.com/bad: the tests fail with no mutant active; fix the tests first: exit status 1") {
 		t.Errorf("err = %v, want the error for a failure with no mutant active", err)
 	}
-	if runs := c.f.takeRuns(); len(runs) != 0 {
-		t.Errorf("mutants were run: %q", runs)
+	if runs := c.f.takeRuns(); len(runs) != 0 || len(c.f.baselines) != 2 {
+		t.Errorf("mutants were run: %q, and %d baseline runs, want none and 2", runs, len(c.f.baselines))
 	}
 }
 

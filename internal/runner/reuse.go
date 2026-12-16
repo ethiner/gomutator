@@ -373,13 +373,15 @@ func (e *runEnv) measure(ctx context.Context, s *testSource) error {
 	return nil
 }
 
-// baseline runs all tests once with no mutant active, using the switch binary of the test source s
-// (which must have been built). It does so only once per Run. If a test fails (the test binary
-// exited with a nonzero code), it remembers this in s.baselineErr and s.baselineWarning and from
-// then on returns the same error without trying again. If the run was canceled or the test binary
-// could not be launched, it returns the error without remembering it (so that this is not mistaken
-// for a test failure and results without the test source are not saved). On a failure, it checks
-// whether the wrappers of map ranges are the cause (unwrapMapRanges).
+// baseline runs all tests with no mutant active, using the switch binary of the test source s (which
+// must have been built). It does so only once per Run. If a test fails (the test binary exited with a
+// nonzero code), it runs them once more, because the failure may have nothing to do with the code:
+// an earlier launch that was stopped may have left something behind, for example. If they fail
+// again, it checks whether the wrappers of map ranges are the cause (unwrapMapRanges). If that is
+// not the case either, it remembers the failure in s.baselineErr and s.baselineWarning and from then
+// on returns the same error without trying again. If the run was canceled or the test binary could
+// not be launched, it returns the error without remembering it (so that this is not mistaken for a
+// test failure and results without the test source are not saved).
 func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 	if s.baselined {
 		return nil
@@ -387,9 +389,14 @@ func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 	if s.baselineErr != nil {
 		return s.baselineErr
 	}
-	took, err := e.runBaseline(ctx, s, nil)
+	took, err := e.runBaseline(ctx, s)
 	if err != nil && s.baselineErr != nil {
-		took, err = e.unwrapMapRanges(ctx, s, err)
+		s.baselineErr, s.baselineWarning = nil, ""
+		if took, err = e.runBaseline(ctx, s); err == nil {
+			s.behavior("").discarded++
+		} else if s.baselineErr != nil {
+			took, err = e.unwrapMapRanges(ctx, s, err)
+		}
 	}
 	if err != nil {
 		return err
@@ -408,14 +415,13 @@ func (e *runEnv) baseline(ctx context.Context, s *testSource) error {
 //
 // If the tests pass without the wrappers, it runs the original binary with the wrappers once more,
 // and only if that fails again does it take the wrappers to be the cause, leave them removed, and
-// add a warning. If the original binary passes too, the failure was a flake unrelated to the
-// wrappers, so it restores the wrappers and the binary and, in line with the first run, returns the
-// error of that run as a failure with no mutant active (the same as for a package without
-// wrappers). If there are no wrappers to remove, or if the tests fail without them too, it returns
-// the error of the failed run (s.baselineErr and s.baselineWarning are those of the last run). If
-// the tests fail without the wrappers too, the wrappers are not the cause, so it restores the
-// removed wrappers and the binary of s (so that the wrappers of packages built later do not stay
-// silently removed).
+// add a warning. If the original binary passes too, the failure had nothing to do with the wrappers,
+// so it restores the wrappers and the binary, and the tests count as passed, as they do if the
+// second run passes (baseline). If there are no wrappers to remove, or if the tests fail without
+// them too, it returns the error of the failed run (s.baselineErr and s.baselineWarning are those of
+// the last run). If the tests fail without the wrappers too, the wrappers are not the cause, so it
+// restores the removed wrappers and the binary of s (so that the wrappers of packages built later do
+// not stay silently removed).
 //
 // On cancellation, on failure to launch the test binary, and on failure to write the overlay or to
 // build, it restores the wrappers and the binary, clears s.baselineErr and s.baselineWarning, and
@@ -428,7 +434,6 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 		return 0, failed
 	}
 	orig, origDrops := s.bin, s.mapDrops
-	first, firstErr, firstWarning := failed, s.baselineErr, s.baselineWarning
 	var restores []func()
 	undo := func() error {
 		s.bin, s.mapDrops = orig, origDrops
@@ -461,7 +466,7 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 			return abort(err)
 		}
 		s.bin, s.baselineErr, s.baselineWarning = bin, nil, ""
-		took, err := e.runBaseline(ctx, s, nil)
+		took, err := e.runBaseline(ctx, s)
 		if err != nil {
 			if s.baselineErr == nil {
 				return abort(err) // canceled or failed to launch
@@ -469,18 +474,14 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 			failed = err
 			continue
 		}
-		// Check with the original, wrapped binary that this is not a flake.
+		// Check with the original, wrapped binary that the wrappers are the cause.
 		s.bin = orig
-		if _, err := e.runBaseline(ctx, s, nil); err == nil {
-			// It passed with the wrappers too, so they are not the cause and it was a flake.
-			// Restore the wrappers and the binary and, in line with the first run, treat it as a
-			// failure with no mutant active (the same as for a package without wrappers; the flake
-			// is neither let through silently nor blamed on the wrappers).
+		if took, err := e.runBaseline(ctx, s); err == nil {
 			if err := undo(); err != nil {
 				return abort(err)
 			}
-			s.baselineErr, s.baselineWarning = firstErr, firstWarning
-			return 0, first
+			s.behavior("").discarded++
+			return took, nil
 		} else if s.baselineErr == nil {
 			return abort(err)
 		}
@@ -514,8 +515,8 @@ func mapRangeBaselineWarning(source, pkg string) string {
 
 // runBaseline performs one baseline run. If a test fails, it remembers this in s.baselineErr and
 // s.baselineWarning (cancellation and failure to launch are not remembered; see baseline).
-func (e *runEnv) runBaseline(ctx context.Context, s *testSource, args []string) (time.Duration, error) {
-	took, err := e.tc.baseline(ctx, s.bin, s.dir, args)
+func (e *runEnv) runBaseline(ctx context.Context, s *testSource) (time.Duration, error) {
+	took, err := e.tc.baseline(ctx, s.bin, s.dir, nil)
 	var exitErr *exec.ExitError
 	if errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr) && ctx.Err() == nil {
 		fw := &failWatcher{}

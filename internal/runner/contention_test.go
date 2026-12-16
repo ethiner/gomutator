@@ -210,6 +210,45 @@ func TestRunLitter(t *testing.T) {
 	}
 }
 
+// TestRunLitterBaseline checks that what a stopped test leaves behind does not make gomutator
+// conclude that the tests fail with no mutant active. y.TestSign waits for a mutant of x until its
+// limit, and after that all tests of y are run with no mutant active for the first time, because
+// the mutants of y come next. The first such run fails.
+func TestRunLitterBaseline(t *testing.T) {
+	parallelRun(t)
+	const x, y = "example.com/lit/x", "example.com/lit/y"
+	c := newFakeEnv(t, map[string]string{
+		"go.mod":      "module example.com/lit\n\ngo 1.22\n",
+		"x/x.go":      "package x\n\nfunc Pos(n int) bool { return n > 0 }\n",
+		"y/y.go":      "package y\n\nimport \"example.com/lit/x\"\n\nfunc Same(a, b int) bool { return x.Pos(a) == x.Pos(b) }\n",
+		"y/y_test.go": "package y\n\nimport \"testing\"\n\nfunc TestSign(t *testing.T) {}\n",
+	}, map[string][]*fakeTest{y: {
+		{name: "TestSign", covers: []string{"Same", x + ".Pos"}, litters: true, script: map[string]string{x + ".Pos >→!=": "SS"}},
+	}})
+	c.f.list = memoList(realToolchain{}.listDeps)
+	cfg := c.config("./...")
+	cfg.CrossPackage = true
+	rep, _ := c.runConfig(cfg)
+	if len(rep.Results) != 6 {
+		t.Errorf("%d mutants, want 6", len(rep.Results))
+	}
+	for _, r := range rep.Results {
+		want := Killed
+		if mutantName(r.Mutant) == "Pos >→!=" {
+			want = Timeout
+		}
+		if r.Status != want {
+			t.Errorf("%s: %s, want %s", mutantName(r.Mutant), r.Status, want)
+		}
+	}
+	if len(c.f.baselines) != 2 {
+		t.Errorf("%d baseline runs, want 2", len(c.f.baselines))
+	}
+	if len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "all tests together (1 time)") {
+		t.Errorf("warnings = %q, want one about all tests together", rep.Warnings)
+	}
+}
+
 // TestRunConfirm checks which launches settle the verdict of Pos >→>= when TestA behaves differently
 // from launch to launch. A failure counts only if there is another one before TestA has passed 3
 // times in a row, and the same goes for a launch that waits without using the CPU. A failure right

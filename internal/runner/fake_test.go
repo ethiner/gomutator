@@ -633,7 +633,7 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 			took = max(took, sum)
 		}
 		for _, t := range selected {
-			if t.broken || t.baselineBroken || (t.soloBroken || t.alone) && len(selected) == 1 || t.after != "" && ran[t.after] || t.failsIfDirty && dirty ||
+			if t.takeLitter() || t.broken || t.baselineBroken || (t.soloBroken || t.alone) && len(selected) == 1 || t.after != "" && ran[t.after] || t.failsIfDirty && dirty ||
 				t.wrapBroken && f.wrapped[bin] || t.crowdFails && crowded {
 				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)%w", errBaselineFailed, t.name, fakeExit{})
 			}
@@ -728,7 +728,7 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 		if t.name != test {
 			continue
 		}
-		if t.recordFail || t.broken || t.alone || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == pass || t.wrapBroken && f.wrapped[bin] ||
+		if t.takeLitter() || t.recordFail || t.broken || t.alone || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == pass || t.wrapBroken && f.wrapped[bin] ||
 			t.crowdFails && crowded {
 			return nil, t.recordTime(), nil
 		}
@@ -740,6 +740,14 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 // mutantName returns "function original→replacement", as written in the rules.
 func mutantName(m instrument.Mutant) string {
 	return m.Scope[strings.LastIndex(m.Scope, " ")+1:] + " " + m.Original + "→" + m.Replacement
+}
+
+// takeLitter reports whether something that an earlier launch left behind makes this launch of t fail,
+// and cleans it up.
+func (t *fakeTest) takeLitter() bool {
+	l := t.littered
+	t.littered = false
+	return l
 }
 
 // coversFunc reports whether test t of test source src covers function fn of package pkg.
@@ -831,8 +839,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 		}
 		calls := src + " " + t.name + " " + name
 		f.mutantCalls[calls]++
-		littered := t.littered
-		t.littered = false
+		littered := t.takeLitter()
 		switch n, script := f.mutantCalls[calls], t.script[name]; {
 		case littered: // below
 		case n <= len(script) && script[n-1] == 'S', n > len(script) && crowded && t.crowdWaits:
