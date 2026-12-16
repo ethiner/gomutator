@@ -6,8 +6,16 @@ import (
 	"os/exec"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 )
+
+// tempVars holds the environment variables that name the temporary directory (os.TempDir).
+var tempVars = []string{"TMP", "TEMP"}
+
+// removeLimit is how long to try to remove a temporary directory. A process that was just killed
+// may still have files in it open for a moment, and open files cannot be removed.
+const removeLimit = time.Second
 
 // kernel32 and ntdll are KnownDLLs, so they are always loaded from the system directory.
 var (

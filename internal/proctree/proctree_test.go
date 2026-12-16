@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,8 @@ import (
 //   - escape: a child. Same as exit, but it puts the grandchild outside the tree (setsid on Unix)
 //   - fail: a process that exits by itself with code 1, without starting a grandchild
 //   - wait: a process that never exits, without starting a grandchild
+//   - file: a process that creates a file with a fixed name in the temporary directory, fails if it
+//     exists, writes its path to PROCTREE_PIDFILE, and never exits
 func TestHelperProcess(t *testing.T) {
 	mode := os.Getenv("PROCTREE_HELPER")
 	pidFile := os.Getenv("PROCTREE_PIDFILE")
@@ -39,15 +42,18 @@ func TestHelperProcess(t *testing.T) {
 	case "wait":
 		time.Sleep(5 * time.Minute)
 		return
+	case "file":
+		f, err := os.OpenFile(filepath.Join(os.TempDir(), "fixed"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		publish(t, pidFile, f.Name())
+		time.Sleep(5 * time.Minute)
+		return
 	case "sleep":
 		os.Stdout.WriteString("grandchild\n")
-		tmp := pidFile + ".tmp"
-		if err := os.WriteFile(tmp, []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(tmp, pidFile); err != nil {
-			t.Fatal(err)
-		}
+		publish(t, pidFile, strconv.Itoa(os.Getpid()))
 		time.Sleep(5 * time.Minute)
 		return
 	}
@@ -72,6 +78,17 @@ func TestHelperProcess(t *testing.T) {
 		os.Exit(0)
 	}
 	time.Sleep(5 * time.Minute)
+}
+
+// publish writes content to the file name in one step, so that nobody reads only a part of it.
+func publish(t *testing.T, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(name+".tmp", []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(name+".tmp", name); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func helper(ctx context.Context, mode, pidFile string) *exec.Cmd {
@@ -183,6 +200,63 @@ func TestRunErrKilled(t *testing.T) {
 	}
 	if err := cmd.Wait(); err == nil || tr.killed(cmd.ProcessState) {
 		t.Errorf("context done after the process exited: err = %v, killed %v, want exit status 1 and false", err, tr.killed(cmd.ProcessState))
+	}
+}
+
+// TestRunTempDir checks that processes do not share their temporary directory, whether they run at
+// the same time or one after the other, and that nothing is left of it when a process was killed.
+// Each process creates the same file, which fails if it exists, and is killed while the file is
+// open.
+func TestRunTempDir(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	launch := func(name string) (file string, stop func()) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ready := filepath.Join(dir, name)
+		done := make(chan error, 1)
+		go func() {
+			out, err := CombinedOutput(helper(ctx, "file", ready))
+			if !errors.Is(err, ErrKilled) {
+				err = fmt.Errorf("process %s: err = %v, want ErrKilled\n%s", name, err, out)
+			}
+			done <- err
+		}()
+		for {
+			if data, err := os.ReadFile(ready); err == nil {
+				return string(data), func() {
+					cancel()
+					if err := <-done; !errors.Is(err, ErrKilled) {
+						t.Error(err)
+					}
+				}
+			}
+			select {
+			case err := <-done:
+				cancel()
+				t.Fatal(err)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	gone := func(file string) {
+		if _, err := os.Stat(filepath.Dir(file)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the temporary directory of a process that was killed is still there: %s (%v)", filepath.Dir(file), err)
+		}
+	}
+	a, stopA := launch("a")
+	b, stopB := launch("b")
+	stopA()
+	gone(a)
+	c, stopC := launch("c")
+	stopB()
+	stopC()
+	gone(b)
+	gone(c)
+	if a == b || a == c || b == c {
+		t.Errorf("the processes share a temporary directory: %s, %s, %s", a, b, c)
+	}
+	if rel, err := filepath.Rel(os.TempDir(), a); err != nil || len(rel) > 20 {
+		t.Errorf("the path in the temporary directory is %q (%v), want a short one, so that a Unix socket fits", rel, err)
 	}
 }
 

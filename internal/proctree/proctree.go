@@ -1,9 +1,14 @@
-// Package proctree runs processes in such a way that they can be killed together with all the
-// descendants they started.
+// Package proctree runs processes in such a way that nothing of them is left afterwards: neither the
+// descendants they started nor their temporary files.
 //
 // Remaining descendants are killed both when the Context of cmd is done (on timeout) and when the
 // process exits normally. It uses a Job Object on Windows and a process group on Unix. On Unix,
 // descendants that called setsid or setpgid themselves cannot be killed.
+//
+// Each process gets a temporary directory of its own, which is removed at the end. A process that is
+// killed cannot clean up after itself, and a file that it leaves at a fixed place in a shared
+// temporary directory (such as a socket) could make the next one fail. For the same reason, two
+// processes that run at the same time do not disturb each other there.
 package proctree
 
 import (
@@ -13,6 +18,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 )
 
@@ -26,8 +32,8 @@ const drainLimit = time.Second
 var ErrKilled = errors.New("killed because its context was done")
 
 // Run starts cmd, waits for it to exit, kills the remaining descendants, and returns the error of
-// cmd.Wait. cmd must be created with exec.CommandContext. Run overwrites cmd.Cancel and parts of
-// cmd.SysProcAttr.
+// cmd.Wait. cmd must be created with exec.CommandContext. Run overwrites cmd.Cancel, parts of
+// cmd.SysProcAttr, and the environment variables in tempVars, which name the temporary directory.
 //
 // If the process was killed because the Context was done, the error wraps ErrKilled too. If the
 // process exited by itself, it does not, even if the Context is done by the time Run returns (for
@@ -35,6 +41,11 @@ var ErrKilled = errors.New("killed because its context was done")
 // apart. If the Context is done before the process could be started, the error is that of the
 // Context.
 func Run(cmd *exec.Cmd) error {
+	dir, err := tempDir(cmd)
+	if err != nil {
+		return err
+	}
+	defer removeAll(dir)
 	out, err := redirect(cmd)
 	if err != nil {
 		return err
@@ -70,6 +81,33 @@ func CombinedOutput(cmd *exec.Cmd) ([]byte, error) {
 	cmd.Stderr = &b
 	err := Run(cmd)
 	return b.Bytes(), err
+}
+
+// tempDir creates an empty temporary directory for cmd and sets the environment variables of cmd
+// that name it. The directory is directly in the temporary directory of this process and has a short
+// name, because the path of a Unix socket in it must not be longer than about 100 bytes.
+func tempDir(cmd *exec.Cmd) (string, error) {
+	dir, err := os.MkdirTemp("", "gm")
+	if err != nil {
+		return "", fmt.Errorf("could not create a temporary directory: %w", err)
+	}
+	// It is relative if TMPDIR is, but cmd may run in another directory.
+	if dir, err = filepath.Abs(dir); err != nil {
+		return "", err
+	}
+	cmd.Env = cmd.Environ()
+	for _, name := range tempVars {
+		cmd.Env = append(cmd.Env, name+"="+dir)
+	}
+	return dir, nil
+}
+
+// removeAll removes dir. If this still fails after removeLimit, the directory stays. It is in
+// nobody's way, because no other process uses it.
+func removeAll(dir string) {
+	for end := time.Now().Add(removeLimit); os.RemoveAll(dir) != nil && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // output holds the pipes that Run created in place of the Stdout and Stderr of the child. The child

@@ -238,6 +238,7 @@ Tests that do not pass reliably are handled as follows.
 
 gomutator runs several test binaries at once (`--parallel`). Tests that use the same fixed port or file can then make each other fail, and tests that depend on timing can fail under load. A test that is stopped at its time limit cannot clean up, and what it leaves behind, such as a socket file, can make the next test fail. Such failures say nothing about the mutation, so they do not count. "With nothing else running" below means that gomutator runs no other test binary at that time.
 
+- Each test binary gets an empty temporary directory of its own (`TMPDIR`, or `TMP` and `TEMP` on Windows), which is removed when it exits or is stopped. So tests that use a fixed name there do not collide, and nothing that a test leaves there affects the next one.
 - If a test fails, it is run again with nothing else running. If it fails again, the mutant is Killed. If it passes 3 times in a row, the failure is discarded, and the evaluation of the mutant goes on with the next test.
 - A test whose failure was discarded may also pass only because of others, for example by connecting to a server that another test has started on the same port. For the mutants that survived, the passes of such a test are therefore repeated with nothing else running. This takes at most 10 seconds plus 10% of the time spent on these mutants so far. A warning names the tests for which it would take longer.
 - If a test binary reaches its limit but has used the CPU for less than half of that time, something outside the mutated code may have held it up. It is run again, and only a second timeout counts.
@@ -389,7 +390,7 @@ cd testdata/sample && go test ./...
 | `internal/identity` | MutantKey and ScopeHash |
 | `internal/coverage` | Per-test coverage |
 | `internal/runner` | Builds and runs the test binaries |
-| `internal/proctree` | Runs processes and stops them with all their descendants |
+| `internal/proctree` | Runs processes and leaves nothing of them behind (descendants, temporary files) |
 | `internal/cache` | The snapshot of previous results and the decision whether to reuse them |
 | `internal/diff` | Selects targets from `git diff` |
 | `internal/report` | Writes text, JSON, and GitHub annotations |

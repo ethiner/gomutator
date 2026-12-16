@@ -10,6 +10,13 @@ import (
 	"syscall"
 )
 
+// tempVars holds the environment variables that name the temporary directory (os.TempDir).
+var tempVars = []string{"TMPDIR"}
+
+// removeLimit is how long to try to remove a temporary directory. Files that are still open do not
+// get in the way on Unix, so trying again would not help.
+const removeLimit = 0
+
 // tree is the process group led by the child.
 type tree struct {
 	pgid     int

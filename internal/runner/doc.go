@@ -85,7 +85,8 @@
 // measurement (job).
 //
 // Test binaries are launched through internal/proctree, which kills the descendants started by the
-// tests both on timeout and on normal exit (a Job Object on Windows, a process group on Unix).
+// tests both on timeout and on normal exit (a Job Object on Windows, a process group on Unix), and
+// gives each launch a temporary directory of its own, which it removes afterwards.
 //
 // The go command and the test binaries are launched through the toolchain seam (toolchain.go). The
 // default is the real implementation. Tests check the decision logic (reusing the cache, selecting
