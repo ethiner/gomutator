@@ -95,7 +95,7 @@ type Map struct {
 	// Failed holds the tests that failed when run alone, both in the measurement and in the retry
 	// after it (in the order of Measure). They may depend on other tests, so running them alone says
 	// nothing about a mutant. Their coverage is what they cover when all tests run together, as far
-	// as it can be told (failedBlocks), and may be too large but not too small.
+	// as it can be told (failedBlocks). If in doubt, it is too large rather than too small.
 	Failed []string
 	// Retried holds the tests that failed in the measurement but passed when run alone once more
 	// after it (in the order of Measure). Their coverage and times are those of the retry. They are
@@ -212,18 +212,13 @@ func pathKey(name string) string {
 	}, p)
 }
 
-// The modes of Build (-covermode). ModeSet records whether a block was executed, and ModeAtomic how
-// many times (also if goroutines execute it at the same time).
-const (
-	ModeSet    = "set"
-	ModeAtomic = "atomic"
-)
-
-// Build builds the test binary of package pkgPath with coverage in the mode mode into out. It
-// measures the packages in coverPkgs (-coverpkg; must not be empty). It does not use an overlay and
-// builds from the original, untransformed sources.
-func Build(ctx context.Context, dir, pkgPath string, coverPkgs []string, mode, out string, env []string) error {
-	cmd := exec.CommandContext(ctx, "go", "test", "-c", "-cover", "-covermode="+mode,
+// Build builds the test binary of package pkgPath with coverage into out. It measures the packages in
+// coverPkgs (-coverpkg; must not be empty). It does not use an overlay and builds from the original,
+// untransformed sources. The profiles say how many times each block was executed, which failedBlocks
+// needs. -covermode=atomic would also count right if goroutines execute a block at the same time, but
+// is several times slower for code that does little else than run loops.
+func Build(ctx context.Context, dir, pkgPath string, coverPkgs []string, out string, env []string) error {
+	cmd := exec.CommandContext(ctx, "go", "test", "-c", "-cover", "-covermode=count",
 		"-coverpkg="+strings.Join(coverPkgs, ","), "-o", out, pkgPath)
 	cmd.Dir = dir
 	cmd.Env = env
@@ -271,9 +266,10 @@ func ListTests(ctx context.Context, bin, pkgDir string, env []string) ([]string,
 // test that failed is run alone once more; those that pass go to Retried and those that fail again
 // go to Failed.
 //
-// bin is the test binary built in ModeSet. counting is called only if a test goes to Failed. It
-// builds the same test binary in ModeAtomic and returns its path (failedBlocks).
-func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, parallel int, counting func(context.Context) (string, error)) (*Map, error) {
+// bin is the test binary built by Build. If a test failed, quiet is called before the retries. It
+// waits until nothing else that the caller has started is running, because the retries and what
+// follows (failedBlocks) decide which tests fail alone.
+func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, parallel int, quiet func()) (*Map, error) {
 	tests, err := ListTests(ctx, bin, pkgDir, env)
 	if err != nil {
 		return nil, err
@@ -309,6 +305,9 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 		longest = max(longest, d)
 		sum += d
 	}
+	if slices.Contains(failed, true) {
+		quiet()
+	}
 	retried := make([]bool, len(tests))
 	first := map[string]time.Duration{}
 	for i, t := range tests {
@@ -333,6 +332,7 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 		profiles[i], took[i], failed[i], retried[i] = blocks, time.Since(start), false, true
 	}
 	byTest := map[string][]Block{}
+	var passing [][]Block
 	durations := make(map[string]time.Duration, len(tests))
 	var failedTests, retriedTests []string
 	for i, t := range tests {
@@ -340,13 +340,15 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 		durations[t] = took[i]
 		if failed[i] {
 			failedTests = append(failedTests, t)
+		} else {
+			passing = append(passing, profiles[i])
 		}
 		if retried[i] {
 			retriedTests = append(retriedTests, t)
 		}
 	}
 	if len(failedTests) > 0 {
-		blocks, err := failedBlocks(ctx, counting, pkgDir, filepath.Join(workDir, "failed"), failedTests, env, retryTimeout(sum))
+		blocks, err := failedBlocks(ctx, bin, pkgDir, filepath.Join(workDir, "failed"), failedTests, passing, env, retryTimeout(sum))
 		if err != nil {
 			return nil, err
 		}
@@ -376,23 +378,28 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 }
 
 // failedBlocks returns what the tests failed, which fail when run alone, cover when all tests run
-// together: the blocks with a Count of 0 (not covered) or 1 (covered).
+// together: the blocks with a Count of 0 (not covered) or 1 (covered). others holds the profiles of
+// the other tests, each run alone.
 //
 // A test that fails alone stops early, so a run of only that test misses what it covers when it
 // passes. failedBlocks therefore counts how often each block is executed when all tests run and when
-// all but the tests failed run. A block with the same count in both is not covered by failed. A
-// count can also differ for other reasons (such as timing), which only makes the coverage too large.
-// The opposite can happen for code that runs only once per process (sync.Once): another test executes
-// it in place of the one left out. The caller adds what failed cover when run alone, which includes
-// such code.
+// all but the tests failed run. If the counts of a block differ, failed covers it.
 //
-// It returns nil if this cannot be told, because the build (counting) or one of the two runs failed,
-// or a run took longer than limit. The runs are made one after the other.
-func failedBlocks(ctx context.Context, counting func(context.Context) (string, error), pkgDir, work string, failed, env []string, limit time.Duration) ([]Block, error) {
-	bin, err := counting(ctx)
-	if err != nil {
-		return nil, ctx.Err()
-	}
+// The counts can be the same although failed covers the block, if the code runs only once per process
+// (sync.Once, or a value that is computed at its first use): one of the other tests executes it in
+// place of failed. Such code gives itself away if at least two of the other tests execute it when
+// run alone, because together they execute it less often than all of them do alone. So failed does not
+// cover a block if both counts are the same, at least two of the other tests execute it alone, and
+// these counts add up to the one of their run together. If only one of the others executes it, nothing
+// can be told, and the block counts as covered. The caller adds what failed covers when run alone.
+//
+// Counts also differ for other reasons, such as timing, and goroutines that run the same block at the
+// same time can lose counts. That only makes the coverage too large, unless two wrong counts happen
+// to fit.
+//
+// It returns nil if the coverage cannot be told, because one of the two runs failed or took longer
+// than limit. The runs are made one after the other.
+func failedBlocks(ctx context.Context, bin, pkgDir, work string, failed []string, others [][]Block, env []string, limit time.Duration) ([]Block, error) {
 	count := func(name string, args ...string) (map[Block]int, []Block, error) {
 		rctx, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()
@@ -403,12 +410,7 @@ func failedBlocks(ctx context.Context, counting func(context.Context) (string, e
 		if failed || err != nil || len(blocks) == 0 {
 			return nil, nil, nil
 		}
-		counts := make(map[Block]int, len(blocks))
-		for i, b := range blocks {
-			blocks[i].Count = 0
-			counts[blocks[i]] += b.Count
-		}
-		return counts, blocks, nil
+		return counts(blocks), blocks, nil
 	}
 	all, blocks, err := count("all")
 	if all == nil {
@@ -418,14 +420,35 @@ func failedBlocks(ctx context.Context, counting func(context.Context) (string, e
 	if rest == nil {
 		return nil, err
 	}
-	out := make([]Block, len(blocks))
-	for i, b := range blocks {
-		out[i] = b
-		if all[b] != rest[b] {
-			out[i].Count = 1
+	tests, alone := map[Block]int{}, map[Block]int{}
+	for _, bs := range others {
+		for b, n := range counts(bs) {
+			if n > 0 {
+				tests[b]++
+				alone[b] += n
+			}
 		}
 	}
-	return out, nil
+	for i, b := range blocks {
+		b.Count = 0
+		if all[b] != rest[b] || all[b] > 0 && (tests[b] < 2 || alone[b] != rest[b]) {
+			b.Count = 1
+		}
+		blocks[i] = b
+	}
+	return blocks, nil
+}
+
+// counts returns how often each block (with a Count of 0 as the key) was executed. A profile can
+// contain the same block more than once.
+func counts(blocks []Block) map[Block]int {
+	m := make(map[Block]int, len(blocks))
+	for _, b := range blocks {
+		n := b.Count
+		b.Count = 0
+		m[b] += n
+	}
+	return m
 }
 
 // measureOne runs the test test alone and measures its coverage. If the test fails, it returns

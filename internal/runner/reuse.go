@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
-	"github.com/ethiner/gomutator/internal/coverage"
 	"github.com/ethiner/gomutator/internal/identity"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
@@ -330,8 +329,9 @@ type runEnv struct {
 // fails (go or the test binary exited with a nonzero code), it remembers this in s.covErr and
 // s.covWarning and from then on returns the same error without trying again. If the run was
 // canceled or a process could not be started, it returns the error without remembering it (as in
-// baseline, so that this is not mistaken for a failure and the test source is not dropped).
-func (e *runEnv) measure(ctx context.Context, s *testSource) error {
+// baseline, so that this is not mistaken for a failure and the test source is not dropped). quiet is
+// passed to coverage.Measure.
+func (e *runEnv) measure(ctx context.Context, s *testSource, quiet func()) error {
 	if s.cov != nil {
 		return nil
 	}
@@ -346,18 +346,12 @@ func (e *runEnv) measure(ctx context.Context, s *testSource) error {
 		}
 		return err
 	}
-	build := func(ctx context.Context, kind, mode string) (string, error) {
-		bin := s.binPath(e.tmp, kind)
-		e.rep.CoverBuilds++
-		limit := cmp.Or(e.cfg.coverPkgLimit, maxCoverPkg)
-		return bin, e.tc.buildCover(ctx, e.dir, s.path, coverPkgs(s.links, e.patterns, limit), mode, bin)
-	}
-	covBin, err := build(ctx, "cover.", coverage.ModeSet)
-	if err != nil {
+	bin := s.binPath(e.tmp, "cover.")
+	e.rep.CoverBuilds++
+	if err := e.tc.buildCover(ctx, e.dir, s.path, coverPkgs(s.links, e.patterns, cmp.Or(e.cfg.coverPkgLimit, maxCoverPkg)), bin); err != nil {
 		return failed(err, "building for coverage")
 	}
-	cov, err := e.tc.measure(ctx, covBin, s.dir, filepath.Join(e.tmp, "cover", strconv.Itoa(s.index)), e.cfg.Parallel,
-		func(ctx context.Context) (string, error) { return build(ctx, "count.", coverage.ModeAtomic) })
+	cov, err := e.tc.measure(ctx, bin, s.dir, filepath.Join(e.tmp, "cover", strconv.Itoa(s.index)), e.cfg.Parallel, quiet)
 	if err != nil {
 		// Tests that fail when run one at a time go into Failed and are not an error. The only
 		// error with a nonzero exit code is a failure to list the tests (-test.list).
@@ -599,11 +593,18 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		// so wait for it to finish before returning.
 		defer early.stop()
 	}
+	// quiet waits for the build made ahead, so that it does not disturb tests that are run again
+	// because they failed.
+	quiet := func() {
+		if early != nil {
+			early.wait()
+		}
+	}
 	var warnings []string
 	var sources []*testSource // test sources whose coverage could be measured (in the order of pr.sources)
 	measure := func(ss []*testSource) error {
 		for _, s := range ss {
-			if err := e.measure(ctx, s); err != nil {
+			if err := e.measure(ctx, s, quiet); err != nil {
 				if s.covErr == nil || s == own {
 					return err
 				}

@@ -194,10 +194,10 @@ func (t progressToolchain) listDeps(ctx context.Context, dir string, patterns []
 	return t.tc.listDeps(ctx, dir, patterns)
 }
 
-func (t progressToolchain) buildCover(ctx context.Context, dir, pkgPath string, coverPkgs []string, mode, out string) error {
+func (t progressToolchain) buildCover(ctx context.Context, dir, pkgPath string, coverPkgs []string, out string) error {
 	t.p.enter(phaseCoverBld)
 	defer t.p.leave(phaseCoverBld)
-	return t.tc.buildCover(ctx, dir, pkgPath, coverPkgs, mode, out)
+	return t.tc.buildCover(ctx, dir, pkgPath, coverPkgs, out)
 }
 
 func (t progressToolchain) buildSwitch(ctx context.Context, dir, pkgPath, overlay, out string) (string, error) {
@@ -206,10 +206,10 @@ func (t progressToolchain) buildSwitch(ctx context.Context, dir, pkgPath, overla
 	return t.tc.buildSwitch(ctx, dir, pkgPath, overlay, out)
 }
 
-func (t progressToolchain) measure(ctx context.Context, bin, pkgDir, workDir string, parallel int, counting func(context.Context) (string, error)) (*coverage.Map, error) {
+func (t progressToolchain) measure(ctx context.Context, bin, pkgDir, workDir string, parallel int, quiet func()) (*coverage.Map, error) {
 	t.p.enter(phaseMeasure)
 	defer t.p.leave(phaseMeasure)
-	return t.tc.measure(ctx, bin, pkgDir, workDir, parallel, counting)
+	return t.tc.measure(ctx, bin, pkgDir, workDir, parallel, quiet)
 }
 
 func (t progressToolchain) baseline(ctx context.Context, bin, pkgDir string, args []string) (time.Duration, error) {

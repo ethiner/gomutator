@@ -25,16 +25,15 @@ type toolchain interface {
 	// listDeps returns the output of go list -deps -test -json (read by depHashes).
 	listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error)
 	// buildCover builds the coverage test binary of package pkgPath into out. It measures the
-	// packages in coverPkgs (-coverpkg) in the mode mode (coverage.ModeSet or ModeAtomic).
-	buildCover(ctx context.Context, dir, pkgPath string, coverPkgs []string, mode, out string) error
+	// packages in coverPkgs (-coverpkg).
+	buildCover(ctx context.Context, dir, pkgPath string, coverPkgs []string, out string) error
 	// buildSwitch builds the switch test binary of pkgPath into out with overlay and returns the
 	// output of the go command. The error for a failure such as a compile error wraps
 	// errBuildFailed.
 	buildSwitch(ctx context.Context, dir, pkgPath, overlay, out string) (string, error)
 	// measure runs the tests one at a time with the coverage binary bin and returns the per-test
-	// coverage. If a test fails alone, it calls counting to build the binary in coverage.ModeAtomic
-	// (coverage.Measure).
-	measure(ctx context.Context, bin, pkgDir, workDir string, parallel int, counting func(context.Context) (string, error)) (*coverage.Map, error)
+	// coverage. If a test fails, it calls quiet before it runs anything again (coverage.Measure).
+	measure(ctx context.Context, bin, pkgDir, workDir string, parallel int, quiet func()) (*coverage.Map, error)
 	// baseline runs the tests once with no mutant active and returns the time taken. If args is
 	// empty, it runs all tests; otherwise args (-test.run) is passed to the test binary. The error
 	// for a test failure wraps errBaselineFailed.
@@ -103,16 +102,16 @@ func (realToolchain) listDeps(ctx context.Context, dir string, patterns []string
 	return out, nil
 }
 
-func (realToolchain) buildCover(ctx context.Context, dir, pkgPath string, coverPkgs []string, mode, out string) error {
-	return coverage.Build(ctx, dir, pkgPath, coverPkgs, mode, out, environ(-1))
+func (realToolchain) buildCover(ctx context.Context, dir, pkgPath string, coverPkgs []string, out string) error {
+	return coverage.Build(ctx, dir, pkgPath, coverPkgs, out, environ(-1))
 }
 
 func (realToolchain) buildSwitch(ctx context.Context, dir, pkgPath, overlay, out string) (string, error) {
 	return Build(ctx, dir, pkgPath, overlay, out)
 }
 
-func (realToolchain) measure(ctx context.Context, bin, pkgDir, workDir string, parallel int, counting func(context.Context) (string, error)) (*coverage.Map, error) {
-	return coverage.Measure(ctx, bin, pkgDir, workDir, environ(-1), parallel, counting)
+func (realToolchain) measure(ctx context.Context, bin, pkgDir, workDir string, parallel int, quiet func()) (*coverage.Map, error) {
+	return coverage.Measure(ctx, bin, pkgDir, workDir, environ(-1), parallel, quiet)
 }
 
 func (realToolchain) baseline(ctx context.Context, bin, pkgDir string, args []string) (time.Duration, error) {

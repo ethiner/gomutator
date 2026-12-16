@@ -420,8 +420,7 @@ func TestRunCrossPackageBrokenSource(t *testing.T) {
 	// differs from the entry. e2e fails again, so it is dropped and the warning is emitted again.
 	rep, _ = c.runConfig(cfg)
 	checkCross(t, "second run", rep, withoutE2E())
-	// The third coverage build of e2e counts what TestZero, which fails alone, covers.
-	expectRuns(t, "second run", rep, 2, 3, 1)
+	expectRuns(t, "second run", rep, 2, 2, 1)
 	if !slices.Contains(rep.Warnings, wantWarn) {
 		t.Errorf("second run: warnings = %q", rep.Warnings)
 	}

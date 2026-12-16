@@ -228,3 +228,24 @@ func TestRunCoverRetryLimit(t *testing.T) {
 		}
 	}
 }
+
+// TestRunCoverRetryQuiet checks that the switch build that is made at the same time as the coverage
+// measurement has finished before tests that failed are run again, because its load can make a test
+// that depends on timing fail again.
+func TestRunCoverRetryQuiet(t *testing.T) {
+	parallelRun(t)
+	world := infWorld()
+	world["example.com/inf"][1].coverFlaky = true // TestB
+	c := newFakeEnv(t, infModule, world)
+	c.f.onBuild = func() { time.Sleep(50 * time.Millisecond) }
+	var built []string // when tests are run again
+	c.f.onRetry = func() {
+		c.f.mu.Lock()
+		defer c.f.mu.Unlock()
+		built = slices.Clone(c.f.switchBuilds)
+	}
+	c.run()
+	if want := []string{"example.com/inf"}; !slices.Equal(built, want) {
+		t.Errorf("switch builds finished before tests are run again: %q, want %q", built, want)
+	}
+}

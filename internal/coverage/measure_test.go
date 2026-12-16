@@ -28,10 +28,10 @@ func TestMeasureDurations(t *testing.T) {
 		bin += ".exe"
 	}
 	ctx := context.Background()
-	if err := Build(ctx, dir, "example.com/m", []string{"example.com/m"}, ModeSet, bin, os.Environ()); err != nil {
+	if err := Build(ctx, dir, "example.com/m", []string{"example.com/m"}, bin, os.Environ()); err != nil {
 		t.Fatal(err)
 	}
-	m, err := Measure(ctx, bin, dir, t.TempDir(), os.Environ(), 2, noCounting(t))
+	m, err := Measure(ctx, bin, dir, t.TempDir(), os.Environ(), 2, noRetry(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,10 +74,10 @@ func TestBuildCoverPattern(t *testing.T) {
 		bin += ".exe"
 	}
 	ctx := context.Background()
-	if err := Build(ctx, dir, "example.com/m/a", []string{"./..."}, ModeSet, bin, os.Environ()); err != nil {
+	if err := Build(ctx, dir, "example.com/m/a", []string{"./..."}, bin, os.Environ()); err != nil {
 		t.Fatal(err)
 	}
-	m, err := Measure(ctx, bin, filepath.Join(dir, "a"), t.TempDir(), os.Environ(), 1, noCounting(t))
+	m, err := Measure(ctx, bin, filepath.Join(dir, "a"), t.TempDir(), os.Environ(), 1, noRetry(t))
 	if err != nil {
 		t.Fatal(err)
 	}

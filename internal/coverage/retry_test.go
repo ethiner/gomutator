@@ -3,32 +3,19 @@ package coverage
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
-// counting returns the function that Measure calls to build the test binary of package pkgPath, in
-// the module in dir, in ModeAtomic.
-func counting(t *testing.T, dir, pkgPath string) func(context.Context) (string, error) {
-	bin := filepath.Join(t.TempDir(), "count.test")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	return func(ctx context.Context) (string, error) {
-		return bin, Build(ctx, dir, pkgPath, []string{pkgPath}, ModeAtomic, bin, os.Environ())
-	}
-}
-
-// noCounting is used in place of counting if no test fails alone, so that nothing needs the binary.
-func noCounting(t *testing.T) func(context.Context) (string, error) {
-	return func(context.Context) (string, error) {
-		t.Error("Measure built the counting binary although no test fails alone")
-		return "", errors.New("not expected")
-	}
+// noRetry is passed to Measure as quiet if no test fails, so that nothing is run again.
+func noRetry(t *testing.T) func() {
+	return func() { t.Error("Measure waited for quiet although no test failed") }
 }
 
 // buildModule creates a small module from files (with / as the path separator), builds the coverage
@@ -49,7 +36,7 @@ func buildModule(t *testing.T, pkgPath string, files map[string]string) (dir, bi
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	if err := Build(context.Background(), dir, pkgPath, []string{pkgPath}, ModeSet, bin, os.Environ()); err != nil {
+	if err := Build(context.Background(), dir, pkgPath, []string{pkgPath}, bin, os.Environ()); err != nil {
 		t.Fatal(err)
 	}
 	return dir, bin
@@ -109,7 +96,7 @@ func TestMeasureRetry(t *testing.T) {
 		"a.go":      "package m\n\nfunc F(x int) int {\n\tif x == 1 {\n\t\treturn 1\n\t}\n\treturn 0\n}\n",
 		"a_test.go": retryTests,
 	})
-	m, err := Measure(context.Background(), bin, dir, t.TempDir(), os.Environ(), 4, counting(t, dir, "example.com/m"))
+	m, err := Measure(context.Background(), bin, dir, t.TempDir(), os.Environ(), 4, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +161,7 @@ func TestLeak(t *testing.T) { F(); leaked = true }
 func TestOK(t *testing.T) { F() }
 `,
 	})
-	m, err := Measure(context.Background(), bin, dir, t.TempDir(), os.Environ(), 2, counting(t, dir, "example.com/tm"))
+	m, err := Measure(context.Background(), bin, dir, t.TempDir(), os.Environ(), 2, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +204,7 @@ func TestOK(t *testing.T) { F() }
 `,
 	})
 	start := time.Now()
-	m, err := Measure(context.Background(), bin, dir, t.TempDir(), os.Environ(), 2, counting(t, dir, "example.com/hang"))
+	m, err := Measure(context.Background(), bin, dir, t.TempDir(), os.Environ(), 2, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +244,7 @@ func TestFlaky(t *testing.T) {
 }
 `,
 	})
-	m, err := Measure(context.Background(), bin, dir, t.TempDir(), os.Environ(), 2, counting(t, dir, "example.com/all"))
+	m, err := Measure(context.Background(), bin, dir, t.TempDir(), os.Environ(), 2, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,16 +254,24 @@ func TestFlaky(t *testing.T) {
 }
 
 // dependentModule is a module with a test that depends on another one. TestNeedsSet fails when run
-// alone, before it reaches Late. When all tests run, it covers Shared (which TestSet covers too) and
-// Late. Once is executed by whichever test comes first, and TestNeedsSet is the one that calls it
-// before it fails. No test covers Unused.
+// alone, before it reaches most of what it covers when all tests run. The other tests call the
+// functions so that the number of times a function is executed says more or less about TestNeedsSet:
+//
+//   - Shared is called by TestSet too, and Late only by TestNeedsSet.
+//   - Once, OnceLate, and OnceLoop have code that only the first caller executes. TestNeedsSet is the
+//     first one, but reaches OnceLate and OnceLoop only after the point where it fails alone.
+//     TestOther1 and TestOther2 call them too, except that only TestOther1 calls OnceLoop.
+//   - TestNeedsSet calls First only in its first run alone, and Retry only when it is run again.
+//   - TestNeedsSet does not call OnlySet and Others. TestSet calls the one, and TestOther1 and
+//     TestOther2 the other.
+//   - No test calls Unused.
 var dependentModule = map[string]string{
 	"go.mod": "module example.com/dep\n\ngo 1.22\n",
 	"a.go": `package dep
 
 import "sync"
 
-var once sync.Once
+var once, late, loop sync.Once
 
 func Shared(x int) int { return x + 1 }
 
@@ -284,15 +279,28 @@ func Late(x int) int { return x + 2 }
 
 func Once() { once.Do(func() { state++ }) }
 
-func Unused(x int) int { return x + 3 }
+func OnceLate() { late.Do(func() { state++ }) }
 
-func OnlySet(x int) int { return x + 4 }
+func OnceLoop() { loop.Do(func() { for range 3 { state++ } }) }
+
+func First(x int) int { return x + 3 }
+
+func Retry(x int) int { return x + 4 }
+
+func OnlySet(x int) int { return x + 5 }
+
+func Others(x int) int { return x + 6 }
+
+func Unused(x int) int { return x + 7 }
 
 var state int
 `,
 	"a_test.go": `package dep
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 var set bool
 
@@ -301,71 +309,97 @@ func TestSet(t *testing.T) { set = true; Shared(1); OnlySet(1) }
 func TestNeedsSet(t *testing.T) {
 	Once()
 	if !set {
+		if _, err := os.Stat("again"); err == nil {
+			Retry(1)
+		} else if err := os.WriteFile("again", nil, 0o644); err != nil {
+			t.Fatal(err)
+		} else {
+			First(1)
+		}
 		t.Fatal("TestSet has not run before this test")
 	}
 	Shared(1)
 	Late(1)
+	OnceLate()
+	OnceLoop()
 }
 
-func TestOnce(t *testing.T) { Once() }
+func TestOther1(t *testing.T) { Once(); OnceLate(); OnceLoop(); Others(1) }
+
+func TestOther2(t *testing.T) { Once(); OnceLate(); Others(1) }
 `,
 }
 
 // TestMeasureFailedCoverage checks that the coverage of a test that fails alone is what it covers
-// when all tests run together: also the code after the point where it fails alone (Late), code that
-// another test covers too (Shared), and code that only the first caller executes (Once). Code that
-// it does not cover (OnlySet, Unused) is not attributed to it.
+// when all tests run together or when it is run alone, the first time or again. If the test may have
+// executed code in place of another one (Once, OnceLate, OnceLoop), or if nothing speaks against
+// that (OnlySet), it counts as covering the code. Code is only left out if no test runs it (Unused)
+// or if the other tests run it just as often as each of them does alone (Others).
 func TestMeasureFailedCoverage(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds with the go command")
 	}
 	dir, bin := buildModule(t, "example.com/dep", dependentModule)
-	m, err := Measure(context.Background(), bin, dir, t.TempDir(), os.Environ(), 2, counting(t, dir, "example.com/dep"))
+	quiet := 0
+	m, err := Measure(context.Background(), bin, dir, t.TempDir(), os.Environ(), 2, func() { quiet++ })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(m.Failed, []string{"TestNeedsSet"}) {
 		t.Fatalf("Failed = %v, want [TestNeedsSet]", m.Failed)
 	}
-	for _, tc := range []struct {
-		name      string
-		line, col int
-		want      []string
-	}{
-		{"Shared", 7, 34, []string{"TestSet", "TestNeedsSet"}},
-		{"Late", 9, 32, []string{"TestNeedsSet"}},
-		{"Once", 11, 32, []string{"TestNeedsSet", "TestOnce"}},
-		{"Unused", 13, 34, nil},
-		{"OnlySet", 15, 35, []string{"TestSet"}},
+	if quiet != 1 {
+		t.Errorf("Measure waited for quiet %d times, want 1", quiet)
+	}
+	for at, want := range map[string][]string{
+		"Shared x +":     {"TestSet", "TestNeedsSet"},
+		"Late x +":       {"TestNeedsSet"},
+		"Once state":     {"TestNeedsSet", "TestOther1", "TestOther2"},
+		"OnceLate state": {"TestNeedsSet", "TestOther1", "TestOther2"},
+		"OnceLoop state": {"TestNeedsSet", "TestOther1"},
+		"First x +":      {"TestNeedsSet"},
+		"Retry x +":      {"TestNeedsSet"},
+		"OnlySet x +":    {"TestSet", "TestNeedsSet"},
+		"Others x +":     {"TestOther1", "TestOther2"},
+		"Unused x +":     nil,
 	} {
-		if tests, known := m.TestsFor("example.com/dep", filepath.Join(dir, "a.go"), tc.line, tc.col); !known || !slices.Equal(tests, tc.want) {
-			t.Errorf("%s: %v, known %v; want %v, true", tc.name, tests, known, tc.want)
+		if tests, known := covering(m, dir, at); !known || !slices.Equal(tests, want) {
+			t.Errorf("%s: %v, known %v; want %v, true", at, tests, known, want)
 		}
 	}
 }
 
+// covering returns the tests in m that cover the position at ("function text") of a.go of
+// dependentModule in dir: the first text in the line of the function.
+func covering(m *Map, dir, at string) ([]string, bool) {
+	fn, text, _ := strings.Cut(at, " ")
+	for i, line := range strings.Split(dependentModule["a.go"], "\n") {
+		if strings.HasPrefix(line, "func "+fn+"(") {
+			return m.TestsFor("example.com/dep", filepath.Join(dir, "a.go"), i+1, strings.Index(line, text)+1)
+		}
+	}
+	return nil, false
+}
+
 // TestMeasureFailedCoverageUnknown checks that a test that fails alone counts as covering
-// everything if what it covers cannot be told because the binary that counts could not be built,
-// and that a cancellation at that point is an error.
+// everything if what it covers cannot be told because not all tests pass together, and that a
+// cancellation before the retry is an error.
 func TestMeasureFailedCoverageUnknown(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds with the go command")
 	}
-	dir, bin := buildModule(t, "example.com/dep", dependentModule)
-	m, err := Measure(context.Background(), bin, dir, t.TempDir(), os.Environ(), 2, func(context.Context) (string, error) {
-		return "", errors.New("build failed")
-	})
+	files := maps.Clone(dependentModule)
+	files["b_test.go"] = "package dep\n\nimport \"testing\"\n\nfunc TestUnset(t *testing.T) {\n\tif set {\n\t\tt.Fatal(\"TestSet has run before this test\")\n\t}\n}\n"
+	dir, bin := buildModule(t, "example.com/dep", files)
+	m, err := Measure(context.Background(), bin, dir, t.TempDir(), os.Environ(), 2, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tests, known := m.TestsFor("example.com/dep", filepath.Join(dir, "a.go"), 13, 34); !known || !slices.Equal(tests, []string{"TestNeedsSet"}) {
+	if tests, known := covering(m, dir, "Unused x +"); !known || !slices.Equal(tests, []string{"TestNeedsSet"}) {
 		t.Errorf("Unused: %v, known %v; want [TestNeedsSet], true", tests, known)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	if _, err := Measure(ctx, bin, dir, t.TempDir(), os.Environ(), 2, func(context.Context) (string, error) {
-		cancel()
-		return "", errors.New("build failed")
-	}); !errors.Is(err, context.Canceled) {
+	if _, err := Measure(ctx, bin, dir, t.TempDir(), os.Environ(), 2, cancel); !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled: error %v, want context.Canceled", err)
 	}
 }

@@ -60,7 +60,10 @@ type fakeToolchain struct {
 	// package of the binary. onRecord is called in the same way at the start of each run in record
 	// mode.
 	onBaseline func(pkg string)
-	onRecord   func(pkg string)
+	// onRetry, if not nil, is called when a coverage measurement runs tests that failed again, and
+	// onBuild at the start of each switch build.
+	onRetry, onBuild func()
+	onRecord         func(pkg string)
 	// coverFail gives the packages whose coverage build ("build") or test listing ("list") fails
 	// because go or the test binary exits with a nonzero code. "build-start" and "list-start" fail
 	// with an error that is not an exit code (go or the test binary cannot be started).
@@ -362,7 +365,7 @@ func (f *fakeToolchain) listDeps(ctx context.Context, dir string, patterns []str
 	return nil, nil
 }
 
-func (f *fakeToolchain) buildCover(ctx context.Context, _, pkgPath string, coverPkgs []string, _, out string) error {
+func (f *fakeToolchain) buildCover(ctx context.Context, _, pkgPath string, coverPkgs []string, out string) error {
 	if f.onCover != nil {
 		f.onCover(ctx, pkgPath)
 	}
@@ -389,6 +392,9 @@ func (f *fakeToolchain) buildCover(ctx context.Context, _, pkgPath string, cover
 var siteRE = regexp.MustCompile(`_gomutator_[a-z]+(?:\[[^\]]*\])?\((\d+)\b`)
 
 func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out string) (string, error) {
+	if f.onBuild != nil {
+		f.onBuild()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.switchBuilds = append(f.switchBuilds, pkgPath)
@@ -443,12 +449,13 @@ func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out 
 	return "# " + pkgPath + "\n" + strings.Join(errs, "\n") + "\n", fmt.Errorf("%s: %w", pkgPath, errBuildFailed)
 }
 
-func (f *fakeToolchain) measure(ctx context.Context, bin, pkgDir, _ string, parallel int, counting func(context.Context) (string, error)) (*coverage.Map, error) {
+func (f *fakeToolchain) measure(ctx context.Context, bin, pkgDir, _ string, parallel int, quiet func()) (*coverage.Map, error) {
 	m, err := f.measured(bin, pkgDir, parallel)
-	if err == nil && len(m.Failed) > 0 {
-		// Like the real one, build the binary that tells what these tests cover. The coverage of
-		// the fake is always that of a run of all tests.
-		_, err = counting(ctx)
+	if err == nil && len(m.Failed)+len(m.Retried) > 0 {
+		quiet()
+		if f.onRetry != nil {
+			f.onRetry()
+		}
 	}
 	return m, err
 }
