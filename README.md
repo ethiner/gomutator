@@ -245,11 +245,11 @@ gomutator runs several test binaries at once (`--parallel`). Tests that use the 
 - A test for which a failure or timeout was discarded may also pass only because of others, for example by connecting to a server that another test has started on the same port. For the mutants that survived, the passes of such a test are therefore repeated with nothing else running. This takes at most 10 seconds plus 10% of the time spent on these mutants so far. A warning names the tests for which it would take longer. The results of the mutants that survived them are not reused. The next run evaluates these mutants again and already knows that these tests may pass because of others. With `--parallel 1`, no pass has to be repeated, so such a run always settles these mutants.
 - Checks with no mutant active that fail are also repeated with nothing else running. This includes the run of all tests that every package has to pass, so gomutator only stops because of failing tests if they fail twice. A recording that fails is repeated only if other tests were running. Otherwise, the test is simply run for every mutant that it covers.
 
-Failures and timeouts count in the same way with any `--parallel`. Warnings name the tests whose failures or timeouts did not count.
+Failures and timeouts count by the same rules with any `--parallel`, but the results can still differ between runs in some of the cases below. Warnings name the tests whose failures or timeouts did not count.
 
 Some cases remain:
 
-- A test that passes because of another one, but never fails or waits because of one, is not noticed. `--parallel 1` avoids this.
+- A test that passes because of another one, but never fails or waits because of one, is not noticed. Whether it passes depends on which tests run at the same time, so a mutant that only such a test detects can be Killed in one run and Survived in the next. `--parallel 1` avoids this.
 - gomutator does not know about other programs, such as a development server that uses the same port.
 - If something that a stopped test left behind outside its temporary directory makes that test or another one fail more than once, mutants evaluated after that are Killed regardless of the mutation. The same goes for something that makes a test wait more than once (Timeout).
 - If a test that fails alone executes code in place of a later test, for example because it fills an entry of a cache first, this can be missed in its coverage when two or more other tests execute that code too. If no other test detects a mutation there, the mutant is reported as Survived.
