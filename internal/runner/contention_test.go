@@ -415,6 +415,41 @@ func TestRunRecheckLimit(t *testing.T) {
 	}
 }
 
+// TestRunRecheckSettled checks that there is no warning that running TestB again would take too long
+// if no mutant is left for which that would be needed. TestA and TestB both have to be run again for
+// the mutants of Pos that survived them. TestA takes less time, so it comes first, and it detects
+// them all.
+func TestRunRecheckSettled(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, contendedModule, map[string][]*fakeTest{contendedPkg: {
+		{name: "TestA", covers: []string{"Pos"}, coverFlaky: true, crowdPasses: true},
+		{name: "TestB", covers: []string{"Pos"}, coverFlaky: true, weak: true, took: 4 * time.Second},
+		{name: "TestC", covers: []string{"Neg"}, weak: true},
+	}})
+	c.f.crowd = true
+	cfg := c.config()
+	cfg.Parallel = 6
+	rep, got := c.runConfig(cfg)
+	rechecked := false
+	for name, r := range byName(got) {
+		if !strings.HasPrefix(name, "Pos ") {
+			continue
+		}
+		if r.Status != Killed {
+			t.Errorf("%s: %s, want Killed", name, r.Status)
+		}
+		rechecked = rechecked || slices.Contains(c.f.allLaunches(name), "TestB")
+	}
+	if !rechecked {
+		t.Error("no mutant of Pos survived TestA at first, so this checks nothing")
+	}
+	for _, w := range rep.Warnings {
+		if strings.Contains(w, "too long") {
+			t.Errorf("unexpected warning: %s", w)
+		}
+	}
+}
+
 // TestRunUncheckedReuse checks that a mutant that survived a test that may have passed only because
 // of another one, and that was not run again because it would have taken too long, is evaluated again
 // by the next run, as the warning says. Only TestB covers Pos. While another test is running, it can
