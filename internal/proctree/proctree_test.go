@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -257,6 +258,30 @@ func TestRunTempDir(t *testing.T) {
 	}
 	if rel, err := filepath.Rel(os.TempDir(), a); err != nil || len(rel) > 20 {
 		t.Errorf("the path in the temporary directory is %q (%v), want a short one, so that a Unix socket fits", rel, err)
+	}
+}
+
+// TestTempDirRelative checks that the environment variables for a child hold the absolute path of its
+// temporary directory even if they hold a relative path here, because the child may run in another
+// directory.
+func TestTempDirRelative(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, name := range tempVars {
+		t.Setenv(name, ".")
+	}
+	cmd := exec.Command("unused")
+	dir, err := tempDir(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer removeAll(dir)
+	if fi, err := os.Stat(dir); !filepath.IsAbs(dir) || err != nil || !fi.IsDir() {
+		t.Errorf("temporary directory %q (%v), want the absolute path of a directory", dir, err)
+	}
+	for _, name := range tempVars {
+		if !slices.Contains(cmd.Env, name+"="+dir) {
+			t.Errorf("%s is not %q in the environment of the child", name, dir)
+		}
 	}
 }
 

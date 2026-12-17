@@ -87,13 +87,14 @@ func CombinedOutput(cmd *exec.Cmd) ([]byte, error) {
 // that name it. The directory is directly in the temporary directory of this process and has a short
 // name, because the path of a Unix socket in it must not be longer than about 100 bytes.
 func tempDir(cmd *exec.Cmd) (string, error) {
-	dir, err := os.MkdirTemp("", "gm")
+	// TMPDIR can be relative, but cmd may run in another directory.
+	parent, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(parent, "gm")
 	if err != nil {
 		return "", fmt.Errorf("could not create a temporary directory: %w", err)
-	}
-	// It is relative if TMPDIR is, but cmd may run in another directory.
-	if dir, err = filepath.Abs(dir); err != nil {
-		return "", err
 	}
 	cmd.Env = cmd.Environ()
 	for _, name := range tempVars {
