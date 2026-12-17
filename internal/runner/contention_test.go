@@ -401,6 +401,7 @@ func TestRunConfirm(t *testing.T) {
 		{"FSF", false, 6, "Survived()"},
 		{"FSFF", false, 4, "Killed(TestA)"},
 		{"FPSPF", false, 5, "Killed(TestA)"},
+		{"FPPS", false, 7, "Survived()"},
 	} {
 		for _, parallel := range []int{1, 2} {
 			t.Run(fmt.Sprintf("parallel %d %q hang %v", parallel, tc.script, tc.hang), func(t *testing.T) {
