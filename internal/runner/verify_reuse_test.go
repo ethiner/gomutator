@@ -6,9 +6,9 @@ package runner
 // it before committing a change to how verdicts are decided, how previous results are reused, or
 // how they are saved. It is excluded from go test ./... by the build tag verify because the whole
 // check takes between half an hour and a little over an hour on a machine with 20 logical CPUs. If
-// the machine is busy with something else, the timeouts scope may fail because a launch starts too
-// late (see slack). To run one scope only, add its name (see TestVerifyReuse) to -run, as in
-// -run TestVerifyReuse/contention.
+// the machine is busy with something else, a scope in which tests time out may fail because a launch
+// starts too late (see slack); run it again to see whether the same violation comes back. To run one
+// scope only, add its name (see TestVerifyReuse) to -run, as in -run TestVerifyReuse/contention.
 //
 //	go test -tags verify -run TestVerifyReuse -count=1 -timeout 180m ./internal/runner
 //
@@ -30,9 +30,11 @@ package runner
 // the run of all tests with no mutant active is assumed to pass, so it covers neither the coverage
 // measurement (TestMeasureFailedCoverage and the other tests in internal/coverage) nor what a stopped
 // launch leaves behind for these two (TestRunLitterBaseline). There is only one package with mutants,
-// so it does not cover what the evaluation of one package leaves behind for the next one either
-// (TestRunLitterOtherPackage). To see whether it catches a deliberate breakage, set
-// GOMUTATOR_VERIFY_FAST=1, which stops at the first violation.
+// so it does not cover what the evaluation of one package leaves behind for the next one either. With
+// two mutants, a test also never fails for another reason while something that a test of another test
+// source has left behind is still there, so the check does not notice if stopped launches are counted
+// for each test source on its own (TestRunLitterOtherPackage does). To see whether it catches a
+// deliberate breakage, set GOMUTATOR_VERIFY_FAST=1, which stops at the first violation.
 
 import (
 	"cmp"
