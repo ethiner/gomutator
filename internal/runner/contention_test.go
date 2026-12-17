@@ -499,7 +499,7 @@ func TestRunRecheckLimit(t *testing.T) {
 	if l := strings.Join(c.f.allLaunches("Pos >→>="), " "); strings.Count(l, "TestA") != 4 {
 		t.Errorf("Pos >→>=: launches %s, want TestA 4 times (it has already passed with nothing else running)", l)
 	}
-	want := contendedPkg + ": some of these tests may also have passed only because of other tests that were running, but running them again for the mutants that survived them would have taken too long: TestB. Mutants that they detect may be reported as Survived. These results are not reused, so run again with --parallel 1 to settle them"
+	want := contendedPkg + ": tests that may have passed only because of other tests that were running at the same time: TestB. Running them again for the mutants that survived them would have taken too long, so mutants that they detect may be reported as Survived. These results are not reused, so run again with --parallel 1 to settle them"
 	if len(rep.Warnings) != 2 || rep.Warnings[1] != want {
 		t.Errorf("warnings %q, want the second one to be %q", rep.Warnings, want)
 	}
@@ -593,7 +593,7 @@ func TestRunUncheckedReuse(t *testing.T) {
 					if !st.noTime {
 						continue
 					}
-					if missed == 0 || len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[len(rep.Warnings)-1], "would have taken too long: TestB") {
+					if missed == 0 || len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[len(rep.Warnings)-1], "at the same time: TestB. ") {
 						t.Fatalf("run %d: missed %d mutants, warnings %q; want at least 1, and a warning about TestB", i+1, missed, rep.Warnings)
 					}
 				}
