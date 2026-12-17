@@ -77,14 +77,22 @@ type Entry struct {
 	// fails alone. It is empty if the mutant was Killed by a test that was run alone: the verdict
 	// then depends only on that test.
 	Together []string `json:",omitempty"`
+	// Unchecked holds, for Survived, those of Tests that may have passed only because of other tests
+	// that were running at the same time. Such an entry is never used. It only tells the next run
+	// which passes to check.
+	Unchecked []string `json:",omitempty"`
 }
 
 // ReusableIn reports whether the entry e can be used in a run that selects by infection
 // (noInfection is false) or one that does not (true). A run that does not select by infection does
 // not use verdicts narrowed by infection (Narrowed), and a run that does select does not use
 // Survived from a run that does not (NoInfection). The verdicts should be the same either way, but
-// this preserves the marks and the value of --no-infection for troubleshooting.
+// this preserves the marks and the value of --no-infection for troubleshooting. No run uses an
+// entry with Unchecked.
 func (e Entry) ReusableIn(noInfection bool) bool {
+	if len(e.Unchecked) > 0 {
+		return false
+	}
 	if noInfection {
 		return !e.Narrowed
 	}

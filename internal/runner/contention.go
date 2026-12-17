@@ -10,15 +10,16 @@ import (
 
 // behavior is what a run has found out about a test of a test source, or about all its tests run
 // together, that does not do the same in every launch. It is the base of the warnings about such
-// tests (contentionWarnings) and is not saved to the cache. The only verdicts that rest on launches
-// that may have been disturbed (MutantResult.unchecked) are not saved either.
+// tests (contentionWarnings). Only the names of tests whose passes still have to be checked are saved
+// to the cache (cache.Entry.Unchecked).
 type behavior struct {
 	// discarded counts how often the test failed, or waited until its limit, and then passed with
 	// nothing else running: with a mutant active, in a recording, or with no mutant active.
 	discarded int
 	// unchecked means that some passes of the test while other tests were running were too
-	// expensive to make again (evaluator.recheck).
-	unchecked bool
+	// expensive to make again (evaluator.recheck). wasUnchecked means that this was so in the
+	// previous run, for a mutant that is evaluated again for this reason (markUnchecked).
+	unchecked, wasUnchecked bool
 	// stops is the value of runEnv.stops when evaluator.decide last ran the test.
 	stops int64
 }
@@ -37,10 +38,24 @@ func (s *testSource) behavior(test string) *behavior {
 }
 
 // isContended reports whether other tests may be the reason that the test t behaves differently from
-// launch to launch: it did not pass at first, but then did with nothing else running, here or in the
-// coverage measurement (coverage.Map.Retried).
+// launch to launch: it did not pass at first, but then did with nothing else running, here, in the
+// coverage measurement (coverage.Map.Retried), or in the previous run (wasUnchecked).
 func (s *testSource) isContended(t string) bool {
-	return s.behavior(t).discarded > 0 || slices.Contains(s.cov.Retried, t)
+	b := s.behavior(t)
+	return b.discarded > 0 || b.wasUnchecked || slices.Contains(s.cov.Retried, t)
+}
+
+// markUnchecked notes that the passes of tests (in the form used in Tests) with the mutant r could
+// not be checked in the previous run (cache.Entry.Unchecked). Without this, a test that happens not
+// to fail in this run would not be known to be contended, and its passes would count.
+func (r *MutantResult) markUnchecked(tests []string) {
+	for _, u := range r.units {
+		for _, t := range u.cands {
+			if slices.Contains(tests, u.src.testName(r.PkgPath, t)) {
+				u.src.behavior(t).wasUnchecked = true
+			}
+		}
+	}
 }
 
 // contentionWarnings returns the warnings about the tests of s that did not do the same in every

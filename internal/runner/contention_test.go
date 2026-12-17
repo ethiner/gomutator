@@ -545,60 +545,81 @@ func TestRunRecheckSettled(t *testing.T) {
 // by the next run, as the warning says. Only TestB covers Pos. While another test is running, it can
 // fail for no reason or pass although it would detect the mutant. The results that do not depend on
 // it, or that it has settled, are reused.
+//
+// The next run knows from the start that TestB behaves like this. It does not have to fail again for
+// its passes to be checked, which matters because the mutant for which it failed in the first run is
+// settled and is not evaluated again.
 func TestRunUncheckedReuse(t *testing.T) {
-	parallelRun(t)
-	c := newFakeEnv(t, contendedModule, map[string][]*fakeTest{contendedPkg: {
-		{name: "TestB", covers: []string{"Pos"}, crowdFails: true, crowdPasses: true, survive: []string{"Pos >→>="}},
-		{name: "TestC", covers: []string{"Neg"}, weak: true},
-	}})
-	c.f.crowd = true
-	cfg := c.config()
-	cfg.Parallel, cfg.recheckFloor = 6, -time.Hour
-	rep, got := c.runConfig(cfg)
-	missed := 0
-	for name, r := range byName(got) {
-		if strings.HasPrefix(name, "Pos ") && name != "Pos >→>=" && r.Status == Survived {
-			missed++
-		}
+	type step struct {
+		parallel int
+		noTime   bool // there is no time to run TestB again
 	}
-	if missed == 0 || len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[len(rep.Warnings)-1], "would have taken too long: TestB") {
-		t.Fatalf("first run: missed %d mutants, warnings %q; want at least 1, and a warning about TestB", missed, rep.Warnings)
-	}
-	cfg.Parallel = 1
-	rep, got = c.runConfig(cfg)
-	for name, r := range byName(got) {
-		want := Survived
-		if strings.HasPrefix(name, "Pos ") && name != "Pos >→>=" {
-			want = Killed
+	for _, steps := range [][]step{
+		{{6, true}, {1, false}},
+		{{6, true}, {6, false}},
+		{{6, true}, {6, true}, {6, false}},
+	} {
+		for _, noInf := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%v no infection %v", steps, noInf), func(t *testing.T) {
+				parallelRun(t)
+				c := newFakeEnv(t, contendedModule, map[string][]*fakeTest{contendedPkg: {
+					{name: "TestB", covers: []string{"Pos"}, crowdFails: true, crowdPasses: true, survive: []string{"Pos >→>="}},
+					{name: "TestC", covers: []string{"Neg"}, weak: true},
+				}})
+				c.f.crowd = true
+				missed := 0
+				for i, st := range steps {
+					cfg := c.config()
+					cfg.Parallel, cfg.NoInfection = st.parallel, noInf
+					if st.noTime {
+						cfg.recheckFloor = -time.Hour
+					}
+					rep, got := c.runConfig(cfg)
+					if i > 0 && (rep.Reused < 5 || rep.Reused > 10-missed) {
+						t.Errorf("run %d: %d results reused, want at least those of Neg (5) and at most %d", i+1, rep.Reused, 10-missed)
+					}
+					missed = 0
+					for name, r := range byName(got) {
+						want := Survived
+						if strings.HasPrefix(name, "Pos ") && name != "Pos >→>=" {
+							want = Killed
+						}
+						if st.noTime && want == Killed && r.Status == Survived {
+							missed++
+						} else if r.Status != want {
+							t.Errorf("run %d: %s: %s (reused %v), want %s", i+1, name, r.Status, r.Reused, want)
+						}
+					}
+					if !st.noTime {
+						continue
+					}
+					if missed == 0 || len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[len(rep.Warnings)-1], "would have taken too long: TestB") {
+						t.Fatalf("run %d: missed %d mutants, warnings %q; want at least 1, and a warning about TestB", i+1, missed, rep.Warnings)
+					}
+				}
+			})
 		}
-		if r.Status != want {
-			t.Errorf("second run, one at a time: %s: %s (reused %v), want %s", name, r.Status, r.Reused, want)
-		}
-	}
-	if rep.Reused < 5 || rep.Reused > 10-missed {
-		t.Errorf("second run, one at a time: %d results reused, want at least those of Neg (5) and at most %d", rep.Reused, 10-missed)
 	}
 }
 
-// TestSaveSnapshotUnchecked checks that a mutant that survived tests that may have passed only
-// because of others gets no entry, also if only some of the mutants of the package were evaluated and
-// there is an entry from an earlier run. If another test source then detected the mutant, the verdict
-// is saved as usual.
+// TestSaveSnapshotUnchecked checks that the entry of a mutant that survived tests that may have
+// passed only because of others names these tests, so that it is not reused, whether all or only some
+// of the mutants of the package were evaluated. If another test source then detected the mutant, the
+// verdict is saved as usual.
 func TestSaveSnapshotUnchecked(t *testing.T) {
-	result := func(key string, st Status, unchecked bool) MutantResult {
+	result := func(key string, st Status, unchecked ...string) MutantResult {
 		return MutantResult{Mutant: instrument.Mutant{Key: key, PkgPath: "p"}, Status: st, unchecked: unchecked}
 	}
-	results := []MutantResult{result("checked", Survived, false), result("unchecked", Survived, true), result("killed", Killed, true)}
+	results := []MutantResult{result("checked", Survived), result("unchecked", Survived, "TestA"), result("killed", Killed, "TestA")}
 	for _, partial := range []bool{false, true} {
 		snap := cache.New("")
-		snap.Packages["p"] = &cache.Package{Mutants: map[string]cache.Entry{"unchecked": {Fingerprint: "old"}, "other": {Fingerprint: "old"}}}
+		snap.Packages["p"] = &cache.Package{Mutants: map[string]cache.Entry{"unchecked": {Fingerprint: "old"}}}
 		saveSnapshot(snap, results, nil, map[string]string{"p": "new"}, map[string]bool{"p": partial}, nil)
-		want := []string{"checked", "killed"}
-		if partial {
-			want = append(want, "other")
-		}
-		if got := slices.Sorted(maps.Keys(snap.Packages["p"].Mutants)); !slices.Equal(got, want) {
-			t.Errorf("only some mutants evaluated %v: entries %q, want %q", partial, got, want)
+		for key, want := range map[string]bool{"checked": true, "unchecked": false, "killed": true} {
+			e := snap.Packages["p"].Mutants[key]
+			if got := e.ReusableIn(false) && e.ReusableIn(true); got != want || e.Fingerprint != "new" {
+				t.Errorf("only some mutants evaluated %v: entry of %s: %+v, reusable %v, want %v", partial, key, e, got, want)
+			}
 		}
 	}
 }

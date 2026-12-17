@@ -675,7 +675,8 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			// A unit that becomes together only because of a test that fails its alone check is not
 			// known at this point, so such an entry may be evaluated again instead of being used (this
 			// only runs more than necessary).
-			if ent, ok := pr.prev.Mutants[m.Key]; ok && ent.ReusableIn(e.cfg.NoInfection) && ent.Reusable(cachePlan(&r, pr.testHashes, e.cfg.Timeout)) {
+			ent, ok := pr.prev.Mutants[m.Key]
+			if ok && ent.ReusableIn(e.cfg.NoInfection) && ent.Reusable(cachePlan(&r, pr.testHashes, e.cfg.Timeout)) {
 				if st, ok := statusFromString(ent.Status); ok {
 					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
 					r.limit, r.defaultLimit, r.took, r.cpu = ent.Limit, ent.DefaultLimit, ent.Took, ent.CPU
@@ -685,6 +686,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 					continue
 				}
 			}
+			r.markUnchecked(ent.Unchecked)
 		}
 		results[i] = r
 		toRun = append(toRun, i)
@@ -1023,9 +1025,6 @@ func subset(m map[string]string, keys []string) map[string]string {
 // stage 2, once the test source is fixed, the set of covering tests changes, so the mutants are run
 // again.
 //
-// A mutant that survived tests that may have passed only because of others (MutantResult.unchecked)
-// gets no entry. The next run evaluates it again.
-//
 // The entries of packages in partial (only some of the mutants were evaluated, because of --since)
 // are merged into the previous entries by key. The entries of mutants that were not evaluated keep
 // their old package hash, so the next run that includes them does not qualify for stage 1 and
@@ -1036,14 +1035,10 @@ func subset(m map[string]string, keys []string) map[string]string {
 // change would print them in stage 1, and its warnings would differ from those of this run, so they
 // are kept separately.
 func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, partial, unstamped map[string]bool) {
-	byPkg, unchecked := map[string]map[string]cache.Entry{}, map[string][]string{}
+	byPkg := map[string]map[string]cache.Entry{}
 	for _, r := range results {
 		if byPkg[r.PkgPath] == nil {
 			byPkg[r.PkgPath] = map[string]cache.Entry{}
-		}
-		if r.Status == Survived && r.unchecked {
-			unchecked[r.PkgPath] = append(unchecked[r.PkgPath], r.Key)
-			continue
 		}
 		e := cache.Entry{
 			// Both the results evaluated this time and the results revalidated and reused this time
@@ -1060,6 +1055,9 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 			Uninfected:  r.Uninfected,
 			NoInfection: r.noInfection && r.Status == Survived,
 			Together:    r.together,
+		}
+		if r.Status == Survived {
+			e.Unchecked = r.unchecked
 		}
 		if r.Status == Timeout {
 			// A reused Timeout also inherits the limit of its previous entry (if it were set to 0,
@@ -1087,9 +1085,6 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 			}
 			for k, e := range entries {
 				merged[k] = e
-			}
-			for _, k := range unchecked[pkg] {
-				delete(merged, k)
 			}
 			snap.Packages[pkg] = &cache.Package{Mutants: merged, Warnings: warnings[pkg], Kept: kept}
 			continue

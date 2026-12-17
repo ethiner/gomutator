@@ -92,10 +92,10 @@ type MutantResult struct {
 	// noInfection means that the mutant was evaluated in a run that does not select by infection
 	// (Config.NoInfection) (saved to the cache for Survived).
 	noInfection bool
-	// unchecked means, for Survived, that the verdict rests on passes of contended tests that other
-	// tests may have caused, because making them again would have taken too long
-	// (evaluator.recheck). Such a verdict is not saved to the cache.
-	unchecked bool
+	// unchecked holds, for Survived, the contended tests (in the same form as in Tests) whose passes
+	// other tests may have caused, because making them again would have taken too long
+	// (evaluator.recheck). Such a verdict is not reused (cache.Entry.Unchecked).
+	unchecked []string
 	// together holds the paths of the test sources for which running all their tests together in one
 	// process is part of the evaluation (runUnit.together). It is empty if the mutant was Killed by a
 	// test that was run alone (saved to the cache, cache.Entry.Together).

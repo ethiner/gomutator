@@ -29,6 +29,8 @@
 //     anything
 //   - Survived from a run that does not select by infection (--no-infection; Entry.NoInfection):
 //     not used in a run that selects by infection (so that the mark is shown)
+//   - Survived although some tests may have passed only because of other tests that were running
+//     (Entry.Unchecked): not used in either stage
 //   - Verdicts narrowed by infection (Entry.Narrowed; Killed, Survived, Timeout): not used in
 //     either stage in a run that does not select by infection (--no-infection; checked by the
 //     caller, internal/runner). In a run that selects by infection, they are used under the same

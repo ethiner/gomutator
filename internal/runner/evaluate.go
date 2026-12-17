@@ -255,8 +255,8 @@ func (v *evaluator) decide(ctx context.Context, e *evaluation, test string, odd 
 // This runs one test binary at a time, so it stops being worth it for slow tests that cover many
 // mutants. The tests are taken from the shortest to the longest total time of these passes, as long
 // as the total fits into budget. For the rest, a warning says that mutants may have been missed
-// (behavior.unchecked), and these mutants are marked (MutantResult.unchecked), so that their verdicts
-// are not reused.
+// (behavior.unchecked), and the results of these mutants name the tests (MutantResult.unchecked), so
+// that the next run does not reuse them but checks these tests.
 func (v *evaluator) recheck(ctx context.Context, all []*evaluation, budget time.Duration) error {
 	type loudPass struct {
 		e *evaluation
@@ -281,10 +281,10 @@ func (v *evaluator) recheck(ctx context.Context, all []*evaluation, budget time.
 			return cmp.Or(cmp.Compare(cost[a], cost[b]), cmp.Compare(a, b))
 		})
 		if budget -= cost[test]; budget < 0 {
-			for t, ps := range passes {
+			for _, t := range slices.Sorted(maps.Keys(passes)) {
 				v.s.behavior(t).unchecked = true
-				for _, p := range ps {
-					p.e.r.unchecked = true
+				for _, p := range passes[t] {
+					p.e.r.unchecked = append(p.e.r.unchecked, v.s.testName(p.e.r.PkgPath, t))
 				}
 			}
 			return nil

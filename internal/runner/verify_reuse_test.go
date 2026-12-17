@@ -1585,7 +1585,7 @@ func check(steps []vStep, idle bool) map[string]string {
 	}
 	for _, r := range last.run.results {
 		v := verdict{id: r.ID, status: r.Status.String(), tests: r.Tests, killedBy: r.KilledBy, narrowed: r.Narrowed, uninfected: r.Uninfected, fresh: !r.Reused,
-			unchecked: r.unchecked && r.Status == Survived}
+			unchecked: len(r.unchecked) > 0 && r.Status == Survived}
 		if rule, why := backed(last.w, last.c, v, ledger); rule != "" {
 			fail(rule, fmt.Sprintf("reported M%d %s: %s", r.ID, v.status, why))
 		}
@@ -1621,7 +1621,7 @@ func check(steps []vStep, idle bool) map[string]string {
 	// changed.
 	//
 	// The same goes for survivors that could not be checked again.
-	unchecked := func(r MutantResult) bool { return r.unchecked }
+	unchecked := func(r MutantResult) bool { return len(r.unchecked) > 0 && r.Status == Survived }
 	if idle && !(last.c.cross && last.w.brokenA) && !slices.ContainsFunc(steps[0].run.results, unchecked) && len(last.run.execs) > 0 {
 		fail("nothing runs when nothing changes", fmt.Sprintf("%d lines in the ledger although the world and the configuration are the same as in the previous run", len(last.run.execs)))
 	}
