@@ -1115,7 +1115,8 @@ func TestRunBaselineFails(t *testing.T) {
 	}, map[string][]*fakeTest{"example.com/bad": {{name: "TestLess", covers: []string{"Less"}}}})
 	c.f.test("example.com/bad", "TestLess").broken = true
 	_, err := Run(context.Background(), c.config())
-	if err == nil || !strings.Contains(err.Error(), "example.com/bad: the tests fail with no mutant active; fix the tests first: exit status 1") {
+	if err == nil || !strings.Contains(err.Error(), "example.com/bad: the tests fail with no mutant active; fix the tests first (") ||
+		!strings.Contains(err.Error(), "an empty temporary directory of its own") || !strings.Contains(err.Error(), "): exit status 1") {
 		t.Errorf("err = %v, want the error for a failure with no mutant active", err)
 	}
 	if runs := c.f.takeRuns(); len(runs) != 0 || len(c.f.baselines) != 2 {

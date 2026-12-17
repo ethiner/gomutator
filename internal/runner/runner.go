@@ -824,8 +824,9 @@ func Build(ctx context.Context, dir, pkgPath, overlay, out string) (string, erro
 	return buf.String(), nil
 }
 
-// errBaselineFailed means that a test failed with no mutant active.
-var errBaselineFailed = errors.New("the tests fail with no mutant active; fix the tests first")
+// errBaselineFailed means that a test failed with no mutant active. The temporary directory
+// (internal/proctree) is what can make tests fail here that pass with go test.
+var errBaselineFailed = errors.New("the tests fail with no mutant active; fix the tests first (if they pass with go test, note that gomutator gives each launch an empty temporary directory of its own, with a longer path)")
 
 // Baseline runs the tests with no mutant active, checks that they pass, and returns the time taken.
 // args holds the arguments passed to the test binary (all tests if empty).

@@ -253,8 +253,9 @@ Some cases remain:
 - gomutator does not know about other programs, such as a development server that uses the same port.
 - If something that a stopped test left behind outside its temporary directory makes that test or another one fail more than once, mutants evaluated after that are Killed regardless of the mutation. The same goes for something that makes a test wait more than once (Timeout).
 - If a test that fails alone executes code in place of a later test, for example because it fills an entry of a cache first, this can be missed in its coverage when two or more other tests execute that code too. If no other test detects a mutation there, the mutant is reported as Survived.
+- A test that waits for another one without sleeping uses the CPU until its limit, which looks like a loop. Its first timeout counts, even if it only had to wait because both tests were running at once.
 - If a mutation makes a test fail only sometimes, the mutant can survive although the test failed once, because the failure has to happen twice.
-- Tests that keep something in the temporary directory for later runs, such as a downloaded file, have to make it again in each launch. The path of the directory is also about 13 characters longer than without gomutator. If a test then fails because the path of a Unix socket has become too long (the limit is about 100 characters), set `TMPDIR` to a directory with a shorter path, such as `/tmp`.
+- The temporary directory is empty at the start of each launch. Tests that keep something there for later runs, such as a downloaded file, have to make it again each time. A test that reads a file that something else has put there, such as a step in a Makefile or in CI, fails, and gomutator stops because the tests fail with no mutant active. The path of the directory is also about 13 characters longer than without gomutator. If a test then fails because the path of a Unix socket has become too long (the limit is about 100 characters), set `TMPDIR` to a directory with a shorter path, such as `/tmp`.
 
 ### Turning off the selection
 
