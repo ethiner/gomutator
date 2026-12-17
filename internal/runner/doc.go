@@ -60,7 +60,7 @@
 //     on reused verdicts)
 //   - A test failed twice, the second time with nothing else running, either alone or when all tests
 //     were run together: Killed
-//   - All launches passed, or what else they did was discarded: Survived
+//   - All launches passed, or their failures and timeouts were discarded: Survived
 //   - A launch reached its limit (if it hardly used the CPU, twice, the second time with nothing else
 //     running): Timeout (the whole process tree is killed)
 //   - The build fails with the mutant embedded: CompileError (not run, and not part of the score)
