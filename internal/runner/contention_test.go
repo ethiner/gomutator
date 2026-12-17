@@ -284,14 +284,15 @@ func TestRunLitterOtherTest(t *testing.T) {
 
 // TestRunLitterOtherPackage checks that what a stopped test of another package left behind does not
 // count as the second failure either. y.TestSign has already run (for the mutants of a) when b.TestWait
-// is stopped. Its first launch with Pos >→< of b fails for another reason, before it gets to the file
+// is stopped. The last launch of b.TestWait is a stopped one, so nothing has cleaned up when y.TestSign
+// runs next: its first launch with Pos >→< of b fails for another reason, before it gets to the file
 // that b.TestWait left behind, and the second one because of that file.
 func TestRunLitterOtherPackage(t *testing.T) {
 	parallelRun(t)
 	const a, b, y = "example.com/lit/a", "example.com/lit/b", "example.com/lit/y"
 	for _, noInf := range []bool{false, true} {
 		wait := &fakeTest{name: "TestWait", covers: []string{"Pos"}, litters: "test.db", survive: []string{"Pos >→<"}}
-		stop(wait, false, "Pos >→!=")
+		stop(wait, false, "Pos >→<=", "Pos >→>=", "Pos >→==", "Pos >→!=")
 		c := newFakeEnv(t, map[string]string{
 			"go.mod":      "module example.com/lit\n\ngo 1.22\n",
 			"a/a.go":      "package a\n\nfunc Pos(n int) bool { return n > 0 }\n",
@@ -312,11 +313,11 @@ func TestRunLitterOtherPackage(t *testing.T) {
 		}
 		for _, r := range rep.Results {
 			want := Killed
-			switch r.PkgPath + " " + mutantName(r.Mutant) {
-			case b + " Pos >→!=":
-				want = Timeout
-			case b + " Pos >→<":
+			switch {
+			case r.PkgPath == b && mutantName(r.Mutant) == "Pos >→<":
 				want = Survived
+			case r.PkgPath == b:
+				want = Timeout
 			}
 			if r.Status != want {
 				t.Errorf("--no-infection %v: %s %s: %s(%s), want %s", noInf, r.PkgPath, mutantName(r.Mutant), r.Status, r.KilledBy, want)
