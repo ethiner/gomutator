@@ -43,7 +43,7 @@
 //
 // Launches that disturb each other (evaluate.go): tests that use the same fixed port or file, or
 // that depend on timing, can fail, hang, or pass because of another test that is running, and a
-// launch that was stopped can leave something behind that makes the next one fail. So a failure, or
+// launch that was stopped can leave something behind that makes a later one fail. So a failure, or
 // a launch that reaches its limit almost without using the CPU, counts only if it happens again
 // with nothing else running, and is discarded if the test passes confirmRuns times instead
 // (evaluator.decide). This is the same at any parallelism. The passes of such a test (behavior)

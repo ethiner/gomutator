@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
@@ -322,6 +323,9 @@ type runEnv struct {
 	b        *builder
 	tc       toolchain
 	patterns []string // patterns used for loading (Config.Patterns; ./... if empty)
+	// stops counts the launches with a mutant active, of all test sources, that were stopped at their
+	// limit, so that they may have left something behind (evaluator.decide).
+	stops atomic.Int64
 }
 
 // measure builds the coverage binary of the test source s and runs its tests one at a time to

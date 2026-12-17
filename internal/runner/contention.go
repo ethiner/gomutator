@@ -19,9 +19,8 @@ type behavior struct {
 	// unchecked means that some passes of the test while other tests were running were too
 	// expensive to make again (evaluator.recheck).
 	unchecked bool
-	// stopped means that the last launch of the test with a mutant active was stopped at its limit,
-	// so that it may have left something behind (evaluator.decide).
-	stopped bool
+	// stops is the value of runEnv.stops when evaluator.decide last ran the test.
+	stops int64
 }
 
 // behavior returns the behavior of test (or of all tests together if test is empty).

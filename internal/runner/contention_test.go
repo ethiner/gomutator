@@ -212,29 +212,115 @@ func TestRunContendedWait(t *testing.T) {
 // left something behind that makes the next launch of the test fail, whatever the mutation. This
 // happens with nothing else running too. TestA waits with three mutants of Pos, one after the
 // other, each time when the failure of another mutant is about to be confirmed. TestD fails alone
-// and does the same in the launches that run all tests together.
+// and does the same in the launches that run all tests together. It makes no difference whether the
+// tests wait or use the CPU until they are stopped.
 func TestRunLitter(t *testing.T) {
-	parallelRun(t)
-	waits := func(fn string, ops ...string) map[string]string {
-		script := map[string]string{}
-		for _, op := range ops {
-			script[fn+" "+op] = strings.Repeat("S", 20)
-		}
-		return script
+	for _, loops := range []bool{false, true} {
+		t.Run(fmt.Sprintf("loops %v", loops), func(t *testing.T) {
+			parallelRun(t)
+			got := sameAtAnyParallelism(t, func() map[string][]*fakeTest {
+				a := &fakeTest{name: "TestA", covers: []string{"Pos"}, survive: []string{"Pos >→<", "Pos >→>="}, litters: "a.db"}
+				d := &fakeTest{name: "TestD", covers: []string{"Neg"}, alone: true, survive: []string{"Neg <→>", "Neg <→>="}, litters: "d.db"}
+				stop(a, loops, "Pos >→<=", "Pos >→==", "Pos >→!=")
+				stop(d, loops, "Neg <→<=", "Neg <→==", "Neg <→!=")
+				return map[string][]*fakeTest{contendedPkg: {a, d}}
+			})
+			for m, v := range got {
+				want := "Timeout()"
+				if slices.Contains([]string{"Pos >→<", "Pos >→>=", "Neg <→>", "Neg <→>="}, m) {
+					want = "Survived()"
+				}
+				if v != want {
+					t.Errorf("%s: %s, want %s", m, v, want)
+				}
+			}
+		})
 	}
-	got := sameAtAnyParallelism(t, func() map[string][]*fakeTest {
-		return map[string][]*fakeTest{contendedPkg: {
-			{name: "TestA", covers: []string{"Pos"}, survive: []string{"Pos >→<", "Pos >→>="}, litters: true, script: waits("Pos", ">→<=", ">→==", ">→!=")},
-			{name: "TestD", covers: []string{"Neg"}, alone: true, survive: []string{"Neg <→>", "Neg <→>="}, litters: true, script: waits("Neg", "<→<=", "<→==", "<→!=")},
-		}}
-	})
-	for m, v := range got {
-		want := "Timeout()"
-		if slices.Contains([]string{"Pos >→<", "Pos >→>=", "Neg <→>", "Neg <→>="}, m) {
-			want = "Survived()"
+}
+
+// stop makes every launch of t with one of the mutants run until its limit, using the CPU if loops is
+// set.
+func stop(t *fakeTest, loops bool, mutants ...string) {
+	if loops {
+		t.hang = mutants
+		return
+	}
+	t.script = map[string]string{}
+	for _, m := range mutants {
+		t.script[m] = strings.Repeat("S", 20)
+	}
+}
+
+// TestRunLitterOtherTest checks that a mutant is not Killed only because launches of another test that
+// were stopped left something behind twice: once before the first launch of TestB, and once before
+// its failure is confirmed. TestB detects only Neg <→!=.
+func TestRunLitterOtherTest(t *testing.T) {
+	for _, loops := range []bool{false, true} {
+		t.Run(fmt.Sprintf("loops %v", loops), func(t *testing.T) {
+			parallelRun(t)
+			got := sameAtAnyParallelism(t, func() map[string][]*fakeTest {
+				a := &fakeTest{name: "TestA", covers: []string{"Pos"}, litters: "test.db"}
+				stop(a, loops, "Pos >→<", "Pos >→<=", "Pos >→>=", "Pos >→==", "Pos >→!=")
+				return map[string][]*fakeTest{contendedPkg: {
+					a,
+					{name: "TestB", covers: []string{"Neg"}, litters: "test.db", survive: []string{"Neg <→>", "Neg <→<=", "Neg <→>=", "Neg <→=="}},
+				}}
+			})
+			for m, v := range got {
+				want := "Timeout()"
+				switch {
+				case m == "Neg <→!=":
+					want = "Killed(TestB)"
+				case strings.HasPrefix(m, "Neg"):
+					want = "Survived()"
+				}
+				if v != want {
+					t.Errorf("%s: %s, want %s", m, v, want)
+				}
+			}
+		})
+	}
+}
+
+// TestRunLitterOtherPackage checks that what a stopped test of another package left behind does not
+// count as the second failure either. y.TestSign has already run (for the mutants of a) when b.TestWait
+// is stopped. Its first launch with Pos >→< of b fails for another reason, before it gets to the file
+// that b.TestWait left behind, and the second one because of that file.
+func TestRunLitterOtherPackage(t *testing.T) {
+	parallelRun(t)
+	const a, b, y = "example.com/lit/a", "example.com/lit/b", "example.com/lit/y"
+	for _, noInf := range []bool{false, true} {
+		wait := &fakeTest{name: "TestWait", covers: []string{"Pos"}, litters: "test.db", survive: []string{"Pos >→<"}}
+		stop(wait, false, "Pos >→!=")
+		c := newFakeEnv(t, map[string]string{
+			"go.mod":      "module example.com/lit\n\ngo 1.22\n",
+			"a/a.go":      "package a\n\nfunc Pos(n int) bool { return n > 0 }\n",
+			"b/b.go":      "package b\n\nfunc Pos(n int) bool { return n > 0 }\n",
+			"b/b_test.go": "package b\n\nimport \"testing\"\n\nfunc TestWait(t *testing.T) {}\n",
+			"y/y_test.go": "package y\n\nimport (\n\t\"testing\"\n\n\t\"example.com/lit/a\"\n\t\"example.com/lit/b\"\n)\n\nfunc TestSign(t *testing.T) { _, _ = a.Pos, b.Pos }\n",
+		}, map[string][]*fakeTest{
+			b: {wait},
+			y: {{name: "TestSign", covers: []string{a + ".Pos", b + ".Pos"}, litters: "test.db", survive: []string{b + ".Pos >→<"}, script: map[string]string{b + ".Pos >→<": "X"}}},
+		})
+		c.cacheDir = ""
+		c.f.list = memoList(realToolchain{}.listDeps)
+		cfg := c.config("./...")
+		cfg.CrossPackage, cfg.NoInfection, cfg.Parallel = true, noInf, 1
+		rep, _ := c.runConfig(cfg)
+		if len(rep.Results) != 10 {
+			t.Errorf("--no-infection %v: %d mutants, want 10", noInf, len(rep.Results))
 		}
-		if v != want {
-			t.Errorf("%s: %s, want %s", m, v, want)
+		for _, r := range rep.Results {
+			want := Killed
+			switch r.PkgPath + " " + mutantName(r.Mutant) {
+			case b + " Pos >→!=":
+				want = Timeout
+			case b + " Pos >→<":
+				want = Survived
+			}
+			if r.Status != want {
+				t.Errorf("--no-infection %v: %s %s: %s(%s), want %s", noInf, r.PkgPath, mutantName(r.Mutant), r.Status, r.KilledBy, want)
+			}
 		}
 	}
 }
@@ -246,14 +332,15 @@ func TestRunLitter(t *testing.T) {
 func TestRunLitterBaseline(t *testing.T) {
 	parallelRun(t)
 	const x, y = "example.com/lit/x", "example.com/lit/y"
+	sign := &fakeTest{name: "TestSign", covers: []string{"Same", x + ".Pos"}, litters: "test.db",
+		survive: []string{x + ".Pos >→<", x + ".Pos >→<=", x + ".Pos >→>=", x + ".Pos >→=="}}
+	stop(sign, false, x+".Pos >→!=")
 	c := newFakeEnv(t, map[string]string{
 		"go.mod":      "module example.com/lit\n\ngo 1.22\n",
 		"x/x.go":      "package x\n\nfunc Pos(n int) bool { return n > 0 }\n",
 		"y/y.go":      "package y\n\nimport \"example.com/lit/x\"\n\nfunc Same(a, b int) bool { return x.Pos(a) == x.Pos(b) }\n",
 		"y/y_test.go": "package y\n\nimport \"testing\"\n\nfunc TestSign(t *testing.T) {}\n",
-	}, map[string][]*fakeTest{y: {
-		{name: "TestSign", covers: []string{"Same", x + ".Pos"}, litters: true, script: map[string]string{x + ".Pos >→!=": "SS"}},
-	}})
+	}, map[string][]*fakeTest{y: {sign}})
 	c.f.list = memoList(realToolchain{}.listDeps)
 	cfg := c.config("./...")
 	cfg.CrossPackage = true
@@ -263,8 +350,11 @@ func TestRunLitterBaseline(t *testing.T) {
 	}
 	for _, r := range rep.Results {
 		want := Killed
-		if mutantName(r.Mutant) == "Pos >→!=" {
+		switch {
+		case mutantName(r.Mutant) == "Pos >→!=":
 			want = Timeout
+		case r.PkgPath == x:
+			want = Survived
 		}
 		if r.Status != want {
 			t.Errorf("%s: %s, want %s", mutantName(r.Mutant), r.Status, want)

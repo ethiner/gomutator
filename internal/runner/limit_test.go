@@ -67,7 +67,8 @@ func TestRunLimitPerLaunch(t *testing.T) {
 	for name, want := range map[string]string{
 		"F >→>=": "[TestFast=8s TestSlow=35s]",
 		"F >→<":  "[TestFast=8s TestSlow=35s]",
-		"F >→<=": "[TestFast=8s]",
+		// The first failure after a launch was stopped (F >→<) does not count, so there is another one.
+		"F >→<=": "[TestFast=8s TestFast=8s]",
 	} {
 		if l := fmt.Sprint(c.f.launchLimits(name)); l != want {
 			t.Errorf("%s: launches and limits %s, want %s (3 times the time of one test, plus 5 seconds)", name, l, want)

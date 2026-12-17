@@ -74,6 +74,9 @@ type fakeToolchain struct {
 	// onCover, if not nil, is called at the start of each coverage build, with its package.
 	onCover func(ctx context.Context, pkg string)
 
+	// litter holds what stopped launches have left behind (fakeTest.litters).
+	litter map[string]bool
+
 	bins     map[string]string   // switch binary path → package path
 	wrapped  map[string]bool     // switch binary path → whether it was built with an overlay that wraps map ranges
 	covPkgs  map[string]string   // coverage binary path → package path
@@ -180,14 +183,14 @@ type fakeTest struct {
 	// limit without using the CPU in such a launch with a mutant active (a test that waits for a
 	// request that reached the server of the other launch).
 	crowdFails, crowdPasses, crowdWaits bool
-	// litters makes each launch of the test that is stopped at its limit leave something behind, such
-	// as a file: the next launch that runs the test, with any mutant or none, fails and cleans up.
-	// It stands in for a test that cleans up at its end.
-	litters  bool
-	littered bool // something is left behind now
+	// litters, if not empty, names something outside the temporary directory, such as a file, that the
+	// test creates at its start and removes at its end. A launch that is stopped at its limit leaves it
+	// behind. The next launch that runs a test with the same name here, of this package or another one,
+	// with any mutant or none, fails and cleans up.
+	litters string
 	// script gives, for a mutant, what the test does in the first launches with it, one letter for
-	// each: P (passes), F (fails), or S (waits until the limit without using the CPU). After that, the
-	// test behaves as configured.
+	// each: P (passes), F (fails), X (fails before it gets to what litters names), or S (waits until
+	// the limit without using the CPU). After that, the test behaves as configured.
 	script map[string]string
 	// failName, if not empty, is the first "--- FAIL:" name in the output when this test fails (the
 	// case where the output of go test from a child process started by the test is mixed in).
@@ -644,7 +647,7 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 			took = max(took, sum)
 		}
 		for _, t := range selected {
-			if t.takeLitter() || t.broken || t.baselineBroken || (t.soloBroken || t.alone) && len(selected) == 1 || t.after != "" && ran[t.after] || t.failsIfDirty && dirty ||
+			if f.takeLitter(t) || t.broken || t.baselineBroken || (t.soloBroken || t.alone) && len(selected) == 1 || t.after != "" && ran[t.after] || t.failsIfDirty && dirty ||
 				t.wrapBroken && f.wrapped[bin] || t.crowdFails && crowded {
 				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)%w", errBaselineFailed, t.name, fakeExit{})
 			}
@@ -743,7 +746,7 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 		if t.name != test {
 			continue
 		}
-		if t.takeLitter() || t.recordFail || t.broken || t.alone || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == pass || t.wrapBroken && f.wrapped[bin] ||
+		if f.takeLitter(t) || t.recordFail || t.broken || t.alone || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == pass || t.wrapBroken && f.wrapped[bin] ||
 			t.crowdFails && crowded {
 			return nil, t.recordTime(), nil
 		}
@@ -759,10 +762,20 @@ func mutantName(m instrument.Mutant) string {
 
 // takeLitter reports whether something that an earlier launch left behind makes this launch of t fail,
 // and cleans it up.
-func (t *fakeTest) takeLitter() bool {
-	l := t.littered
-	t.littered = false
+func (f *fakeToolchain) takeLitter(t *fakeTest) bool {
+	l := f.litter[t.litters]
+	delete(f.litter, t.litters)
 	return l
+}
+
+// stopped records what t leaves behind when a launch is stopped while it runs.
+func (f *fakeToolchain) stopped(t *fakeTest) {
+	if t.litters != "" {
+		if f.litter == nil {
+			f.litter = map[string]bool{}
+		}
+		f.litter[t.litters] = true
+	}
 }
 
 // coversFunc reports whether test t of test source src covers function fn of package pkg.
@@ -854,14 +867,15 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 		}
 		calls := src + " " + t.name + " " + name
 		f.mutantCalls[calls]++
-		littered := t.takeLitter()
-		switch n, script := f.mutantCalls[calls], t.script[name]; {
+		n, script := f.mutantCalls[calls], t.script[name]
+		littered := (n > len(script) || script[n-1] != 'X') && f.takeLitter(t)
+		switch {
 		case littered: // below
 		case n <= len(script) && script[n-1] == 'S', n > len(script) && crowded && t.crowdWaits:
-			t.littered = t.litters
+			f.stopped(t)
 			return launchResult{status: Timeout, took: timeout}, nil
 		case n <= len(script):
-			v = map[byte]fakeVerdict{'P': fakePass, 'F': fakeFail}[script[n-1]]
+			v = map[byte]fakeVerdict{'P': fakePass, 'F': fakeFail, 'X': fakeFail}[script[n-1]]
 		case crowded && t.crowdPasses && v == fakeFail:
 			v = fakePass
 		case crowded && t.crowdFails:
@@ -877,7 +891,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument
 		dirty = (dirty || t.dirties || slices.Contains(t.dirtiesUnder, name)) && !t.cleans
 		switch v {
 		case fakeHang:
-			t.littered = t.litters
+			f.stopped(t)
 			return launchResult{status: Timeout, took: timeout, cpu: timeout}, nil
 		case fakeFail:
 			if killedBy == "" {

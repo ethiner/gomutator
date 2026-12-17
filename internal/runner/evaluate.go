@@ -6,11 +6,11 @@ package runner
 // Test binaries that run at the same time can disturb each other: tests that use the same fixed port
 // or file fail, wait for each other, or pass because they reach the server that another one has
 // started, and tests that depend on timing fail under load. A launch that was stopped at its limit
-// can also leave something behind that makes the next launch of the test fail, even if launches
-// never overlap. None of this has anything to do with the mutation. So a launch that fails, or that
-// waits until its limit, only makes a mutant a suspect, at any parallelism. The verdict comes from
-// launches that have the machine to themselves, as far as this run is concerned (quiet launches).
-// The rules are all in decide.
+// can also leave something behind that makes a later launch fail, of the same test or of another one,
+// even if launches never overlap. None of this has anything to do with the mutation. So a launch that
+// fails, or that waits until its limit, only makes a mutant a suspect, at any parallelism. The
+// verdict comes from launches that have the machine to themselves, as far as this run is concerned
+// (quiet launches). The rules are all in decide.
 
 import (
 	"cmp"
@@ -148,15 +148,14 @@ func (env *runEnv) runMutants(ctx context.Context, s *testSource, results []Muta
 		if err != nil {
 			return 0, err
 		}
-		for _, e := range todo {
-			if e.odd == Timeout || e.r.Status == Timeout {
-				s.behavior(e.next()).stopped = true
-			}
-		}
-		var next []*evaluation
-		for _, e := range todo {
-			if e.odd != Survived {
-				if err := v.decide(ctx, e, e.next(), e.odd); err != nil {
+		// Launches that waited come first. They are stopped again now, and each time, the next failure
+		// of every other test no longer counts, which costs another launch (decide).
+		for _, odd := range []Status{Timeout, Killed} {
+			for _, e := range todo {
+				if e.odd != odd {
+					continue
+				}
+				if err := v.decide(ctx, e, e.next(), odd); err != nil {
 					return 0, err
 				}
 				if e.r.Status == Survived {
@@ -164,11 +163,8 @@ func (env *runEnv) runMutants(ctx context.Context, s *testSource, results []Muta
 				}
 				settled(e)
 			}
-			if !e.done() {
-				next = append(next, e)
-			}
 		}
-		todo = next
+		todo = slices.DeleteFunc(slices.Clone(todo), (*evaluation).done)
 	}
 	if err := v.recheck(ctx, all, cmp.Or(env.cfg.recheckFloor, recheckFloor)+time.Since(start)/recheckShare); err != nil {
 		return 0, err
@@ -213,8 +209,10 @@ func (v *evaluator) advance(ctx context.Context, e *evaluation, quiet bool) erro
 //   - A launch that loops until its limit (launch.loops) detects the mutant.
 //   - A launch that fails, or that waits until its limit, detects the mutant if an earlier launch has
 //     done the same.
-//   - However, a failure right after a launch of the same test was stopped does not count. The stopped
-//     launch could not clean up, and what it left behind may be the reason.
+//   - However, a failure does not count if any launch has been stopped since the last time that
+//     decide ran the test. That launch could not clean up, and what it left behind may be the reason,
+//     even if it ran another test, or one of another package. One such failure is assumed to be
+//     enough: the test that failed is expected to have cleaned up.
 //   - Otherwise, the test does not detect the mutant once it has passed: confirmRuns times since the
 //     last launch that did not pass, or once if there was none. If there was one, the test is
 //     remembered as contended.
@@ -223,12 +221,13 @@ func (v *evaluator) decide(ctx context.Context, e *evaluation, test string, odd 
 	seen := map[Status]bool{odd: true}
 	suspect := odd != Survived
 	for passes := 0; passes == 0 || suspect && passes < confirmRuns; {
+		stops := v.env.stops.Load()
 		l, err := v.launch(ctx, e, test)
 		if err != nil {
 			return err
 		}
-		littered := b.stopped
-		b.stopped = l.status == Timeout
+		littered := b.stops != stops
+		b.stops = stops
 		switch {
 		case l.status == Survived:
 			passes++
@@ -310,6 +309,9 @@ func (v *evaluator) launch(ctx context.Context, e *evaluation, test string) (lau
 	l := launch{test: test, limit: cmp.Or(v.env.cfg.Timeout, def), def: def}
 	var err error
 	l.launchResult, err = v.env.tc.runMutant(ctx, v.s.bin, v.s.dir, e.r.Mutant, args, l.limit)
+	if l.status == Timeout {
+		v.env.stops.Add(1)
+	}
 	return l, err
 }
 
