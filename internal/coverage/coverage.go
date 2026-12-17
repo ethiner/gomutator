@@ -95,7 +95,8 @@ type Map struct {
 	// Failed holds the tests that failed when run alone, both in the measurement and in the retry
 	// after it (in the order of Measure). They may depend on other tests, so running them alone says
 	// nothing about a mutant. Their coverage is what they cover when all tests run together, as far
-	// as it can be told (failedBlocks). If in doubt, it is too large rather than too small.
+	// as it can be told. If in doubt, it is too large rather than too small, except for one case
+	// (failedBlocks).
 	Failed []string
 	// Retried holds the tests that failed in the measurement but passed when run alone once more
 	// after it (in the order of Measure). Their coverage and times are those of the retry. They are
@@ -395,6 +396,10 @@ func Measure(ctx context.Context, bin, pkgDir, workDir string, env []string, par
 // cover a block if both counts are the same, at least two of the other tests execute it alone, and
 // these counts add up to the one of their run together. If only one of the others executes it, nothing
 // can be told, and the block counts as covered. The caller adds what failed covers when run alone.
+//
+// One case is missed: failed executes a block in place of a later test (it fills an entry of a cache
+// first, or leaves a state in which the later test skips the block), and two or more of the other
+// tests execute the block when run alone. Then all counts fit, as if failed did not cover it.
 //
 // Counts also differ for other reasons, such as timing, and goroutines that run the same block at the
 // same time can lose counts. That only makes the coverage too large, unless two wrong counts happen
