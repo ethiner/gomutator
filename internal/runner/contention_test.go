@@ -604,6 +604,51 @@ func TestRunUncheckedReuse(t *testing.T) {
 	}
 }
 
+// TestRunUncheckedOtherPackage is like TestRunUncheckedReuse, but the test whose passes could not be
+// checked belongs to another package (--cross-package), so its name is saved with the path of that
+// package. The next run knows about it too.
+func TestRunUncheckedOtherPackage(t *testing.T) {
+	parallelRun(t)
+	const a, y = "example.com/unc/a", "example.com/unc/y"
+	for _, noInf := range []bool{false, true} {
+		c := newFakeEnv(t, map[string]string{
+			"go.mod":      "module example.com/unc\n\ngo 1.22\n",
+			"a/a.go":      "package a\n\nfunc Pos(n int) bool { return n > 0 }\n\nfunc Neg(n int) bool { return n < 0 }\n",
+			"y/y_test.go": "package y\n\nimport (\n\t\"testing\"\n\n\t\"example.com/unc/a\"\n)\n\nfunc TestSign(t *testing.T) { _ = a.Pos }\n\nfunc TestOther(t *testing.T) { _ = a.Neg }\n",
+		}, map[string][]*fakeTest{
+			y: {
+				{name: "TestSign", covers: []string{a + ".Pos"}, crowdFails: true, crowdPasses: true, survive: []string{a + ".Pos >→>="}},
+				{name: "TestOther", covers: []string{a + ".Neg"}, weak: true},
+			},
+		})
+		c.f.crowd = true
+		c.f.list = memoList(realToolchain{}.listDeps)
+		cfg := c.config("./...")
+		cfg.CrossPackage, cfg.NoInfection, cfg.Parallel, cfg.recheckFloor = true, noInf, 6, -time.Hour
+		_, got := c.runConfig(cfg)
+		missed := 0
+		for _, r := range got {
+			if r.Status == Survived && slices.Equal(r.unchecked, []string{y + ".TestSign"}) {
+				missed++
+			}
+		}
+		if missed < 2 {
+			t.Fatalf("--no-infection %v: first run: %d mutants unchecked, want at least 2", noInf, missed)
+		}
+		cfg.recheckFloor = 0
+		_, got = c.runConfig(cfg)
+		for name, r := range byName(got) {
+			want := Killed
+			if name == "Pos >→>=" || strings.HasPrefix(name, "Neg ") {
+				want = Survived
+			}
+			if r.Status != want {
+				t.Errorf("--no-infection %v: second run: %s: %s (reused %v), want %s", noInf, name, r.Status, r.Reused, want)
+			}
+		}
+	}
+}
+
 // TestSaveSnapshotUnchecked checks that the entry of a mutant that survived tests that may have
 // passed only because of others names these tests, so that it is not reused, whether all or only some
 // of the mutants of the package were evaluated. If another test source then detected the mutant, the
