@@ -77,7 +77,7 @@
 // time of the baseline run of all tests), plus 5 seconds (testLimit). For a launch that runs all
 // tests together, it is 3 times T plus 5 seconds, with T of that test source (togetherLimit).
 // Config.Timeout (--timeout of the CLI) sets the same value for all launches. The number of
-// launches at once is half the number of CPUs, up to 6 (DefaultParallel). It can be changed with
+// launches at once is the number of CPUs, up to 6 (DefaultParallel). It can be changed with
 // Config.Parallel (--parallel of the CLI).
 //
 // go env and go list -deps -test run at the same time as the packages are loaded. For packages

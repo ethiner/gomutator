@@ -420,11 +420,11 @@ func TestFailWatcher(t *testing.T) {
 	}
 }
 
-// TestDefaultParallel checks that the default parallelism is half the number of CPUs, never above
+// TestDefaultParallel checks that the default parallelism is the number of CPUs, never above
 // MaxDefaultParallel and never below 1. With 0, not a single test binary could be launched.
 func TestDefaultParallel(t *testing.T) {
 	for _, tt := range []struct{ numCPU, want int }{
-		{1, 1}, {2, 1}, {3, 1}, {4, 2}, {8, 4}, {12, 6}, {13, 6}, {20, 6}, {128, 6},
+		{0, 1}, {1, 1}, {2, 2}, {4, 4}, {6, 6}, {7, 6}, {12, 6}, {128, 6},
 	} {
 		if got := DefaultParallel(tt.numCPU); got != tt.want {
 			t.Errorf("DefaultParallel(%d) = %d, want %d", tt.numCPU, got, tt.want)

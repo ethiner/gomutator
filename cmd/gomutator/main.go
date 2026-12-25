@@ -113,7 +113,7 @@ Flags for run:
                        A launch that runs all tests of a package together gets 3 × T + 5 seconds).
                        A mutant that timed out last time is redone if this run's limit is longer
   --parallel <n>       number of test binaries to run at once, both for mutants and for coverage measurement
-                       (default: half the number of CPUs, up to %d; %d on this machine). Packages are processed one by one.
+                       (default: the number of CPUs, up to %d; %d on this machine). Packages are processed one by one.
                        Too many slow the tests down, and mutants that would finish can exceed the limit and become Timeout.
                        Tests that use the same port or file make each other fail, so a test that fails is run again with
                        nothing else running, and only a failure that happens again counts as Killed

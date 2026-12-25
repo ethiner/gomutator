@@ -283,7 +283,7 @@ gomutator run --timeout 30s --parallel 2 ./...
 ```
 
 - `--timeout 30s` sets the same limit for all packages, and `--parallel 2` changes the number of test binaries run at once. They are useful when many mutants never stop (such as those that make the condition of a `for` true) or when the CI machine has few CPUs.
-- By default, half the number of CPUs, up to 6, run at once (`gomutator help` shows the value for your machine). If too many run at once, tests become slower and can exceed the limit, so mutants that would finish become Timeout. The limit is based on a coverage measurement with the same parallelism, but it cannot account for a load that is heavier while running mutants than while measuring. Tests that take 1 to 10 seconds and use several CPU cores are especially prone to this: in the measurement they run next to lighter tests, but when running mutants they run next to each other.
+- By default, as many as there are CPUs, up to 6, run at once (`gomutator help` shows the value for your machine). If too many run at once, tests become slower and can exceed the limit, so mutants that would finish become Timeout. The limit is based on a coverage measurement with the same parallelism, but it cannot account for a load that is heavier while running mutants than while measuring. Tests that take 1 to 10 seconds and use several CPU cores are especially prone to this: in the measurement they run next to lighter tests, but when running mutants they run next to each other.
 - A mutant that timed out last time is evaluated again if this run's limit is longer (so that a Timeout from a run with a short `--timeout` does not stay in later runs).
 
 ### Child processes

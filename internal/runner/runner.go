@@ -337,12 +337,12 @@ func (r *Report) Score() (score float64, detected, scored int) {
 const MaxDefaultParallel = 6
 
 // DefaultParallel returns the number of test binaries to run at once when Config.Parallel is 0:
-// half the number of CPUs numCPU, at most MaxDefaultParallel and at least 1.
+// the number of CPUs numCPU, at most MaxDefaultParallel and at least 1.
 //
-// Running more at once does not make things faster once the CPUs are saturated; it only makes each
-// one slower.
+// Running more at once than there are CPUs hardly makes things faster; it mostly makes each one
+// slower.
 func DefaultParallel(numCPU int) int {
-	return max(1, min(numCPU/2, MaxDefaultParallel))
+	return max(1, min(numCPU, MaxDefaultParallel))
 }
 
 // Run embeds all mutants of the target packages, builds a test binary only once for each package

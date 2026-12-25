@@ -42,7 +42,7 @@ func TestRun(t *testing.T) {
 		{name: "version", args: []string{"version"}, wantCode: 0, wantStdout: version},
 		{name: "help", args: []string{"help"}, wantCode: 0, wantStdout: "Usage:"},
 		{name: "help shows the default parallelism", args: []string{"help"}, wantCode: 0,
-			wantStdout: fmt.Sprintf("half the number of CPUs, up to %d; %d on this machine)", runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()))},
+			wantStdout: fmt.Sprintf("(default: the number of CPUs, up to %d; %d on this machine)", runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()))},
 		{name: "help shows the directive syntax", args: []string{"help"}, wantCode: 0, wantStdout: "//gomutator:ignore <mutator,…|all> <reason>"},
 		{name: "unknown flag for run", args: []string{"run", "-x"}, wantCode: 1, wantStderr: "unknown flag: -x"},
 		{name: "unknown subcommand", args: []string{"nope"}, wantCode: 1, wantStderr: "unknown subcommand: nope"},
