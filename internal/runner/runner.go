@@ -808,7 +808,9 @@ var errBuildFailed = errors.New("build failed")
 func Build(ctx context.Context, dir, pkgPath, overlay, out string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", "test", "-c", "-o", out, "-overlay="+overlay, pkgPath)
 	cmd.Dir = dir
-	cmd.Env = environ(-1)
+	// Without PWD, the go command resolves the symbolic links in dir, and the files that it builds
+	// are then not the ones in overlay.
+	cmd.Env = append(environ(-1), "PWD="+dir)
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -204,5 +205,26 @@ func checkCompileErrors(t *testing.T, rep *Report, got map[string]MutantResult, 
 	}
 	if r := got["7:<→<="]; r.Status != Killed {
 		t.Errorf("7:<→<=: %s, want Killed", r.Status)
+	}
+}
+
+// TestRunSymlinkedDir checks that the mutants are built in when Dir contains a symbolic link (a
+// junction on Windows) and is not the current directory. The temporary directory of macOS is always
+// such a directory.
+func TestRunSymlinkedDir(t *testing.T) {
+	parallelRun(t)
+	if testing.Short() {
+		t.Skip("runs go test -c; skipped with -short")
+	}
+	base := t.TempDir()
+	target, link := filepath.Join(base, "real"), filepath.Join(base, "link")
+	writeModule(t, target, namedBoolModule)
+	linkDir(t, link, target)
+	rep, err := Run(context.Background(), Config{Dir: link, Parallel: testParallel, Mutators: rorOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k, s := rep.Count(Killed), rep.Count(Survived); k != 16 || s != 4 {
+		t.Errorf("Killed %d, Survived %d, want 16 and 4 as without the link", k, s)
 	}
 }

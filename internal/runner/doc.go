@@ -118,6 +118,8 @@
 //     of package variables or case expressions), and that packages without tests are not built
 //   - TestRunNamedBoolDefault, TestRunEquality, and TestRunAllMutatorsTraps: the embedded code
 //     builds, and the mutations behave as derived by hand
+//   - TestRunSymlinkedDir: the go command finds the files of the overlay also when the directory of
+//     the module is behind a symbolic link
 //   - TestRunZeroShadowedType: the offending mutation site is identified from the position of a
 //     real compiler error and excluded
 //   - TestRunLoopsAndAssign: a mutation that never stops is cut off at the limit with a real test
