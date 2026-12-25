@@ -8,6 +8,7 @@ A diff-driven mutation testing tool for Go. Before you start working, read "How 
 - Checks (lint and all tests, the same as CI): `go run ./tools/check`. Run it before you commit.
 - Lint only: `go run ./tools/check -lint`
 - Lint and the tests of some packages: `go run ./tools/check ./internal/runner`
+- Benchmark of two revisions on gin and chi: `go run ./tools/bench` (by hand, not in CI; commit first; takes more than half an hour; on Windows, run it in WSL). To try it: `go run ./tools/bench --targets sample`
 - Sample target: `cd testdata/sample && go test ./...` (a separate module)
 
 ## Rules

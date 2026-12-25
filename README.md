@@ -393,6 +393,24 @@ To apply gomutator to itself, set `GOMUTATOR_TEST_SLOTS=1`. It runs the tests of
 GOMUTATOR_TEST_SLOTS=1 ./gomutator run --since main ./...
 ```
 
+### Benchmark
+
+To see what a change does to the verdicts and to the speed, compare two revisions of gomutator on pinned versions of [gin](https://github.com/gin-gonic/gin) and [chi](https://github.com/go-chi/chi):
+
+```bash
+go run ./tools/bench                                    # HEAD against main; takes more than half an hour
+go run ./tools/bench --base <ref> --head <ref>          # any two revisions
+go run ./tools/bench --runs 3 --cpus 4 --wait-idle 10m  # for more reliable timings (Linux)
+go run ./tools/bench --targets chi --pkg ./middleware   # only some packages of a target
+go run ./tools/bench --targets sample                   # only testdata/sample, to try the command
+```
+
+The report is in Markdown (`--out` also writes it to a file). It lists every mutant whose verdict differs, and compares the number of mutants per verdict, the score, the wall-clock time, the CPU time, and the largest resident set size of a process (the last two not on Windows). Both revisions are built from their commits, so commit your changes first.
+
+This is a manual command. GitHub Actions does not run it, because it takes too long and timings on shared machines are not reliable. On Windows, it refuses to run gin and chi unless you pass `--allow-windows`, because their tests listen on ports and Windows Firewall would show prompts. Use Linux or WSL instead.
+
+### Sample module
+
 The sample module in `testdata/sample` is a separate module, so `./...` above does not include it.
 
 ```bash
@@ -414,6 +432,7 @@ cd testdata/sample && go test ./...
 | `internal/diff` | Selects targets from `git diff` |
 | `internal/report` | Writes text, JSON, and GitHub annotations |
 | `tools/check` | Runs lint and the tests, for local development and GitHub Actions |
+| `tools/bench` | Compares the verdicts and the speed of two revisions on pinned modules, run by hand |
 | `testdata/sample` | Target module for checking how gomutator works |
 
 The package comments (mostly in `doc.go`) explain the design of each package. Start with `internal/runner`.
