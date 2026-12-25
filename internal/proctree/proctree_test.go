@@ -99,10 +99,10 @@ func helper(ctx context.Context, mode, pidFile string) *exec.Cmd {
 }
 
 // runTree runs a child with the given mode through CombinedOutput and returns the output, the
-// error, the elapsed time and the grandchild. If cancelOnReady is true, it cancels the Context once
+// elapsed time, the grandchild and the error. If cancelOnReady is true, it cancels the Context once
 // the grandchild's PID is written (the same path as a timeout). It does not cut off after a fixed
 // time, so even if startup is slow, the child is never killed before the grandchild appears.
-func runTree(t *testing.T, mode string, cancelOnReady bool) (string, error, time.Duration, *proctreetest.Grandchild) {
+func runTree(t *testing.T, mode string, cancelOnReady bool) (string, time.Duration, *proctreetest.Grandchild, error) {
 	t.Helper()
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -116,7 +116,7 @@ func runTree(t *testing.T, mode string, cancelOnReady bool) (string, error, time
 	}
 	start := time.Now()
 	out, err := CombinedOutput(helper(ctx, mode, pidFile))
-	return string(out), err, time.Since(start), g
+	return string(out), time.Since(start), g, err
 }
 
 func TestRunTimeoutStopsGrandchild(t *testing.T) {
@@ -127,7 +127,7 @@ func TestRunTimeoutStopsGrandchild(t *testing.T) {
 			if mode == "nested" && runtime.GOOS != "windows" {
 				t.Skip("process groups do not nest on Unix, so a grandchild that the child put in another group cannot be killed")
 			}
-			out, err, elapsed, g := runTree(t, mode, true)
+			out, elapsed, g, err := runTree(t, mode, true)
 			if err == nil {
 				t.Error("no error although the context was canceled")
 			}
@@ -146,7 +146,7 @@ func TestRunTimeoutStopsGrandchild(t *testing.T) {
 
 func TestRunExitStopsGrandchild(t *testing.T) {
 	t.Parallel()
-	out, err, elapsed, g := runTree(t, "exit", false)
+	out, elapsed, g, err := runTree(t, "exit", false)
 	if err != nil {
 		t.Fatalf("err = %v\n%s", err, out)
 	}

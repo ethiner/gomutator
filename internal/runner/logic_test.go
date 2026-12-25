@@ -457,8 +457,8 @@ func TestRunCacheDepsVariant(t *testing.T) {
 //   - Changing a file that the far code embeds with go:embed (d/unit.txt) makes dd measure coverage
 //     again, the same as changing the far code.
 //
-// go list is real (to find test-only dependencies from the transitive Deps of go list -deps, and
-// go:embed files from EmbedFiles).
+// go list is real (to find test-only dependencies from the transitive Deps of go list -deps, and the
+// files embedded with go:embed from EmbedFiles).
 func TestRunCacheChain(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, chainModule, map[string][]*fakeTest{

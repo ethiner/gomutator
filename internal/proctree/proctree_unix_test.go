@@ -33,7 +33,7 @@ func waitExit(t *testing.T, pid int) {
 // limit.
 func TestRunEscapedGrandchild(t *testing.T) {
 	t.Parallel()
-	out, err, elapsed, g := runTree(t, "escape", false)
+	out, elapsed, g, err := runTree(t, "escape", false)
 	if err != nil {
 		t.Fatalf("err = %v\n%s", err, out)
 	}

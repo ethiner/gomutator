@@ -49,8 +49,10 @@ var (
 	posType     = reflect.TypeOf(token.Pos(0))
 	commentType = reflect.TypeOf((*ast.CommentGroup)(nil))
 	commentsTyp = reflect.TypeOf([]*ast.CommentGroup(nil))
-	objectType  = reflect.TypeOf((*ast.Object)(nil))
-	scopeType   = reflect.TypeOf((*ast.Scope)(nil))
+	//lint:ignore SA1019 fields of the deprecated types are still in the syntax tree and must be left out
+	objectType = reflect.TypeOf((*ast.Object)(nil))
+	//lint:ignore SA1019 the same as objectType
+	scopeType = reflect.TypeOf((*ast.Scope)(nil))
 )
 
 func writeValue(w io.Writer, v reflect.Value) {

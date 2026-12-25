@@ -249,7 +249,7 @@ func Hello(name string) string {
 		return out
 	}
 
-	rep, first := run(mutators.DefaultSkipCalls)
+	_, first := run(mutators.DefaultSkipCalls)
 	if l, s := stmts(first), skipped(first); !slices.Equal(l, []int{9}) || !slices.Equal(s, []string{"8:log.Println:"}) {
 		t.Fatalf("default: STMT lines %v, skipped calls %q; want [9] and log.Println on line 8", l, s)
 	}

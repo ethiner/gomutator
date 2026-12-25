@@ -145,7 +145,7 @@ func TestRunIgnoreScopeChange(t *testing.T) {
 	// evaluated (the old entries are merged and stay), and only the 1 ZERO mutant is evaluated
 	// again.
 	c.edit("a.go", "return age >= 18 }", "return age >= 20 } //gomutator:ignore ROR boundary is not defined by the spec")
-	rep, got := run()
+	rep, _ = run()
 	if runs := c.f.takeRuns(); len(runs) != 1 || !strings.HasPrefix(runs[0], "IsAdult ") {
 		t.Errorf("changed while ignored: ran mutants %q; want the 1 ZERO of IsAdult", runs)
 	}
@@ -156,7 +156,7 @@ func TestRunIgnoreScopeChange(t *testing.T) {
 	// After the directive is removed, the 5 ROR mutants are evaluated without using the old
 	// entries, whose ScopeHash differs.
 	c.edit("a.go", " //gomutator:ignore ROR boundary is not defined by the spec", "")
-	rep, got = run()
+	rep, got := run()
 	var want []string
 	for _, r := range got {
 		if r.Mutator == "ROR" && strings.HasSuffix(r.Scope, "IsAdult") {
