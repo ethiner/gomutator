@@ -375,13 +375,17 @@ Each of the existing Go tools has only some of the following features. gomutator
 
 ## Development
 
+Run the checks before you commit. GitHub Actions runs the same command on Linux and Windows for every pull request and every push to `main`, and also on macOS when the workflow is started by hand:
+
 ```bash
-go build ./...
-go vet ./...
-go test ./...
+go run ./tools/check                     # lint and all tests
+go run ./tools/check -lint               # lint only
+go run ./tools/check ./internal/runner   # lint, and the tests of the given packages only
 ```
 
-`go test ./...` takes a little over 10 seconds. The tests of the decision logic in `internal/runner` (the cache, `--since`, Timeout, and build failures) use a fake implementation in place of the go command and test binaries, and only a few tests go through the real `go test -c` (`internal/runner/doc.go` lists them). The fake implementation also loads packages without running the go command (`TestSrcLoadMatchesLoad` checks that the result is the same as the real one). If antivirus scanning is slow on Windows, pointing `TMP` to an excluded directory while running the tests makes them faster.
+Lint is `gofmt`, `go vet`, and [staticcheck](https://staticcheck.dev/), always on the whole module. The version of staticcheck is pinned in `tools/staticcheck.mod`, and the go command downloads and builds it the first time, so there is nothing to install. `-short` skips the tests that build with the go command.
+
+`go test ./...` takes about 25 seconds on Linux and 2 to 3 minutes on Windows. The tests of the decision logic in `internal/runner` (the cache, `--since`, Timeout, and build failures) use a fake implementation in place of the go command and test binaries, and only a few tests go through the real `go test -c` (`internal/runner/doc.go` lists them). The fake implementation also loads packages without running the go command (`TestSrcLoadMatchesLoad` checks that the result is the same as the real one). If antivirus scanning is slow on Windows, pointing `TMP` to an excluded directory while running the tests makes them faster.
 
 To apply gomutator to itself, set `GOMUTATOR_TEST_SLOTS=1`. It runs the tests of `internal/runner` one at a time, so that the Timeout limit (decided from the time of the run with no mutant active) matches the time they take when run in parallel. Without it, many of the mutants in `internal/runner` become Timeout.
 
@@ -409,6 +413,7 @@ cd testdata/sample && go test ./...
 | `internal/cache` | The snapshot of previous results and the decision whether to reuse them |
 | `internal/diff` | Selects targets from `git diff` |
 | `internal/report` | Writes text, JSON, and GitHub annotations |
+| `tools/check` | Runs lint and the tests, for local development and GitHub Actions |
 | `testdata/sample` | Target module for checking how gomutator works |
 
 The package comments (mostly in `doc.go`) explain the design of each package. Start with `internal/runner`.

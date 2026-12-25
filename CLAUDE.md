@@ -5,8 +5,9 @@ A diff-driven mutation testing tool for Go. Before you start working, read "How 
 ## Commands
 
 - Build: `go build ./...`
-- Checks: `gofmt -l .` and `go vet ./...`
-- Tests: `go test ./...`
+- Checks (lint and all tests, the same as CI): `go run ./tools/check`. Run it before you commit.
+- Lint only: `go run ./tools/check -lint`
+- Lint and the tests of some packages: `go run ./tools/check ./internal/runner`
 - Sample target: `cd testdata/sample && go test ./...` (a separate module)
 
 ## Rules
