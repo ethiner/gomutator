@@ -29,6 +29,8 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 		tests := ""
 		note := ""
 		switch {
+		case r.Undetectable():
+			note = "; equivalent, not run"
 		case r.Uninfected:
 			note = "; value unchanged while recording"
 		case r.Narrowed && r.Status == runner.Survived:
@@ -59,6 +61,9 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 	}
 	fmt.Fprintf(w, "\n%s\n%s\n", scoreLine(rep), statsLine(rep))
 	if line := uninfectedLine(rep); line != "" {
+		fmt.Fprintln(w, line)
+	}
+	if line := undetectableLine(rep); line != "" {
 		fmt.Fprintln(w, line)
 	}
 	silencedLines(w, rep)
@@ -157,7 +162,7 @@ func dryRunPackages(rep *runner.Report) string {
 func uninfectedLine(rep *runner.Report) string {
 	n := 0
 	for _, r := range rep.Results {
-		if r.Uninfected {
+		if r.Uninfected && !r.Undetectable() {
 			n++
 		}
 	}
@@ -166,6 +171,21 @@ func uninfectedLine(rep *runner.Report) string {
 	}
 	return fmt.Sprintf("Survived: %d, of which %d are covered by tests but had no test change the value at the mutation site in the recording runs (slow tests were not run; fast tests were run and passed). %s",
 		rep.Count(runner.Survived), n, uninfectedHint)
+}
+
+// undetectableLine returns one line with the number of Survived mutants that were not run because no
+// test can detect them, or an empty string if there are none.
+func undetectableLine(rep *runner.Report) string {
+	n := 0
+	for _, r := range rep.Results {
+		if r.Undetectable() {
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Survived: %d, of which %d were not run. %s", rep.Count(runner.Survived), n, undetectableHint)
 }
 
 // noneLine returns the line for when --since leaves no mutants to evaluate.

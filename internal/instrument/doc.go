@@ -22,6 +22,10 @@
 // infected), its ID is written to a file. The runner uses this to find which mutants each test
 // infects and evaluates each mutant only with the tests that infect it (RuntimeSource).
 //
+// Some replacements of a comparison operator give the same result as the original in every run, such
+// as len(s) > 0 → len(s) != 0. They are found from the code and marked (Mutant.Equivalent), so that
+// the runner does not run them.
+//
 // The sites are rewritten by replacing text, not by printing the AST again with go/printer. This
 // keeps lines and columns close to the original source and makes it easier to map the positions of
 // errors and coverage back.

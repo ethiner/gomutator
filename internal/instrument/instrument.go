@@ -94,6 +94,10 @@ type Mutant struct {
 	Mutator            string
 	Original           string
 	Replacement        string
+	// Equivalent means that the mutant gives the same result as the original in every run of the
+	// program, whatever the tests do, so no test can detect it. It is set only for the replacements
+	// of comparison operators (ROR) for which this follows from the code (markEquivalent).
+	Equivalent bool
 }
 
 // Package is a type-checked package to be transformed.
@@ -790,7 +794,10 @@ func (pl *planner) binary(e *ast.BinaryExpr) {
 				w.open = "(" + w.open
 				w.close = ") == true)"
 			}
-			pl.add(e, e.OpPos, opEndPos(e.OpPos, e.Op), e.X.Pos(), e.Y.End(), mutators.RORName, pairs, []wrap{w})
+			s := pl.add(e, e.OpPos, opEndPos(e.OpPos, e.Op), e.X.Pos(), e.Y.End(), mutators.RORName, pairs, []wrap{w})
+			if kind == mutators.ROROrdered {
+				pl.markEquivalent(s, e, ms)
+			}
 			return
 		}
 	}

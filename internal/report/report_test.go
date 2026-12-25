@@ -556,6 +556,40 @@ func TestGitHubUninfected(t *testing.T) {
 	}
 }
 
+// TestUndetectable checks that every format says of a Survived mutant that is equivalent that it was
+// not run, and nothing about the recordings.
+func TestUndetectable(t *testing.T) {
+	dir := t.TempDir()
+	rs := uninfectedResults(t, dir)
+	for i := range rs {
+		rs[i].Equivalent = true // no effect on the mutants with other verdicts
+	}
+	rep := &runner.Report{Results: rs}
+	var text, js, gh bytes.Buffer
+	Text(&text, dir, rep)
+	if err := JSON(&js, dir, rep, "1.2.3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := GitHub(&gh, dir, "", rep); err != nil {
+		t.Fatal(err)
+	}
+	const hint = "The replacement gives the same result as the original for every value that the operands can have there, so no test can detect it."
+	for _, c := range []struct{ name, out, want string }{
+		{"text", text.String(), " ROR < → > (tests: 1; equivalent, not run)\n"},
+		{"text", text.String(), "\nSurvived: 1, of which 1 were not run. " + hint + "\n"},
+		{"json", js.String(), `"statusReason": "Covered by tests, but not run. (` + hint + `)"`},
+		{"github", gh.String(), ",title=gomutator Survived::ROR < → > survived (covered by 1 test(s), but not run. " + hint + ")\n"},
+	} {
+		if n := strings.Count(c.out, c.want); n != 1 {
+			t.Errorf("%s: %q appears %d times, want once:\n%s", c.name, c.want, n, c.out)
+		}
+		if strings.Contains(c.out, "recording") {
+			t.Errorf("%s: the output mentions the recording:\n%s", c.name, c.out)
+		}
+	}
+	checkSchema(t, js.Bytes())
+}
+
 // TestNarrowedSurvived checks that a Survived mutant for which some of the covering tests were not
 // run, because they did not change the value while recording (Narrowed but not Uninfected), is not
 // reported as "all tests passed".

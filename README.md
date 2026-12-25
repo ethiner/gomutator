@@ -54,7 +54,7 @@ Mutants: 34 (Killed 30, Survived 4, Timeout 0, NoCoverage 0, CompileError 0). Sc
 |---|---|---|
 | `Killed` | With the mutant active, a covering test fails when it is run alone, or, if one of them [depends on other tests](#what-killed-means), a run of all tests of the package fails | detected |
 | `Timeout` | A test binary did not finish within its [limit](#timeouts-and-parallelism) | detected |
-| `Survived` | No test detected the mutant | not detected |
+| `Survived` | No test detected the mutant (some are not run, because [no test can detect them](#equivalent-mutants)) | not detected |
 | `NoCoverage` | No test covers the mutant | not detected |
 | `CompileError` | The code does not build with the mutant embedded (for example, a zero value for a `return` whose result type name is shadowed by a variable in the function). The site is excluded from the build | not counted |
 | `Ignored` | Ignored by a [directive](#ignoring-mutants-with-directives) or by [`--skip-calls`](#excluding-files-and-calls) | not counted |
@@ -199,7 +199,7 @@ Neither flag is part of the key of the previous results. When you stop excluding
 3. **Measure coverage.** A coverage binary is built from the original sources, and each test of the package is run alone to find the tests that cover each mutant. Previous results are then reused for the mutants whose function and covering tests have not changed (for a mutant Killed by a test that was run alone, that test is enough).
 4. **Build.** One test binary that contains all mutants of the package is built. If the build fails, the site that causes the error is excluded (its mutants become CompileError), and the build is tried again.
 5. **Record.** The covering tests are run alone with no mutant active to find the mutants whose value each test changes.
-6. **Evaluate.** For each mutant, those tests and the fast ones are run alone, one at a time, with the mutant selected by an environment variable. The first failure or timeout ends the evaluation of that mutant. Several mutants are evaluated at the same time, and each failure has to [happen again with nothing else running](#tests-that-disturb-each-other).
+6. **Evaluate.** For each mutant, except those that [no test can detect](#equivalent-mutants), those tests and the fast ones are run alone, one at a time, with the mutant selected by an environment variable. The first failure or timeout ends the evaluation of that mutant. Several mutants are evaluated at the same time, and each failure has to [happen again with nothing else running](#tests-that-disturb-each-other).
 
 Steps 2 to 6 are done for one package at a time. The results are then saved in `.gomutator/`.
 
@@ -215,6 +215,17 @@ A mutant is not evaluated with all the tests that cover it but only with those t
 - If tests are not deterministic, for example because they depend on time or map order, detections can be missed. If the recordings of a test disagree about whether the value changed for a mutant, none of the tests in the same package is left out for that mutant.
 - The runs with varied map order are there to catch sites that depend on the order of a map with 2 elements. Runs that evaluate mutants keep the natural order.
 - In some packages, wrapping map ranges makes tests fail with no mutant active (tests that count allocations or look at the name of the calling function). In that case, gomutator removes the wrappers, builds again, and prints a warning. Ranges whose body directly calls `recover`, `runtime.Caller`, and the like are never wrapped, because that would change their meaning.
+
+### Equivalent mutants
+
+Some replacements of a comparison operator give the same result as the original in every run of the program, so no test can detect them. gomutator finds the following ones from the code and does not run them, not even with `--no-infection`.
+
+- **`len` or `cap` compared with 0.** The result of these builtins is never negative, so `len(s) > 0` and `len(s) != 0` are the same, and so are `len(s) <= 0` and `len(s) == 0`. With the constant on the left, `0 < len(s)` and `0 != len(s)` are the same, and so are `0 >= len(s)` and `0 == len(s)`.
+- **A string compared with `""`.** No string is less than the empty one, so the same pairs of operators are the same.
+
+They are reported as Survived and count toward the score like any other Survived mutant, but the line ends with `equivalent, not run`. In JSON the reason appears in `statusReason`, and in GitHub annotations in the message. Without tests that cover them, they are NoCoverage. To leave them out of the score, ignore them with a [directive](#ignoring-mutants-with-directives).
+
+There are many other equivalent mutants, which are run and survive. For example, `b.Len() > 0` → `b.Len() != 0` is run, because a method can return a negative number.
 
 ### What Killed means
 

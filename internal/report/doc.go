@@ -13,7 +13,9 @@
 // running only some of the covering tests (runner.MutantResult.Narrowed), the output also avoids
 // claiming that all tests passed, and says that only the tests that changed the value in the
 // recording were run (Text at the end of the line, JSON in statusReason, GitHub in the warning
-// message).
+// message). For a Survived mutant that was not run because no test can detect it
+// (runner.MutantResult.Undetectable), every format says that instead, in the same places as for
+// Uninfected.
 //
 // Columns in JSON and GitHub are counted in UTF-16 units, not bytes (viewers treat them as
 // positions in JavaScript strings). The sources are reread for this.

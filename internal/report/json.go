@@ -132,6 +132,8 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 		switch {
 		case r.Status == runner.Ignored && r.SkippedCall != "":
 			m.StatusReason = fmt.Sprintf("statement that only calls %s, skipped by --skip-calls (STMT was not evaluated)", r.SkippedCall)
+		case r.Undetectable():
+			m.StatusReason = undetectableReason
 		case r.Uninfected:
 			m.StatusReason = uninfectedReason
 		case r.Narrowed && r.Status == runner.Survived:
@@ -173,6 +175,13 @@ const uninfectedHint = "The tests may lack an input that changes the value, or t
 // uninfectedReason is the statusReason of a Survived mutant for which no test changed the value (no
 // test infected it).
 const uninfectedReason = "Covered by tests, but no test changed the value at the mutation site in the recording runs. (Slow tests were not run; fast tests were run and passed. " + uninfectedHint + ")"
+
+// undetectableHint says why a mutant was not run (runner.MutantResult.Undetectable), and
+// undetectableReason is the statusReason of such a mutant.
+const (
+	undetectableHint   = "The replacement gives the same result as the original for every value that the operands can have there, so no test can detect it."
+	undetectableReason = "Covered by tests, but not run. (" + undetectableHint + ")"
+)
 
 // narrowedReason is the statusReason of a Survived mutant for which some covering tests were not
 // run because they did not change the value while recording (Narrowed but not Uninfected). Some

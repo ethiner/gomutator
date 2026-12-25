@@ -28,7 +28,7 @@ type Status int
 
 const (
 	Killed       Status = iota // a test failed
-	Survived                   // all tests passed
+	Survived                   // all tests passed, or none was run because the mutant is equivalent (Mutant.Equivalent)
 	Timeout                    // timed out
 	NoCoverage                 // not run because no test covers it
 	CompileError               // excluded because the build fails with it embedded (not part of the score)
@@ -723,6 +723,10 @@ func ignoredMutants(ignored []instrument.IgnoredMutant) []instrument.Mutant {
 	return out
 }
 
+// Undetectable reports whether r is Survived without having been run, because the mutant is
+// equivalent to the original (Mutant.Equivalent), so that no test can detect it.
+func (r *MutantResult) Undetectable() bool { return r.Status == Survived && r.Equivalent }
+
 // ignoredResults turns those mutants ignored by directives and statements left out by --skip-calls
 // that are in selected (as selected by --since) into Ignored results. Reason is the reason given in
 // the directive, and SkippedCall is the callee of the call left out.
@@ -867,7 +871,8 @@ func coverPkgs(links, patterns []string, limit int) []string {
 //     sources are run (for example, for the initializer of a package variable, it is unknown which
 //     tests cover it).
 //   - Otherwise, only the tests that cover the position of m are run. If one of them fails alone
-//     (coverage.Map.Failed), all tests of its test source are run together too.
+//     (coverage.Map.Failed), all tests of its test source are run together too (not for an
+//     equivalent mutant, for which nothing is run; plan).
 //   - If there are no tests to run at all, the verdict is NoCoverage (the same goes for test
 //     sources without tests).
 func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
@@ -885,7 +890,7 @@ func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
 			u.cands, u.all = s.cov.Tests, true
 		}
 		u.tests = u.cands
-		if slices.ContainsFunc(u.cands, s.failsAlone) {
+		if !m.Equivalent && slices.ContainsFunc(u.cands, s.failsAlone) {
 			u.runTogether()
 		}
 		if len(u.cands) > 0 {

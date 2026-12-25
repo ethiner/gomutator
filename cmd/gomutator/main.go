@@ -95,7 +95,9 @@ Flags for run:
   --mutators <name,…>  comma-separated mutators to use (default: all), case-insensitive
                        ROR (comparison operators; for pointers, interfaces and the like, == and != are only swapped),
                        AOR (arithmetic and assignment operators), COND (conditions of if and for),
-                       STMT (statement deletion), ZERO (zero return values)
+                       STMT (statement deletion), ZERO (zero return values).
+                       Some ROR mutants give the same result as the original in every run, such as
+                       len(s) > 0 → len(s) != 0. They are not run and are reported as Survived (equivalent, not run)
   --format <format>    output format (default: text)
                        text   one mutant per line, with the score at the end
                        json   mutation-testing-elements JSON (readable by its HTML viewer)

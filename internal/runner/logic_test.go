@@ -305,7 +305,7 @@ type T int
 func count(xs ...any) int { return len(xs) }
 
 func Count(xs ...any) int {
-	if len(xs) == 0 {
+	if len(xs) < 1 {
 		return -1
 	}
 	return count(xs...)
@@ -340,10 +340,10 @@ func TestName(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			parallelRun(t)
 			c := newFakeEnv(t, module, map[string][]*fakeTest{"example.com/po": {
-				// len(xs) <= 0 gives the same result for Count() and Count(1, 2). That leaves a
+				// len(xs) <= 1 gives the same result for Count() and Count(1, 2). That leaves a
 				// Survived result, which is not reused when the tests to run change (Killed is
 				// reused if the test that killed the mutant is the same).
-				{name: "TestCount", covers: []string{"Count", "count"}, survive: []string{"Count ==→<="}},
+				{name: "TestCount", covers: []string{"Count", "count"}, survive: []string{"Count <→<="}},
 				// TestName covers Count too, so that a run in which it fails alone has to evaluate
 				// that result again.
 				{name: "TestName", covers: []string{"Name", "Count"}, weak: true},

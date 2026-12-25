@@ -55,6 +55,8 @@
 //
 // Verdicts:
 //   - No covering tests: NoCoverage (nothing is run)
+//   - Equivalent to the original, as the instrumentation finds from the code
+//     (instrument.Mutant.Equivalent): Survived (nothing is run, since no test can detect it)
 //   - There are covering tests, but none infects the mutant: Survived (slow tests are not run; fast
 //     tests were run and passed. Uninfected; a run with --no-infection does not show the mark, even
 //     on reused verdicts)

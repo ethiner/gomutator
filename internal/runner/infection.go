@@ -422,6 +422,8 @@ func (s *testSource) switchTook(t string) time.Duration {
 // plan decides which tests to run in the unit of the mutant r with the test source s (u.pick,
 // u.picked, and u.together).
 //
+//   - For an equivalent mutant (instrument.Mutant.Equivalent), nothing is run, with or without
+//     noInf: no test can detect it.
 //   - Candidates for which there is no evidence that they pass alone (passesAlone: they fail alone,
 //     or both their recording and their alone check failed) are never run alone. They make the unit
 //     together: all tests of the test source are run together once if the others do not detect r.
@@ -439,6 +441,9 @@ func (s *testSource) switchTook(t string) time.Duration {
 // Whether tests are left out depends only on the recordings and checks of the tests of the unit (so
 // that the verdict of a mutant does not depend on which other mutants are evaluated with it).
 func plan(s *testSource, r *MutantResult, noInf bool, keepFast time.Duration) {
+	if r.Equivalent {
+		return
+	}
 	u := r.unit(s)
 	mixed := false
 	var cands []string // the candidates that pass alone

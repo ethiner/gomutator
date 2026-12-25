@@ -47,6 +47,9 @@ func GitHub(w io.Writer, dir, dirFromRoot string, rep *runner.Report) error {
 				msg = fmt.Sprintf("%s %s → %s survived (covered by %s, but no test changed the value in the recording runs. %s)",
 					r.Mutator, r.Original, r.Replacement, tests, uninfectedHint)
 			}
+			if r.Undetectable() {
+				msg = fmt.Sprintf("%s %s → %s survived (covered by %s, but not run. %s)", r.Mutator, r.Original, r.Replacement, tests, undetectableHint)
+			}
 		case runner.NoCoverage:
 			msg = fmt.Sprintf("%s %s → %s is not covered by any test", r.Mutator, r.Original, r.Replacement)
 		default:
