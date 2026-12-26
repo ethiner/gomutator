@@ -1,6 +1,6 @@
 # gomutator
 
-A diff-driven mutation testing tool for Go. Before you start working, read "How mutants are evaluated" in README.md and the package comments (mostly in `doc.go`) of the packages you are going to change.
+A diff-driven mutation testing tool for Go. Before you start working, read "How It Works" in README.md and the package comments (mostly in `doc.go`) of the packages you are going to change.
 
 ## Commands
 

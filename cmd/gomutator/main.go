@@ -1,7 +1,6 @@
 // Command gomutator is a diff-driven mutation testing tool for Go.
 //
-// It is still a prototype. The kinds of mutations it supports are listed in doc.go of
-// internal/mutators.
+// The kinds of mutations it supports are listed in doc.go of internal/mutators.
 package main
 
 import (
