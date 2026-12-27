@@ -123,7 +123,7 @@ Set up Go before the action. Without `min-score` or `fail-on-survived`, survivin
 | `timeout` | auto | Time limit of one test binary launch |
 | `args` | *(none)* | Extra [flags](#cli-options), appended last and split at spaces and newlines; quotes are not interpreted |
 | `version` | see description | Version for `go install`, or `local` to build from the source of the action. If omitted, the `v*` tag after `uses: ethiner/gomutator@`, or else `latest` (also when pinned to a commit SHA, so set it then) |
-| `cache` | `true` | Keep `.gomutator/` between runs with `actions/cache`. It is saved also when a gate fails, but not when the run is canceled |
+| `cache` | `true` | Keep `.gomutator/` in `working-directory` between runs with `actions/cache`. It is saved also when a gate fails, but not when the run is canceled. The action sets `GOMUTATOR_CACHE_DIR` itself, so a value set in the workflow has no effect |
 
 A shallow checkout is deepened with `git fetch`. In a private repository with `persist-credentials: false`, that fetch cannot authenticate, so check out with `fetch-depth: 0`.
 

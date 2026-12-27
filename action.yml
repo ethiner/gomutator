@@ -180,6 +180,9 @@ runs:
         PARALLEL: ${{ inputs.parallel }}
         TIMEOUT: ${{ inputs.timeout }}
         ARGS: ${{ inputs.args }}
+        # The directory that the cache steps restore and save, relative to the working directory. It
+        # is not passed as --cache-dir, because the versions without that flag would reject it.
+        GOMUTATOR_CACHE_DIR: .gomutator
       run: |
         cmd=("$BIN" run "--format=$FORMAT")
         if [ -n "$SINCE" ]; then cmd+=("--since=$SINCE"); fi
@@ -200,7 +203,10 @@ runs:
         set +e
         "${cmd[@]}"
         echo "exit-code=$?" >> "$GITHUB_OUTPUT"
-        if [ -f .gomutator/snapshot.json ]; then echo "has-results=true" >> "$GITHUB_OUTPUT"; fi
+        # The names of the files depend on the version of gomutator. The .gitignore is not a result.
+        if [ -d .gomutator ] && ls -A .gomutator | grep -vxF .gitignore > /dev/null; then
+          echo "has-results=true" >> "$GITHUB_OUTPUT"
+        fi
 
     # A canceled run does not get here.
     - name: Save the results

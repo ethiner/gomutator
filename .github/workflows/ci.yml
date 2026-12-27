@@ -42,12 +42,21 @@ jobs:
       # run requests only one macOS runner.
       - uses: ./
         if: matrix.os == 'macos-latest'
+        env:
+          GOMUTATOR_CACHE_DIR: .not-the-cache
         with:
           working-directory: testdata/sample
           version: local
           since: none
           cache: false
           min-score: '80'
+      - name: Check where the results are
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        working-directory: testdata/sample
+        run: |
+          ls -A .gomutator | grep -vxF .gitignore
+          test ! -e .not-the-cache
       - uses: ./
         if: matrix.os == 'macos-latest'
         with:
@@ -82,6 +91,9 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
+    env:
+      # The action must replace this value, or else it would not find the results to save.
+      GOMUTATOR_CACHE_DIR: .not-the-cache
     steps:
       - uses: actions/checkout@v7
         with:
@@ -97,6 +109,12 @@ jobs:
           since: none
           cache: false
           min-score: '80'
+      - name: Check where the results are
+        shell: bash
+        working-directory: testdata/sample
+        run: |
+          ls -A .gomutator | grep -vxF .gitignore
+          test ! -e .not-the-cache
       # The defaults: the cache, and on pull requests the base of the pull request, which the
       # shallow checkout above does not have.
       - uses: ./
