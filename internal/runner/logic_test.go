@@ -1119,8 +1119,50 @@ func TestRunBaselineFails(t *testing.T) {
 		!strings.Contains(err.Error(), "an empty temporary directory of its own") || !strings.Contains(err.Error(), "): exit status 1") {
 		t.Errorf("err = %v, want the error for a failure with no mutant active", err)
 	}
+	if !isBaselineError(err) {
+		t.Errorf("err = %v, want a *BaselineError", err)
+	}
 	if runs := c.f.takeRuns(); len(runs) != 0 || len(c.f.baselines) != 2 {
 		t.Errorf("mutants were run: %q, and %d baseline runs, want none and 2", runs, len(c.f.baselines))
+	}
+}
+
+func isBaselineError(err error) bool {
+	var be *BaselineError
+	return errors.As(err, &be)
+}
+
+// TestRunBaselineErrorKinds checks which failures with no mutant active are a BaselineError: a test
+// binary that fails while listing its tests is one; a process that could not be started and a
+// canceled run are not, so that the CLI does not report them as failing tests.
+func TestRunBaselineErrorKinds(t *testing.T) {
+	parallelRun(t)
+	files := map[string]string{
+		"go.mod":    "module example.com/bad\n\ngo 1.22\n",
+		"a.go":      "package bad\n\nfunc Less(a, b int) bool { return a < b }\n",
+		"a_test.go": "package bad\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {\n\tif !Less(1, 2) {\n\t\tt.Fatal(\"Less\")\n\t}\n}\n",
+	}
+	world := func() map[string][]*fakeTest {
+		return map[string][]*fakeTest{"example.com/bad": {{name: "TestLess", covers: []string{"Less"}}}}
+	}
+	for _, tt := range []struct {
+		coverFail string
+		want      bool
+	}{{"list", true}, {"list-start", false}} {
+		c := newFakeEnv(t, files, world())
+		c.f.coverFail = map[string]string{"example.com/bad": tt.coverFail}
+		if _, err := Run(context.Background(), c.config()); err == nil || isBaselineError(err) != tt.want {
+			t.Errorf("%s: err = %v, want an error with *BaselineError: %v", tt.coverFail, err, tt.want)
+		}
+	}
+
+	c := newFakeEnv(t, files, world())
+	c.f.test("example.com/bad", "TestLess").broken = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.f.onBaseline = func(string) { cancel() }
+	if _, err := Run(ctx, c.config()); err == nil || isBaselineError(err) {
+		t.Errorf("canceled: err = %v, want an error that is not a *BaselineError", err)
 	}
 }
 

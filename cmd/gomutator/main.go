@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -27,6 +28,14 @@ import (
 // version is meant to be overridden with -ldflags at release time.
 var version = "0.0.0-dev"
 
+// Exit codes. They are documented in the help and in README.md, and CI scripts rely on them.
+const (
+	exitOK       = 0 // success; every quality gate passed
+	exitError    = 1 // usage, configuration, or tool error
+	exitGate     = 2 // a quality gate failed (--min-score, --fail-on-survived)
+	exitBaseline = 4 // the tests fail with no mutant active (runner.BaselineError)
+)
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, runner.Run))
 }
@@ -40,21 +49,21 @@ type mutationRunner func(context.Context, runner.Config) (*runner.Report, error)
 func run(args []string, stdout, stderr io.Writer, runMutation mutationRunner) int {
 	if len(args) == 0 {
 		usage(stderr)
-		return 1
+		return exitError
 	}
 	switch args[0] {
 	case "version":
 		fmt.Fprintln(stdout, version)
-		return 0
+		return exitOK
 	case "help", "-h", "--help":
 		usage(stdout)
-		return 0
+		return exitOK
 	case "run":
 		return runCmd(args[1:], stdout, stderr, runMutation)
 	default:
 		fmt.Fprintf(stderr, "unknown subcommand: %s\n\n", args[0])
 		usage(stderr)
-		return 1
+		return exitError
 	}
 }
 
@@ -102,9 +111,12 @@ Flags for run:
                        json   mutation-testing-elements JSON (readable by its HTML viewer)
                        github GitHub Actions annotations (a warning for each undetected mutant)
   --output <path>      write the results to a file in UTF-8 instead of stdout (> in PowerShell 5.1 writes UTF-16)
-  --min-score <n>      exit with code 1 after writing the results if the score (0 to 100) is below this value
-                       (default: 0, which always exits with code 0 regardless of the score). With --since or --mutators,
+  --min-score <n>      exit with code 2 after writing the results if the score (0 to 100) is below this value
+                       (default: 0, which never fails). With --since or --mutators,
                        the score of the mutants evaluated in this run is used. Nothing is checked if there are no mutants
+  --fail-on-survived   exit with code 2 after writing the results if any mutant evaluated in this run is undetected
+                       (Survived, including equivalent ones that are not run, or NoCoverage). Timeout counts as
+                       detected; CompileError and Ignored do not count. Never fails with --dry-run
   --timeout <duration> limit for one launch of a test binary (30s, 2m, ...). Exceeding it is Timeout (counted as detected).
                        Tests are launched one at a time, so a single mutant can wait once per test it runs
                        (default: decided per launch. A launch that runs one test gets 3 times the longer of the time
@@ -154,6 +166,12 @@ Source directives that ignore mutants (ignored mutants are not evaluated; they a
                        (ROR and AOR; ROR:==→* selects every replacement of ==)
   //gomutator:file-ignore <mutator,…|all> <reason>
                        ignores the mutants of the whole file
+
+Exit codes:
+  0  success; every quality gate passed
+  1  usage, configuration, or tool error
+  2  a quality gate failed (--min-score, --fail-on-survived); the results are written first
+  4  the tests of a target package fail with no mutant active; fix them first
 `, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()), wrapList(mutators.DefaultSkipCalls, 23, 72))
 }
 
@@ -190,11 +208,12 @@ type runOptions struct {
 	mutators  []string      // nil means all
 	format    string        // one of formats
 	output    string        // empty means stdout
-	minScore  float64       // 0 to 100; exit with code 1 if the score is below this (never with 0)
+	minScore  float64       // 0 to 100; exit with code 2 if the score is below this (never with 0)
 	timeout   time.Duration // limit for one launch of a test binary; 0 means it is decided per launch from the times of the tests it runs
 	parallel  int           // number of test binaries to run at once; 0 means runner.DefaultParallel
 	dryRun    bool          // only list the mutants without evaluating them
 	noProg    bool          // --no-progress (print no progress)
+	failSurv  bool          // --fail-on-survived; exit with code 2 if a mutant is undetected
 	// excludeFiles holds the --exclude-files patterns (split at commas, in the order written).
 	excludeFiles []string
 	// skipCalls is --skip-calls expanded by mutators.ExpandSkipCalls. If the flag is omitted, it is
@@ -264,6 +283,11 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, fmt.Errorf("--no-progress takes no value: %s", a)
 			}
 			o.noProg = true
+		case "fail-on-survived":
+			if hasValue {
+				return o, fmt.Errorf("--fail-on-survived takes no value: %s", a)
+			}
+			o.failSurv = true
 		case "dry-run":
 			if hasValue {
 				return o, fmt.Errorf("--dry-run takes no value: %s", a)
@@ -363,7 +387,7 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 	opts, err := parseRunArgs(args)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
-		return 1
+		return exitError
 	}
 	// On a termination signal, cancel and kill the test binaries with all their descendants. On
 	// Unix the test binaries are in other process groups, which signals sent to the terminal or to
@@ -379,7 +403,7 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 	dir, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
-		return 1
+		return exitError
 	}
 	// Progress goes to stderr so that it does not pollute the results on stdout. A dry run finishes
 	// quickly, so it prints none.
@@ -411,18 +435,30 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 	printer.Stop()
 	if err != nil {
 		fmt.Fprintf(stderr, "gomutator: %v\n", err)
-		return 1
+		var baseline *runner.BaselineError
+		if errors.As(err, &baseline) {
+			return exitBaseline
+		}
+		return exitError
 	}
 	printWarnings(stderr, rep)
 	if err := writeReport(ctx, stdout, dir, opts, rep); err != nil {
 		fmt.Fprintf(stderr, "gomutator: %v\n", err)
-		return 1
+		return exitError
 	}
+	// Check every gate, so that one run names all those that failed.
+	code := exitOK
 	if msg := belowMinScore(rep, opts.minScore); msg != "" {
 		fmt.Fprintf(stderr, "gomutator: %s\n", msg)
-		return 1
+		code = exitGate
 	}
-	return 0
+	if opts.failSurv {
+		if msg := undetected(rep); msg != "" {
+			fmt.Fprintf(stderr, "gomutator: %s\n", msg)
+			code = exitGate
+		}
+	}
+	return code
 }
 
 // belowMinScore returns a one-line message if the score is below minScore. It returns an empty
@@ -435,6 +471,17 @@ func belowMinScore(rep *runner.Report, minScore float64) string {
 	}
 	return fmt.Sprintf("score %.1f%% (mutants: %d, detected: %d) is below --min-score %s",
 		score, scored, detected, strconv.FormatFloat(minScore, 'f', -1, 64))
+}
+
+// undetected returns a one-line message for --fail-on-survived if a mutant is undetected: Survived
+// or NoCoverage, the mutants that lower the score. It returns an empty string if there is none.
+func undetected(rep *runner.Report) string {
+	survived, noCoverage := rep.Count(runner.Survived), rep.Count(runner.NoCoverage)
+	if survived+noCoverage == 0 {
+		return ""
+	}
+	return fmt.Sprintf("undetected mutants: %d (Survived %d, NoCoverage %d), so --fail-on-survived fails",
+		survived+noCoverage, survived, noCoverage)
 }
 
 // printWarnings prints one warning per line.

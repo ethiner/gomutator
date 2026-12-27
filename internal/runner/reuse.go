@@ -328,6 +328,9 @@ type runEnv struct {
 	stops atomic.Int64
 }
 
+// listingStage is the stage of measure that runs the test binary, as named in coverFailureWarning.
+const listingStage = "listing the tests"
+
 // measure builds the coverage binary of the test source s and runs its tests one at a time to
 // measure their coverage. It does so only once per Run. If the build or the listing of the tests
 // fails (go or the test binary exited with a nonzero code), it remembers this in s.covErr and
@@ -345,6 +348,10 @@ func (e *runEnv) measure(ctx context.Context, s *testSource, quiet func()) error
 	failed := func(err error, stage string) error {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && ctx.Err() == nil {
+			if stage == listingStage {
+				// The test binary ran with no mutant active and failed.
+				err = &BaselineError{err}
+			}
 			s.covErr = err
 			s.covWarning = coverFailureWarning(s.path, stage)
 		}
@@ -359,7 +366,7 @@ func (e *runEnv) measure(ctx context.Context, s *testSource, quiet func()) error
 	if err != nil {
 		// Tests that fail when run one at a time go into Failed and are not an error. The only
 		// error with a nonzero exit code is a failure to list the tests (-test.list).
-		return failed(fmt.Errorf("%s: %w", s.path, err), "listing the tests")
+		return failed(fmt.Errorf("%s: %w", s.path, err), listingStage)
 	}
 	s.cov = cov
 	if len(cov.Failed) > 0 {
@@ -519,7 +526,7 @@ func (e *runEnv) runBaseline(ctx context.Context, s *testSource) (time.Duration,
 	if errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr) && ctx.Err() == nil {
 		fw := &failWatcher{}
 		fmt.Fprintln(fw, err.Error())
-		s.baselineErr = fmt.Errorf("%s: %w", s.path, err)
+		s.baselineErr = &BaselineError{fmt.Errorf("%s: %w", s.path, err)}
 		s.baselineWarning = baselineFailureWarning(s.path, fw.name())
 		return 0, s.baselineErr
 	}

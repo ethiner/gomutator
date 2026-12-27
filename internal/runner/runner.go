@@ -830,6 +830,17 @@ func Build(ctx context.Context, dir, pkgPath, overlay, out string) (string, erro
 	return buf.String(), nil
 }
 
+// BaselineError is the error of Run when the tests of a target package fail with no mutant active:
+// the run of all tests failed, or the test binary exited with a nonzero code while listing them (as
+// when TestMain or an init function fails). It says that the tests have to be fixed, as opposed to
+// gomutator or its settings. It is not used for a canceled run or for a process that could not be
+// started. The failing tests of another package (Config.CrossPackage) are only a warning.
+type BaselineError struct{ Err error }
+
+func (e *BaselineError) Error() string { return e.Err.Error() }
+
+func (e *BaselineError) Unwrap() error { return e.Err }
+
 // errBaselineFailed means that a test failed with no mutant active. The temporary directory
 // (internal/proctree) is what can make tests fail here that pass with go test.
 var errBaselineFailed = errors.New("the tests fail with no mutant active; fix the tests first (if they pass with go test, note that gomutator gives each launch an empty temporary directory of its own, with a longer path)")

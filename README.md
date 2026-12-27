@@ -96,7 +96,8 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | `--mutators <list>` | all | Comma-separated mutators to run (`ROR,AOR,COND,STMT,ZERO`), case-insensitive |
 | `--format <fmt>` | `text` | Output format: `text`, `json` ([mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements) schema v2), or `github` (GitHub Actions annotations) |
 | `--output <path>` | stdout | Write results to a file in UTF-8 (avoids PowerShell 5.1 UTF-16 redirection) |
-| `--min-score <n>` | `0` | Exit with code `1` if score (`0`–`100`) is below `<n>`. Does not fail when `0` or when no scorable mutants exist |
+| `--min-score <n>` | `0` | Exit with code `2` if score (`0`–`100`) is below `<n>`. Does not fail when `0` or when no scorable mutants exist |
+| `--fail-on-survived` | `false` | Exit with code `2` if any evaluated mutant is undetected (`Survived` or `NoCoverage`) |
 | `--cross-package[=<mode>]` | off | Also evaluate mutants with tests from other specified packages that link them. Modes: `all` (default when set) or `uncovered` (only mutants uncovered by their own package) |
 | `--exclude-files <globs>` | *(none)* | Comma-separated file/path patterns to omit completely (repeatable). Omitted files do not appear in results; totals print at the end of `text`/`github` output |
 | `--skip-calls <patterns>` | `default` | Comma-separated call patterns (`pkg` or `pkg.Name` / `pkg.Type.Method`, wildcards allowed in names) that `STMT` skips as `Ignored` (repeatable). Use `default,…` to extend or `none` to disable |
@@ -107,12 +108,25 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | `--dry-run` | `false` | List target mutants (`Pending`) and counts without building, testing, or touching `.gomutator/` (`text` and `json` only) |
 | `--no-progress` | `false` | Suppress progress output on stderr |
 
+## Exit Codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success; every quality gate passed |
+| `1` | Usage, configuration, or tool error (unknown flag, packages that do not compile, `git` or `go` failing, canceled run, and so on) |
+| `2` | A quality gate failed (`--min-score` or `--fail-on-survived`). The results are written first, and each failing gate prints one line on `stderr` |
+| `4` | The tests of a target package fail with no mutant active. Fix the tests first |
+
+- **Quality gates:** `--fail-on-survived` fails on the mutants that lower the score: `Survived` (including equivalent mutants that are [not run](#caching-equivalent-mutants--build-tags); ignore them with a directive) and `NoCoverage`. `Timeout` counts as detected, and `CompileError` and `Ignored` are excluded, so none of them fails it. Both gates look only at the mutants evaluated in this run (as narrowed by `--since`, `--mutators`, and `--exclude-files`), include reused results, and never fail with `--dry-run`. Both can be set together.
+- **Code `4`:** Tests run only when there is a mutant to evaluate with them, so a run that reuses every result or selects no mutants does not notice failing tests. With `--cross-package`, failing tests of *another* package only produce a warning.
+- A crash of `gomutator` itself (a Go panic) exits with `2`, as for any Go program; it prints a stack trace. `go run` reports every failure as `1`, so use an installed or built binary in scripts that look at the code.
+
 ## Key Workflows
 
 ### Diff-Driven Runs & CI
 
 - **Targeted diffs:** `--since <ref>` selects mutants whose AST span overlaps the `git diff` since the common ancestor of `<ref>` and `HEAD`, including staged, unstaged, and untracked files.
-- **Reports & thresholds:** Without `--min-score`, `gomutator` exits `0` even when mutants survive. Combine `--min-score` with `--format github` for PR annotations (`::warning` on `Survived`/`NoCoverage`, `::notice` for the score) or `--format json --output report.json` for HTML viewers.
+- **Reports & thresholds:** Without `--min-score` or `--fail-on-survived`, `gomutator` exits `0` even when mutants survive ([Exit Codes](#exit-codes)). Combine either gate with `--format github` for PR annotations (`::warning` on `Survived`/`NoCoverage`, `::notice` for the score) or `--format json --output report.json` for HTML viewers.
 - **Progress output:** Written to `stderr` so `stdout` reports stay clean. On a TTY, a single status line updates every second; in CI/pipes (or when `CI` is set / `TERM=dumb`), lines prefixed with `gomutator progress: ` print after 30 seconds and every 30 seconds thereafter. Use `--no-progress` in scripts expecting silent `stderr`.
 
 ### Ignoring Mutants & Controlling Scope

@@ -306,7 +306,107 @@ func TestBelowMinScore(t *testing.T) {
 	}
 }
 
-// TestRunMinScore checks that the run subcommand returns exit code 1 only when the score is below
+// TestRunGates checks the exit code and the messages of the quality gates for reports of each kind
+// of verdict.
+func TestRunGates(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const minMsg, survMsg = "is below --min-score", "so --fail-on-survived fails"
+	mixed := map[runner.Status]int{runner.Killed: 1, runner.Survived: 2, runner.NoCoverage: 1}
+	for _, tt := range []struct {
+		name     string
+		counts   map[runner.Status]int
+		flags    []string
+		wantCode int
+		want     []string // in stderr
+	}{
+		{"survivors without a gate", mixed, nil, exitOK, nil},
+		{"--fail-on-survived", mixed, []string{"--fail-on-survived"}, exitGate,
+			[]string{"undetected mutants: 3 (Survived 2, NoCoverage 1), " + survMsg}},
+		{"NoCoverage alone fails", map[runner.Status]int{runner.NoCoverage: 1}, []string{"--fail-on-survived"}, exitGate, []string{survMsg}},
+		{"other verdicts pass", map[runner.Status]int{runner.Killed: 1, runner.Timeout: 1, runner.CompileError: 1, runner.Ignored: 1, runner.Pending: 1},
+			[]string{"--fail-on-survived", "--min-score", "100"}, exitOK, nil},
+		{"no mutants", nil, []string{"--fail-on-survived"}, exitOK, nil},
+		{"--min-score", mixed, []string{"--min-score", "80"}, exitGate, []string{minMsg}},
+		{"both fail", mixed, []string{"--min-score", "80", "--fail-on-survived"}, exitGate, []string{minMsg, survMsg}},
+		{"only --fail-on-survived fails", mixed, []string{"--min-score", "25", "--fail-on-survived"}, exitGate, []string{survMsg}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := func(context.Context, runner.Config) (*runner.Report, error) { return reportOf(tt.counts), nil }
+			var stdout, stderr bytes.Buffer
+			args := append([]string{"run", "--no-progress"}, tt.flags...)
+			if got := run(args, &stdout, &stderr, fake); got != tt.wantCode {
+				t.Errorf("exit code = %d, want %d\nstderr:\n%s", got, tt.wantCode, stderr.String())
+			}
+			if n := strings.Count(stderr.String(), "\n"); n != len(tt.want) {
+				t.Errorf("stderr = %q, want %d lines", stderr.String(), len(tt.want))
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
+				}
+			}
+			if stdout.Len() == 0 {
+				t.Error("the results were not written")
+			}
+		})
+	}
+	if _, err := parseRunArgs([]string{"--fail-on-survived=true"}); err == nil {
+		t.Error("no error for --fail-on-survived=true")
+	}
+}
+
+// TestRunErrorExitCode checks that a failure of the tests with no mutant active is told apart from
+// other errors, also when it is wrapped.
+func TestRunErrorExitCode(t *testing.T) {
+	t.Chdir(t.TempDir())
+	baseline := &runner.BaselineError{Err: errors.New("the tests fail")}
+	for _, tt := range []struct {
+		err  error
+		want int
+	}{
+		{errors.New("could not run go env"), exitError},
+		{baseline, exitBaseline},
+		{fmt.Errorf("wrapped: %w", baseline), exitBaseline},
+	} {
+		fake := func(context.Context, runner.Config) (*runner.Report, error) { return nil, tt.err }
+		var stdout, stderr bytes.Buffer
+		if got := run([]string{"run", "--no-progress", "--fail-on-survived"}, &stdout, &stderr, fake); got != tt.want {
+			t.Errorf("%v: exit code = %d, want %d", tt.err, got, tt.want)
+		}
+		if !strings.Contains(stderr.String(), "gomutator: "+tt.err.Error()) {
+			t.Errorf("stderr = %q", stderr.String())
+		}
+	}
+}
+
+// TestRunBaselineExitCode checks with a real run that a failing test gives exit code 4. The failing
+// test is not the one that covers the mutant.
+func TestRunBaselineExitCode(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go test -c; skipped with -short")
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":    "module example.com/bl\n\ngo 1.22\n",
+		"a.go":      "package bl\n\nfunc IsAdult(age int) bool { return age >= 18 }\n",
+		"a_test.go": "package bl\n\nimport \"testing\"\n\nfunc TestIsAdult(t *testing.T) {\n\tif !IsAdult(30) {\n\t\tt.Fatal(\"IsAdult\")\n\t}\n}\n\nfunc TestBroken(t *testing.T) { t.Fatal(\"broken\") }\n",
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+	var stdout, stderr bytes.Buffer
+	if got := run([]string{"run", "--mutators", "ROR", "--no-progress"}, &stdout, &stderr, runner.Run); got != exitBaseline {
+		t.Errorf("exit code = %d, want %d\nstdout:\n%s\nstderr:\n%s", got, exitBaseline, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "the tests fail with no mutant active") {
+		t.Errorf("stderr = %q", stderr.String())
+	}
+}
+
+// TestRunMinScore checks that the run subcommand returns exit code 2 only when the score is below
 // --min-score, and that the results are written even then. The tests do not try the boundary of
 // IsAdult (18), so >= → > becomes Survived.
 func TestRunMinScore(t *testing.T) {
@@ -333,7 +433,7 @@ func TestRunMinScore(t *testing.T) {
 		wantStderr string
 	}{
 		{name: "no flag", flags: nil, wantCode: 0},
-		{name: "below", flags: []string{"--min-score", "100"}, wantCode: 1, wantStderr: "is below --min-score"},
+		{name: "below", flags: []string{"--min-score", "100"}, wantCode: exitGate, wantStderr: "is below --min-score"},
 		{name: "above", flags: []string{"--min-score", "1"}, wantCode: 0},
 	}
 	for _, tt := range tests {
