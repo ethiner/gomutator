@@ -50,8 +50,8 @@
 // that happened while others were running are made again for the mutants that survived it, as far as
 // the time allows. Alone checks that fail, and recordings that fail while others are running, are
 // made again too, because they decide which tests are run for a mutant and how, and so is a run of
-// all tests with no mutant active that fails (baseline). Launches that run all tests together always
-// have nothing else running. Warnings name the tests (contentionWarnings).
+// all tests with no mutant active that fails (baseline; baseline.go). Launches that run all tests
+// together always have nothing else running. Warnings name the tests (contentionWarnings).
 //
 // Verdicts:
 //   - No covering tests: NoCoverage (nothing is run)
@@ -77,20 +77,22 @@
 // measurement and the time it took to pass when run alone with the switch binary and no mutant
 // active (recording or alone check; switchTook; for the mutant's own test source, capped at T, the
 // time of the baseline run of all tests), plus 5 seconds (testLimit). For a launch that runs all
-// tests together, it is 3 times T plus 5 seconds, with T of that test source (togetherLimit).
+// tests together, it is 3 times T plus 5 seconds, with T of that test source (togetherLimit; both in
+// limits.go).
 // Config.Timeout (--timeout of the CLI) sets the same value for all launches. The number of
 // launches at once is the number of CPUs, up to 6 (DefaultParallel). It can be changed with
 // Config.Parallel (--parallel of the CLI).
 //
 // Config.Since and Config.Only (--since and --only of the CLI) narrow the mutants to evaluate
-// (selection.go). The entries of the others stay in the cache as they are (saveSnapshot).
+// (selection.go). The entries of the others stay in the cache as they are (saveSnapshot;
+// snapshot.go).
 //
 // Saving: packages are evaluated one after another, and the results are saved to the cache each time
 // the evaluation of one is complete, so that the next run can go on where a run that was canceled,
 // killed, or stopped by an error left off. The verdicts of a package are complete when all test
 // sources that evaluate its mutants have been run, which with --cross-package includes those of
-// other packages (pkgRun.run). The one thing that can still change them is the build for a later
-// package, which may exclude mutation sites (CompileError), so each save covers all packages
+// other packages (pkgRun.run; pkgrun.go). The one thing that can still change them is the build for a
+// later package, which may exclude mutation sites (CompileError), so each save covers all packages
 // completed so far. Nothing is saved for a package in which the run was canceled or failed; its
 // entries from earlier runs stay. A run with Config.NoReuse (--no-cache) saves only at the end.
 //

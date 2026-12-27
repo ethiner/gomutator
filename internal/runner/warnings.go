@@ -1,0 +1,192 @@
+package runner
+
+import (
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/ethiner/gomutator/internal/instrument"
+)
+
+// togetherNote says in warnings what is done for a test that fails when run alone.
+const togetherNote = "may depend on other tests, so a mutant they cover that survives the other tests is also evaluated by running all tests of this package together once in one process (Killed can then mean that a test fails only when all of them run)"
+
+// oftenFailsNote says in warnings what a test that has failed once can do to verdicts.
+const oftenFailsNote = "a failure with a mutant active only counts if it happens twice, but if the test often fails even when run alone, mutants may become Killed regardless of the mutation"
+
+// isolatedFailureWarning is the warning for when the test source pkgPath has tests that failed when
+// run alone in the coverage measurement and failed again in the retry after it
+// (coverage.Map.Failed).
+func isolatedFailureWarning(pkgPath string, tests []string) string {
+	return fmt.Sprintf("%s: tests that fail when run alone: %s. They %s", pkgPath, strings.Join(tests, ", "), togetherNote)
+}
+
+// coverRetryWarning is the notice for when the test test of the test source pkgPath failed when run
+// alone in the coverage measurement but passed when run alone once more after it
+// (coverage.Map.Retried), so that it is not treated as a test that fails alone. The retry is there
+// for tests that flake under the load of the parallel measurement, but a test that often fails alone
+// may cause Killed regardless of the mutation, so the notice names the test (like recheckWarning).
+// It is created at the time of the measurement, so it does not say how the test was used for
+// evaluation (alone, together for some other reason, or not at all because the test source was
+// dropped), in order not to contradict other warnings. It contains nothing that changes from run to
+// run (output or times), because it is kept in the cache and printed again in stage 1.
+func coverRetryWarning(pkgPath, test string) string {
+	return fmt.Sprintf("%s: test %s failed when run alone during coverage measurement, but passed when run alone once more afterwards, so it is not treated as a test that fails alone (%s)",
+		pkgPath, test, oftenFailsNote)
+}
+
+// aloneFailureWarning is the warning for when the test test of the test source pkgPath failed both
+// while recording infection and in the alone check with no mutant active (it passed alone in the
+// coverage measurement but is unstable when run alone). It is handled like a test that fails alone.
+// With noInf (--no-infection) nothing is recorded, so only the alone check is mentioned. There is
+// one warning per test so that the warning about a test appears only once across the batches of
+// different packages.
+func aloneFailureWarning(pkgPath, test string, noInf bool) string {
+	how := "both while recording infection and when run alone with no mutant active"
+	if noInf {
+		how = "when run alone with no mutant active"
+	}
+	return fmt.Sprintf("%s: test %s failed %s. Such tests %s", pkgPath, test, how, togetherNote)
+}
+
+// recheckWarning is the notice for when the test test of the test source pkgPath failed in the
+// record mode but passed the alone check with no mutant active, and was therefore run alone and
+// used for evaluation (this is fine if the test fails only in the record mode, but a test that often
+// fails alone may cause Killed regardless of the mutation, so the notice names the test).
+func recheckWarning(pkgPath, test string) string {
+	return fmt.Sprintf("%s: test %s failed in infection record mode, but passed when run alone with no mutant active, so it was run alone to evaluate mutants (%s)",
+		pkgPath, test, oftenFailsNote)
+}
+
+// baselineFailureWarning is the warning for when the baseline run of all tests of the test source
+// pkgPath failed, so that its tests that fail when run alone are not used to evaluate other
+// packages. failed is the name of the first top-level test that failed, or empty if unknown. It
+// contains nothing that changes from run to run (output or times), because it is kept in the cache
+// and the same warning must appear only once.
+func baselineFailureWarning(pkgPath, failed string) string {
+	detail := ""
+	if failed != "" {
+		detail = " (first failing test: " + failed + ")"
+	}
+	return fmt.Sprintf("%s: the tests fail with no mutant active%s. Those that fail when run alone are not used to evaluate mutants of other packages",
+		pkgPath, detail)
+}
+
+// coverFailureWarning is the warning for when the coverage build of the test source pkgPath or the
+// listing of its tests (stage) failed, so that it is not used to evaluate other packages. It
+// contains nothing that changes from run to run (the output of go), for the same reason as
+// baselineFailureWarning.
+func coverFailureWarning(pkgPath, stage string) string {
+	return fmt.Sprintf("%s: could not measure the coverage of the tests (%s failed). They are not used to evaluate mutants of other packages",
+		pkgPath, stage)
+}
+
+// noticeWarnings turns the notices about directives (instrument.Notice) into warnings that start
+// with the path relative to dir and the line.
+func noticeWarnings(dir string, notices []instrument.Notice) []string {
+	out := make([]string, len(notices))
+	for i, n := range notices {
+		name := n.Pos.Filename
+		if rel, err := filepath.Rel(dir, name); err == nil {
+			name = rel
+		}
+		out[i] = fmt.Sprintf("%s:%d: %s", filepath.ToSlash(name), n.Pos.Line, n.Msg)
+	}
+	return out
+}
+
+// constrainedWarnings returns the warnings about packages with mutants that have *_test.go files in
+// their directory, all of which are excluded under the current build settings (-tags in GOFLAGS,
+// GOOS, and so on) (go list returns no test files). Such a package is treated as a package without
+// tests, so a missing tag would make it look like untested code.
+func constrainedWarnings(pkgs []*instrument.Package, deps depSums, mutants []instrument.Mutant) []string {
+	withMutants := map[string]bool{}
+	for _, m := range mutants {
+		withMutants[m.PkgPath] = true
+	}
+	var out []string
+	for _, p := range pkgs {
+		lp, ok := deps.local[p.PkgPath]
+		if !ok || !withMutants[p.PkgPath] || len(lp.TestGoFiles)+len(lp.XTestGoFiles) > 0 || !hasTestFiles(p.Dir) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s: all test files are excluded by the current build settings (-tags in GOFLAGS, GOOS and so on), so the package is evaluated as one without tests (to use the tagged tests, run with GOFLAGS=-tags=…)", p.PkgPath))
+	}
+	return out
+}
+
+// mapRangeBaselineWarning is the warning for when the baseline run failed only with map ranges
+// wrapped and the wrappers were removed. pkg is the package whose wrappers were removed (all
+// packages if empty).
+func mapRangeBaselineWarning(source, pkg string) string {
+	what := pkg + "'s map ranges"
+	if pkg == "" {
+		what = "the map ranges of any package"
+	}
+	return fmt.Sprintf("%s: the tests failed with no mutant active when map ranges were wrapped, so the test binary was rebuilt without wrapping %s"+
+		" (infection recording runs that vary the map order are then the same as the natural order there)", source, what)
+}
+
+// aloneWarnings returns, one per test and in name order, the warnings about the tests of the test
+// source s that are used to evaluate batch (indexes into results after dropping) and for which the
+// recordings did not show that they pass alone.
+//
+//   - A test that also failed the alone check: aloneFailureWarning. Not given for a test that was
+//     dropped (it would contradict the warning about dropping it), and not for one that failed
+//     alone in the coverage measurement already (isolatedFailureWarning names it).
+//   - A test that failed in the record mode but passed the alone check and is therefore run alone:
+//     recheckWarning. Not given with --no-infection, which does not record.
+func aloneWarnings(s *testSource, results []MutantResult, batch []int, noInf bool) []string {
+	failed, rechecked := map[string]bool{}, map[string]bool{}
+	for _, i := range batch {
+		u := results[i].unit(s)
+		for _, t := range u.cands {
+			if ok, done := s.alone[t]; done && !ok {
+				failed[t] = true
+			}
+		}
+		for _, t := range u.pick {
+			if !noInf && !s.recordedAlone(t) && s.alone[t] {
+				rechecked[t] = true
+			}
+		}
+	}
+	var out []string
+	for _, t := range slices.Sorted(maps.Keys(failed)) {
+		out = append(out, aloneFailureWarning(s.path, t, noInf))
+	}
+	for _, t := range slices.Sorted(maps.Keys(rechecked)) {
+		out = append(out, recheckWarning(s.path, t))
+	}
+	return out
+}
+
+// appendNew appends only the warnings that are not in ws yet.
+func appendNew(ws []string, add ...string) []string {
+	for _, w := range add {
+		if !slices.Contains(ws, w) {
+			ws = append(ws, w)
+		}
+	}
+	return ws
+}
+
+// retryWarnings returns those of the previous warnings prev that are retry warnings
+// (coverRetryWarning) about the tests of units. When stage 2 reuses a previous verdict and a test
+// flaked in the measurement of the run that produced it, the warning is given again even if the
+// test passed at the first attempt this time (the reused verdict was produced with the flaky test).
+// The repeated warning is kept in the entries of this run too, so it is given for as long as the
+// verdict is reused.
+func retryWarnings(prev []string, units []runUnit) []string {
+	var out []string
+	for _, u := range units {
+		for _, t := range u.tests {
+			if w := coverRetryWarning(u.src.path, t); slices.Contains(prev, w) {
+				out = append(out, w)
+			}
+		}
+	}
+	return out
+}

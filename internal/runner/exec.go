@@ -1,0 +1,214 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ethiner/gomutator/internal/instrument"
+	"github.com/ethiner/gomutator/internal/proctree"
+)
+
+// errBuildFailed means that go test -c failed, for example with a compile error.
+var errBuildFailed = errors.New("build failed")
+
+// Build builds the test binary of package pkgPath into out, using overlay. It returns the output of
+// the go command. The error for a failed build wraps errBuildFailed.
+func Build(ctx context.Context, dir, pkgPath, overlay, out string) (string, error) {
+	cmd := exec.CommandContext(ctx, "go", "test", "-c", "-o", out, "-overlay="+overlay, pkgPath)
+	cmd.Dir = dir
+	// Without PWD, the go command resolves the symbolic links in dir, and the files that it builds
+	// are then not the ones in overlay.
+	cmd.Env = append(environ(-1), "PWD="+dir)
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return buf.String(), ctx.Err()
+	case errors.As(err, &exitErr):
+		return buf.String(), fmt.Errorf("%s: %w (%v)", pkgPath, errBuildFailed, err)
+	case err != nil:
+		return buf.String(), fmt.Errorf("could not run the go command: %w", err)
+	}
+	if _, err := os.Stat(out); err != nil {
+		return buf.String(), fmt.Errorf("no test binary was produced for %s\n%s", pkgPath, buf.String())
+	}
+	return buf.String(), nil
+}
+
+// errBaselineFailed means that a test failed with no mutant active. The temporary directory
+// (internal/proctree) is what can make tests fail here that pass with go test.
+var errBaselineFailed = errors.New("the tests fail with no mutant active; fix the tests first (if they pass with go test, note that gomutator gives each launch an empty temporary directory of its own, with a longer path)")
+
+// Baseline runs the tests with no mutant active, checks that they pass, and returns the time taken.
+// args holds the arguments passed to the test binary (all tests if empty).
+func Baseline(ctx context.Context, bin, pkgDir string, args ...string) (time.Duration, error) {
+	start := time.Now()
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir = pkgDir
+	cmd.Env = environ(-1)
+	out, err := proctree.CombinedOutput(cmd)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w\n%s", errBaselineFailed, err, out)
+	}
+	return time.Since(start), nil
+}
+
+// maxCoverPkg is the maximum length of the value passed to -coverpkg. The command line on Windows is
+// limited to 32767 characters, so this leaves some margin.
+const maxCoverPkg = 16 << 10
+
+// coverPkgs returns what to pass to -coverpkg in the coverage build of a test source: normally
+// links (the import paths of the loaded packages it links). If they exceed limit when joined with
+// commas, it returns patterns, the patterns used for loading. All of links are loaded packages, and
+// every loaded package matches patterns, so the measured packages include links (go resolves the
+// patterns of -coverpkg from the directory in which go test runs). The blocks measured in excess
+// are never matched with any mutant, so verdicts do not change (the position of a mutant is looked
+// up only in the maps of test sources that link its package).
+func coverPkgs(links, patterns []string, limit int) []string {
+	if len(strings.Join(links, ",")) <= limit {
+		return links
+	}
+	return patterns
+}
+
+// launchResult is the result of one launch of a test binary with a mutant active.
+type launchResult struct {
+	status Status // Killed, Survived, or Timeout
+	// failed is, for Killed, the name of the first top-level test that failed, taken from the "---
+	// FAIL: name" lines in the output. It is empty if there was no such line.
+	failed string
+	// took is the wall-clock time, and cpu the CPU time of the test process (user and system; on
+	// Windows without its child processes).
+	took, cpu time.Duration
+}
+
+// execTest runs the test binary once.
+//
+// Timeout means that the process was killed because of the limit. A process that exited by itself
+// counts as finished even if the limit passed before its output was read to the end.
+//
+// Both on timeout and on normal exit, it kills even the grandchild processes started by the tests
+// (proctree).
+func execTest(ctx context.Context, bin, dir string, args, env []string, timeout time.Duration) (launchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return launchResult{}, err
+	}
+	tctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(tctx, bin, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	// Do not store the output; only pick up the name of the failed test.
+	fw := &failWatcher{}
+	cmd.Stdout = fw
+	cmd.Stderr = fw
+	start := time.Now()
+	err := proctree.Run(cmd)
+	res := launchResult{took: time.Since(start)}
+	if res.status, err = outcome(ctx, err); err != nil {
+		return launchResult{}, err
+	}
+	if s := cmd.ProcessState; s != nil {
+		res.cpu = s.UserTime() + s.SystemTime()
+	}
+	if res.status == Killed {
+		res.failed = fw.name()
+	}
+	return res, nil
+}
+
+// outcome returns what a launch of a test binary did: Survived (it passed), Killed (it failed), or
+// Timeout (it was stopped at its limit). err is the error of proctree.Run, and ctx the context
+// without the limit of the launch. It returns an error if ctx is done or if the test binary could not
+// be run.
+func outcome(ctx context.Context, err error) (Status, error) {
+	var exitErr *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return 0, ctx.Err()
+	case err == nil:
+		return Survived, nil
+	case errors.Is(err, proctree.ErrKilled), errors.Is(err, context.DeadlineExceeded):
+		// The latter is the error if the limit passed before the process was started.
+		return Timeout, nil
+	case errors.As(err, &exitErr):
+		return Killed, nil
+	}
+	return 0, fmt.Errorf("could not run the test binary: %w", err)
+}
+
+// failWatcher looks for "--- FAIL: name (time)" at the start of a line in the test output and
+// remembers the first name. Indented lines are subtests and are skipped.
+type failWatcher struct {
+	mu      sync.Mutex
+	partial []byte
+	first   string
+}
+
+func (w *failWatcher) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.first != "" {
+		return len(p), nil
+	}
+	w.partial = append(w.partial, p...)
+	for {
+		i := bytes.IndexByte(w.partial, '\n')
+		if i < 0 {
+			break
+		}
+		line := strings.TrimRight(string(w.partial[:i]), "\r")
+		w.partial = w.partial[i+1:]
+		if rest, ok := strings.CutPrefix(line, "--- FAIL: "); ok {
+			name, _, _ := strings.Cut(rest, " ")
+			w.first = name
+			w.partial = nil
+			break
+		}
+	}
+	// Do not accumulate long output without newlines.
+	if len(w.partial) > 64<<10 {
+		w.partial = nil
+	}
+	return len(p), nil
+}
+
+func (w *failWatcher) name() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.first
+}
+
+// environ returns the environment variables of the parent without GOMUTATOR_ACTIVE,
+// GOMUTATOR_RECORD (the record mode), and GOMUTATOR_MAPORDER (the map order while recording), and
+// with the ID id set if it is 0 or greater. The recording variables are removed too, so that when
+// gomutator is applied to itself, the test binaries launched by the gomutator inside the runner
+// tests do not write unrelated IDs to the outer record file and do not inherit the outer order.
+// Windows does not distinguish case in the names of environment variables, so neither does the
+// comparison.
+func environ(id int) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.EqualFold(name, instrument.EnvActive) || strings.EqualFold(name, instrument.EnvRecord) ||
+			strings.EqualFold(name, instrument.EnvMapOrder) {
+			continue
+		}
+		env = append(env, kv)
+	}
+	if id >= 0 {
+		env = append(env, instrument.EnvActive+"="+strconv.Itoa(id))
+	}
+	return env
+}

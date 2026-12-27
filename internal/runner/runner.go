@@ -1,27 +1,21 @@
 package runner
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/diff"
 	"github.com/ethiner/gomutator/internal/instrument"
 	"github.com/ethiner/gomutator/internal/mutators"
-	"github.com/ethiner/gomutator/internal/proctree"
 )
 
 // Status is the verdict of a mutant.
@@ -230,79 +224,6 @@ type Report struct {
 	// Warnings holds things that did not stop the run but that the user should know (without the
 	// "warning: " prefix).
 	Warnings []string
-}
-
-// togetherNote says in warnings what is done for a test that fails when run alone.
-const togetherNote = "may depend on other tests, so a mutant they cover that survives the other tests is also evaluated by running all tests of this package together once in one process (Killed can then mean that a test fails only when all of them run)"
-
-// oftenFailsNote says in warnings what a test that has failed once can do to verdicts.
-const oftenFailsNote = "a failure with a mutant active only counts if it happens twice, but if the test often fails even when run alone, mutants may become Killed regardless of the mutation"
-
-// isolatedFailureWarning is the warning for when the test source pkgPath has tests that failed when
-// run alone in the coverage measurement and failed again in the retry after it
-// (coverage.Map.Failed).
-func isolatedFailureWarning(pkgPath string, tests []string) string {
-	return fmt.Sprintf("%s: tests that fail when run alone: %s. They %s", pkgPath, strings.Join(tests, ", "), togetherNote)
-}
-
-// coverRetryWarning is the notice for when the test test of the test source pkgPath failed when run
-// alone in the coverage measurement but passed when run alone once more after it
-// (coverage.Map.Retried), so that it is not treated as a test that fails alone. The retry is there
-// for tests that flake under the load of the parallel measurement, but a test that often fails alone
-// may cause Killed regardless of the mutation, so the notice names the test (like recheckWarning).
-// It is created at the time of the measurement, so it does not say how the test was used for
-// evaluation (alone, together for some other reason, or not at all because the test source was
-// dropped), in order not to contradict other warnings. It contains nothing that changes from run to
-// run (output or times), because it is kept in the cache and printed again in stage 1.
-func coverRetryWarning(pkgPath, test string) string {
-	return fmt.Sprintf("%s: test %s failed when run alone during coverage measurement, but passed when run alone once more afterwards, so it is not treated as a test that fails alone (%s)",
-		pkgPath, test, oftenFailsNote)
-}
-
-// aloneFailureWarning is the warning for when the test test of the test source pkgPath failed both
-// while recording infection and in the alone check with no mutant active (it passed alone in the
-// coverage measurement but is unstable when run alone). It is handled like a test that fails alone.
-// With noInf (--no-infection) nothing is recorded, so only the alone check is mentioned. There is
-// one warning per test so that the warning about a test appears only once across the batches of
-// different packages.
-func aloneFailureWarning(pkgPath, test string, noInf bool) string {
-	how := "both while recording infection and when run alone with no mutant active"
-	if noInf {
-		how = "when run alone with no mutant active"
-	}
-	return fmt.Sprintf("%s: test %s failed %s. Such tests %s", pkgPath, test, how, togetherNote)
-}
-
-// recheckWarning is the notice for when the test test of the test source pkgPath failed in the
-// record mode but passed the alone check with no mutant active, and was therefore run alone and
-// used for evaluation (this is fine if the test fails only in the record mode, but a test that often
-// fails alone may cause Killed regardless of the mutation, so the notice names the test).
-func recheckWarning(pkgPath, test string) string {
-	return fmt.Sprintf("%s: test %s failed in infection record mode, but passed when run alone with no mutant active, so it was run alone to evaluate mutants (%s)",
-		pkgPath, test, oftenFailsNote)
-}
-
-// baselineFailureWarning is the warning for when the baseline run of all tests of the test source
-// pkgPath failed, so that its tests that fail when run alone are not used to evaluate other
-// packages. failed is the name of the first top-level test that failed, or empty if unknown. It
-// contains nothing that changes from run to run (output or times), because it is kept in the cache
-// and the same warning must appear only once.
-func baselineFailureWarning(pkgPath, failed string) string {
-	detail := ""
-	if failed != "" {
-		detail = " (first failing test: " + failed + ")"
-	}
-	return fmt.Sprintf("%s: the tests fail with no mutant active%s. Those that fail when run alone are not used to evaluate mutants of other packages",
-		pkgPath, detail)
-}
-
-// coverFailureWarning is the warning for when the coverage build of the test source pkgPath or the
-// listing of its tests (stage) failed, so that it is not used to evaluate other packages. It
-// contains nothing that changes from run to run (the output of go), for the same reason as
-// baselineFailureWarning.
-func coverFailureWarning(pkgPath, stage string) string {
-	return fmt.Sprintf("%s: could not measure the coverage of the tests (%s failed). They are not used to evaluate mutants of other packages",
-		pkgPath, stage)
 }
 
 // warn adds a warning. The same warning is added only once (with --cross-package, a warning about
@@ -761,20 +682,6 @@ func ignoredResults(selected []instrument.Mutant, all []instrument.IgnoredMutant
 	return out
 }
 
-// noticeWarnings turns the notices about directives (instrument.Notice) into warnings that start
-// with the path relative to dir and the line.
-func noticeWarnings(dir string, notices []instrument.Notice) []string {
-	out := make([]string, len(notices))
-	for i, n := range notices {
-		name := n.Pos.Filename
-		if rel, err := filepath.Rel(dir, name); err == nil {
-			name = rel
-		}
-		out[i] = fmt.Sprintf("%s:%d: %s", filepath.ToSlash(name), n.Pos.Line, n.Msg)
-	}
-	return out
-}
-
 // hasTests reports whether the package p has test files used under the current build settings
 // (-tags in GOFLAGS, GOOS, and so on). It uses the result of go list (deps.local) if there is one,
 // and otherwise the *_test.go files in the directory (hasTestFiles). If a package whose test files
@@ -788,26 +695,6 @@ func hasTests(p *instrument.Package, deps depSums) bool {
 	return hasTestFiles(p.Dir)
 }
 
-// constrainedWarnings returns the warnings about packages with mutants that have *_test.go files in
-// their directory, all of which are excluded under the current build settings (-tags in GOFLAGS,
-// GOOS, and so on) (go list returns no test files). Such a package is treated as a package without
-// tests, so a missing tag would make it look like untested code.
-func constrainedWarnings(pkgs []*instrument.Package, deps depSums, mutants []instrument.Mutant) []string {
-	withMutants := map[string]bool{}
-	for _, m := range mutants {
-		withMutants[m.PkgPath] = true
-	}
-	var out []string
-	for _, p := range pkgs {
-		lp, ok := deps.local[p.PkgPath]
-		if !ok || !withMutants[p.PkgPath] || len(lp.TestGoFiles)+len(lp.XTestGoFiles) > 0 || !hasTestFiles(p.Dir) {
-			continue
-		}
-		out = append(out, fmt.Sprintf("%s: all test files are excluded by the current build settings (-tags in GOFLAGS, GOOS and so on), so the package is evaluated as one without tests (to use the tagged tests, run with GOFLAGS=-tags=…)", p.PkgPath))
-	}
-	return out
-}
-
 // hasTestFiles reports whether the directory dir has test files (build constraints are not
 // considered). Files whose names start with _ or ., which go always ignores regardless of the build
 // settings, are not counted.
@@ -817,36 +704,6 @@ func hasTestFiles(dir string) bool {
 		name := filepath.Base(p)
 		return !strings.HasPrefix(name, "_") && !strings.HasPrefix(name, ".")
 	})
-}
-
-// errBuildFailed means that go test -c failed, for example with a compile error.
-var errBuildFailed = errors.New("build failed")
-
-// Build builds the test binary of package pkgPath into out, using overlay. It returns the output of
-// the go command. The error for a failed build wraps errBuildFailed.
-func Build(ctx context.Context, dir, pkgPath, overlay, out string) (string, error) {
-	cmd := exec.CommandContext(ctx, "go", "test", "-c", "-o", out, "-overlay="+overlay, pkgPath)
-	cmd.Dir = dir
-	// Without PWD, the go command resolves the symbolic links in dir, and the files that it builds
-	// are then not the ones in overlay.
-	cmd.Env = append(environ(-1), "PWD="+dir)
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
-	err := cmd.Run()
-	var exitErr *exec.ExitError
-	switch {
-	case ctx.Err() != nil:
-		return buf.String(), ctx.Err()
-	case errors.As(err, &exitErr):
-		return buf.String(), fmt.Errorf("%s: %w (%v)", pkgPath, errBuildFailed, err)
-	case err != nil:
-		return buf.String(), fmt.Errorf("could not run the go command: %w", err)
-	}
-	if _, err := os.Stat(out); err != nil {
-		return buf.String(), fmt.Errorf("no test binary was produced for %s\n%s", pkgPath, buf.String())
-	}
-	return buf.String(), nil
 }
 
 // BaselineError is the error of Run when the tests of a target package fail with no mutant active:
@@ -859,208 +716,3 @@ type BaselineError struct{ Err error }
 func (e *BaselineError) Error() string { return e.Err.Error() }
 
 func (e *BaselineError) Unwrap() error { return e.Err }
-
-// errBaselineFailed means that a test failed with no mutant active. The temporary directory
-// (internal/proctree) is what can make tests fail here that pass with go test.
-var errBaselineFailed = errors.New("the tests fail with no mutant active; fix the tests first (if they pass with go test, note that gomutator gives each launch an empty temporary directory of its own, with a longer path)")
-
-// Baseline runs the tests with no mutant active, checks that they pass, and returns the time taken.
-// args holds the arguments passed to the test binary (all tests if empty).
-func Baseline(ctx context.Context, bin, pkgDir string, args ...string) (time.Duration, error) {
-	start := time.Now()
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Dir = pkgDir
-	cmd.Env = environ(-1)
-	out, err := proctree.CombinedOutput(cmd)
-	if err != nil {
-		return 0, fmt.Errorf("%w: %w\n%s", errBaselineFailed, err, out)
-	}
-	return time.Since(start), nil
-}
-
-// maxCoverPkg is the maximum length of the value passed to -coverpkg. The command line on Windows is
-// limited to 32767 characters, so this leaves some margin.
-const maxCoverPkg = 16 << 10
-
-// coverPkgs returns what to pass to -coverpkg in the coverage build of a test source: normally
-// links (the import paths of the loaded packages it links). If they exceed limit when joined with
-// commas, it returns patterns, the patterns used for loading. All of links are loaded packages, and
-// every loaded package matches patterns, so the measured packages include links (go resolves the
-// patterns of -coverpkg from the directory in which go test runs). The blocks measured in excess
-// are never matched with any mutant, so verdicts do not change (the position of a mutant is looked
-// up only in the maps of test sources that link its package).
-func coverPkgs(links, patterns []string, limit int) []string {
-	if len(strings.Join(links, ",")) <= limit {
-		return links
-	}
-	return patterns
-}
-
-// selectTests decides which tests of the test sources sources (those whose coverage has been
-// measured) to run to evaluate the mutant m.
-//
-//   - If no test source has a block containing the position of m in its map, all tests of all test
-//     sources are run (for example, for the initializer of a package variable, it is unknown which
-//     tests cover it).
-//   - Otherwise, only the tests that cover the position of m are run. If one of them fails alone
-//     (coverage.Map.Failed), all tests of its test source are run together too (not for an
-//     equivalent mutant, for which nothing is run; plan).
-//   - If there are no tests to run at all, the verdict is NoCoverage (the same goes for test
-//     sources without tests).
-func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
-	covered := make([][]string, len(sources))
-	known := false
-	for i, s := range sources {
-		var k bool
-		covered[i], k = s.cov.TestsFor(m.PkgPath, m.File, m.Pos.Line, m.Pos.Column)
-		known = known || k
-	}
-	var units []runUnit
-	for i, s := range sources {
-		u := runUnit{src: s, cands: covered[i]}
-		if !known {
-			u.cands, u.all = s.cov.Tests, true
-		}
-		u.tests = u.cands
-		if !m.Equivalent && slices.ContainsFunc(u.cands, s.failsAlone) {
-			u.runTogether()
-		}
-		if len(u.cands) > 0 {
-			units = append(units, u)
-		}
-	}
-	r := MutantResult{Mutant: m}
-	r.useUnits(units)
-	return r
-}
-
-// launchResult is the result of one launch of a test binary with a mutant active.
-type launchResult struct {
-	status Status // Killed, Survived, or Timeout
-	// failed is, for Killed, the name of the first top-level test that failed, taken from the "---
-	// FAIL: name" lines in the output. It is empty if there was no such line.
-	failed string
-	// took is the wall-clock time, and cpu the CPU time of the test process (user and system; on
-	// Windows without its child processes).
-	took, cpu time.Duration
-}
-
-// execTest runs the test binary once.
-//
-// Timeout means that the process was killed because of the limit. A process that exited by itself
-// counts as finished even if the limit passed before its output was read to the end.
-//
-// Both on timeout and on normal exit, it kills even the grandchild processes started by the tests
-// (proctree).
-func execTest(ctx context.Context, bin, dir string, args, env []string, timeout time.Duration) (launchResult, error) {
-	if err := ctx.Err(); err != nil {
-		return launchResult{}, err
-	}
-	tctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := exec.CommandContext(tctx, bin, args...)
-	cmd.Dir = dir
-	cmd.Env = env
-	// Do not store the output; only pick up the name of the failed test.
-	fw := &failWatcher{}
-	cmd.Stdout = fw
-	cmd.Stderr = fw
-	start := time.Now()
-	err := proctree.Run(cmd)
-	res := launchResult{took: time.Since(start)}
-	if res.status, err = outcome(ctx, err); err != nil {
-		return launchResult{}, err
-	}
-	if s := cmd.ProcessState; s != nil {
-		res.cpu = s.UserTime() + s.SystemTime()
-	}
-	if res.status == Killed {
-		res.failed = fw.name()
-	}
-	return res, nil
-}
-
-// outcome returns what a launch of a test binary did: Survived (it passed), Killed (it failed), or
-// Timeout (it was stopped at its limit). err is the error of proctree.Run, and ctx the context
-// without the limit of the launch. It returns an error if ctx is done or if the test binary could not
-// be run.
-func outcome(ctx context.Context, err error) (Status, error) {
-	var exitErr *exec.ExitError
-	switch {
-	case ctx.Err() != nil:
-		return 0, ctx.Err()
-	case err == nil:
-		return Survived, nil
-	case errors.Is(err, proctree.ErrKilled), errors.Is(err, context.DeadlineExceeded):
-		// The latter is the error if the limit passed before the process was started.
-		return Timeout, nil
-	case errors.As(err, &exitErr):
-		return Killed, nil
-	}
-	return 0, fmt.Errorf("could not run the test binary: %w", err)
-}
-
-// failWatcher looks for "--- FAIL: name (time)" at the start of a line in the test output and
-// remembers the first name. Indented lines are subtests and are skipped.
-type failWatcher struct {
-	mu      sync.Mutex
-	partial []byte
-	first   string
-}
-
-func (w *failWatcher) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.first != "" {
-		return len(p), nil
-	}
-	w.partial = append(w.partial, p...)
-	for {
-		i := bytes.IndexByte(w.partial, '\n')
-		if i < 0 {
-			break
-		}
-		line := strings.TrimRight(string(w.partial[:i]), "\r")
-		w.partial = w.partial[i+1:]
-		if rest, ok := strings.CutPrefix(line, "--- FAIL: "); ok {
-			name, _, _ := strings.Cut(rest, " ")
-			w.first = name
-			w.partial = nil
-			break
-		}
-	}
-	// Do not accumulate long output without newlines.
-	if len(w.partial) > 64<<10 {
-		w.partial = nil
-	}
-	return len(p), nil
-}
-
-func (w *failWatcher) name() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.first
-}
-
-// environ returns the environment variables of the parent without GOMUTATOR_ACTIVE,
-// GOMUTATOR_RECORD (the record mode), and GOMUTATOR_MAPORDER (the map order while recording), and
-// with the ID id set if it is 0 or greater. The recording variables are removed too, so that when
-// gomutator is applied to itself, the test binaries launched by the gomutator inside the runner
-// tests do not write unrelated IDs to the outer record file and do not inherit the outer order.
-// Windows does not distinguish case in the names of environment variables, so neither does the
-// comparison.
-func environ(id int) []string {
-	var env []string
-	for _, kv := range os.Environ() {
-		name, _, _ := strings.Cut(kv, "=")
-		if strings.EqualFold(name, instrument.EnvActive) || strings.EqualFold(name, instrument.EnvRecord) ||
-			strings.EqualFold(name, instrument.EnvMapOrder) {
-			continue
-		}
-		env = append(env, kv)
-	}
-	if id >= 0 {
-		env = append(env, instrument.EnvActive+"="+strconv.Itoa(id))
-	}
-	return env
-}
