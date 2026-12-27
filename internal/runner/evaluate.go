@@ -47,7 +47,7 @@ type evaluator struct {
 
 // evaluation is the state of evaluating one mutant.
 type evaluation struct {
-	r *MutantResult // Status is Survived until the verdict is settled
+	r *MutantResult // Status is Pending until a test detects the mutant (settle)
 	u *runUnit
 	// passes holds the launches that passed, of the first tests of u.pick.
 	passes []testPass
@@ -64,9 +64,9 @@ type testPass struct {
 	quiet bool
 }
 
-// done reports whether no test of u.pick is left to run alone: the verdict is settled, or all of
+// done reports whether no test of u.pick is left to run alone: the mutant was detected, or all of
 // them passed.
-func (e *evaluation) done() bool { return e.r.Status != Survived || len(e.passes) == len(e.u.pick) }
+func (e *evaluation) done() bool { return e.r.Status.detected() || len(e.passes) == len(e.u.pick) }
 
 // next returns the first test of u.pick that has not passed yet.
 func (e *evaluation) next() string { return e.u.pick[len(e.passes)] }
@@ -86,8 +86,8 @@ type launch struct {
 func (l *launch) loops() bool { return l.status == Timeout && l.cpu >= l.limit/2 }
 
 // runMutants runs the elements of results whose indexes are in toRun with the binary of the test
-// source s, fills in Status and KilledBy (and together, for Killed), and returns the number of test
-// binary launches with a mutant active. The unit of results[i] for s must have been decided
+// source s, fills in Status and KilledBy (and together, for Killed) of those that the tests detect,
+// and returns the number of test binary launches with a mutant active. The unit of results[i] for s must have been decided
 // beforehand (by selectTests, with plan deciding the tests to run). own means that s is the test
 // source of the package of the mutants being evaluated.
 //
@@ -101,7 +101,8 @@ func (l *launch) loops() bool { return l.status == Timeout && l.cpu >= l.limit/2
 //     looped until its limit, which counts by itself (launch.loops). If it does not detect the
 //     mutant after all, the rest of the tests of the mutant go into the next round.
 //
-// The mutants that survived these rounds are then run again, with nothing else running (decide):
+// The mutants that no test detected in these rounds are then run again, with nothing else running
+// (decide):
 //
 //   - With the tests that are known by now to be affected by other tests, if other tests were
 //     running when they passed (recheck).
@@ -109,8 +110,9 @@ func (l *launch) loops() bool { return l.status == Timeout && l.cpu >= l.limit/2
 //     -test.failfast (the default limit is togetherLimit). Such a launch contains every test and
 //     would collide with any other.
 //
-// A mutant that gets through everything gets the Status Survived, and its KilledBy stays empty. On
-// a timeout, the limit and the default limit of that launch are stored in limit and defaultLimit
+// A mutant that gets through everything stays Pending, and its KilledBy stays empty: other test
+// sources may still detect it, so only the caller knows when it is Survived (pkgRun.run). On a
+// timeout, the limit and the default limit of that launch are stored in limit and defaultLimit
 // (Entry.Limit and DefaultLimit in the cache).
 //
 // The size of the batch and each finished mutant are recorded in Config.Progress (only for display).
@@ -122,7 +124,7 @@ func (env *runEnv) runMutants(ctx context.Context, s *testSource, results []Muta
 	all := make([]*evaluation, len(toRun))
 	for j, i := range toRun {
 		r := &results[i]
-		r.Status, r.KilledBy = Survived, ""
+		r.Status, r.KilledBy = Pending, ""
 		all[j] = &evaluation{r: r, u: r.unit(s), odd: Survived}
 	}
 	finished := func(e *evaluation) {
@@ -134,7 +136,7 @@ func (env *runEnv) runMutants(ctx context.Context, s *testSource, results []Muta
 	// settled records e as finished unless there are tests left to run for it. (The few launches
 	// that recheck makes are not worth waiting for here.)
 	settled := func(e *evaluation) {
-		if e.done() && (e.r.Status != Survived || !e.u.together) {
+		if e.done() && (e.r.Status.detected() || !e.u.together) {
 			finished(e)
 		}
 	}
@@ -158,7 +160,7 @@ func (env *runEnv) runMutants(ctx context.Context, s *testSource, results []Muta
 				if err := v.decide(ctx, e, e.next(), odd); err != nil {
 					return 0, err
 				}
-				if e.r.Status == Survived {
+				if !e.r.Status.detected() {
 					e.passes, e.odd = append(e.passes, testPass{quiet: true}), Survived
 				}
 				settled(e)
@@ -170,7 +172,7 @@ func (env *runEnv) runMutants(ctx context.Context, s *testSource, results []Muta
 		return 0, err
 	}
 	for _, e := range all {
-		if e.r.Status == Survived && e.u.together {
+		if !e.r.Status.detected() && e.u.together {
 			e.u.ranAll = true
 			if err := v.decide(ctx, e, "", Survived); err != nil {
 				return 0, err
@@ -268,7 +270,7 @@ func (v *evaluator) recheck(ctx context.Context, all []*evaluation, budget time.
 		passes, cost := map[string][]loudPass{}, map[string]time.Duration{}
 		for _, e := range all {
 			for i, t := range e.u.pick[:len(e.passes)] {
-				if p := &e.passes[i]; e.r.Status == Survived && !p.quiet && v.s.isContended(t) {
+				if p := &e.passes[i]; !e.r.Status.detected() && !p.quiet && v.s.isContended(t) {
 					passes[t] = append(passes[t], loudPass{e, p})
 					cost[t] += p.took
 				}

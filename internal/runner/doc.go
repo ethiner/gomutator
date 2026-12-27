@@ -53,7 +53,7 @@
 // all tests with no mutant active that fails (baseline; baseline.go). Launches that run all tests
 // together always have nothing else running. Warnings name the tests (contentionWarnings).
 //
-// Verdicts:
+// Verdicts (a mutant is Pending until one of them is settled; only Config.DryRun returns Pending):
 //   - No covering tests: NoCoverage (nothing is run)
 //   - Equivalent to the original, as the instrumentation finds from the code
 //     (instrument.Mutant.Equivalent): Survived (nothing is run, since no test can detect it)
@@ -85,7 +85,7 @@
 //
 // Config.Since and Config.Only (--since and --only of the CLI) narrow the mutants to evaluate
 // (selection.go). The entries of the others stay in the cache as they are (saveSnapshot;
-// snapshot.go).
+// snapshot.go). So do those of mutants without a verdict (Pending and Ignored), which are never saved.
 //
 // Saving: packages are evaluated one after another, and the results are saved to the cache each time
 // the evaluation of one is complete, so that the next run can go on where a run that was canceled,

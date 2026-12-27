@@ -89,8 +89,10 @@ type pkgRun struct {
 // collects the mutants that are not detected yet (neither Killed nor Timeout) and that are covered
 // by tests of s, builds the binary of s (once per Run), decides which tests to run with the
 // recordings and the alone checks, and runs the mutants in parallel. If there are no such mutants,
-// the binary of s is not built. Mutants that remain after all test sources are Survived. builder
-// cannot be used concurrently, so builds happen only between test sources.
+// the binary of s is not built. A mutant is Pending until its verdict is settled, and those that are
+// still Pending after all test sources are Survived (including those for which there was nothing to
+// run, because they are equivalent or no test infects them). builder cannot be used concurrently, so
+// builds happen only between test sources.
 //
 // All tests are run with no mutant active only for the package's own test source (s is this
 // package) and for other test sources that have units that run all tests together (those with a
@@ -232,7 +234,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	}
 
 	// Do not run mutants of mutation sites excluded by the build (they become CompileError at the
-	// end).
+	// end; excludeSites).
 	excluded := func(i int) bool {
 		_, ex := e.b.excluded[results[i].Site]
 		return ex
@@ -241,9 +243,6 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	// the tail, so if they shared it, looking at toRun at the end would touch the mutant at index
 	// 0).
 	pending := slices.Clone(toRun)
-	for _, i := range pending {
-		results[i].Status = Survived
-	}
 	for _, s := range sources {
 		var batch []int
 		for _, i := range pending {
@@ -340,7 +339,15 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			return nil, nil, err
 		}
 		e.rep.TestRuns += n
-		pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Survived })
+		// Besides the detected mutants, this drops those that became NoCoverage (dropTogether).
+		pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Pending })
+	}
+	// All test sources are finished, so the mutants that are still undecided survived. This is the
+	// only place where a mutant that was evaluated becomes Survived.
+	for _, i := range toRun {
+		if r := &results[i]; !excluded(i) && r.Status == Pending {
+			r.Status = Survived
+		}
 	}
 	// Marks: Narrowed, on any verdict, means that some covering tests were not run because they did
 	// not infect the mutant (not reused with --no-infection). If all tests were run together in the
@@ -418,7 +425,7 @@ func subset(m map[string]string, keys []string) map[string]string {
 //     (coverage.Map.Failed), all tests of its test source are run together too (not for an
 //     equivalent mutant, for which nothing is run; plan).
 //   - If there are no tests to run at all, the verdict is NoCoverage (the same goes for test
-//     sources without tests).
+//     sources without tests). Otherwise, the mutant is Pending.
 func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
 	covered := make([][]string, len(sources))
 	known := false
@@ -441,7 +448,7 @@ func selectTests(m instrument.Mutant, sources []*testSource) MutantResult {
 			units = append(units, u)
 		}
 	}
-	r := MutantResult{Mutant: m}
+	r := MutantResult{Mutant: m, Status: Pending}
 	r.useUnits(units)
 	return r
 }

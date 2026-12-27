@@ -38,6 +38,10 @@ func keptRetryWarnings(pkg string, prev *cache.Package, entries map[string]cache
 // saveSnapshot puts the entries of the packages with results from this run into snap. The entries
 // of packages that were not targets of this run are kept.
 //
+// Results without a verdict to save (Status.cacheable: Pending and Ignored) are skipped. The previous
+// entries of these mutants stay as they are: a package with such a result is merged like those in
+// partial (see below), and a package that has nothing else is not touched.
+//
 // The entries of packages in unstamped (evaluated without a test source that failed with no mutant
 // active) do not get the current package hash. The test source may have failed because of the
 // environment and not because of a change to the files. If the entries were reused in stage 1 after
@@ -56,7 +60,12 @@ func keptRetryWarnings(pkg string, prev *cache.Package, entries map[string]cache
 // would differ from those of this run, so they are kept separately.
 func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, partial, unstamped map[string]bool) {
 	byPkg := map[string]map[string]cache.Entry{}
+	skipped := map[string]bool{} // packages with results that are not saved
 	for _, r := range results {
+		if !r.Status.cacheable() {
+			skipped[r.PkgPath] = true
+			continue
+		}
 		if byPkg[r.PkgPath] == nil {
 			byPkg[r.PkgPath] = map[string]cache.Entry{}
 		}
@@ -90,7 +99,7 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 		byPkg[r.PkgPath][r.Key] = e
 	}
 	for pkg, entries := range byPkg {
-		if partial[pkg] {
+		if partial[pkg] || skipped[pkg] {
 			merged := map[string]cache.Entry{}
 			var kept []string
 			if prev := snap.Packages[pkg]; prev != nil {

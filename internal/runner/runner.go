@@ -28,8 +28,23 @@ const (
 	NoCoverage                 // not run because no test covers it
 	CompileError               // excluded because the build fails with it embedded (not part of the score)
 	Ignored                    // ignored by a directive in the source (//gomutator:ignore) or left out by --skip-calls (not part of the score and not saved to the cache)
-	Pending                    // only listed, not evaluated, because of Config.DryRun (not part of the score)
+	Pending                    // undecided: not evaluated yet, or only listed because of Config.DryRun (not part of the score and not saved to the cache)
 )
+
+// detected reports whether s means that the tests detected the mutant, which settles its verdict. If
+// it is false, the verdict is not necessarily Survived: the mutant may be undecided (Pending) or may
+// not have been run at all.
+func (s Status) detected() bool { return s == Killed || s == Timeout }
+
+// cacheable reports whether s is a verdict that may be saved to the cache. Pending is not a verdict,
+// and Ignored depends on directives and flags that are not part of the cache key.
+func (s Status) cacheable() bool {
+	switch s {
+	case Killed, Survived, Timeout, NoCoverage, CompileError:
+		return true
+	}
+	return false
+}
 
 func (s Status) String() string {
 	switch s {
@@ -248,8 +263,8 @@ func (r *Report) Count(status Status) int {
 }
 
 // Score returns the percentage of mutants that were detected (Killed and Timeout). The denominator,
-// scored, is the number of Killed, Survived, Timeout, and NoCoverage mutants; CompileError is not
-// included. If scored is 0, score is 0.
+// scored, is the number of Killed, Survived, Timeout, and NoCoverage mutants; CompileError, Ignored,
+// and Pending are not included. If scored is 0, score is 0.
 func (r *Report) Score() (score float64, detected, scored int) {
 	detected = r.Count(Killed) + r.Count(Timeout)
 	scored = detected + r.Count(Survived) + r.Count(NoCoverage)
