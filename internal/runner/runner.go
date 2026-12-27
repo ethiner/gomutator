@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,7 +127,8 @@ type Config struct {
 	// is not used.
 	CacheDir string
 	// NoReuse starts over without using the previous results. The results of this run are saved to
-	// CacheDir (the entries of packages that are not targets of this run are kept).
+	// CacheDir (the entries of packages that are not targets of this run are kept), but only at the
+	// end, not after each package.
 	NoReuse bool
 	// Mutators holds the names of the mutators to use (from mutators.All; not case-sensitive). nil
 	// means all of them. If it is not nil, it is checked with mutators.Select (empty is an error).
@@ -349,6 +351,10 @@ func DefaultParallel(numCPU int) int {
 // whose tests are used (a test source), and runs it for each mutant. A mutant is evaluated with the
 // tests of its own package. With cfg.CrossPackage, it is evaluated with the tests of every test
 // source of this run that links its package.
+//
+// If the previous results are used, the results are saved each time the evaluation of a package is
+// complete, so that a run that is interrupted later, or that fails in a later package, does not lose
+// them: the next run reuses them. Nothing is saved for the package in progress.
 func Run(ctx context.Context, cfg Config) (*Report, error) {
 	patterns := cfg.Patterns
 	if len(patterns) == 0 {
@@ -559,6 +565,27 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	env := &runEnv{cfg: cfg, dir: dir, tmp: tmp, rep: rep, b: b, tc: tc, patterns: patterns}
 	pkgWarnings := map[string][]string{}
 	unstamped := map[string]bool{} // packages for which a test source was dropped because it failed with no mutant active or its coverage could not be measured (saveSnapshot)
+	// save writes the snapshot with the results so far, all of which must be complete. It always
+	// starts from the snapshot that was read, so it can be called again when there are more results.
+	// It saves all of them each time, and not only those of the last package, because the build for
+	// that package may have excluded mutation sites of earlier ones (excludeSites).
+	save := func() error {
+		excludeSites(rep.Results, b.excluded)
+		next := *snap
+		next.Packages = maps.Clone(snap.Packages)
+		saveSnapshot(&next, rep.Results, pkgWarnings, fps, partial, unstamped)
+		return next.Save(filepath.Join(cfg.CacheDir, cache.FileName))
+	}
+	// checkpointErr is the error of the last save made after a package. It does not stop the run,
+	// because a later save, which includes the same results, may succeed. It only matters if the run
+	// ends early (interrupted).
+	var checkpointErr error
+	interrupted := func(err error) error {
+		if checkpointErr != nil {
+			return fmt.Errorf("%w (the results of the packages completed before this could not be saved: %v)", err, checkpointErr)
+		}
+		return err
+	}
 	for _, p := range pkgs {
 		mutants := byPkg[p.PkgPath]
 		if len(mutants) == 0 {
@@ -587,13 +614,23 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		linking := sources.linking(p.PkgPath)
 		pr := pkgRun{env: env, p: p, sources: linking, mutants: mutants, prev: prev, testHashes: testHashesFor(testHashes, p.PkgPath, linking)}
 		results, warnings, err := pr.run(ctx)
+		if err == nil {
+			// A launch that was killed because the run was canceled can look like one that failed, so
+			// do not trust the results even if nothing along the way returned an error.
+			err = ctx.Err()
+		}
 		if err != nil {
-			return nil, err
+			return nil, interrupted(err)
 		}
 		rep.Results = append(rep.Results, results...)
 		rep.warn(warnings...)
 		pkgWarnings[p.PkgPath] = warnings
 		unstamped[p.PkgPath] = pr.dropped
+		// With --cross-package too, the verdicts of a package are complete here: run has evaluated its
+		// mutants with all test sources. Packages reused in stage 1 have nothing new to save.
+		if snap != nil && !cfg.NoReuse {
+			checkpointErr = save()
+		}
 	}
 	// Removal of the wrappers of map ranges (build and unwrapMapRanges). Not kept in the cache (a
 	// run that reuses results does not build).
@@ -601,23 +638,12 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	for _, s := range sources.sorted {
 		rep.warn(s.contentionWarnings()...)
 	}
-	// Mutants of excluded mutation sites become CompileError whether or not they were run (a site
-	// of a package without tests may be excluded by the build of a package that imports it).
-	for i := range rep.Results {
-		if reason, ok := b.excluded[rep.Results[i].Site]; ok {
-			r := &rep.Results[i]
-			r.Status, r.Reason, r.Tests, r.AllTests, r.Reused, r.KilledBy = CompileError, reason, nil, false, false, ""
-			r.Narrowed, r.Uninfected = false, false
-		}
-	}
-	// Do not save incomplete results even if the run was canceled and nothing along the way
-	// returned an error.
+	excludeSites(rep.Results, b.excluded)
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, interrupted(err)
 	}
 	if snap != nil {
-		saveSnapshot(snap, rep.Results, pkgWarnings, fps, partial, unstamped)
-		if err := snap.Save(filepath.Join(cfg.CacheDir, cache.FileName)); err != nil {
+		if err := save(); err != nil {
 			return nil, fmt.Errorf("could not save the cache: %w", err)
 		}
 	}
@@ -641,6 +667,19 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	sortResults(rep.Results)
 	return rep, nil
+}
+
+// excludeSites turns the results of the mutants of excluded mutation sites into CompileError, whether
+// or not they were run (a site of a package without tests may be excluded by the build of a package
+// that imports it).
+func excludeSites(results []MutantResult, excluded map[int]string) {
+	for i := range results {
+		if reason, ok := excluded[results[i].Site]; ok {
+			r := &results[i]
+			r.Status, r.Reason, r.Tests, r.AllTests, r.Reused, r.KilledBy = CompileError, reason, nil, false, false, ""
+			r.Narrowed, r.Uninfected = false, false
+		}
+	}
 }
 
 // sortResults sorts the results by file name and, within a file, by mutant ID (source order).

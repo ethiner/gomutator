@@ -8,7 +8,7 @@ Fast, diff-driven mutation testing for Go. `gomutator` injects small code mutati
 
 - **Diff-driven (`--since`)** — Evaluate only mutants overlapping your `git diff` (including uncommitted changes and untracked files) for fast local and PR feedback.
 - **Single build + infection filtering** — Embeds all mutants into one test binary (`go test -overlay`), measures per-test coverage, and runs only covering tests that change the value at the mutation site (weak mutation) plus fast tests (`< 0.5s`).
-- **Incremental caching** — Stores results in `.gomutator/` using position-independent mutant IDs and per-function AST hashes, reusing untouched functions and unchanged packages instantly.
+- **Incremental caching** — Stores results in `.gomutator/` using position-independent mutant IDs and per-function AST hashes, reusing untouched functions and unchanged packages instantly. Results are saved after each package, so an interrupted run resumes where it stopped.
 - **Static equivalent-mutant pruning** — Detects provably equivalent comparisons (such as `len(s) > 0` → `len(s) != 0` or `s > ""` → `s != ""`) and skips running them.
 - **Zero external runtime dependencies** — Single Go binary built on the standard `go` toolchain (requires `git` only for `--since` and relative paths in `--format github`).
 
@@ -103,7 +103,7 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | `--skip-calls <patterns>` | `default` | Comma-separated call patterns (`pkg` or `pkg.Name` / `pkg.Type.Method`, wildcards allowed in names) that `STMT` skips as `Ignored` (repeatable). Use `default,…` to extend or `none` to disable |
 | `--parallel <n>` | `min(CPUs, 6)` | Concurrent test binary launches for coverage and evaluation (packages run one at a time) |
 | `--timeout <duration>` | auto | Per-launch test timeout (e.g. `30s`, `2m`). Default: `3 × max(coverage_time, switch_time) + 5s` per test, or `3 × T + 5s` for full-package runs |
-| `--no-cache` | `false` | Ignore cached results in `.gomutator/` and re-evaluate everything (still saves new results) |
+| `--no-cache` | `false` | Ignore cached results in `.gomutator/` and re-evaluate everything (still saves new results, but only at the end of the run) |
 | `--no-infection` | `false` | Disable infection filtering and run every covering test individually |
 | `--dry-run` | `false` | List target mutants (`Pending`) and counts without building, testing, or touching `.gomutator/` (`text` and `json` only) |
 | `--no-progress` | `false` | Suppress progress output on stderr |
@@ -188,6 +188,7 @@ Switching modes re-verifies affected cached entries. Downstream test packages th
 ### Caching, Equivalent Mutants & Build Tags
 
 - **Incremental cache (`.gomutator/`):** Uses position-independent mutant IDs and per-function AST hashes, so moving functions or editing unrelated code preserves cached verdicts. Automatically invalidates on changes to imported packages, local `replace` targets, `go.work` modules, `go:embed` files, non-Go files (`.c`, `.s`, `.h`, `.syso`), `testdata` (following symlinks/junctions), external module versions, Go version, `GOFLAGS`, or the `gomutator` binary/version. Use `go build -trimpath` for reproducible dev binary hashes across directories.
+- **Resuming interrupted runs:** Results are saved each time a package is finished. If a run is interrupted (Ctrl-C, a CI timeout) or fails in a later package, run the same command again: finished packages are reused, and evaluation continues with the package that was in progress, which starts over. In CI, this needs `.gomutator/` to be kept between runs. With `--no-cache`, results are saved only when the whole run succeeds.
 - **Equivalent mutants:** `gomutator` statically identifies comparisons that cannot change behavior—specifically `len`/`cap` compared with `0` (e.g. `len(s) > 0` ↔ `len(s) != 0`, `len(s) <= 0` ↔ `len(s) == 0`, and reversed operand order) and strings compared with `""`. They are **not run** (even with `--no-infection`), reported as `Survived` with `equivalent, not run`, and still counted in the score unless ignored with `//gomutator:ignore`. Methods such as `b.Len() > 0` are still executed.
 - **Build tags:** Pass build tags via `GOFLAGS` (there is no `-tags` flag):
   ```bash

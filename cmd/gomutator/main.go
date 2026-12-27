@@ -75,7 +75,9 @@ Subcommands:
   help                          print this help
 
 Flags for run:
-  --no-cache           ignore the previous results (.gomutator/) and redo everything. This run's results are still saved
+  --no-cache           ignore the previous results (.gomutator/) and redo everything. This run's results are still saved,
+                       but only at the end. Without this flag, they are saved after each package, so that running the
+                       same command again after an interruption continues where it stopped
   --cross-package      evaluate each mutant not only with its own package's tests but also with the tests of the other
                        specified packages that link it (including test-only packages such as e2e)
                        (full mode; same as --cross-package=all). Mutants that survive their own package's tests

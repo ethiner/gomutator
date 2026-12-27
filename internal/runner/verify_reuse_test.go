@@ -29,12 +29,14 @@ package runner
 // how Run decides that an entry is partial, and CompileError. The coverage maps are made by hand and
 // the run of all tests with no mutant active is assumed to pass, so it covers neither the coverage
 // measurement (TestMeasureFailedCoverage and the other tests in internal/coverage) nor what a stopped
-// launch leaves behind for these two (TestRunLitterBaseline). There is only one package with mutants,
-// so it does not cover what the evaluation of one package leaves behind for the next one either. With
-// two mutants, a test also never fails for another reason while something that a test of another test
-// source has left behind is still there, so the check does not notice if stopped launches are counted
-// for each test source on its own (TestRunLitterOtherPackage does). To see whether it catches a
-// deliberate breakage, set GOMUTATOR_VERIFY_FAST=1, which stops at the first violation.
+// launch leaves behind for these two (TestRunLitterBaseline). There is only one package with
+// mutants, so it covers neither what the evaluation of one package leaves behind for the next one,
+// nor what Run saves after each package and what a later run makes of it if the run was canceled
+// (resume_test.go). With two mutants, a test also never fails for another reason while something
+// that a test of another test source has left behind is still there, so the check does not notice
+// if stopped launches are counted for each test source on its own (TestRunLitterOtherPackage does).
+// To see whether it catches a deliberate breakage, set GOMUTATOR_VERIFY_FAST=1, which stops at the
+// first violation.
 
 import (
 	"cmp"
