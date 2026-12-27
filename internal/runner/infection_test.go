@@ -335,8 +335,8 @@ func TestRunInfectionCache(t *testing.T) {
 		if err := json.Unmarshal(b, &s); err != nil {
 			t.Fatal(err)
 		}
-		if s.Format != 10 {
-			t.Errorf("%s: format version %d, want 10", step, s.Format)
+		if s.Format != 11 {
+			t.Errorf("%s: format version %d, want 11", step, s.Format)
 		}
 		for _, e := range s.Packages["example.com/inf"].Mutants {
 			if e.Uninfected {

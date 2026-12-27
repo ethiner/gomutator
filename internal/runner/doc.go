@@ -101,6 +101,14 @@
 // Nothing is saved for a package in which the run was canceled or failed; its entries from earlier
 // runs stay. A run with Config.NoReuse (--no-cache) saves only at the end.
 //
+// The hashes that decide about reuse contain no path that depends on where the module is checked out
+// (cache.EnvKey and fingerprints; the one exception is the target of a link in testdata that cannot be
+// followed, cache.HashDir), so the results of one checkout are valid in another one with the same
+// files. A directory that replace points to counts by the contents of its files (modulesOf). An
+// absolute path in go.mod or go.work is part of the contents of that file, so it has to be the same.
+// If GOFLAGS contains -modfile or -overlay, go reads files that no hash covers, so the run neither
+// reuses nor saves results, and a warning says so (loadCache).
+//
 // go env and go list -deps -test run at the same time as the packages are loaded. For packages
 // without previous entries, the switch binary is built at the same time as the coverage build and
 // measurement (job).
@@ -120,9 +128,10 @@
 // "world of tests" defined by the test and starts no processes. Loading packages (instrument.Load)
 // also goes through the seam, and the fake loads them without running the go command
 // (srcload_test.go). TestSrcLoadMatchesLoad checks that it gives the same result as the real one.
-// Only the tests that use replace, vendor, go.work, or cgo (such as TestRunCacheReplace and
-// TestRunCacheCgo) use the real loading, because the fake one cannot handle imports of other
-// modules and cgo. TestRunCacheWorkspaceRequire uses the real go env too (tracked_test.go).
+// Only the tests that use replace, vendor, go.work, or cgo (such as TestRunCacheReplace,
+// TestRunCacheOtherCheckout, and TestRunCacheCgo) use the real loading, because the fake one cannot
+// handle imports of other modules and cgo. TestRunCacheWorkspaceRequire uses the real go env too
+// (tracked_test.go).
 // TestRunCacheWorkspacePatterns calls the fake loading for each module of the workspace. Up to 4
 // tests that call Run run at the same time. When applying gomutator to itself, set the environment
 // variable GOMUTATOR_TEST_SLOTS=1 to run them one at a time (the lower bound of the default limit

@@ -21,8 +21,10 @@ type runCache struct {
 }
 
 // loadCache reads the snapshot for cfg, whose CacheDir is set, and computes the hashes of pkgs and of
-// the tests of sources. If the gomutator executable cannot be read, it is unknown whether gomutator
-// has changed, so the cache is not used, and warning says so.
+// the tests of sources. The cache is not used, neither to reuse results nor to save them, and warning
+// says so, if something that affects the results cannot be tracked: if the gomutator executable cannot
+// be read, it is unknown whether gomutator has changed, and if GOFLAGS replaces files (fileFlag), their
+// contents are not part of any hash.
 func loadCache(cfg Config, pkgs []*instrument.Package, sources *sourceSet, envJob *job[map[string]string], depJob *job[depSums]) (c runCache, warning string, err error) {
 	tool, err := cache.ToolID()
 	if err != nil {
@@ -31,6 +33,9 @@ func loadCache(cfg Config, pkgs []*instrument.Package, sources *sourceSet, envJo
 	goEnv, err := envJob.wait()
 	if err != nil {
 		return runCache{}, "", err
+	}
+	if flag := fileFlag(goEnv["GOFLAGS"]); flag != "" {
+		return runCache{}, fmt.Sprintf("GOFLAGS contains %s, and changes to the files it points to cannot be tracked, so the previous results are not used and this run's results are not saved", flag), nil
 	}
 	goWork := goEnv["GOWORK"]
 	if goWork == "off" {
@@ -61,6 +66,45 @@ func loadCache(cfg Config, pkgs []*instrument.Package, sources *sourceSet, envJo
 		return runCache{}, "", err
 	}
 	return c, "", nil
+}
+
+// fileFlag returns the first flag in goflags (the value of GOFLAGS) that makes go read other files in
+// place of those of the module: "-modfile" (go.mod and go.sum) or "-overlay" (any file). It returns an
+// empty string if there is none.
+func fileFlag(goflags string) string {
+	for _, f := range splitGoFlags(goflags) {
+		name, _, _ := strings.Cut(f, "=")
+		switch name {
+		case "-modfile", "--modfile":
+			return "-modfile"
+		case "-overlay", "--overlay":
+			return "-overlay"
+		}
+	}
+	return ""
+}
+
+// splitGoFlags splits the value of GOFLAGS into flags like go does: they are separated by white space,
+// and a flag that contains white space is enclosed in single or double quotes. A quote anywhere but at
+// the start of a flag is an ordinary character, and there are no escapes. If the closing quote is
+// missing, which go rejects, the flag extends to the end.
+func splitGoFlags(s string) []string {
+	const space = " \t\r\n"
+	var out []string
+	for s = strings.TrimLeft(s, space); s != ""; s = strings.TrimLeft(s, space) {
+		var f string
+		if q := s[:1]; q == `"` || q == "'" {
+			f, s, _ = strings.Cut(s[1:], q)
+		} else {
+			end := strings.IndexAny(s, space)
+			if end < 0 {
+				end = len(s)
+			}
+			f, s = s[:end], s[end:]
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // snapshotSaver saves the results of a run so far, all of which must be complete.

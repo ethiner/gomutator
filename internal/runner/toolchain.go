@@ -20,7 +20,7 @@ type toolchain interface {
 	// load loads and type-checks the packages that match patterns, relative to dir
 	// (instrument.Load).
 	load(dir string, patterns []string) ([]*instrument.Package, error)
-	// goEnv returns the values of go env that go into the environment key of the cache (goEnvVars).
+	// goEnv returns the values of go env that the environment key of the cache is made from (goEnvVars).
 	goEnv(ctx context.Context, dir string) (map[string]string, error)
 	// listDeps returns the output of go list -deps -test -json (read by depHashes).
 	listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error)
@@ -70,8 +70,8 @@ func (realToolchain) load(dir string, patterns []string) ([]*instrument.Package,
 	return instrument.Load(dir, patterns)
 }
 
-// goEnvVars holds the go env variables that go into the environment key. GOWORK is the path of
-// go.work, whose contents the runner includes as well.
+// goEnvVars holds the go env variables that the environment key is made from. GOWORK is the path of
+// go.work: only the contents of the file go into the key, not the path (cache.EnvKey).
 var goEnvVars = []string{"GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED", "GOEXPERIMENT", "GOWORK"}
 
 func (realToolchain) goEnv(ctx context.Context, dir string) (map[string]string, error) {

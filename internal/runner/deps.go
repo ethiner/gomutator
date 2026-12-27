@@ -165,6 +165,9 @@ type depSums struct {
 // (names in go list), except the main module. These are the versions selected by go, so they
 // reflect changes in the require of any module, the replace of go.work, and vendoring
 // (modules.txt).
+//
+// If replace points to a directory, its path is left out, because it can depend on where the module
+// is checked out. The packages in it are tracked by the contents of their files (isLocal).
 func modulesOf(plain map[string]*listedPkg, deps []string) []string {
 	set := map[string]bool{}
 	for _, d := range deps {
@@ -174,8 +177,10 @@ func modulesOf(plain map[string]*listedPkg, deps []string) []string {
 		}
 		m := q.Module
 		s := m.Path + " " + m.Version
-		if m.Replace != nil {
-			s += " => " + m.Replace.Path + " " + m.Replace.Version
+		if r := m.Replace; r != nil && r.Version == "" {
+			s += " => (local)"
+		} else if r != nil {
+			s += " => " + r.Path + " " + r.Version
 		}
 		set[s] = true
 	}

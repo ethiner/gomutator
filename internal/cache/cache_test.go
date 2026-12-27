@@ -306,6 +306,85 @@ func TestEnvKeyTool(t *testing.T) {
 	}
 }
 
+// TestEnvKeyCheckout checks that the key depends on the contents of go.mod, go.sum, and go.work and not
+// on their paths, their line endings, or the order and number of the go.mod files.
+func TestEnvKeyCheckout(t *testing.T) {
+	// write creates a directory with files (name, contents, name, contents, …) and returns a function
+	// that gives the path of a file in it.
+	write := func(files ...string) func(name string) string {
+		t.Helper()
+		dir := t.TempDir()
+		for i := 0; i < len(files); i += 2 {
+			if err := os.WriteFile(filepath.Join(dir, files[i]), []byte(files[i+1]), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return func(name string) string { return filepath.Join(dir, name) }
+	}
+	env := func(goWork string, goMods ...string) string {
+		t.Helper()
+		// Like go env, GOWORK holds the path.
+		k, err := EnvKey(map[string]string{"GOVERSION": "go1.0", "GOFLAGS": "", "GOWORK": goWork}, goMods, goWork, "test", "tool")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	const mod, sum, work = "module m\n\ngo 1.22\n", "x v1.0.0 h1:a=\n", "go 1.22\n\nuse .\n"
+	a := write("go.mod", mod, "go.sum", sum, "go.work", work)
+	same := write("go.mod", mod, "go.sum", sum, "go.work", work)
+	crlf := write("go.mod", "module m\r\n\r\ngo 1.22\r\n", "go.sum", "x v1.0.0 h1:a=\r\n", "go.work", "go 1.22\r\n\r\nuse .\r\n")
+	otherMod := write("go.mod", mod+"godebug panicnil=1\n", "go.sum", sum)
+	otherSum := write("go.mod", mod, "go.sum", "x v1.0.0 h1:b=\n")
+	noSum := write("go.mod", mod)
+	otherWork := write("go.mod", mod, "go.sum", sum, "go.work", work+"godebug panicnil=1\n")
+	modAsWork := write("go.work", mod)
+
+	module, workspace := env("", a("go.mod")), env(a("go.work"))
+	for _, tt := range []struct {
+		name      string
+		got, base string
+		same      bool
+	}{
+		{"module in another directory", env("", same("go.mod")), module, true},
+		{"module with CRLF", env("", crlf("go.mod")), module, true},
+		{"the same module twice", env("", a("go.mod"), same("go.mod"), a("go.mod")), module, true},
+		{"other go.mod", env("", otherMod("go.mod")), module, false},
+		{"other go.sum", env("", otherSum("go.mod")), module, false},
+		{"no go.sum", env("", noSum("go.mod")), module, false},
+		{"one more module", env("", a("go.mod"), otherMod("go.mod")), module, false},
+		{"other order of modules", env("", a("go.mod"), otherMod("go.mod"), noSum("go.mod")), env("", noSum("go.mod"), otherMod("go.mod"), same("go.mod")), true},
+		{"workspace in another directory", env(same("go.work")), workspace, true},
+		{"workspace with CRLF", env(crlf("go.work")), workspace, true},
+		{"go.mod in a workspace", env(a("go.work"), otherMod("go.mod")), workspace, true},
+		{"other go.work", env(otherWork("go.work")), workspace, false},
+		{"workspace instead of a module", workspace, module, false},
+		{"go.work with the contents of go.mod", env(modAsWork("go.work")), env("", noSum("go.mod")), false},
+	} {
+		if (tt.got == tt.base) != tt.same {
+			t.Errorf("%s: same key = %t, want %t", tt.name, tt.got == tt.base, tt.same)
+		}
+	}
+
+	// A directory cannot be read as a file.
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "go.sum"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, goWork string
+		goMods       []string
+	}{
+		{"go.mod", "", []string{dir}},
+		{"go.sum", "", []string{filepath.Join(dir, "go.mod")}},
+		{"go.work", dir, nil},
+	} {
+		if k, err := EnvKey(nil, tt.goMods, tt.goWork, "test", "tool"); err == nil {
+			t.Errorf("unreadable %s: got the key %s, want an error", tt.name, k)
+		}
+	}
+}
+
 // TestToolID checks how the value that identifies gomutator is determined. A release build whose
 // version and sum are known (go install …@version) is identified by them without reading the
 // executable, so the value is the same wherever it is installed and on every machine. A development

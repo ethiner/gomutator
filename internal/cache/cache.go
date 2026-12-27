@@ -32,7 +32,9 @@ import (
 // timed out, but the version was not bumped because the format and the comparison in WithinLimit
 // are the same (older entries are discarded by ToolID). Version 10 is when a test that fails alone
 // stopped making every mutant of its package run all tests together, and Together became a list.
-const FormatVersion = 10
+// Version 11 is when EnvKey stopped hashing file paths and the value of GOWORK (also a path), so that
+// it is the same for every checkout with the same contents.
+const FormatVersion = 11
 
 // FileName is the name of the snapshot file.
 const FileName = "snapshot.json"
@@ -228,9 +230,15 @@ func exeHash() (string, error) {
 // used), the version of gomutator, the value that identifies gomutator (tool; ToolID), and the
 // version of the snapshot format.
 //
-// In a workspace, the caller leaves goMods empty, because the go.mod files of the loaded packages
-// depend on the patterns (the language version and the selected versions that go.mod controls are
-// included per package by the caller).
+// The key does not depend on where the module is checked out. The files are included by their
+// contents only, with CRLF read as LF (Git may convert line endings on checkout, and they mean
+// nothing to go in these files), and GOWORK in goEnv, the path of go.work, is left out. Paths written
+// in the files are included as they are, so an absolute path in a replace directive has to be the
+// same in both checkouts.
+//
+// In a workspace, goMods is ignored, because the go.mod files of the loaded packages depend on the
+// patterns (the language version and the selected versions that go.mod controls are included per
+// package by the caller).
 //
 // go.work.sum is not included. In workspace mode, every go list appends the sums needed by the
 // loaded packages to go.work.sum, so its contents depend on the patterns. The selected versions are
@@ -238,25 +246,42 @@ func exeHash() (string, error) {
 func EnvKey(goEnv map[string]string, goMods []string, goWork, toolVersion, tool string) (string, error) {
 	parts := []string{fmt.Sprint(FormatVersion), toolVersion, tool}
 	for _, k := range slices.Sorted(maps.Keys(goEnv)) {
-		parts = append(parts, k+"="+goEnv[k])
-	}
-	mods := slices.Clone(goMods)
-	sort.Strings(mods)
-	var files []string
-	for _, m := range slices.Compact(mods) {
-		files = append(files, m, filepath.Join(filepath.Dir(m), "go.sum"))
+		if k != "GOWORK" {
+			parts = append(parts, k+"="+goEnv[k])
+		}
 	}
 	if goWork != "" {
-		files = append(files, goWork)
-	}
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil && !os.IsNotExist(err) {
+		work, err := readText(goWork)
+		if err != nil {
 			return "", err
 		}
-		parts = append(parts, f, string(b))
+		return identity.Hash(append(parts, "workspace", work)...), nil
 	}
-	return identity.Hash(parts...), nil
+	// One hash per module, sorted by value and not by path. Modules with the same contents count once.
+	var mods []string
+	for _, m := range goMods {
+		mod, err := readText(m)
+		if err != nil {
+			return "", err
+		}
+		sum, err := readText(filepath.Join(filepath.Dir(m), "go.sum"))
+		if err != nil {
+			return "", err
+		}
+		mods = append(mods, identity.Hash("module", mod, sum))
+	}
+	sort.Strings(mods)
+	return identity.Hash(append(parts, slices.Compact(mods)...)...), nil
+}
+
+// readText returns the contents of the file at path with CRLF replaced by LF, or an empty string if
+// there is no such file.
+func readText(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	return strings.ReplaceAll(string(b), "\r\n", "\n"), nil
 }
 
 // TestHashes returns the hashes of the top-level tests (Test, Example, and Fuzz) in the test files

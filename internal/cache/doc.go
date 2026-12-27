@@ -51,7 +51,9 @@
 // selected by go are included in the package hash (code dependencies) and in the test contents
 // (test-only dependencies). The language version of the package's module is included in both. In a
 // workspace, go.mod is not part of the key, and these two track it instead (the go.mod files of the
-// loaded packages depend on the patterns). The choice of mutators is not included (the caller
+// loaded packages depend on the patterns). go.mod, go.sum, and go.work are included by contents
+// (with CRLF read as LF) and not by path, so the results can be reused in another checkout of the
+// same module (EnvKey). The choice of mutators is not included (the caller
 // merges the results of a partial run into the previous entries). The CLI saves to .gomutator/ in
 // the current directory (with a .gitignore inside).
 package cache
