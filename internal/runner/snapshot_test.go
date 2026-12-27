@@ -192,3 +192,21 @@ func TestSaveSnapshotReplaceOrMerge(t *testing.T) {
 		}
 	}
 }
+
+// expectMerged checks that, of the entries old of a package, exactly those of the evaluated mutants
+// in results were replaced by entries with another package hash, and that all others are unchanged.
+func expectMerged(t *testing.T, old, now map[string]cache.Entry, results map[string]MutantResult) {
+	t.Helper()
+	if have, want := slices.Sorted(maps.Keys(now)), slices.Sorted(maps.Keys(old)); !slices.Equal(have, want) {
+		t.Errorf("saved %q, want %q", have, want)
+	}
+	for k, e := range now {
+		if r, ok := results[k]; ok && r.Status.cacheable() {
+			if e.Fingerprint == old[k].Fingerprint {
+				t.Errorf("the entry of %s, which was evaluated, still has the old package hash", fakeRunName(r))
+			}
+		} else if !reflect.DeepEqual(e, old[k]) {
+			t.Errorf("the entry of %s, which was not evaluated, changed to %+v", k, e)
+		}
+	}
+}

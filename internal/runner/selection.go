@@ -11,12 +11,29 @@ import (
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
-// selection narrows the mutants of the target packages to those that a run evaluates and reports:
-// the ones that overlap changes (Config.Since) and whose keys are in only (Config.Only). With both,
-// a mutant has to satisfy both. The zero value selects everything.
+// selection narrows the mutants of the target packages to those that a run evaluates and reports, in
+// three steps. Each one only sees what the one before it left:
+//
+//  1. pick looks at each mutant on its own, before anything is run: it has to overlap changes
+//     (Config.Since) and its key has to be in only (Config.Only). With both, a mutant has to satisfy
+//     both.
+//  2. thin looks at all mutants to evaluate at once (choose), also before anything is run. The mutants
+//     that are only reported or counted (ignored and excluded ones) do not go through it.
+//  3. covered looks at each mutant of a package once the tests that cover it are known (pickCovered;
+//     pkgRun.run). A dry run ends before this step.
+//
+// No setting uses steps 2 and 3 yet. The zero value selects everything. Leaving out mutants in any
+// step keeps their entries in the cache (saveSnapshot).
 type selection struct {
 	changes *diff.Changes   // nil without Config.Since
 	only    map[string]bool // nil without Config.Only
+	// thin returns the mutants to keep, in the same order. It may change the slice it gets. nil keeps
+	// all of them.
+	thin func([]instrument.Mutant) []instrument.Mutant
+	// covered reports whether to keep a mutant whose tests have been selected (selectTests; Tests).
+	// Its Status is Pending, or NoCoverage or CompileError if it will not be run. nil keeps all of
+	// them.
+	covered func(*MutantResult) bool
 }
 
 // newSelection returns the selection for cfg among the mutants of in, and warnings about it.
@@ -32,6 +49,9 @@ type selection struct {
 // selected with the same ranges.
 func newSelection(ctx context.Context, dir string, cfg Config, in *instrument.Instrumenter) (selection, []string, error) {
 	var s selection
+	if cfg.tuneSelection != nil {
+		cfg.tuneSelection(&s)
+	}
 	all := slices.Concat(in.Mutants, ignoredMutants(in.Ignored))
 	if len(cfg.Only) > 0 {
 		s.only = map[string]bool{}
@@ -81,7 +101,7 @@ func missingKeys(keys []string, mutants []instrument.Mutant) []string {
 	return out
 }
 
-// pick returns only the mutants that s selects.
+// pick returns only the mutants that step 1 of s selects.
 func (s selection) pick(mutants []instrument.Mutant) []instrument.Mutant {
 	if s.changes == nil && s.only == nil {
 		return mutants
@@ -93,4 +113,22 @@ func (s selection) pick(mutants []instrument.Mutant) []instrument.Mutant {
 		}
 	}
 	return selected
+}
+
+// choose returns those of mutants, the ones that can be evaluated, that steps 1 and 2 of s select.
+func (s selection) choose(mutants []instrument.Mutant) []instrument.Mutant {
+	picked := s.pick(mutants)
+	if s.thin == nil {
+		return picked
+	}
+	// pick may return mutants itself, which thin must not change.
+	return s.thin(slices.Clone(picked))
+}
+
+// pickCovered returns only the results that step 3 of s selects. It reuses the array of results.
+func (s selection) pickCovered(results []MutantResult) []MutantResult {
+	if s.covered == nil {
+		return results
+	}
+	return slices.DeleteFunc(results, func(r MutantResult) bool { return !s.covered(&r) })
 }

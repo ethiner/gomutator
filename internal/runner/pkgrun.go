@@ -75,6 +75,7 @@ type pkgRun struct {
 	mutants    []instrument.Mutant
 	prev       *cache.Package    // previous results; nil if there are none
 	testHashes map[string]string // test hashes of this run (looked up in the same form as in Tests); nil if the cache is not used
+	sel        selection         // its last step is applied to mutants (pickCovered)
 	// dropped means that a test source that failed with no mutant active was dropped from the
 	// evaluation of this package (set by run).
 	dropped bool
@@ -84,7 +85,8 @@ type pkgRun struct {
 }
 
 // run measures the coverage and runs only the mutants whose previous results cannot be used (reuse).
-// The switch binary of the package itself is built at the same time as the
+// It returns the warnings and the results of the mutants that pr.sel selects by their covering tests,
+// which may be none. The switch binary of the package itself is built at the same time as the
 // coverage is measured if there are no previous entries (there will almost certainly be mutants to
 // run). If there are, it is built only if there are mutants to run.
 //
@@ -110,13 +112,13 @@ type pkgRun struct {
 // hash of this package (pr.dropped; saveSnapshot).
 func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	p, e := pr.p, pr.env
-	results := make([]MutantResult, len(pr.mutants))
+	results := make([]MutantResult, len(pr.mutants)) // in the order of pr.mutants until some are left out (pickCovered)
 	if len(pr.sources) == 0 {
 		// There are no tests that use this package for evaluation, so no mutant has covering tests.
 		for i, m := range pr.mutants {
 			results[i] = MutantResult{Mutant: m, Status: NoCoverage}
 		}
-		return results, nil, nil
+		return pr.sel.pickCovered(results), nil, nil
 	}
 	// Decide the mutants to run by the sites that were excluded before this build, just as without
 	// building ahead (so that if this build fails after excluding sites, it is an error).
@@ -202,6 +204,9 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			results[i] = selectTests(m, sources)
 		}
 	}
+	// From here on, mutants are identified by their index into results, no longer by that into
+	// pr.mutants.
+	results = pr.sel.pickCovered(results)
 	toRun := pr.reuse(results)
 	if len(toRun) == 0 {
 		// The build made ahead is not used, so discard it even if it failed.

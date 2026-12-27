@@ -206,6 +206,9 @@ type Config struct {
 	// the time spent so far (evaluator.recheck). 0 means the constant of the same name. With a
 	// negative value, nothing is run again (tests use this).
 	recheckFloor time.Duration
+	// tuneSelection changes the selection of the run before it is used (tests use this to set the
+	// steps that no setting uses yet).
+	tuneSelection func(*selection)
 }
 
 // Report is the result of Run.
@@ -379,8 +382,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if cfg.DryRun {
 		return dryRun(cfg, in, sel, notices), nil
 	}
-	// The mutants to evaluate (--since and --only), and the ignored ones to report.
-	selected, ignored := sel.pick(in.Mutants), sel.pick(ignoredMutants(in.Ignored))
+	// The mutants to evaluate, and the ignored ones to report.
+	selected, ignored := sel.choose(in.Mutants), sel.pick(ignoredMutants(in.Ignored))
 	tmp, err := os.MkdirTemp("", "gomutator-")
 	if err != nil {
 		return nil, err
@@ -454,8 +457,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 
 		// Stage 1: if all mutants to evaluate already have a verdict with the same package hash as
 		// this time, reuse everything without running anything. This also works after evaluating
-		// only some of them with --since or --only.
-		if prev != nil {
+		// only some of them with --since or --only. It is skipped if mutants are selected by their
+		// covering tests, which are only known once the coverage has been measured.
+		if prev != nil && sel.covered == nil {
 			if results, ok := reuseAll(mutants, prev, b.excluded, saved.fps[p.PkgPath], cfg.Timeout, cfg.NoInfection); ok {
 				rep.Results = append(rep.Results, results...)
 				rep.warn(prev.Warnings...)
@@ -465,7 +469,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 
 		linking := sources.linking(p.PkgPath)
-		pr := pkgRun{env: env, p: p, sources: linking, mutants: mutants, prev: prev, testHashes: testHashesFor(saved.testHashes, p.PkgPath, linking)}
+		pr := pkgRun{env: env, p: p, sources: linking, mutants: mutants, prev: prev, testHashes: testHashesFor(saved.testHashes, p.PkgPath, linking), sel: sel}
 		results, warnings, err := pr.run(ctx)
 		if err == nil {
 			// A launch that was killed because the run was canceled can look like one that failed, so
@@ -551,7 +555,7 @@ var diffChanged = diff.Changed
 // evaluating them. It does not write files with embedded mutants and does not read or write the
 // cache.
 func dryRun(cfg Config, in *instrument.Instrumenter, sel selection, notices []string) *Report {
-	selected, ignored := sel.pick(in.Mutants), sel.pick(ignoredMutants(in.Ignored))
+	selected, ignored := sel.choose(in.Mutants), sel.pick(ignoredMutants(in.Ignored))
 	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, Only: cfg.Only, DryRun: true}
 	rep.ExcludedFiles, rep.ExcludedMutants = excludedCounts(sel, in.Excluded)
 	rep.warn(notices...)

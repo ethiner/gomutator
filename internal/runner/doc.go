@@ -83,9 +83,13 @@
 // launches at once is the number of CPUs, up to 6 (DefaultParallel). It can be changed with
 // Config.Parallel (--parallel of the CLI).
 //
-// Config.Since and Config.Only (--since and --only of the CLI) narrow the mutants to evaluate
-// (selection.go). The entries of the others stay in the cache as they are (saveSnapshot;
-// snapshot.go). So do those of mutants without a verdict (Pending and Ignored), which are never saved.
+// Config.Since and Config.Only (--since and --only of the CLI) narrow the mutants to evaluate. The
+// selection has three steps, of which these flags use the first: one that looks at each mutant, one
+// that looks at all mutants left, and one that looks at the tests that cover each mutant, once the
+// coverage has been measured (selection; selection.go). The entries of the mutants left out stay in
+// the cache as they are: when the results of a package are saved, they replace its entries only if
+// they stand for all its mutants (mutantCounts and saveSnapshot; snapshot.go). So do those of
+// mutants without a verdict (Pending and Ignored), which are never saved.
 //
 // Saving: packages are evaluated one after another, and the results are saved to the cache each time
 // the evaluation of one is complete, so that the next run can go on where a run that was canceled,
