@@ -19,7 +19,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Pushes to main leave out macOS, whose runners often stay queued until the run is canceled.
+        # This is decided here because a job-level "if" cannot read the matrix.
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -36,6 +38,21 @@ jobs:
           install-only: true
       # The same command as in local development. Put new checks in tools/check, not here.
       - run: go run ./tools/check
+      # The same self-test of action.yml as in the "action" job. On macOS it runs here, so that a
+      # run requests only one macOS runner.
+      - uses: ./
+        if: matrix.os == 'macos-latest'
+        with:
+          working-directory: testdata/sample
+          version: local
+          since: none
+          cache: false
+          min-score: '80'
+      - uses: ./
+        if: matrix.os == 'macos-latest'
+        with:
+          working-directory: testdata/sample
+          version: local
 
   # The job above uses the oldest Go that go.mod allows. This one runs the same checks with the
   # newest release.
@@ -61,7 +78,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # The self-test on macOS is in the "check" job.
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
