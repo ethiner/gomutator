@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -152,11 +153,8 @@ func (s *Snapshot) Save(path string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	ignore := filepath.Join(dir, ".gitignore")
-	if _, err := os.Stat(ignore); err != nil {
-		if err := os.WriteFile(ignore, []byte("# gomutator cache.\n*\n"), 0o644); err != nil {
-			return err
-		}
+	if err := writeIgnore(dir); err != nil {
+		return err
 	}
 	b, err := json.MarshalIndent(s, "", " ")
 	if err != nil {
@@ -180,6 +178,24 @@ func (s *Snapshot) Save(path string) error {
 		return err
 	}
 	return nil
+}
+
+// writeIgnore places a .gitignore in the cache directory dir, if there is none, that keeps its contents
+// out of Git. It never opens an existing one for writing, so processes that start at the same time cannot
+// truncate each other's.
+func writeIgnore(dir string) error {
+	f, err := os.OpenFile(filepath.Join(dir, ".gitignore"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString("# gomutator cache.\n*\n")
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 // ToolID identifies the running gomutator. It is part of EnvKey, so that all previous results are

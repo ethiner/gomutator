@@ -45,6 +45,9 @@ type Update struct {
 	Whole bool
 	// Warnings replaces Package.Warnings.
 	Warnings []string
+	// QuietTests holds, by key, tests that this run saw pass with the mutant while nothing else was
+	// running. No doubt of another run (Entry.Unchecked) about them applies to the entry. It may be nil.
+	QuietTests map[string][]string
 }
 
 // SnapshotStore is a Store that keeps all packages in one file, a Snapshot. It reads the file once and

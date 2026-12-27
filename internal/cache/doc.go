@@ -1,8 +1,10 @@
 // Package cache saves the previous results and decides whether they can be reused.
 //
 // Saving goes through Store, which works on one package at a time: the caller looks up the previous
-// results of a package and passes the entries that a run adds to them (Update). SnapshotStore is the
-// only implementation. It keeps everything in one file (Snapshot) and merges the updates into it.
+// results of a package and passes the entries that a run adds to them (Update). SnapshotStore, which
+// internal/runner uses, keeps everything in one file (Snapshot) and merges the updates into it.
+// SegmentStore writes each update to a file of its own and merges them when reading, so that several
+// processes can share a directory. It keeps the results for several states of a package side by side.
 //
 // The decision has two stages (the caller is internal/runner).
 //
