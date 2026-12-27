@@ -3,7 +3,6 @@ package runner
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -423,48 +422,15 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	rep.warn(constrainedWarnings(pkgs, deps, selected)...)
 	sources.all = !cfg.CrossUncovered
 
-	// Cache. Not used if there is no directory for it.
-	var snap *cache.Snapshot
-	var fps map[string]string
-	var testHashes map[string]map[string]string
+	// The cache is not used if there is no directory for it.
+	var saved runCache
 	if cfg.CacheDir != "" {
-		tool, err := cache.ToolID()
-		if err != nil {
-			// It is unknown whether gomutator has changed, so neither use the previous results nor
-			// save.
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("could not read the gomutator executable, so the previous results are not used and this run's results are not saved: %v", err))
-		} else {
-			goEnv, err := envJob.wait()
-			if err != nil {
-				return nil, err
-			}
-			goWork := goEnv["GOWORK"]
-			if goWork == "off" {
-				goWork = ""
-			}
-			// In a workspace, the go.mod files of the loaded packages depend on the patterns, so
-			// they are not part of the key. What go.mod controls (the language version and the
-			// selected versions) is included per package by fingerprints.
-			var goMods []string
-			for _, p := range pkgs {
-				if p.GoMod != "" && goWork == "" {
-					goMods = append(goMods, p.GoMod)
-				}
-			}
-			deps, err := depJob.wait()
-			if err != nil {
-				return nil, err
-			}
-			env, err := cache.EnvKey(goEnv, goMods, goWork, cfg.ToolVersion, tool)
-			if err != nil {
-				return nil, err
-			}
-			// Read it even with NoReuse. It is not used for evaluation, but saving must not drop
-			// the entries of packages that are not targets of this run.
-			snap = cache.Load(filepath.Join(cfg.CacheDir, cache.FileName), env)
-			if fps, testHashes, err = fingerprints(deps, pkgs, env, sources); err != nil {
-				return nil, err
-			}
+		var warning string
+		if saved, warning, err = loadCache(cfg, pkgs, sources, envJob, depJob); err != nil {
+			return nil, err
+		}
+		if warning != "" {
+			rep.warn(warning)
 		}
 	}
 
@@ -473,31 +439,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		byPkg[m.PkgPath] = append(byPkg[m.PkgPath], m)
 	}
 	cfg.Progress.begin(len(byPkg))
-	counts := mutantCounts(in, use != nil)
 	env := &runEnv{cfg: cfg, dir: dir, tmp: tmp, rep: rep, b: b, tc: tc, patterns: patterns}
-	pkgWarnings := map[string][]string{}
-	unstamped := map[string]bool{} // packages for which a test source was dropped because it failed with no mutant active or its coverage could not be measured (saveSnapshot)
-	// save writes the snapshot with the results so far, all of which must be complete. It always
-	// starts from the snapshot that was read, so it can be called again when there are more results.
-	// It saves all of them each time, and not only those of the last package, because the build for
-	// that package may have excluded mutation sites of earlier ones (excludeSites).
-	save := func() error {
-		excludeSites(rep.Results, b.excluded)
-		next := *snap
-		next.Packages = maps.Clone(snap.Packages)
-		saveSnapshot(&next, rep.Results, pkgWarnings, fps, counts, unstamped)
-		return next.Save(filepath.Join(cfg.CacheDir, cache.FileName))
-	}
-	// checkpointErr is the error of the last save made after a package. It does not stop the run,
-	// because a later save, which includes the same results, may succeed. It only matters if the run
-	// ends early (interrupted).
-	var checkpointErr error
-	interrupted := func(err error) error {
-		if checkpointErr != nil {
-			return fmt.Errorf("%w (the results of the packages completed before this could not be saved: %v)", err, checkpointErr)
-		}
-		return err
-	}
+	saver := &snapshotSaver{cache: saved, rep: rep, b: b, counts: mutantCounts(in, use != nil), warnings: map[string][]string{}, unstamped: map[string]bool{}}
 	for _, p := range pkgs {
 		mutants := byPkg[p.PkgPath]
 		if len(mutants) == 0 {
@@ -505,26 +448,24 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 		cfg.Progress.startPackage(p.PkgPath, len(mutants)) // only for display (no effect on verdicts)
 		var prev *cache.Package
-		if snap != nil {
-			if !cfg.NoReuse {
-				prev = snap.Packages[p.PkgPath]
-			}
+		if saved.snap != nil && !cfg.NoReuse {
+			prev = saved.snap.Packages[p.PkgPath]
 		}
 
 		// Stage 1: if all mutants to evaluate already have a verdict with the same package hash as
 		// this time, reuse everything without running anything. This also works after evaluating
 		// only some of them with --since or --only.
 		if prev != nil {
-			if results, ok := reuseAll(mutants, prev, b.excluded, fps[p.PkgPath], cfg.Timeout, cfg.NoInfection); ok {
+			if results, ok := reuseAll(mutants, prev, b.excluded, saved.fps[p.PkgPath], cfg.Timeout, cfg.NoInfection); ok {
 				rep.Results = append(rep.Results, results...)
 				rep.warn(prev.Warnings...)
-				pkgWarnings[p.PkgPath] = prev.Warnings
+				saver.warnings[p.PkgPath] = prev.Warnings
 				continue
 			}
 		}
 
 		linking := sources.linking(p.PkgPath)
-		pr := pkgRun{env: env, p: p, sources: linking, mutants: mutants, prev: prev, testHashes: testHashesFor(testHashes, p.PkgPath, linking)}
+		pr := pkgRun{env: env, p: p, sources: linking, mutants: mutants, prev: prev, testHashes: testHashesFor(saved.testHashes, p.PkgPath, linking)}
 		results, warnings, err := pr.run(ctx)
 		if err == nil {
 			// A launch that was killed because the run was canceled can look like one that failed, so
@@ -532,16 +473,16 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			err = ctx.Err()
 		}
 		if err != nil {
-			return nil, interrupted(err)
+			return nil, saver.interrupted(err)
 		}
 		rep.Results = append(rep.Results, results...)
 		rep.warn(warnings...)
-		pkgWarnings[p.PkgPath] = warnings
-		unstamped[p.PkgPath] = pr.dropped
+		saver.warnings[p.PkgPath] = warnings
+		saver.unstamped[p.PkgPath] = pr.dropped
 		// With --cross-package too, the verdicts of a package are complete here: run has evaluated its
 		// mutants with all test sources. Packages reused in stage 1 have nothing new to save.
-		if snap != nil && !cfg.NoReuse {
-			checkpointErr = save()
+		if !cfg.NoReuse {
+			saver.checkpoint()
 		}
 	}
 	// Removal of the wrappers of map ranges (build and unwrapMapRanges). Not kept in the cache (a
@@ -552,12 +493,10 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	excludeSites(rep.Results, b.excluded)
 	if err := ctx.Err(); err != nil {
-		return nil, interrupted(err)
+		return nil, saver.interrupted(err)
 	}
-	if snap != nil {
-		if err := save(); err != nil {
-			return nil, fmt.Errorf("could not save the cache: %w", err)
-		}
+	if err := saver.save(); err != nil {
+		return nil, fmt.Errorf("could not save the cache: %w", err)
 	}
 	// Mutants ignored by directives and statements left out by --skip-calls. They are not evaluated
 	// and not kept in the cache (they are added after saving).

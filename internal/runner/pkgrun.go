@@ -78,21 +78,24 @@ type pkgRun struct {
 	// dropped means that a test source that failed with no mutant active was dropped from the
 	// evaluation of this package (set by run).
 	dropped bool
+	// warnings holds the warnings so far (run). They all go into one slice, because some are only
+	// added if they are not in it yet (appendNew).
+	warnings []string
 }
 
-// run measures the coverage and runs only the mutants whose previous results cannot be used. The
-// switch binary of the package itself is built at the same time as the coverage is measured if
-// there are no previous entries (there will almost certainly be mutants to run). If there are, it
-// is built only if there are mutants to run.
+// run measures the coverage and runs only the mutants whose previous results cannot be used (reuse).
+// The switch binary of the package itself is built at the same time as the
+// coverage is measured if there are no previous entries (there will almost certainly be mutants to
+// run). If there are, it is built only if there are mutants to run.
 //
 // The test sources are processed one at a time in the order of pr.sources. For a test source s, it
 // collects the mutants that are not detected yet (neither Killed nor Timeout) and that are covered
 // by tests of s, builds the binary of s (once per Run), decides which tests to run with the
-// recordings and the alone checks, and runs the mutants in parallel. If there are no such mutants,
-// the binary of s is not built. A mutant is Pending until its verdict is settled, and those that are
-// still Pending after all test sources are Survived (including those for which there was nothing to
-// run, because they are equivalent or no test infects them). builder cannot be used concurrently, so
-// builds happen only between test sources.
+// recordings and the alone checks, and runs the mutants in parallel (runSource). If there are no such
+// mutants, the binary of s is not built. A mutant is Pending until its verdict is settled, and those
+// that are still Pending after all test sources are Survived (including those for which there was
+// nothing to run, because they are equivalent or no test infects them). builder cannot be used
+// concurrently, so builds happen only between test sources.
 //
 // All tests are run with no mutant active only for the package's own test source (s is this
 // package) and for other test sources that have units that run all tests together (those with a
@@ -141,7 +144,6 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			_, _ = early.wait()
 		}
 	}
-	var warnings []string
 	var sources []*testSource // test sources whose coverage could be measured (in the order of pr.sources)
 	measure := func(ss []*testSource) error {
 		for _, s := range ss {
@@ -149,12 +151,12 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 				if s.covErr == nil || s == own {
 					return err
 				}
-				warnings = append(warnings, s.covWarning)
+				pr.warnings = append(pr.warnings, s.covWarning)
 				pr.dropped = true
 				continue
 			}
 			sources = append(sources, s)
-			warnings = append(warnings, s.warnings...)
+			pr.warnings = append(pr.warnings, s.warnings...)
 		}
 		return nil
 	}
@@ -191,54 +193,21 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 	}
 
-	var toRun []int
 	for i, m := range pr.mutants {
 		if reason, ok := excludedBeforeBuild[m.Site]; ok {
 			results[i] = MutantResult{Mutant: m, Status: CompileError, Reason: reason}
-			continue
-		}
-		var r MutantResult
-		if byOwn[i] != nil {
-			r = *byOwn[i]
+		} else if byOwn[i] != nil {
+			results[i] = *byOwn[i]
 		} else {
-			r = selectTests(m, sources)
+			results[i] = selectTests(m, sources)
 		}
-		if r.Status == NoCoverage {
-			results[i] = r
-			continue
-		}
-		r.testHashes = subset(pr.testHashes, r.Tests)
-		if pr.prev != nil {
-			// A unit that becomes together only because of a test that fails its alone check is not
-			// known at this point, so such an entry may be evaluated again instead of being used (this
-			// only runs more than necessary).
-			ent, ok := pr.prev.Mutants[m.Key]
-			if ok && ent.ReusableIn(e.cfg.NoInfection) && ent.Reusable(cachePlan(&r, pr.testHashes, e.cfg.Timeout)) {
-				if st, ok := statusFromString(ent.Status); ok {
-					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
-					r.limit, r.defaultLimit, r.took, r.cpu = ent.Limit, ent.DefaultLimit, ent.Took, ent.CPU
-					r.Narrowed, r.Uninfected, r.noInfection, r.together = ent.Narrowed, ent.Uninfected, ent.NoInfection, ent.Together
-					results[i] = r
-					warnings = appendNew(warnings, retryWarnings(slices.Concat(pr.prev.Warnings, pr.prev.Kept), r.units)...)
-					continue
-				}
-			}
-			r.markUnchecked(ent.Unchecked)
-		}
-		results[i] = r
-		toRun = append(toRun, i)
 	}
+	toRun := pr.reuse(results)
 	if len(toRun) == 0 {
 		// The build made ahead is not used, so discard it even if it failed.
-		return results, warnings, nil
+		return results, pr.warnings, nil
 	}
 
-	// Do not run mutants of mutation sites excluded by the build (they become CompileError at the
-	// end; excludeSites).
-	excluded := func(i int) bool {
-		_, ex := e.b.excluded[results[i].Site]
-		return ex
-	}
 	// pending must not share its array with toRun (slices.DeleteFunc moves elements up and zeroes
 	// the tail, so if they shared it, looking at toRun at the end would touch the mutant at index
 	// 0).
@@ -263,89 +232,16 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			}
 			s.bin, s.mapDrops = bin, e.b.mapDrops
 		}
-		batch = slices.DeleteFunc(batch, excluded)
-		// Baseline run. The package's own test source runs all its tests, and a failure stops the
-		// run. For another test source, see below.
-		if s == own {
-			if err := e.baseline(ctx, s); err != nil {
-				return nil, nil, err
-			}
-		}
-		// Select by infection: record, check the tests that could not be recorded (with
-		// --no-infection, all of them) alone with no mutant active, and decide the tests to run for
-		// each mutant.
-		for {
-			if !e.cfg.NoInfection {
-				if err := e.record(ctx, s, results, batch); err != nil {
-					return nil, nil, err
-				}
-			}
-			if err := e.checkAlone(ctx, s, results, batch); err != nil {
-				return nil, nil, err
-			}
-			// If a candidate of another test source is not known to pass alone, the units that use
-			// it run all tests together, so run all tests with no mutant active (once per Run). If
-			// that run fails because of the wrappers of map ranges and the binary is rebuilt
-			// without them (unwrapMapRanges discards s.rec and s.alone), do the recordings and
-			// alone checks again with the new binary. Deciding from the results of the wrapped
-			// binary would wrongly conclude that the tests fail alone.
-			if s == own || s.baselined || s.baselineErr != nil || !unitsTogether(s, results, batch) {
-				break
-			}
-			bin := s.bin
-			if err := e.baseline(ctx, s); err != nil && s.baselineErr == nil {
-				return nil, nil, err // canceled or failed to launch
-			}
-			if s.bin == bin {
-				break
-			}
-		}
-		if s.baselineErr != nil {
-			// All tests of this other test source fail together, so nothing backs a launch that
-			// runs them together. Evaluate only with the tests that pass alone.
-			dropped := false
-			batch = slices.DeleteFunc(batch, func(i int) bool {
-				r := &results[i]
-				if r.dropTogether(s) {
-					r.testHashes = subset(pr.testHashes, r.Tests)
-					dropped = true
-				}
-				return r.unit(s) == nil
-			})
-			if dropped {
-				warnings = append(warnings, s.baselineWarning)
-				pr.dropped = true
-			}
-		}
-		batch = slices.DeleteFunc(batch, func(i int) bool {
-			r := &results[i]
-			plan(s, r, e.cfg.NoInfection, cmp.Or(e.cfg.keepFast, fastTestLimit))
-			u := r.unit(s)
-			if u.together {
-				// All tests of the test source affect the verdict, so Tests and the test hashes
-				// hold all of them (so that the number shown and coveredBy in the JSON include
-				// KilledBy, and the cache checks against the set that was run).
-				r.useUnits(r.units)
-				r.testHashes = subset(pr.testHashes, r.Tests)
-				return false
-			}
-			return len(u.pick) == 0
-		})
-		warnings = appendNew(warnings, aloneWarnings(s, results, batch, e.cfg.NoInfection)...)
-		// Limits are decided for each launch from the tests it runs (runMutants; testLimit and
-		// togetherLimit).
-		n, err := e.runMutants(ctx, s, results, batch, s == own)
-		if err != nil {
+		if err := pr.runSource(ctx, s, results, batch); err != nil {
 			return nil, nil, err
 		}
-		e.rep.TestRuns += n
 		// Besides the detected mutants, this drops those that became NoCoverage (dropTogether).
-		pending = slices.DeleteFunc(pending, func(i int) bool { return excluded(i) || results[i].Status != Pending })
+		pending = slices.DeleteFunc(pending, func(i int) bool { return e.excluded(&results[i]) || results[i].Status != Pending })
 	}
 	// All test sources are finished, so the mutants that are still undecided survived. This is the
 	// only place where a mutant that was evaluated becomes Survived.
 	for _, i := range toRun {
-		if r := &results[i]; !excluded(i) && r.Status == Pending {
+		if r := &results[i]; !e.excluded(r) && r.Status == Pending {
 			r.Status = Survived
 		}
 	}
@@ -355,7 +251,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	// mutant in the recordings (slow tests were not run; fast tests were run and passed;
 	// fastTestLimit).
 	for _, i := range toRun {
-		if r := &results[i]; !excluded(i) && r.Status != NoCoverage {
+		if r := &results[i]; !e.excluded(r) && r.Status != NoCoverage {
 			r.noInfection = e.cfg.NoInfection
 			if r.Status != Killed { // for Killed, set by runMutants
 				r.together = together(r.units)
@@ -364,7 +260,132 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			r.Uninfected = r.Status == Survived && !slices.ContainsFunc(r.units, func(u runUnit) bool { return !u.uninfected })
 		}
 	}
-	return results, warnings, nil
+	return results, pr.warnings, nil
+}
+
+// reuse uses the previous results (stage 2) for those of results, whose tests have just been selected,
+// for which they are still valid, and returns the indexes of the others that have to be evaluated.
+// Results that are not Pending are left as they are.
+func (pr *pkgRun) reuse(results []MutantResult) (toRun []int) {
+	cfg := &pr.env.cfg
+	for i := range results {
+		r := &results[i]
+		if r.Status != Pending {
+			continue
+		}
+		r.testHashes = subset(pr.testHashes, r.Tests)
+		if pr.prev != nil {
+			// A unit that becomes together only because of a test that fails its alone check is not
+			// known at this point, so such an entry may be evaluated again instead of being used (this
+			// only runs more than necessary).
+			ent, ok := pr.prev.Mutants[r.Key]
+			if ok && ent.ReusableIn(cfg.NoInfection) && ent.Reusable(cachePlan(r, pr.testHashes, cfg.Timeout)) {
+				if st, ok := statusFromString(ent.Status); ok {
+					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
+					r.limit, r.defaultLimit, r.took, r.cpu = ent.Limit, ent.DefaultLimit, ent.Took, ent.CPU
+					r.Narrowed, r.Uninfected, r.noInfection, r.together = ent.Narrowed, ent.Uninfected, ent.NoInfection, ent.Together
+					pr.warnings = appendNew(pr.warnings, retryWarnings(slices.Concat(pr.prev.Warnings, pr.prev.Kept), r.units)...)
+					continue
+				}
+			}
+			r.markUnchecked(ent.Unchecked)
+		}
+		toRun = append(toRun, i)
+	}
+	return toRun
+}
+
+// excluded reports whether the build excluded the mutation site of r. Its mutants are not run (they
+// become CompileError at the end; excludeSites).
+func (e *runEnv) excluded(r *MutantResult) bool {
+	_, ex := e.b.excluded[r.Site]
+	return ex
+}
+
+// runSource evaluates those of results whose indexes are in batch with the test source s, whose binary
+// has been built, and settles the verdicts of those that its tests detect. The others stay Pending,
+// or become NoCoverage if their only tests turn out not to be usable. It removes elements from batch
+// in place, so batch must not share its array with a slice that the caller still uses. results stays
+// aligned: nothing is added to or removed from it.
+func (pr *pkgRun) runSource(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
+	e, own := pr.env, s.path == pr.p.PkgPath
+	batch = slices.DeleteFunc(batch, func(i int) bool { return e.excluded(&results[i]) })
+	// Baseline run. The package's own test source runs all its tests, and a failure stops the
+	// run. For another test source, see below.
+	if own {
+		if err := e.baseline(ctx, s); err != nil {
+			return err
+		}
+	}
+	// Select by infection: record, check the tests that could not be recorded (with
+	// --no-infection, all of them) alone with no mutant active, and decide the tests to run for
+	// each mutant.
+	for {
+		if !e.cfg.NoInfection {
+			if err := e.record(ctx, s, results, batch); err != nil {
+				return err
+			}
+		}
+		if err := e.checkAlone(ctx, s, results, batch); err != nil {
+			return err
+		}
+		// If a candidate of another test source is not known to pass alone, the units that use
+		// it run all tests together, so run all tests with no mutant active (once per Run). If
+		// that run fails because of the wrappers of map ranges and the binary is rebuilt
+		// without them (unwrapMapRanges discards s.rec and s.alone), do the recordings and
+		// alone checks again with the new binary. Deciding from the results of the wrapped
+		// binary would wrongly conclude that the tests fail alone.
+		if own || s.baselined || s.baselineErr != nil || !unitsTogether(s, results, batch) {
+			break
+		}
+		bin := s.bin
+		if err := e.baseline(ctx, s); err != nil && s.baselineErr == nil {
+			return err // canceled or failed to launch
+		}
+		if s.bin == bin {
+			break
+		}
+	}
+	if s.baselineErr != nil {
+		// All tests of this other test source fail together, so nothing backs a launch that
+		// runs them together. Evaluate only with the tests that pass alone.
+		dropped := false
+		batch = slices.DeleteFunc(batch, func(i int) bool {
+			r := &results[i]
+			if r.dropTogether(s) {
+				r.testHashes = subset(pr.testHashes, r.Tests)
+				dropped = true
+			}
+			return r.unit(s) == nil
+		})
+		if dropped {
+			pr.warnings = append(pr.warnings, s.baselineWarning)
+			pr.dropped = true
+		}
+	}
+	batch = slices.DeleteFunc(batch, func(i int) bool {
+		r := &results[i]
+		plan(s, r, e.cfg.NoInfection, cmp.Or(e.cfg.keepFast, fastTestLimit))
+		u := r.unit(s)
+		if u.together {
+			// All tests of the test source affect the verdict, so Tests and the test hashes
+			// hold all of them (so that the number shown and coveredBy in the JSON include
+			// KilledBy, and the cache checks against the set that was run).
+			r.useUnits(r.units)
+			r.testHashes = subset(pr.testHashes, r.Tests)
+			return false
+		}
+		return len(u.pick) == 0
+	})
+	pr.warnings = appendNew(pr.warnings, aloneWarnings(s, results, batch, e.cfg.NoInfection)...)
+	// Limits are decided for each launch from the tests it runs (runMutants; testLimit and
+	// togetherLimit).
+	n, err := e.runMutants(ctx, s, results, batch, own)
+	if err != nil {
+		return err
+	}
+	e.rep.TestRuns += n
+	return nil
 }
 
 // unitsTogether reports whether a unit of batch (indexes into results) with the test source s has a

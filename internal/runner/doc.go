@@ -91,10 +91,11 @@
 // the evaluation of one is complete, so that the next run can go on where a run that was canceled,
 // killed, or stopped by an error left off. The verdicts of a package are complete when all test
 // sources that evaluate its mutants have been run, which with --cross-package includes those of
-// other packages (pkgRun.run; pkgrun.go). The one thing that can still change them is the build for a
-// later package, which may exclude mutation sites (CompileError), so each save covers all packages
-// completed so far. Nothing is saved for a package in which the run was canceled or failed; its
-// entries from earlier runs stay. A run with Config.NoReuse (--no-cache) saves only at the end.
+// other packages (pkgRun.run, which calls pkgRun.runSource for each; pkgrun.go). The one thing that
+// can still change them is the build for a later package, which may exclude mutation sites
+// (CompileError), so each save covers all packages completed so far (snapshotSaver; snapshot.go).
+// Nothing is saved for a package in which the run was canceled or failed; its entries from earlier
+// runs stay. A run with Config.NoReuse (--no-cache) saves only at the end.
 //
 // go env and go list -deps -test run at the same time as the packages are loaded. For packages
 // without previous entries, the switch binary is built at the same time as the coverage build and

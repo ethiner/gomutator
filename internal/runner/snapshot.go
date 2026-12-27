@@ -1,12 +1,107 @@
 package runner
 
 import (
+	"fmt"
+	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
+
+// runCache holds the previous results and what a run needs to check and save results. The zero value
+// means that the cache is not used.
+type runCache struct {
+	path       string                       // of the snapshot
+	snap       *cache.Snapshot              // as read from path; nil if the cache is not used
+	fps        map[string]string            // package hashes
+	testHashes map[string]map[string]string // see fingerprints
+}
+
+// loadCache reads the snapshot for cfg, whose CacheDir is set, and computes the hashes of pkgs and of
+// the tests of sources. If the gomutator executable cannot be read, it is unknown whether gomutator
+// has changed, so the cache is not used, and warning says so.
+func loadCache(cfg Config, pkgs []*instrument.Package, sources *sourceSet, envJob *job[map[string]string], depJob *job[depSums]) (c runCache, warning string, err error) {
+	tool, err := cache.ToolID()
+	if err != nil {
+		return runCache{}, fmt.Sprintf("could not read the gomutator executable, so the previous results are not used and this run's results are not saved: %v", err), nil
+	}
+	goEnv, err := envJob.wait()
+	if err != nil {
+		return runCache{}, "", err
+	}
+	goWork := goEnv["GOWORK"]
+	if goWork == "off" {
+		goWork = ""
+	}
+	// In a workspace, the go.mod files of the loaded packages depend on the patterns, so they are not
+	// part of the key. What go.mod controls (the language version and the selected versions) is
+	// included per package by fingerprints.
+	var goMods []string
+	for _, p := range pkgs {
+		if p.GoMod != "" && goWork == "" {
+			goMods = append(goMods, p.GoMod)
+		}
+	}
+	deps, err := depJob.wait()
+	if err != nil {
+		return runCache{}, "", err
+	}
+	env, err := cache.EnvKey(goEnv, goMods, goWork, cfg.ToolVersion, tool)
+	if err != nil {
+		return runCache{}, "", err
+	}
+	c.path = filepath.Join(cfg.CacheDir, cache.FileName)
+	// Read it even with NoReuse. It is not used for evaluation, but saving must not drop the entries
+	// of packages that are not targets of this run.
+	c.snap = cache.Load(c.path, env)
+	if c.fps, c.testHashes, err = fingerprints(deps, pkgs, env, sources); err != nil {
+		return runCache{}, "", err
+	}
+	return c, "", nil
+}
+
+// snapshotSaver saves the results of a run so far, all of which must be complete.
+type snapshotSaver struct {
+	cache     runCache
+	rep       *Report             // its Results are saved
+	b         *builder            // knows the excluded mutation sites
+	counts    map[string]int      // mutantCounts
+	warnings  map[string][]string // warnings of each package
+	unstamped map[string]bool     // packages for which a test source was dropped because it failed with no mutant active or its coverage could not be measured (saveSnapshot)
+	// checkpointErr is the error of the last save made after a package (checkpoint). It does not stop
+	// the run, because a later save, which includes the same results, may succeed. It only matters if
+	// the run ends early (interrupted).
+	checkpointErr error
+}
+
+// save writes the snapshot, if the cache is used. It always starts from the snapshot that was read,
+// so it can be called again when there are more results. It saves all of them each time, and not only
+// those of the last package, because the build for that package may have excluded mutation sites of
+// earlier ones (excludeSites).
+func (s *snapshotSaver) save() error {
+	if s.cache.snap == nil {
+		return nil
+	}
+	excludeSites(s.rep.Results, s.b.excluded)
+	next := *s.cache.snap
+	next.Packages = maps.Clone(s.cache.snap.Packages)
+	saveSnapshot(&next, s.rep.Results, s.warnings, s.cache.fps, s.counts, s.unstamped)
+	return next.Save(s.cache.path)
+}
+
+// checkpoint saves the results after a package.
+func (s *snapshotSaver) checkpoint() { s.checkpointErr = s.save() }
+
+// interrupted returns err, the error that ends the run early, with checkpointErr added if there is one.
+func (s *snapshotSaver) interrupted(err error) error {
+	if s.checkpointErr != nil {
+		return fmt.Errorf("%w (the results of the packages completed before this could not be saved: %v)", err, s.checkpointErr)
+	}
+	return err
+}
 
 // mutantCounts returns the number of mutants of each package that a run has to save before its
 // results stand for the whole package (saveSnapshot). It has no count for a package of which the run
