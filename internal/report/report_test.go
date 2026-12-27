@@ -894,3 +894,75 @@ func TestExcludedFilesLine(t *testing.T) {
 		t.Errorf("github does not contain %q:\n%s", line, buf.String())
 	}
 }
+
+// TestPending checks a report in which some mutants were not evaluated although it is not a dry run.
+// Every format counts or lists them as Pending, none scores them or reports them as undetected, and
+// text and github say how many there are.
+func TestPending(t *testing.T) {
+	dir := t.TempDir()
+	results := wideResults(t, dir) // one each of Killed, Survived, NoCoverage, and CompileError
+	pending := results[0]
+	pending.Key, pending.Status, pending.KilledBy = "k5", runner.Pending, ""
+	results = append(results, pending)
+	ignored := results[0]
+	ignored.Key, ignored.Status, ignored.Tests, ignored.KilledBy, ignored.Reason = "k6", runner.Ignored, nil, "", "table value"
+	rep := &runner.Report{Results: results, Total: 9}
+
+	text := func() string {
+		var buf bytes.Buffer
+		Text(&buf, dir, rep)
+		return buf.String()
+	}
+	for _, tt := range []struct {
+		since   string
+		results []runner.MutantResult
+		want    []string
+	}{
+		{"", results[:4], []string{"\nMutants: 4 (Killed 1, Survived 1, Timeout 0, NoCoverage 1, CompileError 1). Score: 33.3% of 3 (excluding CompileError)\n"}},
+		{"", results, []string{
+			"Pending      a.go:3:",
+			"\nMutants: 5 (Killed 1, Survived 1, Timeout 0, NoCoverage 1, CompileError 1, Pending 1). Score: 33.3% of 3 (excluding CompileError and Pending)\n",
+		}},
+		{"", append(slices.Clone(results), ignored), []string{
+			"\nMutants: 6 (Killed 1, Survived 1, Timeout 0, NoCoverage 1, CompileError 1, Ignored 1, Pending 1). Score: 33.3% of 3 (excluding CompileError, Ignored, and Pending)\n",
+		}},
+		{"", []runner.MutantResult{pending}, []string{"\nMutants: 1 (Killed 0, Survived 0, Timeout 0, NoCoverage 0, CompileError 0, Pending 1). Score: 0.0% of 0 (excluding CompileError and Pending)\n"}},
+		{"main", results[:4], []string{"--since main: of 9 mutants, evaluated the 4 that overlap the changes\n"}},
+		{"main", results, []string{"--since main: of 9 mutants, 5 overlap the changes and 4 were evaluated (1 Pending were not)\n"}},
+		{"main", append(slices.Clone(results), ignored), []string{"--since main: of 9 mutants, 6 overlap the changes and 4 were evaluated (1 Ignored and 1 Pending were not)\n"}},
+	} {
+		rep.Since, rep.Results = tt.since, tt.results
+		for _, want := range tt.want {
+			if out := text(); !strings.Contains(out, want) {
+				t.Errorf("text does not contain %q:\n%s", want, out)
+			}
+		}
+	}
+	rep.Since, rep.Results = "", results
+
+	var gh bytes.Buffer
+	if err := GitHub(&gh, dir, "", rep); err != nil {
+		t.Fatal(err)
+	}
+	if out := gh.String(); strings.Count(out, "::warning") != 2 || !strings.Contains(out, "CompileError 1, Pending 1). Score: 33.3%25 of 3") {
+		t.Errorf("github: want annotations only for Survived and NoCoverage, and the count:\n%s", out)
+	}
+
+	var js bytes.Buffer
+	if err := JSON(&js, dir, rep, "test"); err != nil {
+		t.Fatal(err)
+	}
+	checkSchema(t, js.Bytes())
+	var got mteReport
+	if err := json.Unmarshal(js.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if m := got.Files["a.go"].Mutants[4]; m.Status != "Pending" || m.StatusReason != "" || len(m.KilledBy) != 0 {
+		t.Errorf("json: Pending = %+v", m)
+	}
+
+	if out, agent := agentOutput(t, dir, rep); agent.Summary.Pending != 1 || agent.Summary.Total != 5 || len(agent.Gaps) != 2 ||
+		agent.Summary.Score == nil || *agent.Summary.Score < 33 || *agent.Summary.Score > 34 {
+		t.Errorf("agent: want 1 Pending of 5, gaps only for Survived and NoCoverage, and a score of 33.3:\n%s", out)
+	}
+}

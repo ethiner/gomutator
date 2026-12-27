@@ -80,6 +80,9 @@ const (
 // names relative and also goes into projectRoot. The sources are reread because the output includes
 // the file contents.
 //
+// The statuses of runner are all statuses of the format, so they are written as they are. Viewers
+// leave Pending, like CompileError and Ignored, out of the score.
+//
 // The id of a mutant is its MutantKey, which identifies the same mutant across runs and which --only
 // accepts. The id of a test is "package path.test name", and the keys of testFiles are package paths
 // (the file of a test is not looked up).

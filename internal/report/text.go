@@ -219,36 +219,49 @@ func noneLine(rep *runner.Report) string {
 	return fmt.Sprintf("%s: none of the %d mutants %s", flags, rep.Total, what)
 }
 
-// selectedLine returns the line with the number of mutants evaluated with --since and --only. A dry
-// run evaluates nothing, so it only gives the number that the flags leave.
+// selectedLine returns the line with the number of mutants evaluated with --since and --only, which
+// excludes the Ignored and the Pending ones. A dry run evaluates nothing, so it only gives the number
+// that the flags leave.
 func selectedLine(rep *runner.Report) string {
 	flags, what := narrowing(rep)
 	if rep.DryRun {
 		return fmt.Sprintf("%s: of %d mutants, %d %s", flags, rep.Total, len(rep.Results), what)
 	}
-	n := rep.Count(runner.Ignored)
+	n := 0
+	var not []string
+	for _, st := range []runner.Status{runner.Ignored, runner.Pending} {
+		if c := rep.Count(st); c > 0 {
+			n += c
+			not = append(not, fmt.Sprintf("%d %s", c, st))
+		}
+	}
 	if n == 0 {
 		return fmt.Sprintf("%s: of %d mutants, evaluated the %d that %s", flags, rep.Total, len(rep.Results), what)
 	}
-	// The number evaluated excludes the ignored ones (the wording avoids one "of" inside another).
-	return fmt.Sprintf("%s: of %d mutants, %d %s and %d were evaluated (%d Ignored were not)",
-		flags, rep.Total, len(rep.Results), what, len(rep.Results)-n, n)
+	// The wording avoids one "of" inside another.
+	return fmt.Sprintf("%s: of %d mutants, %d %s and %d were evaluated (%s were not)",
+		flags, rep.Total, len(rep.Results), what, len(rep.Results)-n, strings.Join(not, " and "))
 }
 
-// scoreLine returns the line with the number of mutants per status and the score. CompileError and
-// Ignored (ignored by directives, or left out by --skip-calls) are not part of the score. Ignored
-// is omitted if there are none.
+// scoreLine returns the line with the number of mutants per status and the score. CompileError,
+// Ignored (ignored by directives, or left out by --skip-calls), and Pending (not evaluated) are not
+// part of the score. Ignored and Pending are omitted if there are none.
 func scoreLine(rep *runner.Report) string {
 	killed, survived := rep.Count(runner.Killed), rep.Count(runner.Survived)
 	timeout, noCov := rep.Count(runner.Timeout), rep.Count(runner.NoCoverage)
-	compileErr, ignored := rep.Count(runner.CompileError), rep.Count(runner.Ignored)
+	compileErr, ignored, pending := rep.Count(runner.CompileError), rep.Count(runner.Ignored), rep.Count(runner.Pending)
 	score, _, scored := rep.Score()
-	if ignored > 0 {
-		return fmt.Sprintf("Mutants: %d (Killed %d, Survived %d, Timeout %d, NoCoverage %d, CompileError %d, Ignored %d). Score: %.1f%% of %d (excluding CompileError and Ignored)",
-			scored+compileErr+ignored, killed, survived, timeout, noCov, compileErr, ignored, score, scored)
+	counts, excluding := "", "CompileError"
+	switch {
+	case ignored > 0 && pending > 0:
+		counts, excluding = fmt.Sprintf(", Ignored %d, Pending %d", ignored, pending), "CompileError, Ignored, and Pending"
+	case ignored > 0:
+		counts, excluding = fmt.Sprintf(", Ignored %d", ignored), "CompileError and Ignored"
+	case pending > 0:
+		counts, excluding = fmt.Sprintf(", Pending %d", pending), "CompileError and Pending"
 	}
-	return fmt.Sprintf("Mutants: %d (Killed %d, Survived %d, Timeout %d, NoCoverage %d, CompileError %d). Score: %.1f%% of %d (excluding CompileError)",
-		scored+compileErr, killed, survived, timeout, noCov, compileErr, score, scored)
+	return fmt.Sprintf("Mutants: %d (Killed %d, Survived %d, Timeout %d, NoCoverage %d, CompileError %d%s). Score: %.1f%% of %d (excluding %s)",
+		scored+compileErr+ignored+pending, killed, survived, timeout, noCov, compileErr, counts, score, scored, excluding)
 }
 
 // statsLine returns the line with the number of builds and runs.

@@ -12,7 +12,8 @@ import (
 
 // GitHub writes the results as GitHub Actions workflow commands.
 //
-// Undetected mutants (Survived and NoCoverage) become ::warning at their position. At the end, the
+// Undetected mutants (Survived and NoCoverage) become ::warning at their position. The others get no
+// annotation; in particular, a Pending mutant is undecided, so it is only counted. At the end, the
 // score line is written as ::notice. GitHub limits the number of annotations it shows, so this line
 // is where to see the totals. If a range spans multiple lines, no columns are given (GitHub does
 // not accept columns when the start and end lines differ). If --since selects no mutants, only a

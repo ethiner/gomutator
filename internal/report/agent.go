@@ -100,7 +100,8 @@ const (
 
 // Agent writes the undetected mutants (Survived and NoCoverage) as JSON for coding agents, with what
 // is needed to close each gap: its kind, a hint, the covering tests, and the source of the enclosing
-// function. The other mutants are only counted. dir is the base for making file names relative.
+// function. The other mutants are only counted, including Pending ones, for which it is not known
+// whether there is a gap. dir is the base for making file names relative.
 //
 // The id of a gap is its MutantKey, which --only accepts. Unlike in JSON, columns are counted in
 // bytes, as in Text and in the messages of the go command. If the source cannot be read or parsed,
