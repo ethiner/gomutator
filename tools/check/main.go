@@ -136,7 +136,7 @@ func run(lint []step, test *step, w io.Writer) bool {
 	ok := true
 	for i, s := range lint {
 		r := <-results[i]
-		w.Write(r.out)
+		_, _ = w.Write(r.out)
 		ok = report(w, s.name, r.err, r.took) && ok
 	}
 	if test != nil {

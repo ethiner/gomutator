@@ -52,7 +52,7 @@ func (t *tree) killed(s *os.ProcessState) bool {
 
 // stop kills all processes that remain in the group.
 func (t *tree) stop() {
-	killGroup(t.pgid)
+	_ = killGroup(t.pgid)
 }
 
 func killGroup(pgid int) error {

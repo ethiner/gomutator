@@ -37,7 +37,7 @@ func (p *proc) wait(d time.Duration) bool {
 }
 
 func (p *proc) kill() {
-	syscall.Kill(p.pid, syscall.SIGKILL)
+	_ = syscall.Kill(p.pid, syscall.SIGKILL)
 }
 
 func (p *proc) close() {}

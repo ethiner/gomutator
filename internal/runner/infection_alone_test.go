@@ -369,7 +369,7 @@ func TestRunTogetherReuse(t *testing.T) {
 	world := func(setup func(map[string][]*fakeTest)) map[string][]*fakeTest {
 		w := map[string][]*fakeTest{}
 		for _, pkg := range []string{a, b} {
-			pos := strings.TrimPrefix(b+".Pos", pkg+".")
+			pos := strings.TrimPrefix(b+".Pos", pkg+".") //nolint:gocritic // The order is right: "b.Pos" loses the prefix in package b only.
 			w[pkg] = []*fakeTest{
 				{name: "TestLeave", covers: []string{pos}, weak: true, dirtiesUnder: []string{pos + " >→<"}},
 				{name: "TestFind", covers: []string{pos}, weak: true, failsIfDirty: true},

@@ -35,7 +35,7 @@ func Act() bool {
 	case "grandchild":
 		tmp := pidFile + ".tmp"
 		if err := os.WriteFile(tmp, []byte(strconv.Itoa(os.Getpid())), 0o644); err == nil {
-			os.Rename(tmp, pidFile)
+			_ = os.Rename(tmp, pidFile)
 		}
 		time.Sleep(2 * time.Minute)
 		os.Exit(0)

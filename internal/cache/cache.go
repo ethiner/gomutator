@@ -411,7 +411,7 @@ func oneParam(params []*ast.Field, typ string) bool {
 func HashDir(dir string) (string, error) {
 	fi, err := os.Stat(dir)
 	if err != nil {
-		return "", nil
+		return "", nil //nolint:nilerr // A directory that cannot be read counts as one without files.
 	}
 	var parts []string
 	if err := hashTree(dir, "", []os.FileInfo{fi}, &parts); err != nil {

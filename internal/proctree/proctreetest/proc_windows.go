@@ -30,7 +30,7 @@ func (p *proc) wait(d time.Duration) bool {
 }
 
 func (p *proc) kill() {
-	syscall.TerminateProcess(p.h, 1)
+	_ = syscall.TerminateProcess(p.h, 1)
 }
 
 func (p *proc) close() {

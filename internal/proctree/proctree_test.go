@@ -76,7 +76,7 @@ func TestHelperProcess(t *testing.T) {
 	}
 	os.Stdout.WriteString("child\n")
 	if mode == "exit" || mode == "escape" {
-		os.Exit(0)
+		os.Exit(0) //nolint:gocritic // The deferred Close belongs to the "file" case, which returns before this.
 	}
 	time.Sleep(5 * time.Minute)
 }

@@ -254,7 +254,7 @@ func comparePositions(a, b string) int {
 	split := func(s string) (file string, line, col int) {
 		pos, _, _ := strings.Cut(s, " ")
 		file, rest, _ := strings.Cut(pos, ":")
-		fmt.Sscanf(rest, "%d:%d", &line, &col)
+		_, _ = fmt.Sscanf(rest, "%d:%d", &line, &col)
 		return file, line, col
 	}
 	af, al, ac := split(a)

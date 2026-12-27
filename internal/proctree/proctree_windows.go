@@ -93,8 +93,8 @@ func start(cmd *exec.Cmd) (*tree, error) {
 		return nil, err
 	}
 	if err := attach(job, cmd.Process.Pid); err != nil {
-		cmd.Process.Kill()
-		cmd.Wait()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		syscall.CloseHandle(job)
 		if canceled.Load() {
 			return nil, ErrKilled // killed while it was still suspended
@@ -148,7 +148,7 @@ func attach(job syscall.Handle, pid int) error {
 }
 
 func terminateJob(job syscall.Handle) {
-	procTerminateJobObject.Call(uintptr(job), killedCode)
+	_, _, _ = procTerminateJobObject.Call(uintptr(job), killedCode)
 }
 
 // terminateProcess kills the process pid. The caller holds a handle to it (os.Process), so the PID
@@ -159,5 +159,5 @@ func terminateProcess(pid int) {
 		return
 	}
 	defer syscall.CloseHandle(h)
-	syscall.TerminateProcess(h, killedCode)
+	_ = syscall.TerminateProcess(h, killedCode)
 }

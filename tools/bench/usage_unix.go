@@ -15,7 +15,7 @@ func usageOf(s *os.ProcessState) usage {
 	if !ok {
 		return usage{}
 	}
-	rss := int64(r.Maxrss)
+	rss := int64(r.Maxrss)        //nolint:unconvert // Maxrss is an int32 on 32-bit platforms.
 	if runtime.GOOS != "darwin" { // Everywhere else, the unit is 1024 bytes.
 		rss *= 1024
 	}

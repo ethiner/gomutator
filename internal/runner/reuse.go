@@ -608,7 +608,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	// because they failed.
 	quiet := func() {
 		if early != nil {
-			early.wait()
+			_, _ = early.wait()
 		}
 	}
 	var warnings []string

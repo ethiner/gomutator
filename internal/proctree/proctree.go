@@ -53,7 +53,7 @@ func Run(cmd *exec.Cmd) error {
 	t, err := start(cmd)
 	out.closeChildEnds()
 	if err != nil {
-		out.drain(0)
+		_ = out.drain(0)
 		return err
 	}
 	err = cmd.Wait()
@@ -132,7 +132,7 @@ func redirect(cmd *exec.Cmd) (*output, error) {
 	if !sameWriter(cmd.Stderr, cmd.Stdout) {
 		if stderr, err = o.pipeTo(cmd.Stderr); err != nil {
 			o.closeChildEnds()
-			o.drain(0)
+			_ = o.drain(0)
 			return nil, err
 		}
 	}
