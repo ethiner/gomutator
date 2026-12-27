@@ -1,0 +1,87 @@
+---
+name: gomutator
+description: Run and configure gomutator, a mutation testing tool for Go that finds code whose behavior no test checks. Use when asked to run mutation tests on a Go module, read gomutator results, choose its flags, set up a quality gate, or ignore a mutant.
+---
+
+# gomutator
+
+`gomutator` changes the code in small ways (mutants) and runs the tests against each change. A mutant that no test notices is a gap in the tests. It never modifies source files.
+
+To close the gaps of a branch step by step, use the `mutation-test-loop` skill.
+
+## Run
+
+Run it from the module root. The tests must pass first.
+
+```bash
+gomutator run --since main --format agent ./...   # only what changed since main
+gomutator run --format agent ./internal/foo       # one package
+gomutator run --only <id> --format agent ./...    # one mutant, by the id of a gap
+gomutator run --dry-run ./...                     # only list the mutants; runs no tests
+```
+
+If the command is missing: `go install github.com/ethiner/gomutator/cmd/gomutator@latest`
+
+A run over a whole module can take many minutes. Prefer `--since` or a few packages.
+
+| Flag | Use |
+|---|---|
+| `--since <ref>` | Only mutants on lines changed since the common ancestor with `<ref>`, including uncommitted and untracked files |
+| `--only <id,...>` | Only these mutants. An id that matches nothing is an error |
+| `--format agent` | Compact JSON with the gaps. Others: `text` (default), `json` (HTML viewer), `github` (annotations) |
+| `--output <path>` | Write the results to a file |
+| `--cross-package=uncovered` | Also run the tests of other packages, for mutants that their own package's tests do not reach |
+| `--cross-package` | Also run them for mutants that survive their own package's tests (slower) |
+| `--min-score <n>` | Exit with 2 if the score (0 to 100) is below `<n>` |
+| `--fail-on-survived` | Exit with 2 if any mutant is undetected |
+| `--mutators <list>` | Only some of `ROR` (comparisons), `AOR` (arithmetic), `COND` (conditions), `STMT` (deleted statements), `ZERO` (zero return values) |
+| `--exclude-files <globs>` | Leave files out, for example `'*_gen.go,internal/legacy/'` |
+
+`gomutator help` describes all flags.
+
+## Read the results
+
+With `--format agent`, stdout is one JSON object. Progress and warnings go to stderr.
+
+- `summary`: the counts and the `score`, the percentage of detected mutants (`null` if there are none to score).
+- `gaps`: the undetected mutants. Each has an `id`, its position, `original` and `replacement`, `gapKind`, a `hint`, `coveringTests`, and the source of the `enclosingFunction`.
+
+| `gapKind` | Meaning |
+|---|---|
+| `not_reached` | No test runs the code |
+| `not_infected` | Tests run the code, but no input makes the mutant differ from the original there |
+| `not_detected` | Tests run the code, but none fails |
+| `equivalent` | The mutant always behaves like the original, so no test can detect it |
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Success. Without `--min-score` or `--fail-on-survived`, also when there are gaps |
+| `1` | Usage or tool error, such as an unknown flag, an unknown id, or code that does not compile |
+| `2` | `--min-score` or `--fail-on-survived` failed. The results are still written |
+| `4` | The tests fail without any mutation. Fix them first |
+
+## Ignore a mutant
+
+Only for a change that no test could observe or that is not worth testing. A reason is required.
+
+```go
+if x < lo { //gomutator:ignore ROR:<→<= same result when x == lo
+	return lo
+}
+
+//gomutator:ignore STMT metrics only
+metrics.Inc("clamp")
+```
+
+- Form: `//gomutator:ignore <target,...|all> <reason>`, without a space after `//`.
+- A target is a mutator (`STMT`), one replacement (`COND:true`), or an original and its replacement (`ROR:<→<=`, `AOR:-→+`). Use the narrowest one, so that other mutants stay active. The `hint` of a gap has it ready to copy.
+- At the end of a line it covers that line, on a line of its own the next statement, and in the doc comment of a function the whole function. `//gomutator:file-ignore` covers the file.
+- Mutants of kind `equivalent` still lower the score until they are ignored.
+
+## Notes
+
+- **Cache:** results are kept in `.gomutator/` (it ignores itself in Git) and reused while the code and the tests stay the same. After an interruption, run the same command again to continue. `--no-cache` starts over.
+- **Flaky tests or too many timeouts:** lower the load with `--parallel 1`, or raise the limit with `--timeout 2m`.
+- **Windows:** in PowerShell 5.1, use `--output gaps.json` instead of `>`, which writes UTF-16.
+- **Build tags:** there is no flag for them. Set `GOFLAGS=-tags=integration`.
+- **Exit codes in scripts:** use the installed binary. `go run` turns every failure into `1`.

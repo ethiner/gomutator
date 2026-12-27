@@ -59,6 +59,8 @@ func run(args []string, stdout, stderr io.Writer, runMutation mutationRunner) in
 		return exitOK
 	case "run":
 		return runCmd(args[1:], stdout, stderr, runMutation)
+	case "init-skill":
+		return initSkillCmd(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "unknown subcommand: %s\n\n", args[0])
 		usage(stderr)
@@ -71,6 +73,7 @@ func usage(w io.Writer) {
 
 Subcommands:
   run [flags] [packages...]     run mutation testing (default: ./...)
+  init-skill [flags]            install Agent Skills that teach coding agents to use gomutator
   version                       print the version
   help                          print this help
 
@@ -177,12 +180,17 @@ Source directives that ignore mutants (ignored mutants are not evaluated; they a
   //gomutator:file-ignore <mutator,…|all> <reason>
                        ignores the mutants of the whole file
 
+Flags for init-skill (it writes gomutator/SKILL.md and mutation-test-loop/SKILL.md):
+  --dir <dir>          directory of the skills (default: %s)
+  --force              overwrite installed skills that differ from those of this version. Without it, nothing is
+                       written if there are any, and the exit code is 1
+
 Exit codes:
   0  success; every quality gate passed
   1  usage, configuration, or tool error
   2  a quality gate failed (--min-score, --fail-on-survived); the results are written first
   4  the tests of a target package fail with no mutant active; fix them first
-`, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()), wrapList(mutators.DefaultSkipCalls, 23, 72))
+`, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()), wrapList(mutators.DefaultSkipCalls, 23, 72), defaultSkillDir)
 }
 
 // wrapList joins items with commas and wraps them so that no line exceeds width characters. Each

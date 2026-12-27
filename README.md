@@ -50,7 +50,7 @@ gomutator run --only 4f0c1d6e2b7a98354f0c1d6e2b7a9835 ./...
 gomutator run --since origin/main --min-score 80 --format github ./...
 ```
 
-Other subcommands: `gomutator version` and `gomutator help`. `version` prints the module version recorded by `go install` (such as `v0.1.1`), a value set with `-ldflags "-X main.version=..."` if there is one, or `0.0.0-dev` for a build without either. A `go build` in a Git checkout prints a version derived from the commit.
+Other subcommands: `gomutator init-skill` ([Coding Agents](#coding-agents---format-agent--init-skill)), `gomutator version`, and `gomutator help`. `version` prints the module version recorded by `go install` (such as `v0.1.1`), a value set with `-ldflags "-X main.version=..."` if there is one, or `0.0.0-dev` for a build without either. A `go build` in a Git checkout prints a version derived from the commit.
 
 ### Sample Output
 
@@ -101,7 +101,7 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | `--since <ref>` | *(none)* | Evaluate only mutants overlapping changes from `git merge-base <ref> HEAD` to the working tree (including uncommitted changes and untracked files) |
 | `--only <keys>` | *(none)* | Evaluate only the mutants with these keys: the `id` fields of `--format json` or `agent`, comma-separated (repeatable). A key that no mutant has is an error. See [Re-checking Single Mutants](#re-checking-single-mutants---only) |
 | `--mutators <list>` | all | Comma-separated mutators to run (`ROR,AOR,COND,STMT,ZERO`), case-insensitive |
-| `--format <fmt>` | `text` | Output format: `text`, `json` ([mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements) schema v2), `github` (GitHub Actions annotations), or `agent` (compact JSON for coding agents; see [Coding Agents](#coding-agents---format-agent)) |
+| `--format <fmt>` | `text` | Output format: `text`, `json` ([mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements) schema v2), `github` (GitHub Actions annotations), or `agent` (compact JSON for coding agents; see [Coding Agents](#coding-agents---format-agent--init-skill)) |
 | `--output <path>` | stdout | Write results to a file in UTF-8 (avoids PowerShell 5.1 UTF-16 redirection) |
 | `--min-score <n>` | `0` | Exit with code `2` if score (`0`–`100`) is below `<n>`. Does not fail when `0` or when no scorable mutants exist |
 | `--fail-on-survived` | `false` | Exit with code `2` if any evaluated mutant is undetected (`Survived` or `NoCoverage`) |
@@ -151,7 +151,17 @@ gomutator run --only <id> --fail-on-survived ./...       # exits 0 once the muta
 - **With `--since`:** A mutant must match both. A selected mutant outside the changes is left out with a warning; if none is left, that is an error.
 - **With `--dry-run`:** Lists the selected mutants without evaluating them.
 
-### Coding Agents (`--format agent`)
+### Coding Agents (`--format agent` & `init-skill`)
+
+`gomutator init-skill` installs two [Agent Skills](https://agentskills.io) into a project, so that a coding agent can find and close the gaps of a branch on its own: [`gomutator`](skills/gomutator/SKILL.md) (how to run and configure the tool) and [`mutation-test-loop`](skills/mutation-test-loop/SKILL.md) (find gaps, add tests, check again).
+
+```bash
+gomutator init-skill                       # into .claude/skills
+gomutator init-skill --dir path/to/skills  # for agents that read another directory
+gomutator init-skill --force               # overwrite skills that differ, for example after an upgrade
+```
+
+Files that are up to date are left alone. If an installed skill differs and `--force` is not given, nothing is written and the exit code is `1`.
 
 `--format agent` writes only what a coding agent needs to close the gaps. Detected mutants are just counted in `summary`, and every undetected one (`Survived` or `NoCoverage`) is an entry of `gaps`:
 
@@ -323,7 +333,7 @@ Commit changes before benchmarking (both revisions are built from Git commits). 
 
 | Path | Responsibility |
 |---|---|
-| `cmd/gomutator` | CLI argument parsing, progress display, and exit handling |
+| `cmd/gomutator` | CLI argument parsing, progress display, exit handling, and `init-skill` |
 | `internal/mutators` | Pure AST/type-checked mutation generators (`ROR`, `AOR`, `COND`, `STMT`, `ZERO`) and `--skip-calls` matching |
 | `internal/instrument` | Mutant-switching source rewriting, `-overlay` generation, inline directives, and static equivalence detection |
 | `internal/identity` | Position-independent `MutantKey` and per-function AST `ScopeHash` |
@@ -333,6 +343,7 @@ Commit changes before benchmarking (both revisions are built from Git commits). 
 | `internal/cache` | Snapshot persistence and cache invalidation |
 | `internal/diff` | `git diff` span extraction for `--since` |
 | `internal/report` | `text`, `json` (mutation-testing-elements), `github`, and `agent` output formatters |
+| `skills` | Agent Skills installed by `gomutator init-skill` |
 | `tools/check` | Unified lint + test runner for local dev and CI |
 | `tools/bench` | Manual revision-vs-revision benchmark harness |
 | `testdata/sample` | Standalone sample Go module for testing and demos |
