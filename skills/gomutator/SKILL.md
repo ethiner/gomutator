@@ -84,7 +84,7 @@ metrics.Inc("clamp")
 
 ## Notes
 
-- **Cache:** results are kept in `.gomutator/` (it ignores itself in Git) and reused while the code and the tests stay the same. After an interruption, run the same command again to continue. `--no-cache` starts over.
+- **Cache:** results are kept in `.gomutator/` (it ignores itself in Git) and reused while the code and the tests stay the same. After an interruption, run the same command again to continue. `--no-cache` starts over. `--cache-dir <dir>` or the environment variable `GOMUTATOR_CACHE_DIR` moves them, for example to share them between worktrees; use a separate directory for each module.
 - **Flaky tests or too many timeouts:** lower the load with `--parallel 1`, or raise the limit with `--timeout 2m`.
 - **Windows:** in PowerShell 5.1, use `--output gaps.json` instead of `>`, which writes UTF-16.
 - **Build tags:** there is no flag for them. Set `GOFLAGS=-tags=integration`.

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/instrument"
 	"github.com/ethiner/gomutator/internal/proctree"
 )
@@ -195,6 +196,8 @@ func (w *failWatcher) name() string {
 // with the ID id set if it is 0 or greater. The recording variables are removed too, so that when
 // gomutator is applied to itself, the test binaries launched by the gomutator inside the runner
 // tests do not write unrelated IDs to the outer record file and do not inherit the outer order.
+// GOMUTATOR_CACHE_DIR is removed for a similar reason: a gomutator launched by the tests would replace
+// the results of this run with its own.
 // Windows does not distinguish case in the names of environment variables, so neither does the
 // comparison.
 func environ(id int) []string {
@@ -202,7 +205,7 @@ func environ(id int) []string {
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
 		if strings.EqualFold(name, instrument.EnvActive) || strings.EqualFold(name, instrument.EnvRecord) ||
-			strings.EqualFold(name, instrument.EnvMapOrder) {
+			strings.EqualFold(name, instrument.EnvMapOrder) || strings.EqualFold(name, cache.EnvDir) {
 			continue
 		}
 		env = append(env, kv)

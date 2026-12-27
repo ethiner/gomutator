@@ -59,5 +59,6 @@
 // (with CRLF read as LF) and not by path, so the results can be reused in another checkout of the
 // same module (EnvKey). The choice of mutators is not included (the caller
 // merges the results of a partial run into the previous entries). The CLI saves to .gomutator/ in
-// the current directory (with a .gitignore inside).
+// the current directory, or to the directory given by --cache-dir or EnvDir (with a .gitignore
+// inside).
 package cache

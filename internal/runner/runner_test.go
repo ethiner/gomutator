@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/instrument"
 	"github.com/ethiner/gomutator/internal/proctree/proctreetest"
 )
@@ -391,6 +392,7 @@ func TestExecTestStopsGrandchild(t *testing.T) {
 
 func TestEnviron(t *testing.T) {
 	t.Setenv(instrument.EnvActive, "7")
+	t.Setenv(cache.EnvDir, "outer")
 	has := func(env []string, kv string) bool {
 		for _, e := range env {
 			if strings.EqualFold(e, kv) {
@@ -405,6 +407,9 @@ func TestEnviron(t *testing.T) {
 	env := environ(3)
 	if !has(env, instrument.EnvActive+"=3") || has(env, instrument.EnvActive+"=7") {
 		t.Errorf("want only %s=3 to be set", instrument.EnvActive)
+	}
+	if has(env, cache.EnvDir+"=outer") {
+		t.Errorf("the parent's %s is still set", cache.EnvDir)
 	}
 }
 

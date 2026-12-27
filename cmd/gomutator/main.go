@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/mutators"
 	"github.com/ethiner/gomutator/internal/report"
 	"github.com/ethiner/gomutator/internal/runner"
@@ -78,7 +79,12 @@ Subcommands:
   help                          print this help
 
 Flags for run:
-  --no-cache           ignore the previous results (.gomutator/) and redo everything. This run's results are still saved,
+  --cache-dir <dir>    directory where the results are kept for later runs (default: the environment variable
+                       %s if it is set, or else .gomutator in the current directory). A relative path
+                       is relative to the current directory. The directory is created if needed, with a .gitignore that
+                       ignores everything in it, so use one that holds nothing else. Checkouts of the same module can
+                       share it, but different modules, and runs at the same time, replace each other's results
+  --no-cache           ignore the previous results and redo everything. This run's results are still saved,
                        but only at the end. Without this flag, they are saved after each package, so that running the
                        same command again after an interruption continues where it stopped
   --cross-package      evaluate each mutant not only with its own package's tests but also with the tests of the other
@@ -190,7 +196,7 @@ Exit codes:
   1  usage, configuration, or tool error
   2  a quality gate failed (--min-score, --fail-on-survived); the results are written first
   4  the tests of a target package fail with no mutant active; fix them first
-`, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()), wrapList(mutators.DefaultSkipCalls, 23, 72), defaultSkillDir)
+`, cache.EnvDir, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()), wrapList(mutators.DefaultSkipCalls, 23, 72), defaultSkillDir)
 }
 
 // wrapList joins items with commas and wraps them so that no line exceeds width characters. Each
@@ -218,6 +224,7 @@ var formats = []string{"text", "json", "github", "agent"}
 // runOptions holds the arguments of the run subcommand.
 type runOptions struct {
 	patterns  []string
+	cacheDir  string // --cache-dir as written; empty if omitted
 	noCache   bool
 	cross     bool // --cross-package
 	uncovered bool // --cross-package=uncovered (fast mode)
@@ -269,6 +276,11 @@ func parseRunArgs(args []string) (runOptions, error) {
 			return nil
 		}
 		switch name {
+		case "cache-dir":
+			if err := takeValue("../gomutator-cache"); err != nil {
+				return o, err
+			}
+			o.cacheDir = value
 		case "no-cache":
 			if hasValue {
 				return o, fmt.Errorf("--no-cache takes no value: %s", a)
@@ -434,6 +446,11 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		fmt.Fprintln(stderr, err)
 		return exitError
 	}
+	cacheDir, err := resolveCacheDir(dir, opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "gomutator: %v\n", err)
+		return exitError
+	}
 	// Progress goes to stderr so that it does not pollute the results on stdout. A dry run finishes
 	// quickly, so it prints none.
 	var progress *runner.Progress
@@ -444,8 +461,7 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 	}
 	rep, err := runMutation(ctx, runner.Config{
 		Dir: dir, Patterns: opts.patterns,
-		// Previous results are kept in .gomutator/ in the current directory.
-		CacheDir:       filepath.Join(dir, ".gomutator"),
+		CacheDir:       cacheDir,
 		NoReuse:        opts.noCache,
 		CrossPackage:   opts.cross,
 		CrossUncovered: opts.uncovered,
@@ -489,6 +505,44 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		}
 	}
 	return code
+}
+
+// resolveCacheDir returns the directory for the previous results: --cache-dir, or else the environment
+// variable cache.EnvDir, or else .gomutator in dir, which is the current directory. A directory that
+// the user chose is created and checked here, so that a mistake is reported before the tests run and
+// not when the results are saved. A dry run does not use the directory, so nothing is checked.
+func resolveCacheDir(dir string, opts runOptions) (string, error) {
+	chosen, source := opts.cacheDir, "--cache-dir"
+	if chosen == "" {
+		chosen, source = os.Getenv(cache.EnvDir), cache.EnvDir
+	}
+	if chosen == "" {
+		return filepath.Join(dir, ".gomutator"), nil
+	}
+	// Not filepath.Join(dir, chosen): on Windows, \x and C:x are not absolute, but they are not
+	// relative to dir either.
+	path, err := filepath.Abs(chosen)
+	if err == nil && !opts.dryRun {
+		err = makeWritableDir(path)
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s: cannot use %q as the cache directory: %w", source, chosen, err)
+	}
+	return path, nil
+}
+
+// makeWritableDir creates the directory path if it does not exist, and checks that files can be
+// created in it by creating one, because permission bits do not tell (ACLs, read-only file systems).
+func makeWritableDir(path string) error {
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(path, "check.*.tmp")
+	if err != nil {
+		return err
+	}
+	f.Close()
+	return os.Remove(f.Name())
 }
 
 // belowMinScore returns a one-line message if the score is below minScore. It returns an empty

@@ -157,9 +157,10 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | `--skip-calls <patterns>` | `default` | Comma-separated call patterns (`pkg` or `pkg.Name` / `pkg.Type.Method`, wildcards allowed in names) that `STMT` skips as `Ignored` (repeatable). Use `default,…` to extend or `none` to disable |
 | `--parallel <n>` | `min(CPUs, 6)` | Concurrent test binary launches for coverage and evaluation (packages run one at a time) |
 | `--timeout <duration>` | auto | Per-launch test timeout (e.g. `30s`, `2m`). Default: `3 × max(coverage_time, switch_time) + 5s` per test, or `3 × T + 5s` for full-package runs |
-| `--no-cache` | `false` | Ignore cached results in `.gomutator/` and re-evaluate everything (still saves new results, but only at the end of the run) |
+| `--cache-dir <dir>` | `.gomutator` | Directory of the cached results, relative to the current directory. Overrides the environment variable `GOMUTATOR_CACHE_DIR`. See [Caching](#caching-equivalent-mutants--build-tags) |
+| `--no-cache` | `false` | Ignore cached results and re-evaluate everything (still saves new results, but only at the end of the run) |
 | `--no-infection` | `false` | Disable infection filtering and run every covering test individually |
-| `--dry-run` | `false` | List target mutants (`Pending`) and counts without building, testing, or touching `.gomutator/` (not with `--format github`) |
+| `--dry-run` | `false` | List target mutants (`Pending`) and counts without building, testing, or touching the cache (not with `--format github`) |
 | `--no-progress` | `false` | Suppress progress output on stderr |
 
 ## Exit Codes
@@ -306,6 +307,7 @@ Switching modes re-verifies affected cached entries. Downstream test packages th
 ### Caching, Equivalent Mutants & Build Tags
 
 - **Incremental cache (`.gomutator/`):** Uses position-independent mutant IDs and per-function AST hashes, so moving functions or editing unrelated code preserves cached verdicts. Automatically invalidates on changes to imported packages, local `replace` targets, `go.work` modules, `go:embed` files, non-Go files (`.c`, `.s`, `.h`, `.syso`), `testdata` (following symlinks/junctions), external module versions, Go version, `GOFLAGS`, or the `gomutator` binary/version. Use `go build -trimpath` for reproducible dev binary hashes across directories. If `GOFLAGS` contains `-modfile` or `-overlay`, nothing is reused or saved (with a warning), because changes to the files they point to cannot be tracked.
+- **Cache directory:** `--cache-dir <dir>`, or else the environment variable `GOMUTATOR_CACHE_DIR`, replaces `.gomutator/`, for example to share the results between worktrees of a repository. It is created if needed; if it cannot be written to, the run stops with exit code `1` before any test. Use a directory that holds nothing else, because `gomutator` puts a `.gitignore` in it that ignores everything, and a separate one for each module: different modules, and runs at the same time, replace each other's results.
 - **Resuming interrupted runs:** Results are saved each time a package is finished. If a run is interrupted (Ctrl-C, a CI timeout) or fails in a later package, run the same command again: finished packages are reused, and evaluation continues with the package that was in progress, which starts over. In CI, this needs `.gomutator/` to be kept between runs. With `--no-cache`, results are saved only when the whole run succeeds.
 - **Equivalent mutants:** `gomutator` statically identifies comparisons that cannot change behavior—specifically `len`/`cap` compared with `0` (e.g. `len(s) > 0` ↔ `len(s) != 0`, `len(s) <= 0` ↔ `len(s) == 0`, and reversed operand order) and strings compared with `""`. They are **not run** (even with `--no-infection`), reported as `Survived` with `equivalent, not run`, and still counted in the score unless ignored with `//gomutator:ignore`. Methods such as `b.Len() > 0` are still executed.
 - **Build tags:** Pass build tags via `GOFLAGS` (there is no `-tags` flag):

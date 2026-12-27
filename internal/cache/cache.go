@@ -39,6 +39,10 @@ const FormatVersion = 11
 // FileName is the name of the snapshot file.
 const FileName = "snapshot.json"
 
+// EnvDir is the environment variable that sets the directory of the snapshot. The CLI reads it, and
+// the runner removes it from the environment of the tests.
+const EnvDir = "GOMUTATOR_CACHE_DIR"
+
 // Entry is the previous result of one mutant.
 type Entry struct {
 	// Fingerprint is the hash of the package when this result was evaluated (or revalidated). If

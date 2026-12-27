@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/instrument"
 	"github.com/ethiner/gomutator/internal/mutators"
 	"github.com/ethiner/gomutator/internal/runner"
@@ -29,6 +30,12 @@ func noRun(t *testing.T) mutationRunner {
 		t.Error("tried to run mutation testing")
 		return nil, errors.New("must not run")
 	}
+}
+
+// The tests must not use the cache of the user.
+func TestMain(m *testing.M) {
+	os.Unsetenv(cache.EnvDir)
+	os.Exit(m.Run())
 }
 
 func TestRun(t *testing.T) {
@@ -757,6 +764,160 @@ func TestRunConfig(t *testing.T) {
 	}
 	if code := run([]string{"run"}, &stdout, &stderr, fake); code != 0 || got.Parallel != 0 || got.Timeout != 0 || got.NoReuse || got.CrossPackage || got.NoInfection || got.Only != nil {
 		t.Errorf("no flags: exit code %d, Config = %+v; want Parallel and Timeout 0 (decided by runner)", code, got)
+	}
+}
+
+func TestParseRunArgsCacheDir(t *testing.T) {
+	for _, args := range [][]string{{"--cache-dir", "../c", "./..."}, {"--cache-dir=../c", "./..."}, {"./...", "-cache-dir", "../c"}} {
+		o, err := parseRunArgs(args)
+		if err != nil || o.cacheDir != "../c" || !slices.Equal(o.patterns, []string{"./..."}) {
+			t.Errorf("parseRunArgs(%q) = %+v, %v", args, o, err)
+		}
+	}
+	for _, args := range [][]string{{"--cache-dir"}, {"--cache-dir="}, {"--cache-dir", ""}, {"--cache-dir", "--no-cache"}} {
+		if _, err := parseRunArgs(args); err == nil || !strings.Contains(err.Error(), "--cache-dir") {
+			t.Errorf("parseRunArgs(%q): err = %v, want an error about --cache-dir", args, err)
+		}
+	}
+}
+
+// TestRunCacheDir checks which directory is passed to runner.Config: --cache-dir, or else
+// GOMUTATOR_CACHE_DIR, or else .gomutator. A directory that the user chose is created before the run
+// and left empty, except by a dry run.
+func TestRunCacheDir(t *testing.T) {
+	abs, absEnv := filepath.Join(t.TempDir(), "abs"), filepath.Join(t.TempDir(), "abs")
+	for _, tt := range []struct {
+		name string
+		env  string
+		args []string
+		want string // relative to the current directory unless absolute
+	}{
+		{name: "default", want: ".gomutator"},
+		{name: "flag", args: []string{"--cache-dir", "a/b"}, want: "a/b"},
+		{name: "environment variable", env: "e", want: "e"},
+		{name: "flag over environment variable", env: "e", args: []string{"--cache-dir=f"}, want: "f"},
+		{name: "relative path is cleaned", env: "./x/../e/", want: "e"},
+		{name: "outside the current directory", args: []string{"--cache-dir", "../shared"}, want: "../shared"},
+		{name: "absolute", args: []string{"--cache-dir", abs}, want: abs},
+		{name: "absolute environment variable", env: absEnv, want: absEnv},
+		{name: "--no-cache still saves there", args: []string{"--no-cache", "--cache-dir", "f"}, want: "f"},
+	} {
+		for _, dryRun := range []bool{true, false} { // the dry run first, before the directory exists
+			t.Run(fmt.Sprintf("%s/dry run %v", tt.name, dryRun), func(t *testing.T) {
+				dir := filepath.Join(t.TempDir(), "module")
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Chdir(dir)
+				t.Setenv(cache.EnvDir, tt.env)
+				want := tt.want
+				if !filepath.IsAbs(want) {
+					want = filepath.Join(dir, want)
+				}
+				wantCreated := !dryRun && tt.name != "default"
+				called := false
+				fake := func(_ context.Context, cfg runner.Config) (*runner.Report, error) {
+					called = true
+					if cfg.CacheDir != want || cfg.NoReuse != slices.Contains(tt.args, "--no-cache") {
+						t.Errorf("CacheDir = %q, NoReuse = %v; want %q", cfg.CacheDir, cfg.NoReuse, want)
+					}
+					entries, err := os.ReadDir(want)
+					if created := err == nil; created != wantCreated || len(entries) != 0 {
+						t.Errorf("before the run: created = %v with %d entries, want %v and empty", created, len(entries), wantCreated)
+					}
+					return &runner.Report{DryRun: cfg.DryRun}, nil
+				}
+				args := append([]string{"run", "--no-progress"}, tt.args...)
+				if dryRun {
+					args = append(args, "--dry-run")
+				}
+				var stdout, stderr bytes.Buffer
+				if code := run(args, &stdout, &stderr, fake); code != exitOK || !called {
+					t.Errorf("exit code = %d, called = %v\nstderr:\n%s", code, called, stderr.String())
+				}
+			})
+		}
+	}
+}
+
+// TestRunCacheDirUnusable checks that a chosen directory that cannot be used is reported before the
+// run, and that a dry run does not look at it.
+func TestRunCacheDirUnusable(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile("file", []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"file", filepath.Join("file", "sub")} {
+		for _, source := range []string{"--cache-dir", cache.EnvDir} {
+			t.Run(source+" "+path, func(t *testing.T) {
+				args := []string{"run", "--no-progress"}
+				if source == cache.EnvDir {
+					t.Setenv(cache.EnvDir, path)
+				} else {
+					args = append(args, source, path)
+				}
+				var stdout, stderr bytes.Buffer
+				if code := run(args, &stdout, &stderr, noRun(t)); code != exitError {
+					t.Errorf("exit code = %d, want %d", code, exitError)
+				}
+				if want := fmt.Sprintf("gomutator: %s: cannot use %q as the cache directory: ", source, path); !strings.HasPrefix(stderr.String(), want) || stdout.Len() != 0 {
+					t.Errorf("stdout = %q, stderr = %q; want stderr to start with %q", stdout.String(), stderr.String(), want)
+				}
+				stderr.Reset()
+				fake := func(_ context.Context, cfg runner.Config) (*runner.Report, error) {
+					return &runner.Report{DryRun: cfg.DryRun}, nil
+				}
+				if code := run(append(args, "--dry-run"), &stdout, &stderr, fake); code != exitOK || stderr.Len() != 0 {
+					t.Errorf("--dry-run: exit code = %d, stderr = %q", code, stderr.String())
+				}
+			})
+		}
+	}
+	if b, err := os.ReadFile("file"); err != nil || string(b) != "x" {
+		t.Errorf("file = %q, %v; want it unchanged", b, err)
+	}
+}
+
+// TestRunCacheDirShared checks with real runs that two copies of a module share their results through
+// the directory given by GOMUTATOR_CACHE_DIR or --cache-dir, and that neither gets a .gomutator/.
+func TestRunCacheDirShared(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go test -c; skipped with -short")
+	}
+	shared := filepath.Join(t.TempDir(), "shared")
+	checkout := func(args ...string) string {
+		t.Helper()
+		dir := t.TempDir()
+		for name, src := range map[string]string{
+			"go.mod":    "module example.com/shared\n\ngo 1.22\n",
+			"a.go":      "package shared\n\nfunc IsAdult(age int) bool { return age >= 18 }\n",
+			"a_test.go": "package shared\n\nimport \"testing\"\n\nfunc TestIsAdult(t *testing.T) {\n\tif !IsAdult(30) || IsAdult(5) {\n\t\tt.Fatal(\"IsAdult\")\n\t}\n}\n",
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Chdir(dir)
+		var stdout, stderr bytes.Buffer
+		if code := run(append([]string{"run", "--mutators", "ROR", "--no-progress"}, args...), &stdout, &stderr, runner.Run); code != exitOK {
+			t.Fatalf("%q: exit code = %d\nstderr:\n%s", args, code, stderr.String())
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".gomutator")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%q: .gomutator: err = %v, want it not to exist", args, err)
+		}
+		return stdout.String()
+	}
+	t.Setenv(cache.EnvDir, shared)
+	if out := checkout(); strings.Contains(out, "[reused]") {
+		t.Errorf("first checkout: reused results from nowhere:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(shared, cache.FileName)); err != nil {
+		t.Errorf("no snapshot in the shared directory: %v", err)
+	}
+	t.Setenv(cache.EnvDir, "")
+	if out := checkout("--cache-dir", shared); strings.Count(out, "[reused]") != 5 {
+		t.Errorf("second checkout: want all 5 results reused:\n%s", out)
 	}
 }
 
