@@ -1,4 +1,8 @@
-// Package cache saves the previous results as a snapshot and decides whether they can be reused.
+// Package cache saves the previous results and decides whether they can be reused.
+//
+// Saving goes through Store, which works on one package at a time: the caller looks up the previous
+// results of a package and passes the entries that a run adds to them (Update). SnapshotStore is the
+// only implementation. It keeps everything in one file (Snapshot) and merges the updates into it.
 //
 // The decision has two stages (the caller is internal/runner).
 //
