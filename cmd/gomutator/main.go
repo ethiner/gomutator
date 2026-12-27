@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,9 +26,6 @@ import (
 	"github.com/ethiner/gomutator/internal/runner"
 )
 
-// version is meant to be overridden with -ldflags at release time.
-var version = "0.0.0-dev"
-
 // Exit codes. They are documented in the help and in README.md, and CI scripts rely on them.
 const (
 	exitOK       = 0 // success; every quality gate passed
@@ -37,6 +35,7 @@ const (
 )
 
 func main() {
+	version = resolveVersion(version, debug.ReadBuildInfo)
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, runner.Run))
 }
 

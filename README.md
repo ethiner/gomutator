@@ -44,7 +44,7 @@ gomutator run --dry-run ./...
 gomutator run --since origin/main --min-score 80 --format github ./...
 ```
 
-Other subcommands: `gomutator version` and `gomutator help`.
+Other subcommands: `gomutator version` and `gomutator help`. `version` prints the module version recorded by `go install` (such as `v0.1.1`), a value set with `-ldflags "-X main.version=..."` if there is one, or `0.0.0-dev` for a build without either. A `go build` in a Git checkout prints a version derived from the commit.
 
 ### Sample Output
 
