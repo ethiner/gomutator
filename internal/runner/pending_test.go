@@ -179,8 +179,8 @@ func TestPkgRunSettles(t *testing.T) {
 }
 
 // TestSaveSnapshotSkipsUndecided checks that Pending and Ignored results are not saved and do not
-// change what an earlier run has saved for these mutants, whether or not the package counts as only
-// partly evaluated.
+// change what an earlier run has saved for these mutants, whether or not there is a count of the
+// mutants of the package.
 func TestSaveSnapshotSkipsUndecided(t *testing.T) {
 	result := func(pkg, key string, st Status) MutantResult {
 		return MutantResult{Mutant: instrument.Mutant{Key: key, PkgPath: pkg}, Status: st}
@@ -196,7 +196,7 @@ func TestSaveSnapshotSkipsUndecided(t *testing.T) {
 		result("complete", "evaluated", Survived),
 	}
 	retried := coverRetryWarning("p", "TestA")
-	for _, partial := range []bool{false, true} {
+	for _, counted := range []bool{false, true} {
 		old := func() *cache.Package {
 			return &cache.Package{Warnings: []string{retried, "old"}, Mutants: map[string]cache.Entry{
 				"evaluated": {Fingerprint: "old", Status: "Survived"},
@@ -208,24 +208,27 @@ func TestSaveSnapshotSkipsUndecided(t *testing.T) {
 		for _, pkg := range []string{"p", "undecided", "complete"} {
 			snap.Packages[pkg] = old()
 		}
-		saveSnapshot(snap, results, map[string][]string{"p": {"new"}, "undecided": {"new"}}, map[string]string{"p": "new", "undecided": "new", "complete": "new"},
-			map[string]bool{"p": partial}, nil)
+		counts := map[string]int{"complete": 1}
+		if counted {
+			counts["p"], counts["undecided"], counts["fresh"] = 4, 2, 1
+		}
+		saveSnapshot(snap, results, map[string][]string{"p": {"new"}, "undecided": {"new"}}, map[string]string{"p": "new", "undecided": "new", "complete": "new"}, counts, nil)
 
 		want := old().Mutants
 		want["evaluated"] = cache.Entry{Fingerprint: "new", Status: "Killed"}
 		// The warning about the test of an entry that was not evaluated stays with it (Kept).
 		if got := snap.Packages["p"]; !reflect.DeepEqual(got, &cache.Package{Mutants: want, Warnings: []string{"new"}, Kept: []string{retried}}) {
-			t.Errorf("partial %v: package with one verdict: %+v", partial, got)
+			t.Errorf("counted %v: package with one verdict: %+v", counted, got)
 		}
 		if got := snap.Packages["undecided"]; !reflect.DeepEqual(got, old()) {
-			t.Errorf("partial %v: package without a verdict: %+v, want it unchanged", partial, got)
+			t.Errorf("counted %v: package without a verdict: %+v, want it unchanged", counted, got)
 		}
 		if got, ok := snap.Packages["fresh"]; ok {
-			t.Errorf("partial %v: new package without a verdict: %+v, want none", partial, got)
+			t.Errorf("counted %v: new package without a verdict: %+v, want none", counted, got)
 		}
 		// A package that was evaluated as a whole is still replaced, so that old entries go away.
 		if got := snap.Packages["complete"]; !reflect.DeepEqual(got, &cache.Package{Mutants: map[string]cache.Entry{"evaluated": {Fingerprint: "new", Status: "Survived"}}}) {
-			t.Errorf("partial %v: package that was evaluated as a whole: %+v", partial, got)
+			t.Errorf("counted %v: package that was evaluated as a whole: %+v", counted, got)
 		}
 	}
 }

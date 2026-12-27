@@ -26,10 +26,11 @@ package runner
 // the verdicts and the saved entries are backed by the ledger.
 //
 // It does not cover a third or later run (the saved entries are checked after every run instead),
-// how Run decides that an entry is partial, and CompileError. The coverage maps are made by hand and
-// the run of all tests with no mutant active is assumed to pass, so it covers neither the coverage
-// measurement (TestMeasureFailedCoverage and the other tests in internal/coverage) nor what a stopped
-// launch leaves behind for these two (TestRunLitterBaseline). There is only one package with
+// how Run counts the mutants of a package (mutantCounts; snapshot_test.go), and CompileError. The
+// coverage maps are made by hand and the run of all tests with no mutant active is assumed to pass,
+// so it covers neither the coverage measurement (TestMeasureFailedCoverage and the other tests in
+// internal/coverage) nor what a stopped launch leaves behind for these two
+// (TestRunLitterBaseline). There is only one package with
 // mutants, so it covers neither what the evaluation of one package leaves behind for the next one,
 // nor what Run saves after each package and what a later run makes of it if the run was canceled
 // (resume_test.go). With two mutants, a test also never fails for another reason while something
@@ -1016,7 +1017,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	if c.only0 {
 		selected = mutants[:1]
 	}
-	partial := map[string]bool{vPkgB: len(selected) < len(mutants)}
+	counts := map[string]int{vPkgB: len(mutants)}
 	cfg := Config{Parallel: 4, CrossPackage: c.cross, CrossUncovered: c.cross && !c.all, NoInfection: c.noInf, aloneTimeout: vAloneTimeout}
 	if c.short {
 		cfg.Timeout = vShort
@@ -1052,7 +1053,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		}
 		dropped = pr.dropped
 	}
-	saveSnapshot(snap, results, map[string][]string{vPkgB: warnings}, fps, partial, map[string]bool{vPkgB: dropped})
+	saveSnapshot(snap, results, map[string][]string{vPkgB: warnings}, fps, counts, map[string]bool{vPkgB: dropped})
 	if err := snap.Save(snapPath); err != nil {
 		return nil, err
 	}

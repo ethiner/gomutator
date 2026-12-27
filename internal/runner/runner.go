@@ -473,37 +473,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		byPkg[m.PkgPath] = append(byPkg[m.PkgPath], m)
 	}
 	cfg.Progress.begin(len(byPkg))
-	// Packages of which only some mutants are evaluated. Their results are saved to the cache by
-	// merging them into the previous entries by key, and the entries that were not evaluated do not
-	// get the current package hash (otherwise, the next full run would reuse in stage 1 even what
-	// was not evaluated).
-	partial := map[string]bool{}
-	if use != nil {
-		// Mutants of the mutators that are not used were just not created; they were not evaluated.
-		for pkg := range byPkg {
-			partial[pkg] = true
-		}
-	}
-	// Mutants ignored by directives are not evaluated, just as if they had not been created, so
-	// merge in the same way as for a subset of --mutators (a directive is a comment and does not
-	// change the hash, so the earlier entries can be reused in stage 1 once the directive is
-	// removed).
-	for pkg := range in.Filtered {
-		if len(byPkg[pkg]) > 0 {
-			partial[pkg] = true
-		}
-	}
-	if len(selected) < len(in.Mutants) {
-		chosen := map[int]bool{}
-		for _, m := range selected {
-			chosen[m.ID] = true
-		}
-		for _, m := range in.Mutants {
-			if !chosen[m.ID] && len(byPkg[m.PkgPath]) > 0 {
-				partial[m.PkgPath] = true
-			}
-		}
-	}
+	counts := mutantCounts(in, use != nil)
 	env := &runEnv{cfg: cfg, dir: dir, tmp: tmp, rep: rep, b: b, tc: tc, patterns: patterns}
 	pkgWarnings := map[string][]string{}
 	unstamped := map[string]bool{} // packages for which a test source was dropped because it failed with no mutant active or its coverage could not be measured (saveSnapshot)
@@ -515,7 +485,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		excludeSites(rep.Results, b.excluded)
 		next := *snap
 		next.Packages = maps.Clone(snap.Packages)
-		saveSnapshot(&next, rep.Results, pkgWarnings, fps, partial, unstamped)
+		saveSnapshot(&next, rep.Results, pkgWarnings, fps, counts, unstamped)
 		return next.Save(filepath.Join(cfg.CacheDir, cache.FileName))
 	}
 	// checkpointErr is the error of the last save made after a package. It does not stop the run,

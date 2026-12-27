@@ -661,7 +661,11 @@ func TestSaveSnapshotUnchecked(t *testing.T) {
 	for _, partial := range []bool{false, true} {
 		snap := cache.New("")
 		snap.Packages["p"] = &cache.Package{Mutants: map[string]cache.Entry{"unchecked": {Fingerprint: "old"}}}
-		saveSnapshot(snap, results, nil, map[string]string{"p": "new"}, map[string]bool{"p": partial}, nil)
+		counts := map[string]int{"p": len(results)}
+		if partial {
+			counts["p"]++
+		}
+		saveSnapshot(snap, results, nil, map[string]string{"p": "new"}, counts, nil)
 		for key, want := range map[string]bool{"checked": true, "unchecked": false, "killed": true} {
 			e := snap.Packages["p"].Mutants[key]
 			if got := e.ReusableIn(false) && e.ReusableIn(true); got != want || e.Fingerprint != "new" {

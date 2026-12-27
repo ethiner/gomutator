@@ -1,0 +1,194 @@
+package runner
+
+import (
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ethiner/gomutator/internal/cache"
+	"github.com/ethiner/gomutator/internal/instrument"
+	"github.com/ethiner/gomutator/internal/mutators"
+)
+
+// These tests check when the entries of a package are replaced as a whole and when the results of a
+// run are merged into them (saveSnapshot).
+
+const snapPkg = "example.com/snap"
+
+// snapModule is a package with one function per reason for not evaluating a mutant.
+var snapModule = map[string]string{
+	"go.mod": "module example.com/snap\n\ngo 1.22\n",
+	"a.go": `package snap
+
+import "log"
+
+func Pos(n int) bool { return n > 0 }
+
+func Gone(n int) bool { return n == 7 }
+
+func Logs() { log.Println("x") }
+`,
+	"b.go":      "package snap\n\nfunc Neg(n int) bool { return n < 0 }\n",
+	"a_test.go": "package snap\n\nimport \"testing\"\n\nfunc TestAll(t *testing.T) {}\n",
+}
+
+func snapWorld() map[string][]*fakeTest {
+	return map[string][]*fakeTest{snapPkg: {{name: "TestAll", covers: []string{"Pos", "Gone", "Logs", "Neg"}}}}
+}
+
+// TestRunSnapshotReplaceOrMerge removes a function after a full run and checks, for each way in which
+// the next run can leave out mutants, whether the entries of the removed function go away (the
+// package is replaced) or stay together with those of the mutants left out (merged).
+func TestRunSnapshotReplaceOrMerge(t *testing.T) {
+	parallelRun(t)
+	for name, tt := range map[string]struct {
+		change func(c *fakeEnv, cfg *Config, all map[string]MutantResult)
+		merge  bool
+	}{
+		"full":     {func(*fakeEnv, *Config, map[string]MutantResult) {}, false},
+		"no reuse": {func(_ *fakeEnv, cfg *Config, _ map[string]MutantResult) { cfg.NoReuse = true }, false},
+		// Mutants of excluded files and skipped calls do not count as left out.
+		"exclude files": {func(_ *fakeEnv, cfg *Config, _ map[string]MutantResult) { cfg.ExcludeFiles = []string{"b.go"} }, false},
+		"skip calls": {func(_ *fakeEnv, cfg *Config, _ map[string]MutantResult) {
+			cfg.SkipCalls = mutators.DefaultSkipCalls
+		}, false},
+		// Those ignored by directives do, so that their entries are there when the directive is
+		// removed.
+		"directive": {func(c *fakeEnv, _ *Config, _ map[string]MutantResult) {
+			c.edit("b.go", "return n < 0 }", "return n < 0 } //gomutator:ignore all reason")
+		}, true},
+		"some mutators": {func(_ *fakeEnv, cfg *Config, _ map[string]MutantResult) { cfg.Mutators = rorOnly }, true},
+		"only": {func(c *fakeEnv, cfg *Config, all map[string]MutantResult) {
+			cfg.Only = []string{keyOf(c.t, all, "Pos >→>=")}
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newFakeEnv(t, snapModule, snapWorld())
+			cfg := c.config()
+			cfg.Mutators = nil
+			_, all := c.runConfig(cfg)
+			if got := slices.Sorted(maps.Keys(c.saved()[snapPkg].Mutants)); !slices.Equal(got, slices.Sorted(maps.Keys(all))) {
+				t.Fatalf("first run: saved %q for the mutants %q", got, slices.Sorted(maps.Keys(all)))
+			}
+
+			c.edit("a.go", "func Gone(n int) bool { return n == 7 }\n\n", "")
+			tt.change(c, &cfg, all)
+			_, got := c.runConfig(cfg)
+			want := map[string]bool{}
+			for k, r := range got {
+				if r.Status.cacheable() {
+					want[k] = true
+				}
+			}
+			if len(want) == 0 || len(want) >= len(all) {
+				t.Fatalf("second run: %d of %d mutants evaluated, want fewer and at least one", len(want), len(all))
+			}
+			if tt.merge {
+				for k := range all {
+					want[k] = true
+				}
+			}
+			saved := c.saved()[snapPkg].Mutants
+			if have := slices.Sorted(maps.Keys(saved)); !slices.Equal(have, slices.Sorted(maps.Keys(want))) {
+				t.Errorf("second run: saved %q, want %q", have, slices.Sorted(maps.Keys(want)))
+			}
+			if left := slices.ContainsFunc(slices.Collect(maps.Keys(saved)), func(k string) bool {
+				return strings.HasSuffix(all[k].Scope, " Gone")
+			}); left != tt.merge {
+				t.Errorf("second run: entries of the removed function left: %v, want %v", left, tt.merge)
+			}
+		})
+	}
+}
+
+// TestMutantCounts checks which mutants have to be saved for a package to count as evaluated as a
+// whole.
+func TestMutantCounts(t *testing.T) {
+	in := &instrument.Instrumenter{
+		Mutants: []instrument.Mutant{
+			{Key: "a", PkgPath: "p"}, {Key: "b", PkgPath: "p"}, {Key: "c", PkgPath: "calls"}, {Key: "d", PkgPath: "directive"},
+		},
+		Ignored: []instrument.IgnoredMutant{
+			{Mutant: instrument.Mutant{Key: "e", PkgPath: "calls"}, Call: "log.Println"},
+			{Mutant: instrument.Mutant{Key: "f", PkgPath: "directive"}, Reason: "reason"},
+		},
+		Filtered: map[string]bool{"directive": true},
+		Excluded: []instrument.Mutant{{Key: "g", PkgPath: "p"}},
+	}
+	if got, want := mutantCounts(in, false), map[string]int{"p": 2, "calls": 1}; !maps.Equal(got, want) {
+		t.Errorf("all mutators: %v, want %v", got, want)
+	}
+	if got := mutantCounts(in, true); len(got) != 0 {
+		t.Errorf("some mutators: %v, want none", got)
+	}
+}
+
+// TestSaveSnapshotReplaceOrMerge checks that the entries of a package are replaced only if all of its
+// mutants are saved, and what then happens to the warnings. Kept holds the retry warnings about the
+// tests of the entries that stay, from both Warnings and Kept of the previous entries, unless this
+// run gives them too.
+func TestSaveSnapshotReplaceOrMerge(t *testing.T) {
+	result := func(key string, st Status) MutantResult {
+		return MutantResult{Mutant: instrument.Mutant{Key: key, PkgPath: "p"}, Status: st}
+	}
+	entry := func(fp string, st Status, tests ...string) cache.Entry {
+		return cache.Entry{Fingerprint: fp, Status: st.String(), Tests: tests}
+	}
+	retryA, retryB, retryC := coverRetryWarning("p", "TestA"), coverRetryWarning("q", "TestB"), coverRetryWarning("p", "TestC")
+	old := func() *cache.Package {
+		return &cache.Package{
+			Mutants: map[string]cache.Entry{
+				"a": entry("old", Survived, "TestC"), "b": entry("old", Killed, "TestA"), "gone": entry("old", Timeout, "q.TestB"),
+			},
+			Warnings: []string{"old", retryA, retryC},
+			Kept:     []string{retryB},
+		}
+	}
+	for _, tt := range []struct {
+		name      string
+		results   []MutantResult
+		warnings  []string
+		counts    map[string]int
+		unstamped bool
+		want      *cache.Package
+	}{
+		{"all mutants", []MutantResult{result("a", Killed), result("b", CompileError)}, []string{"new"}, map[string]int{"p": 2}, false, &cache.Package{
+			Mutants: map[string]cache.Entry{"a": entry("new", Killed), "b": entry("new", CompileError)}, Warnings: []string{"new"},
+		}},
+		{"one left out", []MutantResult{result("a", Killed)}, []string{"new"}, map[string]int{"p": 2}, false, &cache.Package{
+			Mutants:  map[string]cache.Entry{"a": entry("new", Killed), "b": entry("old", Killed, "TestA"), "gone": entry("old", Timeout, "q.TestB")},
+			Warnings: []string{"new"}, Kept: []string{retryA, retryB},
+		}},
+		{"one left out, same warning again", []MutantResult{result("a", Killed)}, []string{retryA}, map[string]int{"p": 2}, false, &cache.Package{
+			Mutants:  map[string]cache.Entry{"a": entry("new", Killed), "b": entry("old", Killed, "TestA"), "gone": entry("old", Timeout, "q.TestB")},
+			Warnings: []string{retryA}, Kept: []string{retryB},
+		}},
+		{"one pending", []MutantResult{result("a", Killed), result("b", Pending)}, nil, map[string]int{"p": 2}, false, &cache.Package{
+			Mutants: map[string]cache.Entry{"a": entry("new", Killed), "b": entry("old", Killed, "TestA"), "gone": entry("old", Timeout, "q.TestB")},
+			Kept:    []string{retryA, retryB},
+		}},
+		{"no count", []MutantResult{result("a", Killed), result("b", Killed)}, nil, nil, false, &cache.Package{
+			Mutants: map[string]cache.Entry{"a": entry("new", Killed), "b": entry("new", Killed), "gone": entry("old", Timeout, "q.TestB")},
+			Kept:    []string{retryB},
+		}},
+		{"unstamped", []MutantResult{result("a", Killed)}, nil, map[string]int{"p": 2}, true, &cache.Package{
+			Mutants: map[string]cache.Entry{"a": entry("", Killed), "b": entry("old", Killed, "TestA"), "gone": entry("old", Timeout, "q.TestB")},
+			Kept:    []string{retryA, retryB},
+		}},
+		{"nothing to save", []MutantResult{result("a", Pending)}, []string{"new"}, map[string]int{"p": 2}, false, old()},
+		{"no results", nil, []string{"new"}, map[string]int{"p": 2}, false, old()},
+	} {
+		snap := cache.New("")
+		snap.Packages["p"] = old()
+		snap.Packages["other"] = old()
+		saveSnapshot(snap, tt.results, map[string][]string{"p": tt.warnings}, map[string]string{"p": "new"}, tt.counts, map[string]bool{"p": tt.unstamped})
+		if got := snap.Packages["p"]; !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: saved %+v, want %+v", tt.name, got, tt.want)
+		}
+		if got := snap.Packages["other"]; !reflect.DeepEqual(got, old()) {
+			t.Errorf("%s: the entries of another package changed to %+v", tt.name, got)
+		}
+	}
+}

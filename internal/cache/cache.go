@@ -103,11 +103,11 @@ func (e Entry) ReusableIn(noInfection bool) bool {
 type Package struct {
 	Mutants  map[string]Entry // MutantKey -> result
 	Warnings []string         `json:",omitempty"` // warnings to print again when reusing
-	// Kept holds the test retry warnings that a run evaluating only some of the mutants (partial in
-	// the runner) preserved for the entries it did not evaluate. Unlike Warnings, stage 1 does not
-	// print them; they are printed again only when stage 2 reuses those entries (retryWarnings in
-	// the runner; printing them in stage 1 would make the warnings of two runs with the same input
-	// differ).
+	// Kept holds the test retry warnings that a run evaluating only some of the mutants
+	// (saveSnapshot in the runner) preserved for the entries it did not evaluate. Unlike Warnings,
+	// stage 1 does not print them; they are printed again only when stage 2 reuses those entries
+	// (retryWarnings in the runner; printing them in stage 1 would make the warnings of two runs with
+	// the same input differ).
 	Kept []string `json:",omitempty"`
 }
 
