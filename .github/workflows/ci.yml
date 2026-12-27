@@ -55,3 +55,33 @@ jobs:
           version-file: .golangci-lint-version
           install-only: true
       - run: go run ./tools/check
+
+  # Runs action.yml of this checkout on the sample module, with the binary built from this source.
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # Every mutant, with a gate that the sample passes (its score is 88.2%).
+      - uses: ./
+        with:
+          working-directory: testdata/sample
+          version: local
+          since: none
+          cache: false
+          min-score: '80'
+      # The defaults: the cache, and on pull requests the base of the pull request, which the
+      # shallow checkout above does not have.
+      - uses: ./
+        with:
+          working-directory: testdata/sample
+          version: local

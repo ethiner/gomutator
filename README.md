@@ -80,6 +80,53 @@ Builds: 1 (for coverage: 1), runs with a mutant active: 64, mutants reused from 
 | `Ignored` | Excluded by a source directive (`//gomutator:ignore`) or `--skip-calls` | Excluded |
 | `Pending` | Listed by `--dry-run` without evaluation | Excluded |
 
+## GitHub Actions
+
+The action in this repository installs `gomutator`, runs it, and keeps its results between runs. On a pull request it evaluates only the mutants that the pull request changes and annotates the undetected ones.
+
+```yaml
+name: Mutation testing
+
+on:
+  pull_request:
+  push:
+    branches: [main] # saves the results that pull requests start from
+
+permissions:
+  contents: read
+
+jobs:
+  gomutator:
+    runs-on: ubuntu-latest # or macos-latest, windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable # 1.26 or later, and not older than the go line of go.mod
+      - uses: ethiner/gomutator@v0.2.0
+```
+
+Set up Go before the action. Without `min-score` or `fail-on-survived`, surviving mutants do not fail the job. A push evaluates every mutant, which takes long on a large module until there are results to reuse.
+
+| Input | Default | Description |
+|---|---|---|
+| `packages` | `./...` | Package patterns, separated by spaces or newlines |
+| `since` | PR base | Ref for `--since`. If omitted, pull requests use their base commit (fetched if the checkout is shallow) and other events evaluate every mutant. `none` evaluates every mutant on pull requests too |
+| `working-directory` | `.` | Directory of the Go module, relative to the repository root |
+| `format` | `github` | `github`, `text`, `json`, or `agent` |
+| `min-score` | *(none)* | Fail with exit code `2` if the score is below this value |
+| `fail-on-survived` | `false` | Fail with exit code `2` if a mutant survives or has no coverage |
+| `cross-package` | *(off)* | `uncovered` or `all` ([Cross-Package Testing](#cross-package-testing)) |
+| `mutators` | all | Comma-separated mutators |
+| `exclude-files` | *(none)* | Comma-separated glob patterns |
+| `parallel` | auto | Number of test binaries to run at once |
+| `timeout` | auto | Time limit of one test binary launch |
+| `args` | *(none)* | Extra [flags](#cli-options), appended last and split at spaces and newlines; quotes are not interpreted |
+| `version` | see description | Version for `go install`, or `local` to build from the source of the action. If omitted, the `v*` tag after `uses: ethiner/gomutator@`, or else `latest` (also when pinned to a commit SHA, so set it then) |
+| `cache` | `true` | Keep `.gomutator/` between runs with `actions/cache`. It is saved also when a gate fails, but not when the run is canceled |
+
+A shallow checkout is deepened with `git fetch`. In a private repository with `persist-credentials: false`, that fetch cannot authenticate, so check out with `fetch-depth: 0`.
+
 ## Mutation Operators
 
 All operators are enabled by default; select a subset with `--mutators` (e.g. `--mutators ROR,COND`). Generated files (`// Code generated ... DO NOT EDIT.`) are always skipped.
@@ -333,6 +380,7 @@ Commit changes before benchmarking (both revisions are built from Git commits). 
 
 | Path | Responsibility |
 |---|---|
+| `action.yml` | GitHub Action |
 | `cmd/gomutator` | CLI argument parsing, progress display, exit handling, and `init-skill` |
 | `internal/mutators` | Pure AST/type-checked mutation generators (`ROR`, `AOR`, `COND`, `STMT`, `ZERO`) and `--skip-calls` matching |
 | `internal/instrument` | Mutant-switching source rewriting, `-overlay` generation, inline directives, and static equivalence detection |

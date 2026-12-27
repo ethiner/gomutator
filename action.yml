@@ -1,0 +1,217 @@
+name: gomutator
+description: Diff-driven mutation testing for Go, with cached results and annotations on pull requests.
+
+# The job must check out the repository and set up Go (1.26 or later) before this action.
+#
+# Every input and context value reaches the scripts through env, never through ${{ }} inside run,
+# so that a value cannot inject shell code.
+
+inputs:
+  packages:
+    description: Go package patterns, separated by spaces or newlines.
+    default: ./...
+  since:
+    description: >-
+      Git ref for --since. If empty, pull request events use the base commit of the pull request,
+      and other events run every mutant. "none" runs every mutant on pull requests too.
+    default: ''
+  working-directory:
+    description: Directory of the Go module, relative to the repository root.
+    default: .
+  format:
+    description: Output format (github, text, json, or agent).
+    default: github
+  min-score:
+    description: Fail with exit code 2 if the mutation score (0 to 100) is below this value.
+    default: ''
+  fail-on-survived:
+    description: '"true" fails with exit code 2 if a mutant survives or has no coverage.'
+    default: 'false'
+  cross-package:
+    description: 'Also use the tests of other packages: "uncovered" or "all". Empty is off.'
+    default: ''
+  mutators:
+    description: Comma-separated mutators (ROR,AOR,COND,STMT,ZERO). Empty is all.
+    default: ''
+  exclude-files:
+    description: Comma-separated glob patterns of files to leave out.
+    default: ''
+  parallel:
+    description: Number of test binaries to run at once.
+    default: ''
+  timeout:
+    description: Time limit of one test binary launch, such as 30s or 2m.
+    default: ''
+  args:
+    description: >-
+      Extra flags, appended after everything else. The value is split at spaces and newlines.
+      Quotes are not interpreted, so a single argument cannot contain a space.
+    default: ''
+  version:
+    description: >-
+      Version of gomutator to install with go install, or "local" to build it from the source of
+      this action. If empty, the v* tag used to call the action, or else "latest".
+    default: ''
+  cache:
+    description: '"true" keeps the results in .gomutator/ between runs.'
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    # Keep this step before any "uses" step, which would change github.action_ref.
+    - name: Install gomutator
+      id: install
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        version=$VERSION
+        if [ -z "$version" ]; then
+          semver='^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$'
+          if [[ $ACTION_REF =~ $semver ]]; then version=$ACTION_REF; else version=latest; fi
+        fi
+        bin="$RUNNER_TEMP/gomutator-bin"
+        exe="$bin/gomutator$(go env GOEXE)"
+        if [ "$version" = local ]; then
+          # The flags keep the binary the same between commits that do not change it, so that
+          # cached results stay valid.
+          go -C "$ACTION_PATH" build -trimpath -buildvcs=false -o "$exe" ./cmd/gomutator
+        else
+          GOBIN="$bin" go install "github.com/ethiner/gomutator/cmd/gomutator@$version"
+        fi
+        "$exe" version
+        echo "bin=$exe" >> "$GITHUB_OUTPUT"
+
+    # A checkout is shallow by default, and --since needs the common ancestor of the base and HEAD,
+    # so fetching the base commit alone is not enough: the history of HEAD must reach it too.
+    - name: Resolve --since
+      id: since
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        SINCE: ${{ inputs.since }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        since=$SINCE
+        if [ "$since" = none ]; then
+          since=
+        elif [ -z "$since" ] && [ -n "$PR_BASE_SHA" ]; then
+          since=$PR_BASE_SHA
+          shallow() { [ "$(git rev-parse --is-shallow-repository)" = true ]; }
+          connected() { git merge-base "$since" HEAD > /dev/null 2>&1; }
+          if ! git cat-file -e "$since^{commit}" 2> /dev/null; then
+            # --depth would cut the history of a complete clone.
+            if shallow; then depth=--depth=1; else depth=; fi
+            git fetch --no-tags $depth origin "$since"
+          fi
+          head=$(git rev-parse HEAD)
+          for deepen in 1 50 500; do
+            if connected || ! shallow; then break; fi
+            git fetch --no-tags --deepen="$deepen" origin "$head" "$since"
+          done
+          if ! connected && shallow; then
+            git fetch --no-tags --unshallow origin "$head" "$since"
+          fi
+          if ! connected; then
+            echo "::error::No common ancestor of the pull request base and HEAD. Check out with fetch-depth: 0."
+            exit 1
+          fi
+        fi
+        echo "ref=$since" >> "$GITHUB_OUTPUT"
+
+    # The key is unique for each run, so that a rerun also saves its progress. The restore keys go
+    # from the closest to the farthest: this commit, this branch, the base branch, any branch.
+    # GitHub lets a pull request read its own caches and those of its base and default branches.
+    - name: Compute the cache key
+      id: key
+      if: inputs.cache == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        WORKDIR: ${{ inputs.working-directory }}
+        PACKAGES: ${{ inputs.packages }}
+        BRANCH: ${{ github.head_ref || github.ref_name }}
+        BASE_BRANCH: ${{ github.base_ref || github.event.repository.default_branch }}
+        SHA: ${{ github.sha }}
+      run: |
+        # Cache keys cannot contain commas.
+        clean() { printf '%s' "$1" | tr -c 'A-Za-z0-9._/-' '_'; }
+        scope=$(printf '%s\n%s' "$WORKDIR" "$PACKAGES" | git hash-object --stdin)
+        prefix="gomutator-$RUNNER_OS-$RUNNER_ARCH-$(go env GOVERSION | tr ' ,' '__')-${scope:0:12}"
+        branch="$prefix-$(clean "$BRANCH")"
+        {
+          echo "path=${WORKDIR%/}/.gomutator"
+          echo "key=$branch-$SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          echo "restore-keys<<EOF"
+          echo "$branch-$SHA-"
+          echo "$branch-"
+          echo "$prefix-$(clean "$BASE_BRANCH")-"
+          echo "$prefix-"
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore the results
+      if: inputs.cache == 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.key.outputs.path }}
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.restore-keys }}
+
+    # This step succeeds whatever gomutator returns, so that the results are saved also when a
+    # quality gate fails. The last step exits with the code of gomutator.
+    - name: Run gomutator
+      id: run
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        BIN: ${{ steps.install.outputs.bin }}
+        SINCE: ${{ steps.since.outputs.ref }}
+        PACKAGES: ${{ inputs.packages }}
+        FORMAT: ${{ inputs.format }}
+        MIN_SCORE: ${{ inputs.min-score }}
+        FAIL_ON_SURVIVED: ${{ inputs.fail-on-survived }}
+        CROSS_PACKAGE: ${{ inputs.cross-package }}
+        MUTATORS: ${{ inputs.mutators }}
+        EXCLUDE_FILES: ${{ inputs.exclude-files }}
+        PARALLEL: ${{ inputs.parallel }}
+        TIMEOUT: ${{ inputs.timeout }}
+        ARGS: ${{ inputs.args }}
+      run: |
+        cmd=("$BIN" run "--format=$FORMAT")
+        if [ -n "$SINCE" ]; then cmd+=("--since=$SINCE"); fi
+        if [ -n "$MIN_SCORE" ]; then cmd+=("--min-score=$MIN_SCORE"); fi
+        case $FAIL_ON_SURVIVED in
+          true) cmd+=(--fail-on-survived) ;;
+          false | '') ;;
+          *) echo "::error::fail-on-survived must be true or false"; exit 1 ;;
+        esac
+        if [ -n "$CROSS_PACKAGE" ]; then cmd+=("--cross-package=$CROSS_PACKAGE"); fi
+        if [ -n "$MUTATORS" ]; then cmd+=("--mutators=$MUTATORS"); fi
+        if [ -n "$EXCLUDE_FILES" ]; then cmd+=("--exclude-files=$EXCLUDE_FILES"); fi
+        if [ -n "$PARALLEL" ]; then cmd+=("--parallel=$PARALLEL"); fi
+        if [ -n "$TIMEOUT" ]; then cmd+=("--timeout=$TIMEOUT"); fi
+        # Split these two into words, without expanding wildcards.
+        set -f
+        cmd+=($PACKAGES $ARGS)
+        set +e
+        "${cmd[@]}"
+        echo "exit-code=$?" >> "$GITHUB_OUTPUT"
+        if [ -f .gomutator/snapshot.json ]; then echo "has-results=true" >> "$GITHUB_OUTPUT"; fi
+
+    # A canceled run does not get here.
+    - name: Save the results
+      if: inputs.cache == 'true' && steps.run.outputs.has-results == 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ steps.key.outputs.path }}
+        key: ${{ steps.key.outputs.key }}
+
+    - name: Exit with the code of gomutator
+      shell: bash
+      env:
+        CODE: ${{ steps.run.outputs.exit-code }}
+      run: exit "$CODE"

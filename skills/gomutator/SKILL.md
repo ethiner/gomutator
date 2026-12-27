@@ -60,6 +60,10 @@ With `--format agent`, stdout is one JSON object. Progress and warnings go to st
 | `2` | `--min-score` or `--fail-on-survived` failed. The results are still written |
 | `4` | The tests fail without any mutation. Fix them first |
 
+## GitHub Actions
+
+For a gate on pull requests, add `uses: ethiner/gomutator@v0.2.0` after `actions/checkout` and `actions/setup-go`, with `min-score` or `fail-on-survived`. It selects the changes of the pull request and caches the results; its inputs are in the README of gomutator.
+
 ## Ignore a mutant
 
 Only for a change that no test could observe or that is not worth testing. A reason is required.
