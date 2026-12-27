@@ -40,7 +40,7 @@ func newSelection(ctx context.Context, dir string, cfg Config, in *instrument.In
 		}
 		if missing := missingKeys(cfg.Only, all); len(missing) > 0 {
 			return s, nil, fmt.Errorf("--only: no mutant in the target packages has the key %s"+
-				" (copy keys from the id fields of --format json; mutants left out by --mutators or --exclude-files cannot be selected)",
+				" (copy keys from the id fields of --format json or agent; mutants left out by --mutators or --exclude-files cannot be selected)",
 				strings.Join(missing, ", "))
 		}
 	}

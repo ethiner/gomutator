@@ -27,14 +27,9 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 	}
 	for _, r := range rep.Results {
 		tests := ""
-		note := ""
-		switch {
-		case r.Undetectable():
-			note = "; equivalent, not run"
-		case r.Uninfected:
-			note = "; value unchanged while recording"
-		case r.Narrowed && r.Status == runner.Survived:
-			note = "; only infected and fast tests were run"
+		note := survivedNote(&r)
+		if note != "" {
+			note = "; " + note
 		}
 		switch {
 		case r.AllTests:
@@ -67,6 +62,20 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 		fmt.Fprintln(w, line)
 	}
 	silencedLines(w, rep)
+}
+
+// survivedNote says in a few words why a mutant is Survived although not all covering tests were run.
+// It is empty for all other mutants.
+func survivedNote(r *runner.MutantResult) string {
+	switch {
+	case r.Undetectable():
+		return "equivalent, not run"
+	case r.Uninfected:
+		return "value unchanged while recording"
+	case r.Narrowed && r.Status == runner.Survived:
+		return "only infected and fast tests were run"
+	}
+	return ""
 }
 
 // silencedLines writes the lines with the number of items left out by the user's settings

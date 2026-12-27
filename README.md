@@ -40,7 +40,10 @@ gomutator run ./...
 # Preview mutants without building or running tests
 gomutator run --dry-run ./...
 
-# Re-check one surviving mutant after adding a test (the key is its "id" in --format json)
+# List the gaps for a coding agent, with a hint and the source for each
+gomutator run --since main --format agent ./...
+
+# Re-check one surviving mutant after adding a test (the key is its "id" in --format json or agent)
 gomutator run --only 4f0c1d6e2b7a98354f0c1d6e2b7a9835 ./...
 
 # CI gate with GitHub Actions inline annotations
@@ -96,9 +99,9 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | Flag | Default | Description |
 |---|---|---|
 | `--since <ref>` | *(none)* | Evaluate only mutants overlapping changes from `git merge-base <ref> HEAD` to the working tree (including uncommitted changes and untracked files) |
-| `--only <keys>` | *(none)* | Evaluate only the mutants with these keys: the `id` fields of `--format json`, comma-separated (repeatable). A key that no mutant has is an error. See [Re-checking Single Mutants](#re-checking-single-mutants---only) |
+| `--only <keys>` | *(none)* | Evaluate only the mutants with these keys: the `id` fields of `--format json` or `agent`, comma-separated (repeatable). A key that no mutant has is an error. See [Re-checking Single Mutants](#re-checking-single-mutants---only) |
 | `--mutators <list>` | all | Comma-separated mutators to run (`ROR,AOR,COND,STMT,ZERO`), case-insensitive |
-| `--format <fmt>` | `text` | Output format: `text`, `json` ([mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements) schema v2), or `github` (GitHub Actions annotations) |
+| `--format <fmt>` | `text` | Output format: `text`, `json` ([mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements) schema v2), `github` (GitHub Actions annotations), or `agent` (compact JSON for coding agents; see [Coding Agents](#coding-agents---format-agent)) |
 | `--output <path>` | stdout | Write results to a file in UTF-8 (avoids PowerShell 5.1 UTF-16 redirection) |
 | `--min-score <n>` | `0` | Exit with code `2` if score (`0`–`100`) is below `<n>`. Does not fail when `0` or when no scorable mutants exist |
 | `--fail-on-survived` | `false` | Exit with code `2` if any evaluated mutant is undetected (`Survived` or `NoCoverage`) |
@@ -109,7 +112,7 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | `--timeout <duration>` | auto | Per-launch test timeout (e.g. `30s`, `2m`). Default: `3 × max(coverage_time, switch_time) + 5s` per test, or `3 × T + 5s` for full-package runs |
 | `--no-cache` | `false` | Ignore cached results in `.gomutator/` and re-evaluate everything (still saves new results, but only at the end of the run) |
 | `--no-infection` | `false` | Disable infection filtering and run every covering test individually |
-| `--dry-run` | `false` | List target mutants (`Pending`) and counts without building, testing, or touching `.gomutator/` (`text` and `json` only) |
+| `--dry-run` | `false` | List target mutants (`Pending`) and counts without building, testing, or touching `.gomutator/` (not with `--format github`) |
 | `--no-progress` | `false` | Suppress progress output on stderr |
 
 ## Exit Codes
@@ -142,11 +145,50 @@ gomutator run --format json --output report.json ./...   # each mutant has an "i
 gomutator run --only <id> --fail-on-survived ./...       # exits 0 once the mutant is detected
 ```
 
-- **Keys:** `--only` takes the exact `id` of a mutant from the JSON report. It contains no line numbers, so it stays valid when code moves or other functions change. Pass several with commas or by repeating the flag.
+- **Keys:** `--only` takes the exact `id` of a mutant from the `json` or `agent` report. It contains no line numbers, so it stays valid when code moves or other functions change. Pass several with commas or by repeating the flag.
 - **Scope:** Only the selected mutants are evaluated, listed, scored, and checked by `--min-score` and `--fail-on-survived`. The cached results of all other mutants are kept. The selected ones are reused too if nothing relevant changed; add `--no-cache` to force them to run again.
 - **Keys that match nothing:** A key that no mutant in the given packages has (or whose mutant is left out by `--mutators` or `--exclude-files`) is an error (exit code `1`), so a stale key cannot pass a gate unnoticed. A mutant ignored by a directive or `--skip-calls` can be selected, but stays `Ignored`.
 - **With `--since`:** A mutant must match both. A selected mutant outside the changes is left out with a warning; if none is left, that is an error.
 - **With `--dry-run`:** Lists the selected mutants without evaluating them.
+
+### Coding Agents (`--format agent`)
+
+`--format agent` writes only what a coding agent needs to close the gaps. Detected mutants are just counted in `summary`, and every undetected one (`Survived` or `NoCoverage`) is an entry of `gaps`:
+
+```json
+{
+  "id": "8f93572ab748d33f95e856267f352239",
+  "package": "example.com/sample",
+  "file": "sample.go",
+  "line": 19,
+  "col": 13,
+  "mutator": "ROR",
+  "original": ">=",
+  "replacement": ">",
+  "status": "Survived",
+  "gapKind": "not_infected",
+  "statusReason": "value unchanged while recording",
+  "hint": "Tests run this code, but none changed the value here. Add an input for which …",
+  "coveringTests": ["TestIsAdult"],
+  "enclosingFunction": {
+    "name": "IsAdult",
+    "startLine": 18,
+    "endLine": 20,
+    "source": "func IsAdult(age int) bool {\n\treturn age >= 18\n}"
+  }
+}
+```
+
+| `gapKind` | Meaning | What to do |
+|---|---|---|
+| `not_reached` | No test runs the code (`NoCoverage`) | Add a test that reaches it |
+| `not_infected` | Tests run the code, but none changed the value there | Add an input for which the original and the replacement differ |
+| `not_detected` | Tests run the code, but none fails | Strengthen an assertion |
+| `equivalent` | [No test can detect it](#caching-equivalent-mutants--build-tags) | Write no test; ignore it with a directive if it must not lower the score |
+
+- `file` is relative to the working directory, and `col` counts bytes, as in the messages of the `go` command.
+- `coveringTests` lists at most 20 names (`coveringTestsOmitted` has the number of the others), and the `source` of a function longer than 60 lines is cut down to the part around the mutant.
+- `summary.score` is `null` if there is no mutant to score. With `--dry-run`, `gaps` is empty and the mutants are only counted as `pending`.
 
 ### Ignoring Mutants & Controlling Scope
 
@@ -290,7 +332,7 @@ Commit changes before benchmarking (both revisions are built from Git commits). 
 | `internal/proctree` | Process-tree termination (Unix process groups / Windows Job Objects) and isolated temp dirs |
 | `internal/cache` | Snapshot persistence and cache invalidation |
 | `internal/diff` | `git diff` span extraction for `--since` |
-| `internal/report` | `text`, `json` (mutation-testing-elements), and `github` output formatters |
+| `internal/report` | `text`, `json` (mutation-testing-elements), `github`, and `agent` output formatters |
 | `tools/check` | Unified lint + test runner for local dev and CI |
 | `tools/bench` | Manual revision-vs-revision benchmark harness |
 | `testdata/sample` | Standalone sample Go module for testing and demos |

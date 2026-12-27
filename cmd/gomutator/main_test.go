@@ -272,6 +272,135 @@ func TestWriteReportOutput(t *testing.T) {
 	}
 }
 
+// agentJSON is the part of the output of --format agent that the tests look at.
+type agentJSON struct {
+	Tool  struct{ Name, Version string }
+	Scope struct {
+		Since string
+		Only  []string
+	}
+	Summary struct {
+		Score                  *float64
+		Total, Killed, Pending int
+	}
+	Gaps []struct {
+		ID, File, Status, GapKind string
+		EnclosingFunction         struct{ Name string }
+	}
+}
+
+// TestRunAgentFormat checks --format agent together with --output and the quality gates: only JSON
+// is written to stdout or to the file, warnings and failing gates go to stderr, and the exit code is
+// that of the gates.
+func TestRunAgentFormat(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	fake := func(_ context.Context, cfg runner.Config) (*runner.Report, error) {
+		rep := reportOf(map[runner.Status]int{runner.Killed: 1, runner.Survived: 1})
+		rep.Only, rep.Warnings = cfg.Only, []string{"careful"}
+		return rep, nil
+	}
+	for _, output := range []string{"", "gaps.json"} {
+		args := []string{"run", "--no-progress", "--format", "agent", "--only", "k1", "--fail-on-survived", "--min-score", "80"}
+		if output != "" {
+			args = append(args, "--output", output)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := run(args, &stdout, &stderr, fake); code != exitGate {
+			t.Errorf("exit code = %d, want %d\nstderr:\n%s", code, exitGate, stderr.String())
+		}
+		data := stdout.Bytes()
+		if output != "" {
+			if stdout.Len() != 0 {
+				t.Errorf("--output: stdout = %q, want nothing", stdout.String())
+			}
+			var err error
+			if data, err = os.ReadFile(filepath.Join(dir, output)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var got agentJSON
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatalf("invalid JSON: %v\n%s", err, data)
+		}
+		if got.Tool.Name != "gomutator" || got.Tool.Version != version || !slices.Equal(got.Scope.Only, []string{"k1"}) ||
+			got.Summary.Score == nil || *got.Summary.Score != 50 || len(got.Gaps) != 1 {
+			t.Errorf("output = %s", data)
+		}
+		for _, want := range []string{"warning: careful\n", "is below --min-score", "so --fail-on-survived fails"} {
+			if !strings.Contains(stderr.String(), want) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
+			}
+		}
+	}
+}
+
+// TestRunAgentDryRun checks --format agent with --since and --dry-run: the mutants are only counted,
+// and the quality gates do not fail.
+func TestRunAgentDryRun(t *testing.T) {
+	t.Chdir(t.TempDir())
+	fake := func(_ context.Context, cfg runner.Config) (*runner.Report, error) {
+		rep := reportOf(map[runner.Status]int{runner.Pending: 2})
+		rep.Since, rep.DryRun = cfg.Since, cfg.DryRun
+		return rep, nil
+	}
+	var stdout, stderr bytes.Buffer
+	args := []string{"run", "--format", "agent", "--since", "main", "--dry-run", "--fail-on-survived", "--min-score", "80"}
+	if code := run(args, &stdout, &stderr, fake); code != exitOK || stderr.Len() != 0 {
+		t.Errorf("exit code = %d, stderr = %q; want 0 and nothing", code, stderr.String())
+	}
+	var got agentJSON
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, stdout.String())
+	}
+	if got.Scope.Since != "main" || got.Summary.Pending != 2 || got.Summary.Score != nil || got.Gaps == nil || len(got.Gaps) != 0 {
+		t.Errorf("output = %s", stdout.String())
+	}
+}
+
+// TestRunAgentLoop goes through the loop of a coding agent with real runs: read a gap from --format
+// agent, add a test, and check the gap again with --only and its id.
+func TestRunAgentLoop(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go test -c; skipped with -short")
+	}
+	dir := t.TempDir()
+	write := func(name, src string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.com/loop\n\ngo 1.22\n")
+	write("a.go", "package loop\n\nfunc IsAdult(age int) bool { return age >= 18 }\n")
+	write("a_test.go", "package loop\n\nimport \"testing\"\n\nfunc TestIsAdult(t *testing.T) {\n\tif !IsAdult(30) || IsAdult(5) {\n\t\tt.Fatal(\"IsAdult\")\n\t}\n}\n")
+	t.Chdir(dir)
+	gomutator := func(want int, args ...string) agentJSON {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		args = append([]string{"run", "--mutators", "ROR", "--no-progress", "--fail-on-survived", "--format", "agent"}, args...)
+		if code := run(args, &stdout, &stderr, runner.Run); code != want {
+			t.Fatalf("%q: exit code = %d, want %d\nstdout:\n%s\nstderr:\n%s", args, code, want, stdout.String(), stderr.String())
+		}
+		var got agentJSON
+		if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+			t.Fatalf("invalid JSON: %v\n%s", err, stdout.String())
+		}
+		return got
+	}
+	got := gomutator(exitGate, "./...")
+	if len(got.Gaps) != 1 {
+		t.Fatalf("gaps = %+v, want 1 (>= → >)", got.Gaps)
+	}
+	if g := got.Gaps[0]; g.File != "a.go" || g.GapKind != "not_infected" || g.EnclosingFunction.Name != "IsAdult" {
+		t.Errorf("gap = %+v", g)
+	}
+	write("b_test.go", "package loop\n\nimport \"testing\"\n\nfunc TestBoundary(t *testing.T) {\n\tif !IsAdult(18) {\n\t\tt.Fatal(\"IsAdult(18)\")\n\t}\n}\n")
+	if got := gomutator(exitOK, "--only", got.Gaps[0].ID, "./..."); got.Summary.Total != 1 || got.Summary.Killed != 1 || len(got.Gaps) != 0 {
+		t.Errorf("after adding the test: %+v", got)
+	}
+}
+
 func TestWriteReportGitHubLink(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not found")
@@ -655,8 +784,10 @@ func TestRunDryRunFlag(t *testing.T) {
 			t.Errorf("parseRunArgs(%q) succeeded, want an error", args)
 		}
 	}
-	if o, err := parseRunArgs([]string{"--dry-run", "--format", "json"}); err != nil || !o.dryRun || o.format != "json" {
-		t.Errorf("--dry-run --format json = %+v, %v", o, err)
+	for _, format := range []string{"json", "agent"} {
+		if o, err := parseRunArgs([]string{"--dry-run", "--format", format}); err != nil || !o.dryRun || o.format != format {
+			t.Errorf("--dry-run --format %s = %+v, %v", format, o, err)
+		}
 	}
 }
 

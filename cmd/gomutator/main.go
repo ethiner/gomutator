@@ -102,8 +102,9 @@ Flags for run:
   --since <ref>        evaluate only the mutants that overlap the changes from the common ancestor of ref and HEAD to the
                        working tree (including uncommitted changes and untracked files)
   --only <key,…>       evaluate only the mutants with these keys, for example to check whether a new test kills a
-                       survivor. The key of a mutant is its id in the output of --format json. Repeatable. The previous
-                       results of the other mutants are kept. Error if no mutant in the packages has the key.
+                       survivor. The key of a mutant is its id in the output of --format json and --format agent.
+                       Repeatable. The previous results of the other mutants are kept. Error if no mutant in the
+                       packages has the key.
                        With --since, a mutant must also overlap the changes: one that does not gives a warning, and it is
                        an error if none is left
   --mutators <name,…>  comma-separated mutators to use (default: all), case-insensitive
@@ -116,6 +117,8 @@ Flags for run:
                        text   one mutant per line, with the score at the end
                        json   mutation-testing-elements JSON (readable by its HTML viewer)
                        github GitHub Actions annotations (a warning for each undetected mutant)
+                       agent  compact JSON for coding agents: the counts, and for each undetected mutant its kind of
+                              gap, a hint, the covering tests, and the source of the enclosing function
   --output <path>      write the results to a file in UTF-8 instead of stdout (> in PowerShell 5.1 writes UTF-16)
   --min-score <n>      exit with code 2 after writing the results if the score (0 to 100) is below this value
                        (default: 0, which never fails). With --since, --only or --mutators,
@@ -138,7 +141,8 @@ Flags for run:
                        nothing else running, and only a failure that happens again counts as Killed
   --dry-run            only list the mutants to evaluate and their counts per mutator and per package
                        (builds and tests nothing, and does not read or write previous results). Filters such as --since
-                       and --only still apply. Only text and json are available for --format (the json status is Pending)
+                       and --only still apply. --format github is not available (the json status is Pending; agent only
+                       counts the mutants, because none is known to be undetected)
   --no-progress        do not print progress to stderr. By default, if stderr is a terminal, one line is rewritten every
                        second; otherwise (CI logs and so on, or when the CI environment variable is set or TERM=dumb),
                        nothing is printed for the first 30 seconds, and after that one line starting with
@@ -201,7 +205,7 @@ func wrapList(items []string, indent, width int) string {
 }
 
 // formats are the formats accepted by --format.
-var formats = []string{"text", "json", "github"}
+var formats = []string{"text", "json", "github", "agent"}
 
 // runOptions holds the arguments of the run subcommand.
 type runOptions struct {
@@ -394,7 +398,7 @@ func parseRunArgs(args []string) (runOptions, error) {
 	if o.dryRun && o.format == "github" {
 		// Annotations are for undetected mutants, so they cannot be attached to a list that has not
 		// been evaluated.
-		return o, fmt.Errorf("--dry-run cannot be used with --format github (use text or json)")
+		return o, fmt.Errorf("--dry-run cannot be used with --format github (use text, json or agent)")
 	}
 	return o, nil
 }
@@ -520,6 +524,10 @@ func writeReport(ctx context.Context, stdout io.Writer, dir string, opts runOpti
 		}
 	case "github":
 		if err := report.GitHub(&buf, dir, dirFromRoot(ctx, dir), rep); err != nil {
+			return err
+		}
+	case "agent":
+		if err := report.Agent(&buf, dir, rep, version); err != nil {
 			return err
 		}
 	default:

@@ -139,9 +139,9 @@ type Config struct {
 	// that ref and HEAD to the working tree are evaluated and reported (internal/diff).
 	Since string
 	// If Only is not empty, only the mutants with these keys (instrument.Mutant.Key, the id in the
-	// JSON report) are evaluated and reported. As with Since, their results are merged into the
-	// previous entries. A key that no mutant of the target packages has is an error. With Since too,
-	// a mutant has to be selected by both (newSelection).
+	// JSON and agent reports) are evaluated and reported. As with Since, their results are merged
+	// into the previous entries. A key that no mutant of the target packages has is an error. With
+	// Since too, a mutant has to be selected by both (newSelection).
 	Only []string
 	// ToolVersion is the version of gomutator. A change invalidates the whole cache.
 	ToolVersion string
