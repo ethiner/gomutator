@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/token"
@@ -140,6 +141,80 @@ func TestParseRunArgsSince(t *testing.T) {
 		if _, err := parseRunArgs(args); err == nil {
 			t.Errorf("parseRunArgs(%q) succeeded, want an error", args)
 		}
+	}
+}
+
+func TestParseRunArgsOnly(t *testing.T) {
+	for _, tt := range []struct{ args, want []string }{
+		{[]string{"./..."}, nil},
+		{[]string{"--only", "k1", "./..."}, []string{"k1"}},
+		{[]string{"--only", "k1", "./...", "--only=k2"}, []string{"k1", "k2"}},
+		{[]string{"-only", "k1, k2", "--only", "k3", "./..."}, []string{"k1", "k2", "k3"}},
+	} {
+		o, err := parseRunArgs(tt.args)
+		if err != nil || !slices.Equal(o.only, tt.want) || len(o.patterns) != 1 {
+			t.Errorf("parseRunArgs(%q) = %+v, %v; want only %q", tt.args, o, err, tt.want)
+		}
+	}
+	for _, args := range [][]string{{"--only"}, {"--only="}, {"--only", "--no-cache"}, {"--only", "k1,"}, {"--only", " "}} {
+		if _, err := parseRunArgs(args); err == nil {
+			t.Errorf("parseRunArgs(%q) succeeded, want an error", args)
+		}
+	}
+}
+
+// TestRunOnlyFlag checks that an id copied from the JSON report selects that mutant with --only, that
+// the quality gates then look only at it, and that a key that matches nothing exits with code 1.
+func TestRunOnlyFlag(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go test -c; skipped with -short")
+	}
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"go.mod":    "module example.com/only\n\ngo 1.22\n",
+		"a.go":      "package only\n\nfunc IsAdult(age int) bool { return age >= 18 }\n",
+		"a_test.go": "package only\n\nimport \"testing\"\n\nfunc TestIsAdult(t *testing.T) {\n\tif !IsAdult(30) || IsAdult(5) {\n\t\tt.Fatal(\"IsAdult\")\n\t}\n}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+	var stdout, stderr bytes.Buffer
+	gomutator := func(want int, args ...string) string {
+		t.Helper()
+		stdout.Reset()
+		stderr.Reset()
+		if got := run(append([]string{"run", "--mutators", "ROR", "--no-progress"}, args...), &stdout, &stderr, runner.Run); got != want {
+			t.Fatalf("%q: exit code = %d, want %d\nstdout:\n%s\nstderr:\n%s", args, got, want, stdout.String(), stderr.String())
+		}
+		return stdout.String()
+	}
+	var rep struct {
+		Files map[string]struct {
+			Mutants []struct{ ID, Replacement, Status string }
+		}
+	}
+	if err := json.Unmarshal([]byte(gomutator(2, "--fail-on-survived", "--format", "json")), &rep); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	for _, m := range rep.Files["a.go"].Mutants {
+		ids[m.Replacement] = m.ID
+	}
+	if len(ids) != 5 {
+		t.Fatalf("ids = %q, want 5", ids)
+	}
+	// >= → > survives, and the others are killed.
+	out := gomutator(0, "--fail-on-survived", "--min-score", "100", "--only", ids["<"], "--only", ids["=="])
+	if !strings.HasPrefix(out, "--only: of 5 mutants, evaluated the 2 that match the given keys\n") || strings.Count(out, "[reused]") != 2 {
+		t.Errorf("--only with two killed mutants:\n%s", out)
+	}
+	if out := gomutator(2, "--fail-on-survived", "--only", ids[">"]); !strings.Contains(out, "Mutants: 1 (Killed 0, Survived 1,") {
+		t.Errorf("--only with the survivor:\n%s", out)
+	}
+	if out := gomutator(1, "--only", "nope"); out != "" || !strings.Contains(stderr.String(), `gomutator: --only: no mutant in the target packages has the key "nope"`) {
+		t.Errorf("unknown key: stdout = %q, stderr = %q", out, stderr.String())
 	}
 }
 
@@ -533,11 +608,11 @@ func TestRunConfig(t *testing.T) {
 		return &runner.Report{}, nil
 	}
 	var stdout, stderr bytes.Buffer
-	args := []string{"run", "--no-cache", "--cross-package", "--since", "main", "--mutators", "ror", "--timeout", "30s", "--parallel", "3", "./a", "./b"}
+	args := []string{"run", "--no-cache", "--cross-package", "--since", "main", "--only", "k1,k2", "--mutators", "ror", "--timeout", "30s", "--parallel", "3", "./a", "./b"}
 	if code := run(args, &stdout, &stderr, fake); code != 0 {
 		t.Fatalf("exit code = %d\nstderr:\n%s", code, stderr.String())
 	}
-	if got.Dir != dir || got.CacheDir != filepath.Join(dir, ".gomutator") || !got.NoReuse || !got.CrossPackage || got.Since != "main" ||
+	if got.Dir != dir || got.CacheDir != filepath.Join(dir, ".gomutator") || !got.NoReuse || !got.CrossPackage || got.Since != "main" || strings.Join(got.Only, ",") != "k1,k2" ||
 		strings.Join(got.Mutators, ",") != "ROR" || got.Timeout != 30*time.Second || got.Parallel != 3 ||
 		strings.Join(got.Patterns, " ") != "./a ./b" || got.ToolVersion != version {
 		t.Errorf("Config = %+v", got)
@@ -551,7 +626,7 @@ func TestRunConfig(t *testing.T) {
 	if code := run([]string{"run", "--no-infection"}, &stdout, &stderr, fake); code != 0 || !got.NoInfection {
 		t.Errorf("--no-infection: exit code %d, Config = %+v", code, got)
 	}
-	if code := run([]string{"run"}, &stdout, &stderr, fake); code != 0 || got.Parallel != 0 || got.Timeout != 0 || got.NoReuse || got.CrossPackage || got.NoInfection {
+	if code := run([]string{"run"}, &stdout, &stderr, fake); code != 0 || got.Parallel != 0 || got.Timeout != 0 || got.NoReuse || got.CrossPackage || got.NoInfection || got.Only != nil {
 		t.Errorf("no flags: exit code %d, Config = %+v; want Parallel and Timeout 0 (decided by runner)", code, got)
 	}
 }

@@ -138,6 +138,11 @@ type Config struct {
 	// If Since is not empty, only the mutants that overlap the changes from the common ancestor of
 	// that ref and HEAD to the working tree are evaluated and reported (internal/diff).
 	Since string
+	// If Only is not empty, only the mutants with these keys (instrument.Mutant.Key, the id in the
+	// JSON report) are evaluated and reported. As with Since, their results are merged into the
+	// previous entries. A key that no mutant of the target packages has is an error. With Since too,
+	// a mutant has to be selected by both (newSelection).
+	Only []string
 	// ToolVersion is the version of gomutator. A change invalidates the whole cache.
 	ToolVersion string
 	// CrossPackage evaluates each mutant not only with the tests of its own package but also with
@@ -155,7 +160,7 @@ type Config struct {
 	// comparison and troubleshooting). Previous results narrowed by recordings (Narrowed) are not
 	// used in stage 1 or stage 2.
 	NoInfection bool
-	// DryRun stops after creating the mutants and selecting them with --since, and returns the
+	// DryRun stops after creating the mutants and selecting them (Since and Only), and returns the
 	// mutants to evaluate as Pending (--dry-run of the CLI). Apart from loading and type-checking
 	// (go/packages runs go list internally, and the C compiler may run for cgo packages), it runs
 	// no go env, no go list for dependency hashes, no builds, and no tests, and it does not read or
@@ -208,15 +213,18 @@ type Report struct {
 	RecordSkips int // number of recording runs with varied map order that were skipped (2 for each test that did not reach a wrapped map range in its two natural-order runs)
 	AloneChecks int // number of test binary launches for checking tests alone with no mutant active (tests that could not be recorded and tests used with --no-infection; one per test, and one more if it failed)
 	Reused      int // number of mutants whose previous result was used
-	// Total is the number of mutants before narrowing with --since. Since is the value of --since.
+	// Total is the number of mutants before narrowing with --since and --only. Since and Only are the
+	// values of these flags.
 	Total int
 	Since string
+	Only  []string
 	// DryRun means that Config.DryRun was set (the mutants were only listed and not evaluated).
 	DryRun bool
 	// ExcludedFiles and ExcludedMutants are the number of files excluded by --exclude-files
 	// (Config.ExcludeFiles) and the number of mutants that would have been created in them (they
 	// are part of neither Total nor Results). With --since, only the mutants that overlap the
-	// changes, and their files, are counted.
+	// changes, and their files, are counted. They are never counted with --only, which cannot select
+	// them.
 	ExcludedFiles   int
 	ExcludedMutants int
 	// Warnings holds things that did not stop the run but that the user should know (without the
@@ -428,16 +436,16 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		// create STMT mutants gives no notices about them.
 		notices = append(notices, calls.Unused()...)
 	}
-	// Compute the changes for --since only once, and use the same ranges to select both the ignored
-	// mutants and those to evaluate.
-	changes, err := sinceChanges(ctx, dir, cfg.Since)
+	sel, selWarnings, err := newSelection(ctx, dir, cfg, in)
 	if err != nil {
 		return nil, err
 	}
+	notices = append(notices, selWarnings...)
 	if cfg.DryRun {
-		return dryRun(cfg, in, changes, notices), nil
+		return dryRun(cfg, in, sel, notices), nil
 	}
-	ignored := sinceSelect(changes, ignoredMutants(in.Ignored))
+	// The mutants to evaluate (--since and --only), and the ignored ones to report.
+	selected, ignored := sel.pick(in.Mutants), sel.pick(ignoredMutants(in.Ignored))
 	tmp, err := os.MkdirTemp("", "gomutator-")
 	if err != nil {
 		return nil, err
@@ -454,8 +462,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		return nil, err
 	}
 
-	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since}
-	rep.ExcludedFiles, rep.ExcludedMutants = excludedCounts(changes, in.Excluded)
+	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, Only: cfg.Only}
+	rep.ExcludedFiles, rep.ExcludedMutants = excludedCounts(sel, in.Excluded)
 	rep.warn(notices...)
 
 	// The result of go list is used to determine the test sources (test files excluded by build
@@ -474,9 +482,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	sources := sourcesFor(pkgs, deps, cfg.CrossPackage)
 	// Packages whose test files are all excluded by build constraints. Print the warning every time
-	// so that a missing tag is noticed (it is not kept in the cache). With --since, only for
-	// packages that have mutants overlapping the changes.
-	rep.warn(constrainedWarnings(pkgs, deps, sinceSelect(changes, in.Mutants))...)
+	// so that a missing tag is noticed (it is not kept in the cache). Only for packages that have
+	// mutants to evaluate.
+	rep.warn(constrainedWarnings(pkgs, deps, selected)...)
 	sources.all = !cfg.CrossUncovered
 
 	// Cache. Not used if there is no directory for it.
@@ -524,8 +532,6 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 	}
 
-	// --since: evaluate only the mutants that overlap the changes.
-	selected := sinceSelect(changes, in.Mutants)
 	byPkg := map[string][]instrument.Mutant{}
 	for _, m := range selected {
 		byPkg[m.PkgPath] = append(byPkg[m.PkgPath], m)
@@ -601,7 +607,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 
 		// Stage 1: if all mutants to evaluate already have a verdict with the same package hash as
 		// this time, reuse everything without running anything. This also works after evaluating
-		// only some of them with --since.
+		// only some of them with --since or --only.
 		if prev != nil {
 			if results, ok := reuseAll(mutants, prev, b.excluded, fps[p.PkgPath], cfg.Timeout, cfg.NoInfection); ok {
 				rep.Results = append(rep.Results, results...)
@@ -696,39 +702,13 @@ func sortResults(results []MutantResult) {
 // diffChanged is diff.Changed (tests replace it to count the calls).
 var diffChanged = diff.Changed
 
-// sinceChanges returns the changes since the ref since (internal/diff), or nil if since is empty.
-// They are computed only once per run, and the same ranges are used to select both the ignored
-// mutants and those to evaluate.
-func sinceChanges(ctx context.Context, dir, since string) (*diff.Changes, error) {
-	if since == "" {
-		return nil, nil
-	}
-	return diffChanged(ctx, dir, since)
-}
-
-// sinceSelect returns only the mutants that overlap changes, or mutants unchanged if changes is
-// nil.
-func sinceSelect(changes *diff.Changes, mutants []instrument.Mutant) []instrument.Mutant {
-	if changes == nil {
-		return mutants
-	}
-	var selected []instrument.Mutant
-	for _, m := range mutants {
-		if changes.Intersects(m.File, m.StartLine, m.EndLine) {
-			selected = append(selected, m)
-		}
-	}
-	return selected
-}
-
-// dryRun is the run for Config.DryRun. It selects mutants with --since and returns them as Pending
-// without evaluating them. It does not write files with embedded mutants and does not read or write
-// the cache.
-func dryRun(cfg Config, in *instrument.Instrumenter, changes *diff.Changes, notices []string) *Report {
-	selected := sinceSelect(changes, in.Mutants)
-	ignored := sinceSelect(changes, ignoredMutants(in.Ignored))
-	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, DryRun: true}
-	rep.ExcludedFiles, rep.ExcludedMutants = excludedCounts(changes, in.Excluded)
+// dryRun is the run for Config.DryRun. It returns the mutants selected by sel as Pending without
+// evaluating them. It does not write files with embedded mutants and does not read or write the
+// cache.
+func dryRun(cfg Config, in *instrument.Instrumenter, sel selection, notices []string) *Report {
+	selected, ignored := sel.pick(in.Mutants), sel.pick(ignoredMutants(in.Ignored))
+	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, Only: cfg.Only, DryRun: true}
+	rep.ExcludedFiles, rep.ExcludedMutants = excludedCounts(sel, in.Excluded)
 	rep.warn(notices...)
 	for _, m := range selected {
 		rep.Results = append(rep.Results, MutantResult{Mutant: m, Status: Pending})
@@ -739,10 +719,10 @@ func dryRun(cfg Config, in *instrument.Instrumenter, changes *diff.Changes, noti
 }
 
 // excludedCounts returns the number of files and the number of mutants among excluded, the mutants
-// excluded by --exclude-files, that overlap changes (all of them if changes is nil).
-func excludedCounts(changes *diff.Changes, excluded []instrument.Mutant) (files, mutants int) {
+// excluded by --exclude-files, that sel selects.
+func excludedCounts(sel selection, excluded []instrument.Mutant) (files, mutants int) {
 	seen := map[string]bool{}
-	for _, m := range sinceSelect(changes, excluded) {
+	for _, m := range sel.pick(excluded) {
 		if !seen[m.File] {
 			seen[m.File] = true
 			files++
@@ -753,7 +733,7 @@ func excludedCounts(changes *diff.Changes, excluded []instrument.Mutant) (files,
 }
 
 // ignoredMutants returns just the Mutant of the mutants ignored by directives and the statements
-// left out by --skip-calls (for selecting with --since).
+// left out by --skip-calls (for selection.pick).
 func ignoredMutants(ignored []instrument.IgnoredMutant) []instrument.Mutant {
 	out := make([]instrument.Mutant, len(ignored))
 	for i, m := range ignored {
@@ -767,8 +747,8 @@ func ignoredMutants(ignored []instrument.IgnoredMutant) []instrument.Mutant {
 func (r *MutantResult) Undetectable() bool { return r.Status == Survived && r.Equivalent }
 
 // ignoredResults turns those mutants ignored by directives and statements left out by --skip-calls
-// that are in selected (as selected by --since) into Ignored results. Reason is the reason given in
-// the directive, and SkippedCall is the callee of the call left out.
+// that are in selected (as selected by selection.pick) into Ignored results. Reason is the reason
+// given in the directive, and SkippedCall is the callee of the call left out.
 func ignoredResults(selected []instrument.Mutant, all []instrument.IgnoredMutant) []MutantResult {
 	byID := map[int]instrument.IgnoredMutant{}
 	for _, m := range all {

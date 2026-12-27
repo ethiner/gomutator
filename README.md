@@ -40,6 +40,9 @@ gomutator run ./...
 # Preview mutants without building or running tests
 gomutator run --dry-run ./...
 
+# Re-check one surviving mutant after adding a test (the key is its "id" in --format json)
+gomutator run --only 4f0c1d6e2b7a98354f0c1d6e2b7a9835 ./...
+
 # CI gate with GitHub Actions inline annotations
 gomutator run --since origin/main --min-score 80 --format github ./...
 ```
@@ -93,6 +96,7 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | Flag | Default | Description |
 |---|---|---|
 | `--since <ref>` | *(none)* | Evaluate only mutants overlapping changes from `git merge-base <ref> HEAD` to the working tree (including uncommitted changes and untracked files) |
+| `--only <keys>` | *(none)* | Evaluate only the mutants with these keys: the `id` fields of `--format json`, comma-separated (repeatable). A key that no mutant has is an error. See [Re-checking Single Mutants](#re-checking-single-mutants---only) |
 | `--mutators <list>` | all | Comma-separated mutators to run (`ROR,AOR,COND,STMT,ZERO`), case-insensitive |
 | `--format <fmt>` | `text` | Output format: `text`, `json` ([mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements) schema v2), or `github` (GitHub Actions annotations) |
 | `--output <path>` | stdout | Write results to a file in UTF-8 (avoids PowerShell 5.1 UTF-16 redirection) |
@@ -113,11 +117,11 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | Code | Meaning |
 |---|---|
 | `0` | Success; every quality gate passed |
-| `1` | Usage, configuration, or tool error (unknown flag, packages that do not compile, `git` or `go` failing, canceled run, and so on) |
+| `1` | Usage, configuration, or tool error (unknown flag, `--only` key that matches no mutant, packages that do not compile, `git` or `go` failing, canceled run, and so on) |
 | `2` | A quality gate failed (`--min-score` or `--fail-on-survived`). The results are written first, and each failing gate prints one line on `stderr` |
 | `4` | The tests of a target package fail with no mutant active. Fix the tests first |
 
-- **Quality gates:** `--fail-on-survived` fails on the mutants that lower the score: `Survived` (including equivalent mutants that are [not run](#caching-equivalent-mutants--build-tags); ignore them with a directive) and `NoCoverage`. `Timeout` counts as detected, and `CompileError` and `Ignored` are excluded, so none of them fails it. Both gates look only at the mutants evaluated in this run (as narrowed by `--since`, `--mutators`, and `--exclude-files`), include reused results, and never fail with `--dry-run`. Both can be set together.
+- **Quality gates:** `--fail-on-survived` fails on the mutants that lower the score: `Survived` (including equivalent mutants that are [not run](#caching-equivalent-mutants--build-tags); ignore them with a directive) and `NoCoverage`. `Timeout` counts as detected, and `CompileError` and `Ignored` are excluded, so none of them fails it. Both gates look only at the mutants evaluated in this run (as narrowed by `--since`, `--only`, `--mutators`, and `--exclude-files`), include reused results, and never fail with `--dry-run`. Both can be set together.
 - **Code `4`:** Tests run only when there is a mutant to evaluate with them, so a run that reuses every result or selects no mutants does not notice failing tests. With `--cross-package`, failing tests of *another* package only produce a warning.
 - A crash of `gomutator` itself (a Go panic) exits with `2`, as for any Go program; it prints a stack trace. `go run` reports every failure as `1`, so use an installed or built binary in scripts that look at the code.
 
@@ -128,6 +132,21 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 - **Targeted diffs:** `--since <ref>` selects mutants whose AST span overlaps the `git diff` since the common ancestor of `<ref>` and `HEAD`, including staged, unstaged, and untracked files.
 - **Reports & thresholds:** Without `--min-score` or `--fail-on-survived`, `gomutator` exits `0` even when mutants survive ([Exit Codes](#exit-codes)). Combine either gate with `--format github` for PR annotations (`::warning` on `Survived`/`NoCoverage`, `::notice` for the score) or `--format json --output report.json` for HTML viewers.
 - **Progress output:** Written to `stderr` so `stdout` reports stay clean. On a TTY, a single status line updates every second; in CI/pipes (or when `CI` is set / `TERM=dumb`), lines prefixed with `gomutator progress: ` print after 30 seconds and every 30 seconds thereafter. Use `--no-progress` in scripts expecting silent `stderr`.
+
+### Re-checking Single Mutants (`--only`)
+
+After adding a test for a survivor, evaluate just that mutant instead of everything the test change affects:
+
+```bash
+gomutator run --format json --output report.json ./...   # each mutant has an "id"
+gomutator run --only <id> --fail-on-survived ./...       # exits 0 once the mutant is detected
+```
+
+- **Keys:** `--only` takes the exact `id` of a mutant from the JSON report. It contains no line numbers, so it stays valid when code moves or other functions change. Pass several with commas or by repeating the flag.
+- **Scope:** Only the selected mutants are evaluated, listed, scored, and checked by `--min-score` and `--fail-on-survived`. The cached results of all other mutants are kept. The selected ones are reused too if nothing relevant changed; add `--no-cache` to force them to run again.
+- **Keys that match nothing:** A key that no mutant in the given packages has (or whose mutant is left out by `--mutators` or `--exclude-files`) is an error (exit code `1`), so a stale key cannot pass a gate unnoticed. A mutant ignored by a directive or `--skip-calls` can be selected, but stays `Ignored`.
+- **With `--since`:** A mutant must match both. A selected mutant outside the changes is left out with a warning; if none is left, that is an error.
+- **With `--dry-run`:** Lists the selected mutants without evaluating them.
 
 ### Ignoring Mutants & Controlling Scope
 

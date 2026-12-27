@@ -101,6 +101,11 @@ Flags for run:
                        "value unchanged while recording"
   --since <ref>        evaluate only the mutants that overlap the changes from the common ancestor of ref and HEAD to the
                        working tree (including uncommitted changes and untracked files)
+  --only <key,…>       evaluate only the mutants with these keys, for example to check whether a new test kills a
+                       survivor. The key of a mutant is its id in the output of --format json. Repeatable. The previous
+                       results of the other mutants are kept. Error if no mutant in the packages has the key.
+                       With --since, a mutant must also overlap the changes: one that does not gives a warning, and it is
+                       an error if none is left
   --mutators <name,…>  comma-separated mutators to use (default: all), case-insensitive
                        ROR (comparison operators; for pointers, interfaces and the like, == and != are only swapped),
                        AOR (arithmetic and assignment operators), COND (conditions of if and for),
@@ -113,7 +118,7 @@ Flags for run:
                        github GitHub Actions annotations (a warning for each undetected mutant)
   --output <path>      write the results to a file in UTF-8 instead of stdout (> in PowerShell 5.1 writes UTF-16)
   --min-score <n>      exit with code 2 after writing the results if the score (0 to 100) is below this value
-                       (default: 0, which never fails). With --since or --mutators,
+                       (default: 0, which never fails). With --since, --only or --mutators,
                        the score of the mutants evaluated in this run is used. Nothing is checked if there are no mutants
   --fail-on-survived   exit with code 2 after writing the results if any mutant evaluated in this run is undetected
                        (Survived, including equivalent ones that are not run, or NoCoverage). Timeout counts as
@@ -133,7 +138,7 @@ Flags for run:
                        nothing else running, and only a failure that happens again counts as Killed
   --dry-run            only list the mutants to evaluate and their counts per mutator and per package
                        (builds and tests nothing, and does not read or write previous results). Filters such as --since
-                       still apply. Only text and json are available for --format (the json status is Pending)
+                       and --only still apply. Only text and json are available for --format (the json status is Pending)
   --no-progress        do not print progress to stderr. By default, if stderr is a terminal, one line is rewritten every
                        second; otherwise (CI logs and so on, or when the CI environment variable is set or TERM=dumb),
                        nothing is printed for the first 30 seconds, and after that one line starting with
@@ -206,6 +211,7 @@ type runOptions struct {
 	uncovered bool // --cross-package=uncovered (fast mode)
 	noInf     bool // --no-infection
 	since     string
+	only      []string      // --only keys (split at commas, in the order written)
 	mutators  []string      // nil means all
 	format    string        // one of formats
 	output    string        // empty means stdout
@@ -299,6 +305,16 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, err
 			}
 			o.since = value
+		case "only":
+			if err := takeValue("0123456789abcdef0123456789abcdef"); err != nil {
+				return o, err
+			}
+			for _, k := range strings.Split(value, ",") {
+				if k = strings.TrimSpace(k); k == "" {
+					return o, fmt.Errorf("--only: empty key in %q", value)
+				}
+				o.only = append(o.only, k)
+			}
 		case "mutators":
 			if err := takeValue("ROR,AOR"); err != nil {
 				return o, err
@@ -423,6 +439,7 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		CrossUncovered: opts.uncovered,
 		NoInfection:    opts.noInf,
 		Since:          opts.since,
+		Only:           opts.only,
 		Mutators:       opts.mutators,
 		Timeout:        opts.timeout,
 		Parallel:       opts.parallel,

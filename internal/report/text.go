@@ -14,7 +14,7 @@ import (
 
 // Text writes the results as text. dir is the base for making file names relative.
 func Text(w io.Writer, dir string, rep *runner.Report) {
-	if rep.Since != "" {
+	if narrowed(rep) {
 		if len(rep.Results) == 0 {
 			fmt.Fprintln(w, noneLine(rep))
 			// Print the excluded count even if the changes are only in files excluded by
@@ -23,7 +23,7 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 			silencedLines(w, rep)
 			return
 		}
-		fmt.Fprintln(w, sinceLine(rep))
+		fmt.Fprintln(w, selectedLine(rep))
 	}
 	for _, r := range rep.Results {
 		tests := ""
@@ -188,24 +188,42 @@ func undetectableLine(rep *runner.Report) string {
 	return fmt.Sprintf("Survived: %d, of which %d were not run. %s", rep.Count(runner.Survived), n, undetectableHint)
 }
 
-// noneLine returns the line for when --since leaves no mutants to evaluate.
-func noneLine(rep *runner.Report) string {
-	return fmt.Sprintf("--since %s: none of the %d mutants overlap the changes", rep.Since, rep.Total)
+// narrowed reports whether --since or --only narrowed the mutants of the run.
+func narrowed(rep *runner.Report) bool { return rep.Since != "" || len(rep.Only) > 0 }
+
+// narrowing returns the flags that narrowed the mutants of the run (narrowed), and what is true of
+// the mutants that they leave (to follow a number of mutants). It leaves out the keys of --only,
+// which would make the line long and mean nothing to a reader.
+func narrowing(rep *runner.Report) (flags, what string) {
+	switch {
+	case len(rep.Only) == 0:
+		return "--since " + rep.Since, "overlap the changes"
+	case rep.Since == "":
+		return "--only", "match the given keys"
+	}
+	return "--since " + rep.Since + " --only", "overlap the changes and match the given keys"
 }
 
-// sinceLine returns the line with the number of mutants evaluated with --since. A dry run evaluates
-// nothing, so it only gives the number that overlap.
-func sinceLine(rep *runner.Report) string {
+// noneLine returns the line for when --since leaves no mutants to evaluate.
+func noneLine(rep *runner.Report) string {
+	flags, what := narrowing(rep)
+	return fmt.Sprintf("%s: none of the %d mutants %s", flags, rep.Total, what)
+}
+
+// selectedLine returns the line with the number of mutants evaluated with --since and --only. A dry
+// run evaluates nothing, so it only gives the number that the flags leave.
+func selectedLine(rep *runner.Report) string {
+	flags, what := narrowing(rep)
 	if rep.DryRun {
-		return fmt.Sprintf("--since %s: of %d mutants, %d overlap the changes", rep.Since, rep.Total, len(rep.Results))
+		return fmt.Sprintf("%s: of %d mutants, %d %s", flags, rep.Total, len(rep.Results), what)
 	}
 	n := rep.Count(runner.Ignored)
 	if n == 0 {
-		return fmt.Sprintf("--since %s: of %d mutants, evaluated the %d that overlap the changes", rep.Since, rep.Total, len(rep.Results))
+		return fmt.Sprintf("%s: of %d mutants, evaluated the %d that %s", flags, rep.Total, len(rep.Results), what)
 	}
 	// The number evaluated excludes the ignored ones (the wording avoids one "of" inside another).
-	return fmt.Sprintf("--since %s: of %d mutants, %d overlap the changes and %d were evaluated (%d Ignored were not)",
-		rep.Since, rep.Total, len(rep.Results), len(rep.Results)-n, n)
+	return fmt.Sprintf("%s: of %d mutants, %d %s and %d were evaluated (%d Ignored were not)",
+		flags, rep.Total, len(rep.Results), what, len(rep.Results)-n, n)
 }
 
 // scoreLine returns the line with the number of mutants per status and the score. CompileError and

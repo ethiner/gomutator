@@ -97,6 +97,39 @@ func TestTextSince(t *testing.T) {
 	}
 }
 
+// TestSelectedLine checks the line about the mutants that --since and --only leave, with each of them
+// and with both. (Text and GitHub print it first.)
+func TestSelectedLine(t *testing.T) {
+	keys := []string{"k1", "k2"}
+	results := []runner.MutantResult{{Status: runner.Killed}, {Status: runner.Ignored}}
+	for _, tt := range []struct {
+		rep  runner.Report
+		want string
+	}{
+		{runner.Report{Only: keys, Results: results[:1]}, "--only: of 20 mutants, evaluated the 1 that match the given keys"},
+		{runner.Report{Only: keys, Results: results}, "--only: of 20 mutants, 2 match the given keys and 1 were evaluated (1 Ignored were not)"},
+		{runner.Report{Only: keys, Results: results[:1], DryRun: true}, "--only: of 20 mutants, 1 match the given keys"},
+		{runner.Report{Since: "main", Results: results}, "--since main: of 20 mutants, 2 overlap the changes and 1 were evaluated (1 Ignored were not)"},
+		{runner.Report{Since: "main", Only: keys, Results: results[:1]}, "--since main --only: of 20 mutants, evaluated the 1 that overlap the changes and match the given keys"},
+	} {
+		tt.rep.Total = 20
+		var text, github bytes.Buffer
+		Text(&text, "dir", &tt.rep)
+		if got, _, _ := strings.Cut(text.String(), "\n"); got != tt.want {
+			t.Errorf("text: got %q, want %q", got, tt.want)
+		}
+		if tt.rep.DryRun {
+			continue // the CLI does not allow --format github
+		}
+		if err := GitHub(&github, "dir", "", &tt.rep); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, _ := strings.Cut(github.String(), "\n"); got != tt.want {
+			t.Errorf("github: got %q, want %q", got, tt.want)
+		}
+	}
+}
+
 // wideSrc is a source with Japanese text (3 bytes and 1 UTF-16 unit per character) and an emoji (4
 // bytes and 2 UTF-16 units) before the comparison. The byte column and the UTF-16 column differ by
 // 6.

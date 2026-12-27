@@ -5,7 +5,7 @@
 //  1. If every entry of the mutants to evaluate was evaluated with the same package hash as this
 //     time (non-test sources, test files and testdata, code of imported packages, environment),
 //     everything is reused without building or testing. The hash is kept per entry, so this works
-//     even after evaluating only some of the mutants with --since. For the code of imported
+//     even after evaluating only some of the mutants with --since or --only. For the code of imported
 //     packages, only the packages loaded this time are followed, to any depth. Local dependencies
 //     that are not reached this way (packages of the main module and of modules that replace
 //     points to a directory) are included by file contents. Files that are not part of the AST of

@@ -82,6 +82,9 @@
 // launches at once is the number of CPUs, up to 6 (DefaultParallel). It can be changed with
 // Config.Parallel (--parallel of the CLI).
 //
+// Config.Since and Config.Only (--since and --only of the CLI) narrow the mutants to evaluate
+// (selection.go). The entries of the others stay in the cache as they are (saveSnapshot).
+//
 // Saving: packages are evaluated one after another, and the results are saved to the cache each time
 // the evaluation of one is complete, so that the next run can go on where a run that was canceled,
 // killed, or stopped by an error left off. The verdicts of a package are complete when all test

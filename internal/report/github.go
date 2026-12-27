@@ -20,13 +20,13 @@ import (
 // This avoids a 0% notice on every change, while the excluded count makes it possible to notice
 // when a change touches only excluded files.
 func GitHub(w io.Writer, dir, dirFromRoot string, rep *runner.Report) error {
-	if rep.Since != "" {
+	if narrowed(rep) {
 		if len(rep.Results) == 0 {
 			fmt.Fprintln(w, noneLine(rep))
 			silencedLines(w, rep) // so that a change that touches only excluded files is noticed
 			return nil
 		}
-		fmt.Fprintln(w, sinceLine(rep))
+		fmt.Fprintln(w, selectedLine(rep))
 	}
 	src := sources{}
 	for _, r := range rep.Results {

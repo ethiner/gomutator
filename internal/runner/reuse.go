@@ -1032,15 +1032,15 @@ func subset(m map[string]string, keys []string) map[string]string {
 // stage 2, once the test source is fixed, the set of covering tests changes, so the mutants are run
 // again.
 //
-// The entries of packages in partial (only some of the mutants were evaluated, because of --since)
-// are merged into the previous entries by key. The entries of mutants that were not evaluated keep
-// their old package hash, so the next run that includes them does not qualify for stage 1 and
-// checks them against the conditions of stage 2. This run's warnings go into Warnings, and, of the
-// previous warnings, the retry warnings (coverRetryWarning) about tests used by the entries that
-// were not evaluated stay in Kept (keptRetryWarnings; so that retryWarnings gives them again when
-// stage 2 reuses those entries). If they were added to Warnings, repeating the run without any
-// change would print them in stage 1, and its warnings would differ from those of this run, so they
-// are kept separately.
+// The entries of packages in partial (only some of the mutants were evaluated, for example because
+// of --since or --only) are merged into the previous entries by key. The entries of mutants that
+// were not evaluated keep their old package hash, so the next run that includes them does not
+// qualify for stage 1 and checks them against the conditions of stage 2. This run's warnings go
+// into Warnings, and, of the previous warnings, the retry warnings (coverRetryWarning) about tests
+// used by the entries that were not evaluated stay in Kept (keptRetryWarnings; so that
+// retryWarnings gives them again when stage 2 reuses those entries). If they were added to
+// Warnings, repeating the run without any change would print them in stage 1, and its warnings
+// would differ from those of this run, so they are kept separately.
 func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, partial, unstamped map[string]bool) {
 	byPkg := map[string]map[string]cache.Entry{}
 	for _, r := range results {
