@@ -83,6 +83,13 @@ type Entry struct {
 	// that were running at the same time. Such an entry is never used. It only tells the next run
 	// which passes to check.
 	Unchecked []string `json:",omitempty"`
+	// Retried holds, sorted and always as "package path.test name", those of the tests used for the
+	// verdict that failed in the coverage measurement of the run that evaluated the mutant and passed
+	// the retry (coverRetryWarning in the runner). It is about the evaluation, so it stays as it is
+	// for as long as the verdict is reused, even if the covering tests change. When stage 2 reuses
+	// the entry, the runner warns again about those that still cover the mutant. Stage 1 prints
+	// Package.Warnings instead.
+	Retried []string `json:"Retried,omitempty"`
 }
 
 // ReusableIn reports whether the entry e can be used in a run that selects by infection
@@ -104,13 +111,7 @@ func (e Entry) ReusableIn(noInfection bool) bool {
 // Package holds the previous results of one package.
 type Package struct {
 	Mutants  map[string]Entry // MutantKey -> result
-	Warnings []string         `json:",omitempty"` // warnings to print again when reusing
-	// Kept holds the test retry warnings that a run evaluating only some of the mutants
-	// (saveSnapshot in the runner) preserved for the entries it did not evaluate. Unlike Warnings,
-	// stage 1 does not print them; they are printed again only when stage 2 reuses those entries
-	// (retryWarnings in the runner; printing them in stage 1 would make the warnings of two runs with
-	// the same input differ).
-	Kept []string `json:",omitempty"`
+	Warnings []string         `json:",omitempty"` // warnings of the last run that evaluated the package, to print again in stage 1
 }
 
 // Snapshot holds all saved results.

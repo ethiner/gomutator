@@ -109,6 +109,11 @@ type MutantResult struct {
 	// process is part of the evaluation (runUnit.together). It is empty if the mutant was Killed by a
 	// test that was run alone (saved to the cache, cache.Entry.Together).
 	together []string
+	// retried holds, sorted and as "package path.test name", the tests used for the verdict that
+	// passed only the retry in the coverage measurement of the run that evaluated the mutant
+	// (coverage.Map.Retried; saved to the cache, cache.Entry.Retried). A reused verdict has those of
+	// its entry.
+	retried []string
 
 	units      []runUnit         // tests for each test source when running (in the same order as Tests)
 	testHashes map[string]string // hash of each test in Tests at the time of evaluation (saved to the cache)
@@ -532,7 +537,7 @@ func excludeSites(results []MutantResult, excluded map[int]string) {
 		if reason, ok := excluded[results[i].Site]; ok {
 			r := &results[i]
 			r.Status, r.Reason, r.Tests, r.AllTests, r.Reused, r.KilledBy = CompileError, reason, nil, false, false, ""
-			r.Narrowed, r.Uninfected = false, false
+			r.Narrowed, r.Uninfected, r.retried = false, false, nil
 		}
 	}
 }

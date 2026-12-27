@@ -126,24 +126,22 @@ func TestMutantCounts(t *testing.T) {
 }
 
 // TestSaveSnapshotReplaceOrMerge checks that the entries of a package are replaced only if all of its
-// mutants are saved, and what then happens to the warnings. Kept holds the retry warnings about the
-// tests of the entries that stay, from both Warnings and Kept of the previous entries, unless this
-// run gives them too.
+// mutants are saved, and what then happens to the warnings. Those of the package are always the ones
+// of this run. The entries that stay keep their own retried tests, which no other entry gets.
 func TestSaveSnapshotReplaceOrMerge(t *testing.T) {
-	result := func(key string, st Status) MutantResult {
-		return MutantResult{Mutant: instrument.Mutant{Key: key, PkgPath: "p"}, Status: st}
+	result := func(key string, st Status, retried ...string) MutantResult {
+		return MutantResult{Mutant: instrument.Mutant{Key: key, PkgPath: "p"}, Status: st, retried: retried}
 	}
-	entry := func(fp string, st Status, tests ...string) cache.Entry {
-		return cache.Entry{Fingerprint: fp, Status: st.String(), Tests: tests}
+	entry := func(fp string, st Status, retried ...string) cache.Entry {
+		return cache.Entry{Fingerprint: fp, Status: st.String(), Retried: retried}
 	}
-	retryA, retryB, retryC := coverRetryWarning("p", "TestA"), coverRetryWarning("q", "TestB"), coverRetryWarning("p", "TestC")
+	retryA, retryC := coverRetryWarning("p", "TestA"), coverRetryWarning("p", "TestC")
 	old := func() *cache.Package {
 		return &cache.Package{
 			Mutants: map[string]cache.Entry{
-				"a": entry("old", Survived, "TestC"), "b": entry("old", Killed, "TestA"), "gone": entry("old", Timeout, "q.TestB"),
+				"a": entry("old", Survived, "p.TestC"), "b": entry("old", Killed, "p.TestA"), "gone": entry("old", Timeout, "q.TestB"),
 			},
 			Warnings: []string{"old", retryA, retryC},
-			Kept:     []string{retryB},
 		}
 	}
 	for _, tt := range []struct {
@@ -158,24 +156,21 @@ func TestSaveSnapshotReplaceOrMerge(t *testing.T) {
 			Mutants: map[string]cache.Entry{"a": entry("new", Killed), "b": entry("new", CompileError)}, Warnings: []string{"new"},
 		}},
 		{"one left out", []MutantResult{result("a", Killed)}, []string{"new"}, map[string]int{"p": 2}, false, &cache.Package{
-			Mutants:  map[string]cache.Entry{"a": entry("new", Killed), "b": entry("old", Killed, "TestA"), "gone": entry("old", Timeout, "q.TestB")},
-			Warnings: []string{"new"}, Kept: []string{retryA, retryB},
+			Mutants:  map[string]cache.Entry{"a": entry("new", Killed), "b": entry("old", Killed, "p.TestA"), "gone": entry("old", Timeout, "q.TestB")},
+			Warnings: []string{"new"},
 		}},
-		{"one left out, same warning again", []MutantResult{result("a", Killed)}, []string{retryA}, map[string]int{"p": 2}, false, &cache.Package{
-			Mutants:  map[string]cache.Entry{"a": entry("new", Killed), "b": entry("old", Killed, "TestA"), "gone": entry("old", Timeout, "q.TestB")},
-			Warnings: []string{retryA}, Kept: []string{retryB},
+		{"one left out, another one retried", []MutantResult{result("a", Killed, "p.TestA", "p.TestC")}, []string{retryA, retryC}, map[string]int{"p": 2}, false, &cache.Package{
+			Mutants:  map[string]cache.Entry{"a": entry("new", Killed, "p.TestA", "p.TestC"), "b": entry("old", Killed, "p.TestA"), "gone": entry("old", Timeout, "q.TestB")},
+			Warnings: []string{retryA, retryC},
 		}},
 		{"one pending", []MutantResult{result("a", Killed), result("b", Pending)}, nil, map[string]int{"p": 2}, false, &cache.Package{
-			Mutants: map[string]cache.Entry{"a": entry("new", Killed), "b": entry("old", Killed, "TestA"), "gone": entry("old", Timeout, "q.TestB")},
-			Kept:    []string{retryA, retryB},
+			Mutants: map[string]cache.Entry{"a": entry("new", Killed), "b": entry("old", Killed, "p.TestA"), "gone": entry("old", Timeout, "q.TestB")},
 		}},
 		{"no count", []MutantResult{result("a", Killed), result("b", Killed)}, nil, nil, false, &cache.Package{
 			Mutants: map[string]cache.Entry{"a": entry("new", Killed), "b": entry("new", Killed), "gone": entry("old", Timeout, "q.TestB")},
-			Kept:    []string{retryB},
 		}},
 		{"unstamped", []MutantResult{result("a", Killed)}, nil, map[string]int{"p": 2}, true, &cache.Package{
-			Mutants: map[string]cache.Entry{"a": entry("", Killed), "b": entry("old", Killed, "TestA"), "gone": entry("old", Timeout, "q.TestB")},
-			Kept:    []string{retryA, retryB},
+			Mutants: map[string]cache.Entry{"a": entry("", Killed), "b": entry("old", Killed, "p.TestA"), "gone": entry("old", Timeout, "q.TestB")},
 		}},
 		{"nothing to save", []MutantResult{result("a", Pending)}, []string{"new"}, map[string]int{"p": 2}, false, old()},
 		{"no results", nil, []string{"new"}, map[string]int{"p": 2}, false, old()},
@@ -190,6 +185,25 @@ func TestSaveSnapshotReplaceOrMerge(t *testing.T) {
 		if got := snap.Packages["other"]; !reflect.DeepEqual(got, old()) {
 			t.Errorf("%s: the entries of another package changed to %+v", tt.name, got)
 		}
+	}
+}
+
+// TestExcludeSitesRetried checks that a mutant whose site turns out not to compile after it was
+// evaluated is saved without its retried tests, because its new verdict used no test.
+func TestExcludeSitesRetried(t *testing.T) {
+	results := []MutantResult{
+		{Mutant: instrument.Mutant{Site: 0, Key: "a", PkgPath: "p"}, Status: Killed, Tests: []string{"TestA"}, retried: []string{"p.TestA"}},
+		{Mutant: instrument.Mutant{Site: 1, Key: "b", PkgPath: "p"}, Status: Killed, Tests: []string{"TestA"}, retried: []string{"p.TestA"}},
+	}
+	excludeSites(results, map[int]string{0: "does not compile"})
+	snap := cache.New("")
+	saveSnapshot(snap, results, nil, nil, map[string]int{"p": 2}, nil)
+	want := map[string]cache.Entry{
+		"a": {Status: "CompileError", Reason: "does not compile"},
+		"b": {Status: "Killed", Tests: []string{"TestA"}, Retried: []string{"p.TestA"}},
+	}
+	if got := snap.Packages["p"].Mutants; !reflect.DeepEqual(got, want) {
+		t.Errorf("saved %+v, want %+v", got, want)
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/ethiner/gomutator/internal/cache"
@@ -172,34 +171,6 @@ func mutantCounts(in *instrument.Instrumenter, subset bool) map[string]int {
 	return counts
 }
 
-// keptRetryWarnings returns the retry warnings (coverRetryWarning) about tests used by those
-// previous entries prev of package pkg that were not evaluated this time (not in entries), in the
-// order of prev.Warnings and then prev.Kept. The tests of an entry have the form used in
-// MutantResult.Tests (just the name for tests of pkg, "package path.test name" for other test
-// sources; test names contain no dots).
-func keptRetryWarnings(pkg string, prev *cache.Package, entries map[string]cache.Entry) []string {
-	used := map[string]bool{}
-	for k, e := range prev.Mutants {
-		if _, ok := entries[k]; ok {
-			continue
-		}
-		for _, t := range e.Tests {
-			src := pkg
-			if i := strings.LastIndex(t, "."); i >= 0 {
-				src, t = t[:i], t[i+1:]
-			}
-			used[coverRetryWarning(src, t)] = true
-		}
-	}
-	var out []string
-	for _, w := range slices.Concat(prev.Warnings, prev.Kept) {
-		if used[w] {
-			out = appendNew(out, w)
-		}
-	}
-	return out
-}
-
 // saveSnapshot puts the entries of the packages with results from this run into snap. The entries
 // of packages that were not targets of this run are kept.
 //
@@ -221,12 +192,11 @@ func keptRetryWarnings(pkg string, prev *cache.Package, entries map[string]cache
 //
 // When merging, the entries of mutants that were not evaluated keep their old package hash, so the
 // next run that includes them does not qualify for stage 1 and checks them against the conditions of
-// stage 2 (with the current hash, stage 1 would reuse what was not evaluated). This run's warnings go
-// into Warnings, and, of the previous warnings, the retry warnings (coverRetryWarning) about tests
-// used by the entries that were not evaluated stay in Kept (keptRetryWarnings; so that
-// retryWarnings gives them again when stage 2 reuses those entries). If they were added to
-// Warnings, repeating the run without any change would print them in stage 1, and its warnings
-// would differ from those of this run, so they are kept separately.
+// stage 2 (with the current hash, stage 1 would reuse what was not evaluated). The warnings of the
+// package are always replaced by those of this run, so that repeating the run without any change
+// prints the same ones in stage 1. The retry warnings (coverRetryWarning) about the tests used by the
+// entries that were not evaluated are not lost: these entries still name the tests (Entry.Retried), so
+// retryWarnings gives the warnings again when stage 2 reuses them.
 func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, counts map[string]int, unstamped map[string]bool) {
 	byPkg := map[string]map[string]cache.Entry{}
 	saved := map[string]int{} // number of results saved for each package
@@ -253,6 +223,7 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 			Uninfected:  r.Uninfected,
 			NoInfection: r.noInfection && r.Status == Survived,
 			Together:    r.together,
+			Retried:     r.retried,
 		}
 		if r.Status == Survived {
 			e.Unchecked = r.unchecked
@@ -270,22 +241,11 @@ func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[str
 	for pkg, entries := range byPkg {
 		if n, ok := counts[pkg]; !ok || saved[pkg] < n {
 			merged := map[string]cache.Entry{}
-			var kept []string
 			if prev := snap.Packages[pkg]; prev != nil {
-				for k, e := range prev.Mutants {
-					merged[k] = e
-				}
-				for _, w := range keptRetryWarnings(pkg, prev, entries) {
-					if !slices.Contains(warnings[pkg], w) {
-						kept = append(kept, w)
-					}
-				}
+				maps.Copy(merged, prev.Mutants)
 			}
-			for k, e := range entries {
-				merged[k] = e
-			}
-			snap.Packages[pkg] = &cache.Package{Mutants: merged, Warnings: warnings[pkg], Kept: kept}
-			continue
+			maps.Copy(merged, entries)
+			entries = merged
 		}
 		snap.Packages[pkg] = &cache.Package{Mutants: entries, Warnings: warnings[pkg]}
 	}

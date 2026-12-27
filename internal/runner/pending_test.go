@@ -195,12 +195,11 @@ func TestSaveSnapshotSkipsUndecided(t *testing.T) {
 		result("fresh", "pending", Pending), // no earlier entries at all
 		result("complete", "evaluated", Survived),
 	}
-	retried := coverRetryWarning("p", "TestA")
 	for _, counted := range []bool{false, true} {
 		old := func() *cache.Package {
-			return &cache.Package{Warnings: []string{retried, "old"}, Mutants: map[string]cache.Entry{
+			return &cache.Package{Warnings: []string{"old"}, Mutants: map[string]cache.Entry{
 				"evaluated": {Fingerprint: "old", Status: "Survived"},
-				"pending":   {Fingerprint: "old", Status: "Killed", KilledBy: "TestA", Tests: []string{"TestA"}},
+				"pending":   {Fingerprint: "old", Status: "Killed", KilledBy: "TestA", Tests: []string{"TestA"}, Retried: []string{"p.TestA"}},
 				"ignored":   {Fingerprint: "old", Status: "Timeout", Limit: time.Second, Tests: []string{"TestB"}},
 			}}
 		}
@@ -216,8 +215,9 @@ func TestSaveSnapshotSkipsUndecided(t *testing.T) {
 
 		want := old().Mutants
 		want["evaluated"] = cache.Entry{Fingerprint: "new", Status: "Killed"}
-		// The warning about the test of an entry that was not evaluated stays with it (Kept).
-		if got := snap.Packages["p"]; !reflect.DeepEqual(got, &cache.Package{Mutants: want, Warnings: []string{"new"}, Kept: []string{retried}}) {
+		// An entry that was not evaluated still names its retried test, and the warnings are those of
+		// this run only.
+		if got := snap.Packages["p"]; !reflect.DeepEqual(got, &cache.Package{Mutants: want, Warnings: []string{"new"}}) {
 			t.Errorf("counted %v: package with one verdict: %+v", counted, got)
 		}
 		if got := snap.Packages["undecided"]; !reflect.DeepEqual(got, old()) {

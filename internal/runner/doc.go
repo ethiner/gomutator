@@ -39,7 +39,8 @@
 // else running (runUnit.together). Tests and the test hashes then cover all tests of the test
 // source. What a test that fails alone covers is measured by running all tests with and without it
 // (internal/coverage). A test that passed the retry (coverage.Map.Retried) is used like any other
-// test, and a warning names it (coverRetryWarning).
+// test, and a warning names it (coverRetryWarning). The saved entry of each mutant evaluated with it
+// names it too (cache.Entry.Retried), so that the warning is given again when the verdict is reused.
 //
 // Launches that disturb each other (evaluate.go): tests that use the same fixed port or file, or
 // that depend on timing, can fail, hang, or pass because of another test that is running, and a

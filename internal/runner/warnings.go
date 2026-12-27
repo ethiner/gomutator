@@ -173,18 +173,32 @@ func appendNew(ws []string, add ...string) []string {
 	return ws
 }
 
-// retryWarnings returns those of the previous warnings prev that are retry warnings
-// (coverRetryWarning) about the tests of units. When stage 2 reuses a previous verdict and a test
-// flaked in the measurement of the run that produced it, the warning is given again even if the
-// test passed at the first attempt this time (the reused verdict was produced with the flaky test).
-// The repeated warning is kept in the entries of this run too, so it is given for as long as the
-// verdict is reused.
-func retryWarnings(prev []string, units []runUnit) []string {
+// retriedTests returns the tests of units that passed only the retry in the coverage measurement of
+// this run (those named by coverRetryWarning), in the form used in cache.Entry.Retried.
+func retriedTests(units []runUnit) []string {
 	var out []string
 	for _, u := range units {
 		for _, t := range u.tests {
-			if w := coverRetryWarning(u.src.path, t); slices.Contains(prev, w) {
-				out = append(out, w)
+			if slices.Contains(u.src.cov.Retried, t) {
+				out = append(out, TestID(u.src.path, t))
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// retryWarnings returns the retry warnings (coverRetryWarning) about those tests of units that are in
+// retried, the Retried of the entry whose verdict stage 2 reuses. The warning is given again even if
+// the test passed at the first attempt this time, because the reused verdict was obtained with the
+// flaky test. The tests stay in the entry (MutantResult.retried), so the warning is given for as long
+// as the verdict is reused.
+func retryWarnings(retried []string, units []runUnit) []string {
+	var out []string
+	for _, u := range units {
+		for _, t := range u.tests {
+			if slices.Contains(retried, TestID(u.src.path, t)) {
+				out = append(out, coverRetryWarning(u.src.path, t))
 			}
 		}
 	}

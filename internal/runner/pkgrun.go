@@ -46,6 +46,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 			Mutant: m, Status: st, Tests: e.Tests, AllTests: e.AllTests, KilledBy: e.KilledBy,
 			Reason: e.Reason, Reused: true, testHashes: e.TestHashes, limit: e.Limit, defaultLimit: e.DefaultLimit, took: e.Took, cpu: e.CPU,
 			Narrowed: e.Narrowed, Uninfected: e.Uninfected, noInfection: e.NoInfection, together: e.Together,
+			retried: e.Retried,
 		}
 	}
 	return results, true
@@ -263,6 +264,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			}
 			r.Narrowed = slices.ContainsFunc(r.units, func(u runUnit) bool { return u.picked && !u.ranAll })
 			r.Uninfected = r.Status == Survived && !slices.ContainsFunc(r.units, func(u runUnit) bool { return !u.uninfected })
+			r.retried = retriedTests(r.units)
 		}
 	}
 	return results, pr.warnings, nil
@@ -289,7 +291,10 @@ func (pr *pkgRun) reuse(results []MutantResult) (toRun []int) {
 					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
 					r.limit, r.defaultLimit, r.took, r.cpu = ent.Limit, ent.DefaultLimit, ent.Took, ent.CPU
 					r.Narrowed, r.Uninfected, r.noInfection, r.together = ent.Narrowed, ent.Uninfected, ent.NoInfection, ent.Together
-					pr.warnings = appendNew(pr.warnings, retryWarnings(slices.Concat(pr.prev.Warnings, pr.prev.Kept), r.units)...)
+					// Keep all of them, not only those that are among the tests this time: they
+					// belong to the verdict, which goes on being reused.
+					r.retried = ent.Retried
+					pr.warnings = appendNew(pr.warnings, retryWarnings(ent.Retried, r.units)...)
 					continue
 				}
 			}

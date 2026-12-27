@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime/debug"
 	"testing"
 	"time"
@@ -250,11 +251,14 @@ func TestSaveLoad(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), ".gomutator")
 	path := filepath.Join(dir, FileName)
 	s := New("env1")
-	s.Packages["p"] = &Package{Mutants: map[string]Entry{"k": {ScopeHash: "s", Status: "Survived"}}}
+	s.Packages["p"] = &Package{Mutants: map[string]Entry{
+		"k": {ScopeHash: "s", Status: "Survived"},
+		"r": {ScopeHash: "s", Status: "Killed", Tests: []string{"TestA"}, KilledBy: "TestA", Retried: []string{"p.TestA"}},
+	}, Warnings: []string{"w"}}
 	if err := s.Save(path); err != nil {
 		t.Fatal(err)
 	}
-	if got := Load(path, "env1"); got.Packages["p"] == nil || got.Packages["p"].Mutants["k"].Status != "Survived" {
+	if got := Load(path, "env1"); !reflect.DeepEqual(got, s) {
 		t.Errorf("wrong contents after loading: %+v", got.Packages)
 	}
 	if got := Load(path, "env2"); len(got.Packages) != 0 {

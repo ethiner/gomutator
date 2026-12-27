@@ -38,6 +38,10 @@
 //     infecting tests is assumed to be the same). When reused, the marks (Narrowed and Uninfected)
 //     are carried over
 //
+// Warnings are repeated along with the verdicts that they are about: stage 1 prints all warnings of
+// the package again (Package.Warnings), and stage 2 only those about tests that had to be retried in
+// the coverage measurement, for each verdict obtained with such a test (Entry.Retried).
+//
 // The contents of a test also include the other declarations in the test files (helpers, TestMain,
 // and so on), the contents of testdata, local packages imported only by tests (and their testdata),
 // and files embedded with go:embed. Links in testdata are followed (HashDir). In Entry.Tests and

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ethiner/gomutator/internal/coverage"
 )
 
 // This file tests edge cases of retrying tests that failed during coverage measurement: the limits
@@ -22,6 +24,25 @@ func (f *fakeToolchain) limitsOf(src, fn string) []time.Duration {
 		}
 	}
 	return out
+}
+
+// expectRetried checks that the saved entry of every mutant in results names exactly the retried tests
+// that want has for its function (none if it has nothing for it).
+func (c *fakeEnv) expectRetried(step string, results map[string]MutantResult, want map[string][]string) {
+	c.t.Helper()
+	saved, seen := c.saved(), map[string]bool{}
+	for k, r := range results {
+		fn, _, _ := strings.Cut(mutantName(r.Mutant), " ")
+		seen[fn] = true
+		if got := saved[r.PkgPath].Mutants[k].Retried; !slices.Equal(got, want[fn]) {
+			c.t.Errorf("%s: the entry of %s has Retried %q, want %q", step, mutantName(r.Mutant), got, want[fn])
+		}
+	}
+	for fn := range want {
+		if !seen[fn] {
+			c.t.Errorf("%s: no mutant of %s", step, fn)
+		}
+	}
 }
 
 // TestRunCoverRetryLimitQuickFail checks that the limit leaves room for load even for a test that
@@ -92,47 +113,181 @@ func TestRunCoverRetryLimitCross(t *testing.T) {
 // TestRunCoverRetryWarningStage2 checks that when the next run reuses in stage 2 a verdict obtained
 // with a test that passed the retry, the retry warning is repeated even if the test passed its
 // measurement on the first try in that run, because the reused verdict was obtained with the flaky
-// test. The warning is given in the stage 1 run after that too, but not once the mutants are
-// evaluated again.
+// test. The warning is given for as long as the verdict is reused, whichever stages the runs
+// alternate between, but not once the mutants are evaluated again. Only the entries of the mutants
+// that the test covers name it.
 func TestRunCoverRetryWarningStage2(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
 	world["example.com/inf"][1].coverFlaky = true // TestB
 	c := newFakeEnv(t, infModule, world)
 	want := coverRetryWarning("example.com/inf", "TestB")
-	if rep, _ := c.run(); !slices.Equal(rep.Warnings, []string{want}) {
+	retried := map[string][]string{"Pos": {"example.com/inf.TestB"}}
+	rep, got := c.run()
+	if !slices.Equal(rep.Warnings, []string{want}) {
 		t.Fatalf("first run: Warnings = %q, want [%q]", rep.Warnings, want)
 	}
+	c.expectRetried("first run", got, retried)
+	// Nothing changes, so this is stage 1, and the entries are saved again as they were.
+	c.f.test("example.com/inf", "TestB").coverFlaky = false
+	rep, got = c.run()
+	if rep.CoverBuilds != 0 || !slices.Equal(rep.Warnings, []string{want}) {
+		t.Errorf("run without a change (stage 1): %d coverage builds, Warnings = %q, want 0, [%q]", rep.CoverBuilds, rep.Warnings, want)
+	}
+	c.expectRetried("run without a change (stage 1)", got, retried)
 	// Second run: TestB passes its measurement on the first try. Only Neg in the file changes, so
 	// this is stage 2, and the verdicts of Pos are reused.
-	c.f.test("example.com/inf", "TestB").coverFlaky = false
 	c.edit("inf.go", "func Neg(x int) bool { return x < 0 }", "func Neg(x int) bool { return 0 > x }")
-	rep, got := c.run()
+	rep, got = c.run()
 	if r := byName(got)["Pos >→<"]; !r.Reused {
 		t.Fatalf("second run: Pos >→< was not reused (this is not stage 2)")
 	}
 	if !slices.Equal(rep.Warnings, []string{want}) {
 		t.Errorf("second run (reused in stage 2): Warnings = %q, want [%q]", rep.Warnings, want)
 	}
+	c.expectRetried("second run (reused in stage 2)", got, retried)
+	// Neg changes once more: the verdicts of Pos are reused in stage 2 from a run that had already
+	// reused them.
+	c.edit("inf.go", "return 0 > x", "return !(x >= 0)")
+	rep, got = c.run()
+	if r := byName(got)["Pos >→<"]; !r.Reused || !slices.Equal(rep.Warnings, []string{want}) {
+		t.Errorf("reused in stage 2 again: Pos >→< reused %v, Warnings = %q, want true, [%q]", r.Reused, rep.Warnings, want)
+	}
+	c.expectRetried("reused in stage 2 again", got, retried)
 	if rep, _ := c.run(); !slices.Equal(rep.Warnings, []string{want}) {
 		t.Errorf("third run (stage 1): Warnings = %q, want [%q]", rep.Warnings, want)
 	}
 	// Fourth run: change Pos so that it is evaluated again (TestB passes on the first try). No
 	// warning is given.
 	c.edit("inf.go", "func Pos(x int) bool { return x > 0 }", "func Pos(x int) bool { return x > 0 && x < 1000 }")
-	if rep, _ := c.run(); len(rep.Warnings) != 0 {
+	rep, got = c.run()
+	if len(rep.Warnings) != 0 {
 		t.Errorf("fourth run (evaluated again): Warnings = %q, want none", rep.Warnings)
+	}
+	c.expectRetried("fourth run (evaluated again)", got, nil)
+}
+
+// TestRunCoverRetryWarningOtherRun checks that a reused verdict does not take on a test that was
+// retried only in the measurement of the run that reused it. That run gives the warning, like any run
+// that measures, and so does stage 1 after it, but the verdict was obtained without the retry, so
+// stage 2 does not give the warning later.
+func TestRunCoverRetryWarningOtherRun(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, infModule, infWorld())
+	if rep, _ := c.run(); len(rep.Warnings) != 0 {
+		t.Fatalf("first run: Warnings = %q, want none", rep.Warnings)
+	}
+	c.f.test("example.com/inf", "TestB").coverFlaky = true
+	c.edit("inf.go", "return x < 0", "return 0 > x")
+	want := []string{coverRetryWarning("example.com/inf", "TestB")}
+	rep, got := c.run()
+	if r := byName(got)["Pos >→<"]; !r.Reused || !slices.Equal(rep.Warnings, want) {
+		t.Errorf("run in which TestB was retried: Pos >→< reused %v, Warnings = %q, want true, %q", r.Reused, rep.Warnings, want)
+	}
+	c.expectRetried("run in which TestB was retried", got, nil)
+	if rep, _ := c.run(); !slices.Equal(rep.Warnings, want) {
+		t.Errorf("run without a change (stage 1): Warnings = %q, want %q", rep.Warnings, want)
+	}
+	c.f.test("example.com/inf", "TestB").coverFlaky = false
+	c.edit("inf.go", "return 0 > x", "return !(x >= 0)")
+	rep, got = c.run()
+	if r := byName(got)["Pos >→<"]; !r.Reused || len(rep.Warnings) != 0 {
+		t.Errorf("run in which no test was retried: Pos >→< reused %v, Warnings = %q, want true, none", r.Reused, rep.Warnings)
+	}
+}
+
+// TestRunCoverRetryWarningUncovered checks that stage 2 gives the warning about a retried test only
+// while the test covers the mutant, but that the entry goes on naming it. TestA, which was retried,
+// does not kill the mutants of Pos (TestB does), so they are reused whether or not it covers them.
+func TestRunCoverRetryWarningUncovered(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, infModule, infWorld())
+	a := c.f.test("example.com/inf", "TestA")
+	a.coverFlaky = true
+	want := coverRetryWarning("example.com/inf", "TestA")
+	if rep, _ := c.run(); !slices.Equal(rep.Warnings, []string{want}) {
+		t.Fatalf("first run: Warnings = %q, want [%q]", rep.Warnings, want)
+	}
+	a.coverFlaky = false
+	covers := a.covers
+	for _, tt := range []struct {
+		step, old, new string
+		covers         []string
+		want           []string
+	}{
+		{"TestA does not cover Pos", "return x < 0", "return 0 > x", nil, nil},
+		{"TestA covers Pos again", "return 0 > x", "return !(x >= 0)", covers, []string{want}},
+	} {
+		a.covers = tt.covers
+		c.edit("inf.go", tt.old, tt.new)
+		rep, got := c.run()
+		if r := byName(got)["Pos >→<"]; !r.Reused || !slices.Equal(rep.Warnings, tt.want) {
+			t.Errorf("%s: Pos >→< reused %v, Warnings = %q, want true, %q", tt.step, r.Reused, rep.Warnings, tt.want)
+		}
+		c.expectRetried(tt.step, got, map[string][]string{"Pos": {"example.com/inf.TestA"}})
+	}
+}
+
+// TestRunCoverRetryWarningStage2Cross checks that with --cross-package, the entries name a retried
+// test with its package path, both in the package of the test and in another one, and that stage 2
+// gives the warning again once.
+func TestRunCoverRetryWarningStage2Cross(t *testing.T) {
+	parallelRun(t)
+	c := newCrossEnv(t)
+	// TestSign kills all mutants of Pos. Otherwise TestZero of e2e would kill one, which would be
+	// evaluated again in the second run, because b is part of the contents of the tests of e2e.
+	sign := c.f.test("example.com/cross/a", "TestSign")
+	sign.coverFlaky, sign.survive = true, nil
+	cfg := c.config("./...")
+	cfg.Mutators, cfg.CrossPackage = nil, true
+	want := []string{coverRetryWarning("example.com/cross/a", "TestSign")}
+	retried := map[string][]string{"Sign": {"example.com/cross/a.TestSign"}, "Pos": {"example.com/cross/a.TestSign"}}
+	rep, got := c.runConfig(cfg)
+	if !slices.Equal(rep.Warnings, want) {
+		t.Fatalf("first run: Warnings = %q, want %q", rep.Warnings, want)
+	}
+	c.expectRetried("first run", got, retried)
+	sign.coverFlaky = false
+	c.edit("b/b.go", "return x + 1", "return 1 + x")
+	rep, got = c.runConfig(cfg)
+	if r := byName(got)["Pos >→<"]; !r.Reused || !slices.Equal(rep.Warnings, want) {
+		t.Errorf("second run (stage 2): Pos >→< reused %v, Warnings = %q, want true, %q", r.Reused, rep.Warnings, want)
+	}
+	c.expectRetried("second run (stage 2)", got, retried)
+}
+
+// TestRetriedTests checks that the retried tests of a mutant are sorted, whatever the order of its
+// test sources, that they leave out tests that do not belong to its units, and that the warnings about
+// them are only about tests of its units.
+func TestRetriedTests(t *testing.T) {
+	unit := func(path string, retried []string, tests ...string) runUnit {
+		return runUnit{src: &testSource{path: path, cov: &coverage.Map{Retried: retried}}, tests: tests}
+	}
+	units := []runUnit{
+		unit("z", []string{"TestA", "TestB", "TestOther"}, "TestB", "TestA", "TestC"),
+		unit("a", []string{"TestC"}, "TestB", "TestC"),
+	}
+	want := []string{"a.TestC", "z.TestA", "z.TestB"}
+	if got := retriedTests(units); !slices.Equal(got, want) {
+		t.Errorf("retriedTests = %q, want %q", got, want)
+	}
+	if got := retriedTests([]runUnit{unit("z", []string{"TestOther"}, "TestA")}); got != nil {
+		t.Errorf("retriedTests without a retried test = %q, want nil", got)
+	}
+	warnings := []string{coverRetryWarning("z", "TestA"), coverRetryWarning("a", "TestC")}
+	if got := retryWarnings([]string{"a.TestC", "z.TestA", "z.TestGone"}, units); !slices.Equal(got, warnings) {
+		t.Errorf("retryWarnings = %q, want %q", got, warnings)
 	}
 }
 
 // TestRunCoverRetryWarningPartial checks that after a run that evaluates only some of the mutants
-// (partial, because a directive ignores some), the cache keeps the retry warnings of the tests used
-// by the entries that were not evaluated. When a directive ignored Pos in the second run, the
+// (partial, because a directive ignores some), the entries that were not evaluated still name the
+// tests that were retried for them, and that the entries of the evaluated mutants do not. When a directive ignored Pos in the second run, the
 // entries of Pos stayed as they were after the first run, but the warnings were overwritten with
 // those of the second run (where TestB passed on the first try) and lost. When the directive was
 // removed in the third run, stage 2 reused the first run's verdicts of Pos without warning that
-// they had been obtained with a flaky test. Warnings for tests used only by entries that were
-// evaluated again are not kept.
+// they had been obtained with a flaky test. Tests that were retried only for entries that were
+// evaluated again are forgotten.
 func TestRunCoverRetryWarningPartial(t *testing.T) {
 	parallelRun(t)
 	world := infWorld()
@@ -154,8 +309,9 @@ func TestRunCoverRetryWarningPartial(t *testing.T) {
 	if len(rep.Warnings) != 0 {
 		t.Errorf("second run (Pos is not evaluated): Warnings = %q, want none", rep.Warnings)
 	}
+	c.expectRetried("second run (Pos is not evaluated)", got, map[string][]string{"Pos": {"example.com/inf.TestB"}})
 	// Running again with no change reuses everything in stage 1. The warnings are the same as in
-	// the second run (the kept warning is given only when stage 2 reuses the verdicts).
+	// the second run (the warning about Pos is given only when stage 2 reuses its verdicts).
 	if rep, _ := c.run(); len(rep.Warnings) != 0 {
 		t.Errorf("run with the same input as the second run (stage 1): Warnings = %q, want none (same as the second run)", rep.Warnings)
 	}
@@ -169,13 +325,13 @@ func TestRunCoverRetryWarningPartial(t *testing.T) {
 	if !slices.Equal(rep.Warnings, []string{want}) {
 		t.Errorf("third run (directive removed, reused in stage 2): Warnings = %q, want [%q]", rep.Warnings, want)
 	}
-	// Warnings for tests used only by entries that were evaluated again are not kept. If, after the
+	// Tests retried only for entries that were evaluated again are forgotten. If, after the
 	// first run, Neg is ignored with a directive and TestB is changed, Pos is evaluated again with
 	// TestB, which passes on the first try, and the only test used by the entries of the ignored
 	// Neg is TestC. (Changing Pos instead would change the Key of its mutants and leave the
 	// previous entries under the old Keys, so the test is changed.) The run that removes the
 	// directive and reuses the entries of Pos and Neg in stage 2 does not give the warning about
-	// TestB (it would if all previous warnings were kept).
+	// TestB (it would if the retry were remembered for the package and not for each entry).
 	world = infWorld()
 	world["example.com/inf"][1].coverFlaky = true
 	c = newFakeEnv(t, infModule, world)
@@ -190,6 +346,7 @@ func TestRunCoverRetryWarningPartial(t *testing.T) {
 	if len(rep.Warnings) != 0 {
 		t.Errorf("run that evaluated Pos again: Warnings = %q, want none", rep.Warnings)
 	}
+	c.expectRetried("run that evaluated Pos again", got, nil)
 	c.edit("inf.go", "//gomutator:ignore all test\n", "")
 	rep, got = c.run()
 	if r := byName(got)["Neg <→>"]; !r.Reused {
