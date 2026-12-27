@@ -14,7 +14,7 @@ package runner
 //
 // It uses the real fingerprints, sourceSet.linking, testHashesFor, reuseAll, pkgRun.run
 // (selectTests, useUnits, runMutants, testLimit, togetherLimit, execTest), cache.Entry.Reusable and
-// WithinLimit, saveSnapshot, cache.Load and Save. The test binary is a small fake that returns
+// WithinLimit, snapshotSaver, and cache.SnapshotStore. The test binary is a small fake that returns
 // results given from outside (pass, fail, slow but finishes, never finishes). On every launch it
 // records the mutant and the tests that ran and how far it got (the ledger). In record mode
 // (selecting tests by infection) it writes infections given from outside (infects, does not infect,
@@ -909,8 +909,8 @@ type vRun struct {
 
 // run performs one run with w and c, following stage 1, stage 2 and the saving of Run in runner.go
 // (the part for one package, copied by hand: the loop over packages with reuseAll and pkgRun, the
-// call to saveSnapshot, and clearing Uninfected for --no-infection; when that part of Run changes,
-// change this too). prevSnap is the previous snapshot, or nil if there is none.
+// calls to the store and to snapshotSaver, and clearing Uninfected for --no-infection; when that part
+// of Run changes, change this too). prevSnap is the previous snapshot, or nil if there is none.
 func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 	dir := h.newDir()
 	dirB, dirA := filepath.Join(dir, "b"), filepath.Join(dir, "a")
@@ -1012,7 +1012,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		sa.baselined = true
 	}
 
-	snap := cache.Load(snapPath, "env")
+	store := cache.OpenSnapshot(snapPath, "env")
 	selected := mutants
 	if c.only0 {
 		selected = mutants[:1]
@@ -1036,27 +1036,29 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 			return nil, err
 		}
 	}
-	env := &runEnv{cfg: cfg, dir: dir, tmp: dir, rep: &Report{}, b: b, tc: tc}
-	var results []MutantResult
-	var warnings []string
-	done, dropped := false, false
-	if prev := snap.Packages[vPkgB]; prev != nil {
-		if rs, ok := reuseAll(selected, prev, b.excluded, fps[vPkgB], cfg.Timeout, cfg.NoInfection); ok {
-			results, warnings, done = rs, prev.Warnings, true
+	rep := &Report{}
+	env := &runEnv{cfg: cfg, dir: dir, tmp: dir, rep: rep, b: b, tc: tc}
+	saver := &snapshotSaver{cache: runCache{store: store, fps: fps, testHashes: testHashes}, rep: rep, b: b, counts: counts}
+	done := false
+	if prev := store.Current(vPkgB, fps[vPkgB]); prev != nil {
+		var results []MutantResult
+		if results, done = reuseAll(selected, prev, b.excluded, fps[vPkgB], cfg.Timeout, cfg.NoInfection); done {
+			saver.reused(vPkgB, results, prev)
 		}
 	}
 	if !done {
 		linking := sources.linking(vPkgB)
-		pr := pkgRun{env: env, p: pkgB, sources: linking, mutants: selected, prev: snap.Packages[vPkgB], testHashes: testHashesFor(testHashes, vPkgB, linking)}
-		if results, warnings, err = pr.run(context.Background()); err != nil {
+		pr := pkgRun{env: env, p: pkgB, sources: linking, mutants: selected, prev: store.Previous(vPkgB, fps[vPkgB]), testHashes: testHashesFor(testHashes, vPkgB, linking)}
+		results, warnings, err := pr.run(context.Background())
+		if err != nil {
 			return nil, err
 		}
-		dropped = pr.dropped
+		saver.evaluated(vPkgB, results, warnings, pr.dropped)
 	}
-	saveSnapshot(snap, results, map[string][]string{vPkgB: warnings}, fps, counts, map[string]bool{vPkgB: dropped})
-	if err := snap.Save(snapPath); err != nil {
+	if err := saver.save(); err != nil {
 		return nil, err
 	}
+	results := rep.Results
 	if c.noInf {
 		for i := range results {
 			results[i].Uninfected = false

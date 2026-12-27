@@ -321,11 +321,13 @@ func TestRunResumeCrossPackage(t *testing.T) {
 	}
 }
 
-// TestRunResumeCompileError checks that, when the build for a package excludes a mutation site of an
-// earlier one, which has been saved already, the next save corrects its entry.
-func TestRunResumeCompileError(t *testing.T) {
-	parallelRun(t)
-	const p1, p2, p3 = "example.com/ce/p1", "example.com/ce/p2", "example.com/ce/p3"
+const ceP1, ceP2, ceP3 = "example.com/ce/p1", "example.com/ce/p2", "example.com/ce/p3" // evaluated in this order
+
+// newExcludeEnv returns an environment of three packages in which the build for p2 excludes a mutation
+// site of p1, which has no tests, and the results of a run without any excluded site. The excluded site
+// is in F, which has 5 mutants, as many as G, the other function of p1.
+func newExcludeEnv(t *testing.T) (*fakeEnv, map[string]MutantResult) {
+	t.Helper()
 	test := "\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { F(1) }\n"
 	c := newFakeEnv(t, map[string]string{
 		"go.mod":       "module example.com/ce\n\ngo 1.22\n",
@@ -335,21 +337,30 @@ func TestRunResumeCompileError(t *testing.T) {
 		"p3/f.go":      "package p3\n\nfunc F(n int) bool { return n > 3 }\n",
 		"p3/f_test.go": "package p3" + test,
 	}, map[string][]*fakeTest{
-		p2: {{name: "TestF", covers: []string{"F"}}},
-		p3: {{name: "TestF", covers: []string{"F"}}},
+		ceP2: {{name: "TestF", covers: []string{"F"}}},
+		ceP3: {{name: "TestF", covers: []string{"F"}}},
 	})
 	cfg := c.config()
 	cfg.CacheDir = ""
 	_, all := c.runConfig(cfg)
 	c.f.badSites = map[int]string{}
 	for _, r := range all {
-		if r.PkgPath == p1 && r.Scope == "func F" {
+		if r.PkgPath == ceP1 && r.Scope == "func F" {
 			c.f.badSites[r.Site] = "does not compile"
 		}
 	}
 	if len(c.f.badSites) != 1 {
 		t.Fatalf("got %d sites that break the build, want 1", len(c.f.badSites))
 	}
+	return c, all
+}
+
+// TestRunResumeCompileError checks that, when the build for a package excludes a mutation site of an
+// earlier one, which has been saved already, the next save corrects its entry.
+func TestRunResumeCompileError(t *testing.T) {
+	parallelRun(t)
+	const p1, p2, p3 = ceP1, ceP2, ceP3
+	c, all := newExcludeEnv(t)
 	expect := func(step string, compileErrors int) {
 		t.Helper()
 		got := 0

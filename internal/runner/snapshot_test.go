@@ -13,7 +13,8 @@ import (
 )
 
 // These tests check when the entries of a package are replaced as a whole and when the results of a
-// run are merged into them (saveSnapshot).
+// run are merged into them (snapshotSaver.update and cache.Snapshot.Apply), and what a run passes to
+// the store.
 
 const snapPkg = "example.com/snap"
 
@@ -32,6 +33,24 @@ func Logs() { log.Println("x") }
 `,
 	"b.go":      "package snap\n\nfunc Neg(n int) bool { return n < 0 }\n",
 	"a_test.go": "package snap\n\nimport \"testing\"\n\nfunc TestAll(t *testing.T) {}\n",
+}
+
+// saveSnapshot puts results, in which those of a package are next to each other, into snap in the same
+// way as a run that evaluated them. The maps are by package; for unstamped, see pkgResults.
+func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, counts map[string]int, unstamped map[string]bool) {
+	s := &snapshotSaver{cache: runCache{fps: fps}, rep: &Report{}, b: &builder{}, counts: counts}
+	for len(results) > 0 {
+		pkg := results[0].PkgPath
+		n := slices.IndexFunc(results, func(r MutantResult) bool { return r.PkgPath != pkg })
+		if n < 0 {
+			n = len(results)
+		}
+		s.evaluated(pkg, results[:n], warnings[pkg], unstamped[pkg])
+		results = results[n:]
+	}
+	for _, u := range s.updates() {
+		snap.Apply(u)
+	}
 }
 
 func snapWorld() map[string][]*fakeTest {

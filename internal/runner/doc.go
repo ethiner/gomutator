@@ -89,8 +89,8 @@
 // that looks at all mutants left, and one that looks at the tests that cover each mutant, once the
 // coverage has been measured (selection; selection.go). The entries of the mutants left out stay in
 // the cache as they are: when the results of a package are saved, they replace its entries only if
-// they stand for all its mutants (mutantCounts and saveSnapshot; snapshot.go). So do those of
-// mutants without a verdict (Pending and Ignored), which are never saved.
+// they stand for all its mutants (mutantCounts and snapshotSaver.update; snapshot.go). So do
+// those of mutants without a verdict (Pending and Ignored), which are never saved.
 //
 // Saving: packages are evaluated one after another, and the results are saved to the cache each time
 // the evaluation of one is complete, so that the next run can go on where a run that was canceled,
@@ -98,9 +98,20 @@
 // sources that evaluate its mutants have been run, which with --cross-package includes those of
 // other packages (pkgRun.run, which calls pkgRun.runSource for each; pkgrun.go). The one thing that
 // can still change them is the build for a later package, which may exclude mutation sites
-// (CompileError), so each save covers all packages completed so far (snapshotSaver; snapshot.go).
-// Nothing is saved for a package in which the run was canceled or failed; its entries from earlier
-// runs stay. A run with Config.NoReuse (--no-cache) saves only at the end.
+// (CompileError). So snapshotSaver (snapshot.go) keeps track of the packages with results that may not
+// be in the cache: those evaluated since the last save, those of which a later build changed the
+// results, and those of a save that failed. Each save is only about these. Nothing is saved for a
+// package in which the run was canceled or failed; its entries from earlier runs stay. A run with
+// Config.NoReuse (--no-cache) saves only at the end.
+//
+// The runner reads and saves previous results only through the seam cache.Store, which hides how they
+// are laid out on disk. Run looks up a package when it gets to it (Store.Current for stage 1 and
+// Store.Previous for stage 2) and passes on what is new (Store.Save): for a package that was
+// evaluated, the entries evaluated or revalidated in this run; for a package reused in stage 1, only
+// the mutants whose sites were excluded since. Merging them with the previous entries is up to the
+// store. Store.Reused tells it about each package reused in stage 1, so that it can drop the entries
+// of mutants that no longer exist. Tests put a store that records the calls in between
+// (Config.wrapStore; store_test.go).
 //
 // The hashes that decide about reuse contain no path that depends on where the module is checked out
 // (cache.EnvKey and fingerprints; the one exception is the target of a link in testdata that cannot be

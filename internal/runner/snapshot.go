@@ -2,24 +2,24 @@ package runner
 
 import (
 	"fmt"
-	"maps"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
-// runCache holds the previous results and what a run needs to check and save results. The zero value
-// means that the cache is not used.
+// runCache holds the store of the previous results and what a run needs to check and save results. The
+// zero value means that the cache is not used.
 type runCache struct {
-	path       string                       // of the snapshot
-	snap       *cache.Snapshot              // as read from path; nil if the cache is not used
+	store      cache.Store                  // nil if the cache is not used
 	fps        map[string]string            // package hashes
 	testHashes map[string]map[string]string // see fingerprints
 }
 
-// loadCache reads the snapshot for cfg, whose CacheDir is set, and computes the hashes of pkgs and of
+// loadCache opens the cache for cfg, whose CacheDir is set, and computes the hashes of pkgs and of
 // the tests of sources. The cache is not used, neither to reuse results nor to save them, and warning
 // says so, if something that affects the results cannot be tracked: if the gomutator executable cannot
 // be read, it is unknown whether gomutator has changed, and if GOFLAGS replaces files (fileFlag), their
@@ -57,10 +57,12 @@ func loadCache(cfg Config, pkgs []*instrument.Package, sources *sourceSet, envJo
 	if err != nil {
 		return runCache{}, "", err
 	}
-	c.path = filepath.Join(cfg.CacheDir, cache.FileName)
-	// Read it even with NoReuse. It is not used for evaluation, but saving must not drop the entries
+	// Open it even with NoReuse. It is not used for evaluation, but saving must not drop the entries
 	// of packages that are not targets of this run.
-	c.snap = cache.Load(c.path, env)
+	c.store = cache.OpenSnapshot(filepath.Join(cfg.CacheDir, cache.FileName), env)
+	if cfg.wrapStore != nil {
+		c.store = cfg.wrapStore(c.store)
+	}
 	if c.fps, c.testHashes, err = fingerprints(deps, pkgs, env, sources); err != nil {
 		return runCache{}, "", err
 	}
@@ -106,37 +108,125 @@ func splitGoFlags(s string) []string {
 	return out
 }
 
-// snapshotSaver saves the results of a run so far, all of which must be complete.
+// snapshotSaver collects the results of a run, package by package, and saves them to the cache. It
+// passes only the packages with something new to the store (cache.Store): those evaluated since the last
+// save, and those of which a later build changed the results (exclude).
 type snapshotSaver struct {
-	cache     runCache
-	rep       *Report             // its Results are saved
-	b         *builder            // knows the excluded mutation sites
-	counts    map[string]int      // mutantCounts
-	warnings  map[string][]string // warnings of each package
-	unstamped map[string]bool     // packages for which a test source was dropped because it failed with no mutant active or its coverage could not be measured (saveSnapshot)
+	cache  runCache
+	rep    *Report        // its Results are saved
+	b      *builder       // knows the excluded mutation sites
+	counts map[string]int // mutantCounts
+	pkgs   []*pkgResults  // in the order of the results in rep.Results
 	// checkpointErr is the error of the last save made after a package (checkpoint). It does not stop
 	// the run, because a later save, which includes the same results, may succeed. It only matters if
 	// the run ends early (interrupted).
 	checkpointErr error
 }
 
-// save writes the snapshot, if the cache is used. It always starts from the snapshot that was read,
-// so it can be called again when there are more results. It saves all of them each time, and not only
-// those of the last package, because the build for that package may have excluded mutation sites of
-// earlier ones (excludeSites).
-func (s *snapshotSaver) save() error {
-	if s.cache.snap == nil {
-		return nil
-	}
-	excludeSites(s.rep.Results, s.b.excluded)
-	next := *s.cache.snap
-	next.Packages = maps.Clone(s.cache.snap.Packages)
-	saveSnapshot(&next, s.rep.Results, s.warnings, s.cache.fps, s.counts, s.unstamped)
-	return next.Save(s.cache.path)
+// pkgResults says where the results of one package are and what the cache needs to know about them.
+type pkgResults struct {
+	path     string
+	from, to int      // the results are Report.Results[from:to]
+	warnings []string // of the package
+	// reused holds the previous results if all of them were used in stage 1. It is nil if the package
+	// was evaluated.
+	reused *cache.Package
+	// unstamped means that a test source was dropped because it failed with no mutant active or its
+	// coverage could not be measured (update).
+	unstamped bool
+	// dirty means that some of the results may not be in the store.
+	dirty bool
 }
 
-// checkpoint saves the results after a package.
-func (s *snapshotSaver) checkpoint() { s.checkpointErr = s.save() }
+// add adds the results of a package, all of which must be complete, to the report.
+func (s *snapshotSaver) add(p pkgResults, results []MutantResult) {
+	p.from = len(s.rep.Results)
+	s.rep.Results = append(s.rep.Results, results...)
+	p.to = len(s.rep.Results)
+	s.pkgs = append(s.pkgs, &p)
+}
+
+// evaluated adds the results of the package path, which has been evaluated (stage 2). For unstamped,
+// see pkgResults.
+func (s *snapshotSaver) evaluated(path string, results []MutantResult, warnings []string, unstamped bool) {
+	s.add(pkgResults{path: path, warnings: warnings, unstamped: unstamped, dirty: true}, results)
+}
+
+// reused adds the results of the package path, for which stage 1 used the previous results prev. They
+// are in the store already, except for mutants whose mutation sites were excluded by the build of an
+// earlier package (reuseAll).
+func (s *snapshotSaver) reused(path string, results []MutantResult, prev *cache.Package) {
+	excluded := slices.ContainsFunc(results, func(r MutantResult) bool { return !r.Reused })
+	s.add(pkgResults{path: path, warnings: prev.Warnings, reused: prev, dirty: excluded}, results)
+	var all []string
+	if s.whole(path, len(results)) {
+		for _, r := range results {
+			all = append(all, r.Key)
+		}
+	}
+	s.cache.store.Reused(path, s.cache.fps[path], all)
+}
+
+// exclude applies the mutation sites excluded so far to all results (excludeSites). The build for one
+// package may exclude sites of earlier ones, whose results may have been saved already, so it marks the
+// packages that this changes as dirty.
+func (s *snapshotSaver) exclude() {
+	for _, p := range s.pkgs {
+		if excludeSites(s.rep.Results[p.from:p.to], s.b.excluded) {
+			p.dirty = true
+		}
+	}
+}
+
+// save saves what is not in the store yet, if the cache is used. It is for the end of the run: it calls
+// the store even if there is nothing new.
+func (s *snapshotSaver) save() error {
+	if s.cache.store == nil {
+		return nil
+	}
+	return s.commit(s.updates())
+}
+
+// checkpoint saves the results after a package, if there is anything new. If the last checkpoint
+// failed, its packages are still dirty, so they are saved again.
+func (s *snapshotSaver) checkpoint() {
+	if s.cache.store == nil {
+		return
+	}
+	if updates := s.updates(); len(updates) > 0 {
+		s.checkpointErr = s.commit(updates)
+	}
+}
+
+// updates returns what the dirty packages have to add to the store. Packages that turn out to have
+// nothing to add are left out and are no longer dirty.
+func (s *snapshotSaver) updates() []cache.Update {
+	s.exclude()
+	var out []cache.Update
+	for _, p := range s.pkgs {
+		if !p.dirty {
+			continue
+		}
+		if u := s.update(p); len(u.Entries) > 0 {
+			out = append(out, u)
+		} else {
+			p.dirty = false
+		}
+	}
+	return out
+}
+
+// commit passes updates, those of all dirty packages, to the store. The packages stay dirty if that
+// fails.
+func (s *snapshotSaver) commit(updates []cache.Update) error {
+	if err := s.cache.store.Save(updates...); err != nil {
+		return err
+	}
+	for _, p := range s.pkgs {
+		p.dirty = false
+	}
+	return nil
+}
 
 // interrupted returns err, the error that ends the run early, with checkpointErr added if there is one.
 func (s *snapshotSaver) interrupted(err error) error {
@@ -147,7 +237,7 @@ func (s *snapshotSaver) interrupted(err error) error {
 }
 
 // mutantCounts returns the number of mutants of each package that a run has to save before its
-// results stand for the whole package (saveSnapshot). It has no count for a package of which the run
+// results stand for the whole package (whole). It has no count for a package of which the run
 // cannot evaluate every mutant, whatever it selects:
 //
 //   - If only some of the mutators are used (subset), that is every package: the mutants of the others
@@ -171,19 +261,27 @@ func mutantCounts(in *instrument.Instrumenter, subset bool) map[string]int {
 	return counts
 }
 
-// saveSnapshot puts the entries of the packages with results from this run into snap. The entries
-// of packages that were not targets of this run are kept.
+// whole reports whether n saved results of the package path stand for all its mutants (mutantCounts).
+func (s *snapshotSaver) whole(path string, n int) bool {
+	count, ok := s.counts[path]
+	return ok && n >= count
+}
+
+// update returns what this run has to add to the entries of the package p. It has no entries if there
+// is nothing to add.
 //
-// Results without a verdict to save (Status.cacheable: Pending and Ignored) are skipped, and a package
-// that has nothing else is not touched.
+// Results without a verdict to save (Status.cacheable: Pending and Ignored) are skipped. If p was
+// evaluated, all others are included, whether they were evaluated this time or revalidated and reused in
+// stage 2. If p was reused in stage 1, only those that differ from the previous entries are, because
+// their mutation sites were excluded.
 //
-// If as many mutants of a package are saved as counts says (mutantCounts), its entries are replaced
-// as a whole, so that those of mutants that no longer exist go away. Otherwise, or if there is no
-// count for the package, it is only partly evaluated, and the results are merged into the previous
-// entries by key. It does not matter why mutants are missing: they may not have been selected (as with
-// --since or --only) or have no verdict to save.
+// If as many mutants of a package are saved as there are (whole), its entries are replaced as a whole,
+// so that those of mutants that no longer exist go away. Otherwise, it is only partly evaluated, and
+// the store merges the results into the previous entries by key. It does not matter why mutants are
+// missing: they may not have been selected (as with --since or --only) or have no verdict to save. For
+// a package reused in stage 1, the store learns from Store.Reused which entries can go away.
 //
-// The entries of packages in unstamped (evaluated without a test source that failed with no mutant
+// The entries of an unstamped package (evaluated without a test source that failed with no mutant
 // active) do not get the current package hash. The test source may have failed because of the
 // environment and not because of a change to the files. If the entries were reused in stage 1 after
 // it is fixed, because the files are the same, the results evaluated without it would remain. In
@@ -197,56 +295,55 @@ func mutantCounts(in *instrument.Instrumenter, subset bool) map[string]int {
 // prints the same ones in stage 1. The retry warnings (coverRetryWarning) about the tests used by the
 // entries that were not evaluated are not lost: these entries still name the tests (Entry.Retried), so
 // retryWarnings gives the warnings again when stage 2 reuses them.
-func saveSnapshot(snap *cache.Snapshot, results []MutantResult, warnings map[string][]string, fps map[string]string, counts map[string]int, unstamped map[string]bool) {
-	byPkg := map[string]map[string]cache.Entry{}
-	saved := map[string]int{} // number of results saved for each package
-	for _, r := range results {
-		if !r.Status.cacheable() {
+func (s *snapshotSaver) update(p *pkgResults) cache.Update {
+	fp := s.cache.fps[p.path]
+	u := cache.Update{PkgPath: p.path, Fingerprint: fp, Entries: map[string]cache.Entry{}, Warnings: p.warnings}
+	// Both the results evaluated this time and the results revalidated and reused this time count as
+	// evaluated with the current hash.
+	stamp := fp
+	if p.unstamped {
+		stamp = ""
+	}
+	saved := 0
+	for _, r := range s.rep.Results[p.from:p.to] {
+		if !r.Status.cacheable() || p.reused != nil && r.Reused {
 			continue
 		}
-		saved[r.PkgPath]++
-		if byPkg[r.PkgPath] == nil {
-			byPkg[r.PkgPath] = map[string]cache.Entry{}
+		e := r.entry(stamp)
+		if p.reused != nil && reflect.DeepEqual(e, p.reused.Mutants[r.Key]) {
+			continue // excluded last time too
 		}
-		e := cache.Entry{
-			// Both the results evaluated this time and the results revalidated and reused this time
-			// count as evaluated with the current hash.
-			Fingerprint: fps[r.PkgPath],
-			ScopeHash:   r.ScopeHash,
-			Status:      r.Status.String(),
-			Tests:       r.Tests,
-			AllTests:    r.AllTests,
-			KilledBy:    r.KilledBy,
-			TestHashes:  r.testHashes,
-			Reason:      r.Reason,
-			Narrowed:    r.Narrowed,
-			Uninfected:  r.Uninfected,
-			NoInfection: r.noInfection && r.Status == Survived,
-			Together:    r.together,
-			Retried:     r.retried,
-		}
-		if r.Status == Survived {
-			e.Unchecked = r.unchecked
-		}
-		if r.Status == Timeout {
-			// A reused Timeout also inherits the limit of its previous entry (if it were set to 0,
-			// the next run could not compare limits).
-			e.Limit, e.DefaultLimit, e.Took, e.CPU = r.limit, r.defaultLimit, r.took, r.cpu
-		}
-		if unstamped[r.PkgPath] {
-			e.Fingerprint = ""
-		}
-		byPkg[r.PkgPath][r.Key] = e
+		saved++
+		u.Entries[r.Key] = e
 	}
-	for pkg, entries := range byPkg {
-		if n, ok := counts[pkg]; !ok || saved[pkg] < n {
-			merged := map[string]cache.Entry{}
-			if prev := snap.Packages[pkg]; prev != nil {
-				maps.Copy(merged, prev.Mutants)
-			}
-			maps.Copy(merged, entries)
-			entries = merged
-		}
-		snap.Packages[pkg] = &cache.Package{Mutants: entries, Warnings: warnings[pkg]}
+	u.Whole = p.reused == nil && s.whole(p.path, saved)
+	return u
+}
+
+// entry returns the cache entry of r, whose status must be cacheable, with the package hash fp.
+func (r *MutantResult) entry(fp string) cache.Entry {
+	e := cache.Entry{
+		Fingerprint: fp,
+		ScopeHash:   r.ScopeHash,
+		Status:      r.Status.String(),
+		Tests:       r.Tests,
+		AllTests:    r.AllTests,
+		KilledBy:    r.KilledBy,
+		TestHashes:  r.testHashes,
+		Reason:      r.Reason,
+		Narrowed:    r.Narrowed,
+		Uninfected:  r.Uninfected,
+		NoInfection: r.noInfection && r.Status == Survived,
+		Together:    r.together,
+		Retried:     r.retried,
 	}
+	if r.Status == Survived {
+		e.Unchecked = r.unchecked
+	}
+	if r.Status == Timeout {
+		// A reused Timeout also inherits the limit of its previous entry (if it were set to 0,
+		// the next run could not compare limits).
+		e.Limit, e.DefaultLimit, e.Took, e.CPU = r.limit, r.defaultLimit, r.took, r.cpu
+	}
+	return e
 }

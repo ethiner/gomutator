@@ -136,8 +136,7 @@ type Config struct {
 	// Parallel is the number of test binaries to run at once. It applies both to running mutants
 	// and to measuring coverage. 0 means DefaultParallel.
 	Parallel int
-	// CacheDir is the directory for the previous results (the snapshot). If it is empty, the cache
-	// is not used.
+	// CacheDir is the directory for the previous results. If it is empty, the cache is not used.
 	CacheDir string
 	// NoReuse starts over without using the previous results. The results of this run are saved to
 	// CacheDir (the entries of packages that are not targets of this run are kept), but only at the
@@ -214,6 +213,9 @@ type Config struct {
 	// tuneSelection changes the selection of the run before it is used (tests use this to set the
 	// steps that no setting uses yet).
 	tuneSelection func(*selection)
+	// wrapStore replaces the store of the previous results with one that wraps it (tests use this to
+	// record what a run looks up and saves).
+	wrapStore func(cache.Store) cache.Store
 }
 
 // Report is the result of Run.
@@ -448,31 +450,33 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	cfg.Progress.begin(len(byPkg))
 	env := &runEnv{cfg: cfg, dir: dir, tmp: tmp, rep: rep, b: b, tc: tc, patterns: patterns}
-	saver := &snapshotSaver{cache: saved, rep: rep, b: b, counts: mutantCounts(in, use != nil), warnings: map[string][]string{}, unstamped: map[string]bool{}}
+	saver := &snapshotSaver{cache: saved, rep: rep, b: b, counts: mutantCounts(in, use != nil)}
 	for _, p := range pkgs {
 		mutants := byPkg[p.PkgPath]
 		if len(mutants) == 0 {
 			continue
 		}
 		cfg.Progress.startPackage(p.PkgPath, len(mutants)) // only for display (no effect on verdicts)
-		var prev *cache.Package
-		if saved.snap != nil && !cfg.NoReuse {
-			prev = saved.snap.Packages[p.PkgPath]
-		}
+		fp, reuse := saved.fps[p.PkgPath], saved.store != nil && !cfg.NoReuse
 
 		// Stage 1: if all mutants to evaluate already have a verdict with the same package hash as
 		// this time, reuse everything without running anything. This also works after evaluating
 		// only some of them with --since or --only. It is skipped if mutants are selected by their
 		// covering tests, which are only known once the coverage has been measured.
-		if prev != nil && sel.covered == nil {
-			if results, ok := reuseAll(mutants, prev, b.excluded, saved.fps[p.PkgPath], cfg.Timeout, cfg.NoInfection); ok {
-				rep.Results = append(rep.Results, results...)
-				rep.warn(prev.Warnings...)
-				saver.warnings[p.PkgPath] = prev.Warnings
-				continue
+		if reuse && sel.covered == nil {
+			if prev := saved.store.Current(p.PkgPath, fp); prev != nil {
+				if results, ok := reuseAll(mutants, prev, b.excluded, fp, cfg.Timeout, cfg.NoInfection); ok {
+					saver.reused(p.PkgPath, results, prev)
+					rep.warn(prev.Warnings...)
+					continue
+				}
 			}
 		}
 
+		var prev *cache.Package
+		if reuse {
+			prev = saved.store.Previous(p.PkgPath, fp)
+		}
 		linking := sources.linking(p.PkgPath)
 		pr := pkgRun{env: env, p: p, sources: linking, mutants: mutants, prev: prev, testHashes: testHashesFor(saved.testHashes, p.PkgPath, linking), sel: sel}
 		results, warnings, err := pr.run(ctx)
@@ -484,10 +488,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		if err != nil {
 			return nil, saver.interrupted(err)
 		}
-		rep.Results = append(rep.Results, results...)
+		saver.evaluated(p.PkgPath, results, warnings, pr.dropped)
 		rep.warn(warnings...)
-		saver.warnings[p.PkgPath] = warnings
-		saver.unstamped[p.PkgPath] = pr.dropped
 		// With --cross-package too, the verdicts of a package are complete here: run has evaluated its
 		// mutants with all test sources. Packages reused in stage 1 have nothing new to save.
 		if !cfg.NoReuse {
@@ -500,7 +502,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	for _, s := range sources.sorted {
 		rep.warn(s.contentionWarnings()...)
 	}
-	excludeSites(rep.Results, b.excluded)
+	saver.exclude()
 	if err := ctx.Err(); err != nil {
 		return nil, saver.interrupted(err)
 	}
@@ -531,15 +533,17 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 
 // excludeSites turns the results of the mutants of excluded mutation sites into CompileError, whether
 // or not they were run (a site of a package without tests may be excluded by the build of a package
-// that imports it).
-func excludeSites(results []MutantResult, excluded map[int]string) {
+// that imports it). It reports whether this changed anything that is saved to the cache.
+func excludeSites(results []MutantResult, excluded map[int]string) (changed bool) {
 	for i := range results {
 		if reason, ok := excluded[results[i].Site]; ok {
 			r := &results[i]
+			changed = changed || r.Status != CompileError || r.Reason != reason
 			r.Status, r.Reason, r.Tests, r.AllTests, r.Reused, r.KilledBy = CompileError, reason, nil, false, false, ""
 			r.Narrowed, r.Uninfected, r.retried = false, false, nil
 		}
 	}
+	return changed
 }
 
 // sortResults sorts the results by file name and, within a file, by mutant ID (source order).

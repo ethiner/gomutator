@@ -23,7 +23,7 @@ import (
 //     pkgRun.run). A dry run ends before this step.
 //
 // No setting uses steps 2 and 3 yet. The zero value selects everything. Leaving out mutants in any
-// step keeps their entries in the cache (saveSnapshot).
+// step keeps their entries in the cache (snapshotSaver.update).
 type selection struct {
 	changes *diff.Changes   // nil without Config.Since
 	only    map[string]bool // nil without Config.Only

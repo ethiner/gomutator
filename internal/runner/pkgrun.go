@@ -110,7 +110,7 @@ type pkgRun struct {
 // would be reused), and a mutant with no other test to run becomes NoCoverage. If the coverage
 // build or the measurement of s fails, it also adds a warning and does not use s at all. If s is
 // this package, both cases stop with an error. When tests were dropped, the entries do not get the
-// hash of this package (pr.dropped; saveSnapshot).
+// hash of this package (pr.dropped; snapshotSaver.update).
 func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	p, e := pr.p, pr.env
 	results := make([]MutantResult, len(pr.mutants)) // in the order of pr.mutants until some are left out (pickCovered)
