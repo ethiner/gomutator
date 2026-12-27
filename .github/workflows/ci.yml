@@ -34,3 +34,20 @@ jobs:
             tools/staticcheck.sum
       # The same command as in local development. Put new checks in tools/check, not here.
       - run: go run ./tools/check
+
+  # The job above uses the oldest Go that go.mod allows. This one runs the same checks with the
+  # newest release.
+  check-stable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: |
+            go.sum
+            tools/staticcheck.sum
+      - run: go run ./tools/check

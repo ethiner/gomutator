@@ -14,7 +14,7 @@ Fast, diff-driven mutation testing for Go. `gomutator` injects small code mutati
 
 ## Install
 
-Requires **Go 1.27.1** or later.
+Requires **Go 1.26** or later. `gomutator` type-checks your code with the Go release that built it, so build it with a release at least as new as the `go` line of the module you test: a binary built with Go 1.26 rejects a module that says `go 1.27`.
 
 ```bash
 go install github.com/ethiner/gomutator/cmd/gomutator@latest

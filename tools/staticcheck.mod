@@ -1,6 +1,6 @@
 module github.com/ethiner/gomutator
 
-go 1.27.1
+go 1.26.0
 
 tool honnef.co/go/tools/cmd/staticcheck
 
