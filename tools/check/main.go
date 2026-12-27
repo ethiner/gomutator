@@ -5,13 +5,14 @@
 //	go run ./tools/check -lint              # lint only
 //	go run ./tools/check ./internal/runner  # lint, and the tests of the given packages only
 //
-// Lint is gofmt, go vet, and staticcheck. It always covers the whole module, also when only some
-// packages are tested.
+// Lint is gofmt, go vet, and golangci-lint, which is configured in .golangci.yml and includes
+// staticcheck. It always covers the whole module, also when only some packages are tested. Only the
+// files that are built on the current OS are analyzed (gofmt covers all of them); GitHub Actions
+// runs check on each supported OS.
 //
-// The version of staticcheck is pinned in tools/staticcheck.mod, a separate file, so that its
-// dependencies do not become dependencies of gomutator. To change the version, run:
-//
-//	go get -tool -modfile=tools/staticcheck.mod honnef.co/go/tools/cmd/staticcheck@<version>
+// The version of golangci-lint is pinned in .golangci-lint-version. To change the version, edit
+// that file. If the golangci-lint in PATH is not that version, check installs it once into the
+// user cache directory with go install.
 package main
 
 import (
@@ -36,15 +37,33 @@ func main() {
 		os.Exit(2)
 	}
 	// The gofmt of the go command in use, which is not always the one in PATH.
-	goroot, err := exec.Command("go", "env", "GOROOT").Output()
+	goroot, err := goEnv("GOROOT")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "check: go env GOROOT:", err)
+		fmt.Fprintln(os.Stderr, "check:", err)
 		os.Exit(2)
 	}
-	gofmt := filepath.Join(strings.TrimSpace(string(goroot)), "bin", "gofmt")
-	if !run(lintSteps(gofmt), opts.testStep(), os.Stdout) {
+	gofmt := filepath.Join(goroot, "bin", "gofmt")
+	goVersion, err := goEnv("GOVERSION")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "check:", err)
+		os.Exit(2)
+	}
+	linter, err := findLinter(goVersion, os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "check:", err)
+		os.Exit(2)
+	}
+	if !run(lintSteps(gofmt, linter), opts.testStep(), os.Stdout) {
 		os.Exit(1)
 	}
+}
+
+func goEnv(name string) (string, error) {
+	out, err := exec.Command("go", "env", name).Output()
+	if err != nil {
+		return "", fmt.Errorf("go env %s: %w", name, err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 type options struct {
@@ -57,7 +76,7 @@ func parse(args []string, stderr io.Writer) (options, error) {
 	var o options
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.BoolVar(&o.lintOnly, "lint", false, "run only gofmt, go vet, and staticcheck, without the tests")
+	fs.BoolVar(&o.lintOnly, "lint", false, "run only gofmt, go vet, and golangci-lint, without the tests")
 	fs.BoolVar(&o.short, "short", false, "pass -short to go test, which skips the tests that build with the go command")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: go run ./tools/check [-lint | [-short] [packages]]")
@@ -91,11 +110,11 @@ type step struct {
 	outputFails bool
 }
 
-func lintSteps(gofmt string) []step {
+func lintSteps(gofmt, linter string) []step {
 	return []step{
 		{name: "gofmt", args: []string{gofmt, "-l", "."}, outputFails: true},
 		{name: "go vet", args: []string{"go", "vet", "./..."}},
-		{name: "staticcheck", args: []string{"go", "tool", "-modfile=tools/staticcheck.mod", "staticcheck", "./..."}},
+		{name: "golangci-lint", args: []string{linter, "run", "./..."}},
 	}
 }
 

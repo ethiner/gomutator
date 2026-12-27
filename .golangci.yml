@@ -1,0 +1,57 @@
+# Configuration of golangci-lint. "go run ./tools/check" runs it with the version in
+# .golangci-lint-version.
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - durationcheck
+    - errcheck
+    - errorlint
+    - fatcontext
+    - gocritic
+    - govet
+    - ineffassign
+    - misspell
+    - nilerr
+    - staticcheck
+    - unconvert
+    - unparam
+    - unused
+    - usestdlibvars
+  settings:
+    errcheck:
+      exclude-functions:
+        # Treated like the Close and print functions of the std-error-handling preset.
+        - io.WriteString
+        - syscall.CloseHandle
+    errorlint:
+      # Whether an error is wrapped is a choice about the API: %v deliberately hides the cause.
+      errorf: false
+    staticcheck:
+      # The default checks of the staticcheck command, without the quick fixes (QF), which are
+      # suggestions about style.
+      checks: ["all", "-ST1000", "-ST1003", "-ST1016", "-ST1020", "-ST1021", "-ST1022", "-ST1023", "-QF*"]
+  exclusions:
+    presets:
+      # Unchecked errors of Close, Remove, print functions, and the like.
+      - std-error-handling
+    rules:
+      # A failure that matters in a test shows up in what the test checks, and test helpers often
+      # take parameters that only make the call sites readable.
+      - path: _test\.go
+        linters:
+          - errcheck
+          - unparam
+
+formatters:
+  enable:
+    - gofmt
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+run:
+  # Another run, for example in another worktree, waits instead of failing.
+  allow-serial-runners: true

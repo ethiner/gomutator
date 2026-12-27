@@ -223,7 +223,7 @@ For each target package, `gomutator` runs a six-stage pipeline:
 
 ## Development
 
-Run lint (`gofmt`, `go vet`, and pinned `staticcheck` via `tools/staticcheck.mod`) and tests using the same command CI executes:
+Run lint (`gofmt`, `go vet`, and `golangci-lint` with the rules in `.golangci.yml`) and tests using the same command CI executes:
 
 ```bash
 go run ./tools/check                     # lint + all tests
@@ -232,6 +232,7 @@ go run ./tools/check -short              # lint + tests skipping real go builds
 go run ./tools/check ./internal/runner   # lint + tests for specific packages
 ```
 
+- `golangci-lint` is pinned in `.golangci-lint-version`. If the one in `PATH` is another version, the first run builds the pinned one with `go install` and keeps it in the user cache directory, which takes a minute or so.
 - On Windows, pointing `TMP` to an antivirus-excluded directory speeds up `go test ./...`.
 - When running `gomutator` on itself, set `GOMUTATOR_TEST_SLOTS=1` so `internal/runner` tests run serially and do not distort auto-computed timeouts:
   ```bash
