@@ -31,7 +31,8 @@ func TestChooseEntry(t *testing.T) {
 	edited := func(e *cache.CandidateEntry) { e.ScopeHash = "edited" }
 	noInf := func(e *cache.CandidateEntry) { e.NoInfection = true }
 	onlyB := func(e *cache.CandidateEntry) { e.Tests = []string{"TestB"} }
-	all := func(e *cache.CandidateEntry) { e.Tests, e.AllTests = nil, true }
+	all := func(e *cache.CandidateEntry) { e.AllTests = true }
+	byB := func(e *cache.CandidateEntry) { e.KilledBy = "TestB" }
 	rewritten := func(e *cache.CandidateEntry) { e.TestHashes = map[string]string{"TestA": "old", "TestB": "b"} }
 	limit := func(l time.Duration) func(*cache.CandidateEntry) {
 		return func(e *cache.CandidateEntry) { e.Limit, e.DefaultLimit = l, 5*time.Second }
@@ -63,6 +64,10 @@ func TestChooseEntry(t *testing.T) {
 		{name: "Killed and Survived, then Killed", entries: []cache.CandidateEntry{entry(Killed), entry(Survived), entry(Killed)}, want: -1},
 		{name: "Killed and Survived of the seed", entries: []cache.CandidateEntry{entry(Killed, seed), entry(Survived)}, want: -1},
 		{name: "Killed that cannot be used", entries: []cache.CandidateEntry{entry(Killed, rewritten), entry(Survived)}, want: 1},
+		{name: "Killed, then Survived in another mode", entries: []cache.CandidateEntry{entry(Killed), entry(Survived, noInf)}, want: -1},
+		{name: "Survived in another mode, then Killed", entries: []cache.CandidateEntry{entry(Survived, noInf), entry(Killed)}, want: -1},
+		{name: "Survived in both modes", entries: []cache.CandidateEntry{entry(Survived), entry(Survived, noInf)}, want: 0},
+		{name: "Killed, then Survived in another mode with other tests", entries: []cache.CandidateEntry{entry(Killed), entry(Survived, noInf, rewritten)}, want: 0},
 		{name: "Survived of the edited function", entries: []cache.CandidateEntry{entry(Survived, edited), entry(Killed)}, want: 1},
 		{name: "Timeout, then Survived", entries: []cache.CandidateEntry{entry(Timeout, limit(time.Second)), entry(Survived)}, timeout: time.Second, want: 1},
 		{name: "Survived, then Timeout", entries: []cache.CandidateEntry{entry(Survived), entry(Timeout, limit(time.Second))}, timeout: time.Second, want: 1},
@@ -79,12 +84,23 @@ func TestChooseEntry(t *testing.T) {
 		{name: "doubts of several entries", entries: []cache.CandidateEntry{entry(Survived, edited, doubt("TestA")), entry(Survived, doubt("TestB", "TestA"))}, want: -1, doubts: "TestB TestA"},
 		{name: "settled for one of two tests", entries: []cache.CandidateEntry{entry(Survived, edited, doubt("TestA", "TestB")), entry(Survived, edited, onlyB)}, want: -1, doubts: "TestA"},
 		{name: "settled by a run of all tests", entries: []cache.CandidateEntry{entry(Survived, edited, doubt("TestA", "TestB")), entry(Survived, edited, all)}, want: -1},
+		{name: "run of all tests without that of another package", entries: []cache.CandidateEntry{entry(Survived, edited, doubt("ex/a.TestA")), entry(Survived, edited, all)}, want: -1, doubts: "ex/a.TestA"},
+		{name: "settled by the test that detects it", entries: []cache.CandidateEntry{entry(Survived, edited, doubt("TestA")), entry(Killed, edited)}, want: -1},
+		{name: "another test detects it", entries: []cache.CandidateEntry{entry(Survived, edited, doubt("TestA")), entry(Killed, edited, byB)}, want: -1, doubts: "TestA"},
+		{name: "unknown test detects it", entries: []cache.CandidateEntry{entry(Survived, edited, doubt("TestA")), entry(Killed, edited, func(e *cache.CandidateEntry) { e.KilledBy = "" })}, want: -1, doubts: "TestA"},
+		{name: "Timeout settles nothing", entries: []cache.CandidateEntry{entry(Survived, edited, doubt("TestA")), entry(Timeout, edited, limit(time.Second))}, want: -1, doubts: "TestA"},
+		{name: "NoCoverage and CompileError settle nothing", entries: []cache.CandidateEntry{entry(Survived, edited, doubt("TestA")), entry(NoCoverage, edited), entry(CompileError, edited)}, want: -1, doubts: "TestA"},
 		{name: "older than the doubt", entries: []cache.CandidateEntry{entry(Survived, edited), entry(Survived, edited, doubt("TestA"))}, want: -1, doubts: "TestA"},
 		{name: "settled, then doubtful again", entries: []cache.CandidateEntry{entry(Survived, edited, doubt("TestA")), entry(Survived, edited), entry(Survived, edited, doubt("TestB"))}, want: -1, doubts: "TestB"},
 		{name: "entry with another doubt settles nothing", entries: []cache.CandidateEntry{entry(Survived, edited, doubt("TestA")), entry(Survived, edited, doubt("TestB"))}, want: -1, doubts: "TestB TestA"},
 
 		{name: "Survived, Unchecked, then without the test", entries: []cache.CandidateEntry{entry(Survived), entry(Survived, doubt("TestA")), entry(Survived, onlyB)}, want: -1, doubts: "TestA"},
 		{name: "Killed, Unchecked, then without the test", entries: []cache.CandidateEntry{entry(Killed), entry(Survived, doubt("TestA")), entry(Survived, onlyB)}, want: -1, doubts: "TestA"},
+		{name: "Survived, Unchecked, then Timeout with a shorter limit", entries: []cache.CandidateEntry{entry(Survived), entry(Survived, doubt("TestA")), entry(Timeout, limit(time.Second))}, timeout: 8 * time.Second, want: -1, doubts: "TestA"},
+		{name: "Survived, Unchecked, then Killed by a test rewritten since", entries: []cache.CandidateEntry{entry(Survived), entry(Survived, doubt("TestA")), entry(Killed, byB, func(e *cache.CandidateEntry) { e.TestHashes = map[string]string{"TestA": "a", "TestB": "old"} })}, want: -1, doubts: "TestA"},
+		{name: "Unchecked, then Killed by another test", entries: []cache.CandidateEntry{entry(Survived, doubt("TestA")), entry(Killed, byB)}, want: 1},
+		{name: "Unchecked, then Timeout", entries: []cache.CandidateEntry{entry(Survived, doubt("TestA")), entry(Timeout, limit(time.Second))}, timeout: time.Second, want: 1},
+		{name: "Killed by another test, Unchecked, then without the test", entries: []cache.CandidateEntry{entry(Killed, byB), entry(Survived, doubt("TestA")), entry(Survived, onlyB)}, want: -1, doubts: "TestA"},
 		{name: "Survived, Unchecked, then other code", entries: []cache.CandidateEntry{entry(Survived), entry(Survived, doubt("TestA")), entry(Survived, onlyB), entry(Survived, edited)}, want: -1},
 		{name: "Survived, Unchecked, settled, then without the test", entries: []cache.CandidateEntry{entry(Survived), entry(Survived, doubt("TestA")), entry(Survived), entry(Survived, onlyB)}, want: 2},
 		{name: "Unchecked and without the test, newer in the seed", entries: []cache.CandidateEntry{entry(Survived, doubt("TestA")), entry(Survived, onlyB), entry(Survived, seed)}, want: -1, doubts: "TestA"},

@@ -52,6 +52,7 @@ import (
 	"go/token"
 	"io/fs"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -924,9 +925,10 @@ type vRun struct {
 }
 
 // vDoubts returns the tests whose passes with mutant id are still in doubt according to prev: those that an
-// entry with any package hash and any ScopeHash names as Unchecked, unless a newer entry that names none is
-// based on the test. An entry of the seed does not count as newer than one of the store's own directory. This
-// is openDoubts, written once more, so that a mistake in one of the two is noticed.
+// entry with any package hash and any ScopeHash names as Unchecked, unless a newer entry shows that a run has
+// settled what the test does with the mutant: a Survived without doubts that is based on the test, or a Killed
+// by the test. An entry of the seed does not count as newer than one of the store's own directory. This is
+// openDoubts, written once more, so that a mistake in one of the two is noticed (TestVerifyReuseDoubts).
 func vDoubts(prev []cache.FPCandidate, id int) []string {
 	open := map[string]bool{}
 	for _, c := range prev {
@@ -938,8 +940,11 @@ func vDoubts(prev []cache.FPCandidate, id int) []string {
 			settled := false
 			for _, other := range prev {
 				e, ok := other.Mutants[vKey(id)]
-				newer := e.At > doubt.At || e.At == doubt.At && e.Writer > doubt.Writer
-				if ok && newer && len(e.Unchecked) == 0 && (e.AllTests || slices.Contains(e.Tests, t)) && !(e.Seed && !doubt.Seed) {
+				if !ok || e.Compare(doubt) <= 0 || e.Seed && !doubt.Seed {
+					continue
+				}
+				passed := e.Status == "Survived" && len(e.Unchecked) == 0 && slices.Contains(e.Tests, t)
+				if passed || e.Status == "Killed" && e.KilledBy == t {
 					settled = true
 				}
 			}
@@ -2312,6 +2317,42 @@ func TestVerifyReuseAloneStall(t *testing.T) {
 	}
 }
 
+// TestVerifyReuseDoubts compares openDoubts with vDoubts for random entries of one mutant.
+func TestVerifyReuseDoubts(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	pick := func(from ...[]string) []string { return from[r.IntN(len(from))] }
+	open, settled := 0, 0
+	for range 100_000 {
+		var prev []cache.FPCandidate
+		doubts := 0
+		for i := range 2 + r.IntN(3) {
+			e := cache.CandidateEntry{At: r.Int64N(3), Writer: fmt.Sprintf("%08x", i), Seed: r.IntN(3) == 0}
+			e.ScopeHash, e.AllTests = fmt.Sprint(r.IntN(2)), r.IntN(3) == 0
+			e.Tests = pick([]string{vTestB}, []string{vTestA}, []string{vTestB, vTestA})
+			switch e.Status = []string{"Survived", "Survived", "Killed", "Timeout", "NoCoverage", "CompileError"}[r.IntN(6)]; e.Status {
+			case "Survived":
+				e.Unchecked = pick(nil, []string{vTestA}, []string{vTestB, vTestA})
+				doubts += len(e.Unchecked)
+			case "Killed":
+				e.KilledBy = []string{vTestA, vTestB, ""}[r.IntN(3)]
+			}
+			prev = append(prev, cache.FPCandidate{FP: e.Writer, Mutants: map[string]cache.CandidateEntry{vKey(0): e}})
+		}
+		got, want := openDoubts(entriesOf(prev, vKey(0))), vDoubts(prev, 0)
+		if !vSameSet(got, want) {
+			t.Fatalf("openDoubts is %q, vDoubts is %q, for %+v", got, want, prev)
+		}
+		if len(want) > 0 {
+			open++
+		} else if doubts > 0 {
+			settled++
+		}
+	}
+	if open == 0 || settled == 0 {
+		t.Errorf("%d times open doubts, %d times all settled", open, settled)
+	}
+}
+
 func TestVerifyReuse(t *testing.T) {
 	h := newVHarness(t)
 	for _, sc := range []struct {
@@ -2933,7 +2974,7 @@ func verifyCandidates(t *testing.T, h *vHarness) {
 // verifyDisagree checks a run that finds the results of two others, which knew nothing of each other, for the
 // same F0 and the same tests, but with another function of B rewritten, which changes the result of a test.
 // If M0 is Killed according to one and Survived according to the other one, the run must evaluate it, and its
-// own ledger alone must back the verdict. In all other cases, it must reuse the newest result that is valid
+// own ledger alone must back the verdict, also if only one of them selected by infection. In all other cases, it must reuse the newest result that is valid
 // with its limit: if both say the same, if one is Timeout because of a short --timeout, and if both have the
 // same package hash.
 func verifyDisagree(t *testing.T, h *vHarness) {
@@ -3003,6 +3044,19 @@ func verifyDisagree(t *testing.T, h *vHarness) {
 			}
 		}
 	}
+	// The run for which M0 survives does not select by infection, so its entry is not used in the other mode. It
+	// counts all the same. With TestB not infected, the other one's is Narrowed, which --no-infection does not use.
+	for _, inf0B := range []string{"", "no"} {
+		world := func(bver int, out0A string) vWorld {
+			return vWorld{bver: bver, out0B: "pass", inf0B: inf0B, out0A: out0A, out1A: "pass"}
+		}
+		for _, o3 := range passFail() {
+			for _, c3 := range []vConfig{full, noInf} {
+				add(world(0, "fail"), world(2, "pass"), full, noInf, world(3, o3), c3)
+				add(world(2, "pass"), world(0, "fail"), noInf, full, world(3, o3), c3)
+			}
+		}
+	}
 	slow := func(bver int) vWorld { return vWorld{bver: bver, out0B: "slow", out0A: "pass", out1A: "pass"} }
 	for _, c3 := range []vConfig{short, {}} {
 		add(slow(0), slow(2), short, vConfig{}, slow(3), c3)
@@ -3028,6 +3082,10 @@ func verifyDisagree(t *testing.T, h *vHarness) {
 //     own directory, whether F0 was rewritten since or not. Once a run has settled it there, it is gone.
 //   - other tests: a run in between, for which TestA does not cover M0, does not hide the doubt from a later
 //     one for which it does again.
+//   - other test: a newer Killed by TestB, for which TestA was not run, is reused, but does not settle the doubt.
+//     It is still there when TestB was rewritten and does not detect M0 any more.
+//   - time limit: the same goes for a newer Timeout of TestB. A run with a longer limit does not use the result
+//     from before the doubt.
 //   - not covered: M0 is evaluated even if TestA does not cover it now. There is no doubt to take over then.
 func verifyUncheckedSuppress(t *testing.T, h *vHarness) {
 	over := vConfig{cross: true, all: true, short: true, over: true}
@@ -3060,6 +3118,72 @@ func verifyUncheckedSuppress(t *testing.T, h *vHarness) {
 	for _, noInf := range both {
 		over, timely := over, timely
 		over.noInf, timely.noInf = noInf, noInf
+		seqs = append(seqs, func(q *vSequence) error { // other test
+			r1, err := doubtful(q, over)
+			if err != nil {
+				return err
+			}
+			w2 := at(flips, 2, 0)
+			w2.out0B = "fail"
+			r2, err := q.run("TestB detects M0 because of the environment, run", w2, timely, r1.cache, nil)
+			if err != nil {
+				return err
+			}
+			q.expectEvaluated()
+			if by := r2.results[0].KilledBy; by != vTestB {
+				q.fail("sequence is as intended", fmt.Sprintf("M0 is killed by %q, not by TestB", by))
+			}
+			w3 := w2
+			w3.bver = 3
+			r3, err := q.run("rewrite another function of B, run", w3, timely, r2.cache, nil)
+			if err != nil {
+				return err
+			}
+			q.expectReused(r2)
+			w4 := at(flips, 3, 0)
+			w4.tvTestB = 1
+			r4, err := q.run("rewrite TestB, which does not detect M0 any more, run", w4, timely, r3.cache, nil)
+			if err != nil {
+				return err
+			}
+			q.expectEvaluated()
+			q.expectDoubts(vTestA)
+			if r4.results[0].Status != Killed {
+				q.fail("a doubt is settled", fmt.Sprintf("M0 %s, but TestA detects it", r4.results[0].Status))
+			}
+			return nil
+		}, func(q *vSequence) error { // time limit
+			r1, err := q.run("run without a cache", at(calm("pass"), 2, 0), timely, nil, nil)
+			if err != nil {
+				return err
+			}
+			r2, err := doubtful(q, over)
+			if err != nil {
+				return err
+			}
+			w3 := at(flips, 3, 0)
+			w3.out0B = "slow"
+			r3, err := q.run("TestB is slow because of the environment, run with the results of both", w3, timely, unionOf(r1, r2), nil)
+			if err != nil {
+				return err
+			}
+			q.expectEvaluated()
+			if st := r3.results[0].Status; st != Timeout {
+				q.fail("sequence is as intended", fmt.Sprintf("M0 %s, not Timeout", st))
+			}
+			long := timely
+			long.short = false
+			r4, err := q.run("run with the default limit", at(flips, 3, 0), long, r3.cache, nil)
+			if err != nil {
+				return err
+			}
+			q.expectEvaluated()
+			q.expectDoubts(vTestA)
+			if r4.results[0].Status != Killed {
+				q.fail("a doubt is settled", fmt.Sprintf("M0 %s, but TestA detects it", r4.results[0].Status))
+			}
+			return nil
+		})
 		for _, old := range passFail() {
 			for _, bver := range []int{0, 2} {
 				for _, x := range []struct {
