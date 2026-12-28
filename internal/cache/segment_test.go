@@ -177,7 +177,7 @@ func TestSegmentStore(t *testing.T) {
 	if got := s.Current("p", fpA).Warnings; !slices.Equal(got, []string{"new"}) {
 		t.Errorf("warnings %q", got)
 	}
-	segs, _ := s.load("p", func(files []segmentFile, read readFunc) []loadedSegment { return chooseFP(files, fpA, read) })
+	segs, _, _, _ := s.load("p", func(files []segmentFile, read readFunc) []loadedSegment { return chooseFP(files, fpA, read) })
 	if len(segs) != 2 || len(segs[0].seg.Mutants) != 1 {
 		t.Errorf("the partial update has more than its own entry: %+v", segs)
 	}
@@ -321,7 +321,7 @@ func TestSegmentInvalid(t *testing.T) {
 				mustSave(t, s, Update{PkgPath: "p", Fingerprint: fpB, Whole: true, Entries: map[string]Entry{"m": killed(fpB, "invalid"), "n": killed(fpB, "invalid")}})
 			}
 			s := c.open(dir, "", "3")
-			for _, f := range s.list("p") {
+			for _, f := range listed(t, s) {
 				if f.fp == fpA {
 					continue
 				}
@@ -435,7 +435,7 @@ func TestSegmentStage2Baseline(t *testing.T) {
 	s := c.open(dir, "", "2")
 	damage := func(i int) {
 		t.Helper()
-		for _, f := range s.list("p") {
+		for _, f := range listed(t, s) {
 			if f.fp == hash(i) {
 				if err := os.WriteFile(f.path, []byte("broken"), 0o644); err != nil {
 					t.Fatal(err)
@@ -475,7 +475,7 @@ func TestSegmentFileLimit(t *testing.T) {
 
 	// Spaces after the JSON value do not matter, so the segment is valid apart from its size.
 	const limit, expanded = 64 << 10, 64 << 20
-	f := s.list("p")[0]
+	f := listed(t, s)[0]
 	file, err := os.Open(f.path)
 	if err != nil {
 		t.Fatal(err)
@@ -608,7 +608,7 @@ func TestSegmentSeed(t *testing.T) {
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Errorf("the missing seed: %v", err)
 	}
-	for _, f := range c.open(dir, dir, "2").list("p") {
+	for _, f := range listed(t, c.open(dir, dir, "2")) {
 		if f.seed {
 			t.Errorf("%s is from the seed", f.path)
 		}
@@ -779,7 +779,7 @@ func TestSegmentVanishes(t *testing.T) {
 	c.save(t, dir, "1", one(fpA, killed(fpA, "T1")))
 	s := c.open(dir, "", "2")
 	calls := 0
-	segs, files := s.load("p", func(files []segmentFile, read readFunc) []loadedSegment {
+	segs, files, _, complete := s.load("p", func(files []segmentFile, read readFunc) []loadedSegment {
 		if calls++; calls == 1 {
 			c.save(t, dir, "3", one(fpA, killed(fpA, "T2")))
 			if err := os.Remove(files[0].path); err != nil {
@@ -788,23 +788,41 @@ func TestSegmentVanishes(t *testing.T) {
 		}
 		return chooseFP(files, fpA, read)
 	})
-	if calls != 2 || len(files) != 1 {
+	if calls != 2 || len(files) != 1 || !complete {
 		t.Errorf("listed %d times, at last %+v", calls, files)
 	}
 	expectEntries(t, "after the replacement", mergePackage(segs, fpA), map[string]Entry{"m": killed(fpA, "T2")})
 
-	// It gives up if that keeps happening.
+	// It finds the last one if that goes on for some time, and gives up, without a part of the results, if it
+	// never ends.
 	calls = 0
-	segs, files = s.load("p", func(files []segmentFile, read readFunc) []loadedSegment {
+	replace := func(files []segmentFile) {
+		t.Helper()
 		calls++
-		c.save(t, dir, "3", one(fpA, killed(fpA, "T2")))
+		c.save(t, dir, "3", one(fpA, killed(fpA, fmt.Sprint("T", calls))))
 		for _, f := range files {
 			os.Remove(f.path)
 		}
+	}
+	segs, _, _, complete = s.load("p", func(files []segmentFile, read readFunc) []loadedSegment {
+		if calls < 20 {
+			replace(files)
+		}
 		return chooseFP(files, fpA, read)
 	})
-	if calls != maxPasses || len(segs) != 0 || len(files) != 0 {
-		t.Errorf("listed %d times, segments %+v, files %+v", calls, segs, files)
+	if !complete {
+		t.Error("it gave up")
+	}
+	expectEntries(t, "after 20 replacements", mergePackage(segs, fpA), map[string]Entry{"m": killed(fpA, "T20")})
+	s.loadLimit = 10 * time.Millisecond
+	c.save(t, dir, "4", Update{PkgPath: "p", Fingerprint: fpA, Entries: map[string]Entry{"other": killed(fpA, "T1")}})
+	segs, _, _, complete = s.load("p", func(files []segmentFile, read readFunc) []loadedSegment {
+		segs := chooseFP(files, fpA, read)
+		replace(files)
+		return append(segs, chooseFP([]segmentFile{{path: filepath.Join(dir, fmt.Sprint(calls))}}, "", read)...)
+	})
+	if len(segs) != 0 || complete {
+		t.Errorf("listed %d times, segments %+v, complete %v", calls, segs, complete)
 	}
 }
 

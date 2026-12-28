@@ -33,6 +33,7 @@ import (
 //		<package hash>.<time>.<writer>.full.seg  // an update of the whole package (Update.Whole)
 //		<package hash>.<time>.<writer>.part.seg  // any other update
 //		<package hash>.<day>.use                 // empty: the results were used on that day (Reused)
+//		<time>.<seconds>.cut                     // empty: older entries were removed at that time (cutFile)
 //		<seconds>.<random number>.tmp            // being written since that time; never read
 //	<root>/v<FormatVersion>/gc.<day>             // empty: there was a daily Prune on that day (Save)
 //
@@ -52,7 +53,8 @@ import (
 //
 // The seed is not tidied up either: its files are neither counted nor deleted.
 //
-// A segment that cannot be read counts as missing, and is not an error.
+// A segment that cannot be read counts as missing, and is not an error. If one is in use by another program for
+// a long time, there are no results of the package at all (load).
 type SegmentStore struct {
 	dir, seedDir, env string
 	now               func() time.Time
@@ -63,6 +65,7 @@ type SegmentStore struct {
 	limits            Limits
 	compactAt         int           // see compactThreshold
 	dailyLimit        time.Duration // see dailyLimit
+	loadLimit         time.Duration // see loadLimit
 	// seen holds the paths of the segments that the caller knows about: what the lookups returned takes
 	// them into account, or this store wrote them. Save looks for Unchecked entries in all others.
 	seen map[string]bool
@@ -83,11 +86,12 @@ const (
 	maxSingleSegmentBytes = 256 << 20
 	// useDays is for how many days a segment or a mark of Reused shows that results are in use.
 	useDays = 3
-	// maxPasses is how often load lists the segments if some of them are always gone by the time it opens
-	// them.
-	maxPasses = 10
+	// loadLimit is for how long load goes on if it cannot open a segment. If others keep being gone by the
+	// time it opens them, it goes on for up to maxLoads times as long.
+	loadLimit = 2 * time.Second
+	maxLoads  = 10
 	// renameLimit and openLimit are how long to retry while another program, such as a virus scanner,
-	// has the file open (transient).
+	// has the file open (transient). It is longer where a result would be lost.
 	renameLimit = 2 * time.Second
 	openLimit   = 250 * time.Millisecond
 
@@ -169,6 +173,7 @@ func OpenSegments(dir, seedDir, env string) *SegmentStore {
 		limits:       limits,
 		compactAt:    compactThreshold,
 		dailyLimit:   dailyLimit,
+		loadLimit:    loadLimit,
 		seen:         map[string]bool{},
 	}
 }
@@ -182,7 +187,7 @@ func newWriter() string {
 
 // Current implements Store. It merges all segments with the package hash fp.
 func (s *SegmentStore) Current(pkgPath, fp string) *Package {
-	segs, _ := s.load(pkgPath, func(files []segmentFile, read readFunc) []loadedSegment {
+	segs, _, _, _ := s.load(pkgPath, func(files []segmentFile, read readFunc) []loadedSegment {
 		return chooseFP(files, fp, read)
 	})
 	for _, l := range segs {
@@ -209,11 +214,13 @@ func (s *SegmentStore) Candidates(pkgPath, fp string) []FPCandidate {
 // loadStage2 reads the segments for stage 2. The caller then knows about all segments that exist: those
 // that were left out are too old to matter.
 func (s *SegmentStore) loadStage2(pkgPath, fp string) []loadedSegment {
-	segs, files := s.load(pkgPath, func(files []segmentFile, read readFunc) []loadedSegment {
+	segs, files, _, complete := s.load(pkgPath, func(files []segmentFile, read readFunc) []loadedSegment {
 		return chooseStage2(files, fp, s.maxBytes, read)
 	})
 	for _, f := range files {
-		s.seen[f.path] = true
+		if complete {
+			s.seen[f.path] = true
+		}
 	}
 	return segs
 }
@@ -248,11 +255,11 @@ func (s *SegmentStore) Reused(pkgPath, fp string) {
 // has doubts about some of the tests that passed (Entry.Unchecked). As the newer entry, it would hide
 // them. So Save looks at the segments that the caller has not seen, and adds these tests to the
 // Unchecked of the new entry, except for those in Update.QuietTests. If nothing of the package was looked
-// up, as with --no-cache, those are all segments. Two runs that save at the very same moment can still
-// miss each other.
+// up, as with --no-cache, those are all segments. If it cannot find out, there is a doubt about all tests, so
+// that the entry is not used. Two runs that save at the very same moment can still miss each other.
 //
 // After each update, Save combines the segments with its package hash if there are many (compact), and removes
-// the package hashes of the package that were not used for the longest time if there are more than maxHashes.
+// the package hashes of the package that were saved the longest time ago if there are more than maxHashes.
 // Without updates, which means that the run is over, the first call of the day in any process applies the
 // limits to the whole directory (Prune). It is not done earlier, because it could remove results that the run
 // is about to use. Save does not report errors of any of this, because the results are saved.
@@ -272,9 +279,9 @@ func (s *SegmentStore) save(u Update) error {
 	if !isHex(u.Fingerprint) {
 		return fmt.Errorf("could not save the results of %s: invalid package hash %q", u.PkgPath, u.Fingerprint)
 	}
-	doubts, newest := s.unseenDoubts(u)
-	// Go past the newest segment, so that this one wins and has a new name even if the clock stands still
-	// or was set back, or if that of another machine is ahead.
+	doubts, newest, complete := s.unseenDoubts(u)
+	// Go past the newest segment and what was removed, so that this one wins and has a new name even if the
+	// clock stands still or was set back, or if that of another machine is ahead.
 	at := max(s.now().UnixNano(), s.last+1, newest+1)
 	seg := segment{
 		Format:   FormatVersion,
@@ -289,7 +296,11 @@ func (s *SegmentStore) save(u Update) error {
 	}
 	for key, e := range u.Entries {
 		if cleanSurvived(e) {
-			e.Unchecked = carriedOver(e, doubts[mutantScope{key, e.ScopeHash}], u.QuietTests[key])
+			tests := doubts[mutantScope{key, e.ScopeHash}]
+			if !complete {
+				tests = e.Tests
+			}
+			e.Unchecked = carriedOver(e, tests, u.QuietTests[key])
 		}
 		seg.Mutants[key] = storedEntry{Entry: e, At: at}
 	}
@@ -299,7 +310,7 @@ func (s *SegmentStore) save(u Update) error {
 	}
 	dir := s.packageDir(s.dir, u.PkgPath)
 	path := filepath.Join(dir, segmentName(u.Fingerprint, at, s.writer, u.Whole))
-	err = retry(openLimit, dirRemoved, func() error {
+	err = retry(renameLimit, dirRemoved, func() error {
 		if err := s.makeDir(dir); err != nil {
 			return err
 		}
@@ -318,14 +329,15 @@ func (s *SegmentStore) save(u Update) error {
 type mutantScope struct{ key, scope string }
 
 // unseenDoubts returns the Unchecked tests in the segments of the package of u that the caller has not
-// seen, if u has entries for which they matter. newest is the time of the newest segment, or 0. The
-// segments stay unseen, because the caller does not learn about them.
-func (s *SegmentStore) unseenDoubts(u Update) (doubts map[mutantScope][]string, newest int64) {
+// seen, if u has entries for which they matter. newest is the time of the newest segment, or that up to which
+// entries were removed if there is none. The segments stay unseen, because the caller does not learn about
+// them. complete is false if some of them could not be read (load).
+func (s *SegmentStore) unseenDoubts(u Update) (doubts map[mutantScope][]string, newest int64, complete bool) {
 	needed := false
 	for _, e := range u.Entries {
 		needed = needed || cleanSurvived(e)
 	}
-	segs, files := s.load(u.PkgPath, func(files []segmentFile, read readFunc) []loadedSegment {
+	segs, files, newest, complete := s.load(u.PkgPath, func(files []segmentFile, read readFunc) []loadedSegment {
 		var out []loadedSegment
 		for _, f := range files {
 			if needed && !s.seen[f.path] {
@@ -352,7 +364,7 @@ func (s *SegmentStore) unseenDoubts(u Update) (doubts map[mutantScope][]string, 
 			doubts[ms] = append(doubts[ms], tests...)
 		}
 	}
-	return doubts, newest
+	return doubts, newest, complete
 }
 
 // cleanSurvived reports whether e is a Survived that can be reused as far as Unchecked is concerned.
@@ -560,30 +572,78 @@ func chooseStage2(files []segmentFile, fp string, maxBytes int64, read readFunc)
 }
 
 // load lists the segments of the package pkgPath, the newest first, and lets choose read some of them. It
-// returns those and the list, without the files that could not be opened.
+// returns those and the list, without the files that cannot be read. cutAt is the time up to which entries do
+// not count (cutFile), which the segments no longer have.
 //
-// If a file cannot be opened, another process may have just deleted it after combining it with others into
-// a new one (compact). So load lists the files and calls choose once more, this time also waiting for files
-// that are in use. If files are gone again, it goes on with that, up to maxPasses times in all.
-func (s *SegmentStore) load(pkgPath string, choose func([]segmentFile, readFunc) []loadedSegment) ([]loadedSegment, []segmentFile) {
+// If a file cannot be opened, another process may have deleted it after combining it with others into a new one
+// (compact), or be about to: on Windows, that looks like a file that is in use. The new one was there before,
+// so listing the files again finds it. load does that and calls choose again until all files that cannot be
+// opened were already like that before it listed them. If one of them is still in use or gone then, it goes on
+// for a while (loadLimit).
+//
+// complete is false if that did not help. Then there is only the list and no results. A part of them would not
+// do, because what is missing could be the doubt about an entry (Entry.Unchecked), or the newer entry that
+// contradicts it.
+func (s *SegmentStore) load(pkgPath string, choose func([]segmentFile, readFunc) []loadedSegment) (segs []loadedSegment, files []segmentFile, cutAt int64, complete bool) {
+	start := time.Now()
+	progress := start
 	wait := time.Duration(0)
-	for pass := 1; ; pass++ {
-		files := s.list(pkgPath)
-		missing, gone := map[string]bool{}, false
+	loaded := map[string]loadedSegment{} // a segment never changes, so it is only read once
+	failed := map[string]bool{}
+	for {
+		files, cutAt, err := s.list(pkgPath)
+		missing := map[string]bool{}
+		news, busy := false, false
+		failure := func(path string, err error) {
+			news = news || !failed[path]
+			busy = busy || transient(err) || errors.Is(err, fs.ErrNotExist)
+			failed[path], missing[path] = true, true
+		}
+		if err != nil {
+			failure("", err)
+		}
 		segs := choose(files, func(f segmentFile, limit int64) (loadedSegment, error) {
-			file, err := openFile(f.path, wait)
-			if err != nil {
-				missing[f.path] = true
-				gone = gone || errors.Is(err, fs.ErrNotExist)
-				return loadedSegment{}, err
+			l, ok := loaded[f.path]
+			if !ok {
+				file, err := openFile(f.path, wait)
+				if err != nil {
+					failure(f.path, err)
+					return loadedSegment{}, err
+				}
+				l, err = s.decode(file, f, pkgPath, limit)
+				file.Close()
+				if err != nil {
+					return loadedSegment{}, err
+				}
+				loaded[f.path] = l
+			} else if limit >= 0 && l.size > limit {
+				return loadedSegment{}, errTooLarge
 			}
-			defer file.Close()
-			return s.decode(file, f, pkgPath, limit)
+			l.seg.drop(cutAt)
+			return l, nil
 		})
-		if len(missing) == 0 || pass > 1 && !gone || pass == maxPasses {
-			return segs, slices.DeleteFunc(files, func(f segmentFile) bool { return missing[f.path] })
+		if len(missing) == 0 || !news && !busy {
+			return segs, slices.DeleteFunc(files, func(f segmentFile) bool { return missing[f.path] }), cutAt, true
+		}
+		now := time.Now()
+		if news {
+			progress = now
+		}
+		if now.Sub(progress) > s.loadLimit || now.Sub(start) > maxLoads*s.loadLimit {
+			return nil, files, cutAt, false
 		}
 		wait = openLimit
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// drop removes the entries up to the time cutAt.
+func (seg *segment) drop(cutAt int64) {
+	for key, e := range seg.Mutants {
+		if e.At <= cutAt {
+			delete(seg.Mutants, key)
+			delete(seg.Doubts, key)
+		}
 	}
 }
 
@@ -597,23 +657,32 @@ func openFile(path string, limit time.Duration) (file *os.File, err error) {
 	return file, err
 }
 
-// list returns the segments of the package pkgPath in both directories, the newest first. A segment that is
-// in both, because one is a copy of the other, is only listed as one of the store's own.
+// list returns the segments of the package pkgPath in both directories, the newest first, and the time up to
+// which entries do not count (cutFile). It leaves out segments that have no others. This time is the same for
+// both directories, because an old entry in one of them is no better if the one that spoke against it was in
+// the other. A segment that is in both, because one is a copy of the other, is only listed as one of the
+// store's own.
 //
 // It reads each directory twice. If other segments are replaced by a new one (compact) while a directory is
 // being read, the new one can be missing because its place was read before it was there, and the others because
 // theirs was read after they were gone. The second time, the new one is there. If it is the second time that
-// this happens, the others are known from the first, and load notices that they are gone.
-func (s *SegmentStore) list(pkgPath string) []segmentFile {
-	var out []segmentFile
+// this happens, the others are known from the first, and load notices that they are gone. The same goes for a
+// cutFile and the segments that are deleted because of it.
+func (s *SegmentStore) list(pkgPath string) (out []segmentFile, cutAt int64, err error) {
 	names := map[string]bool{}
 	for _, root := range []string{s.dir, s.dir, s.seedDir, s.seedDir} {
 		if root == "" {
 			continue
 		}
 		dir := s.packageDir(root, pkgPath)
-		entries, _ := os.ReadDir(dir)
+		entries, dirErr := readDir(dir)
+		if dirErr != nil {
+			err = dirErr
+		}
 		for _, e := range entries {
+			if c, ok := parseCutName(e.Name()); ok {
+				cutAt = max(cutAt, c.at)
+			}
 			f, ok := parseSegmentName(e.Name())
 			if !ok || names[e.Name()] {
 				continue
@@ -623,8 +692,9 @@ func (s *SegmentStore) list(pkgPath string) []segmentFile {
 			out = append(out, f)
 		}
 	}
+	out = slices.DeleteFunc(out, func(f segmentFile) bool { return f.at <= cutAt })
 	slices.SortFunc(out, newestFirst)
-	return out
+	return out, cutAt, err
 }
 
 func newestFirst(a, b segmentFile) int {
@@ -722,9 +792,11 @@ func createFile(path string, data []byte, now time.Time, sync bool) error {
 }
 
 // dirRemoved reports whether err can mean that another process removed a directory before there was anything in
-// it (Prune). os.MkdirAll returns fs.ErrExist if the directory was there at first, but not any more when it
-// looks at what is in the way.
-func dirRemoved(err error) bool { return errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist) }
+// it (Prune), or is about to, which is transient. os.MkdirAll returns fs.ErrExist if the directory was there at
+// first, but not any more when it looks at what is in the way.
+func dirRemoved(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist) || transient(err)
+}
 
 // retryTransient is retry for errors that are transient.
 func retryTransient(limit time.Duration, op func() error) error { return retry(limit, transient, op) }

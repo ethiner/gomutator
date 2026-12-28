@@ -5,7 +5,8 @@
 // internal/runner uses, writes each update to a file of its own and merges them when reading, so that
 // several processes can share a directory. It keeps the results for several states of a package side by
 // side, combines files as their number grows, and removes results that were not used for a long time
-// (Limits, SegmentStore.Prune).
+// (Limits, SegmentStore.Prune). Within a package, it only removes the oldest ones, so that no result is used
+// again because a newer one that spoke against it is gone.
 //
 // The decision has two stages (the caller is internal/runner).
 //

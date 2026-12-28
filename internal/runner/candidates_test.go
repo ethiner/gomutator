@@ -150,6 +150,46 @@ func TestChooseEntry(t *testing.T) {
 	}
 }
 
+// TestChooseEntryAfterRemoval checks that an old Survived is not used again when the store removes package
+// hashes because there are too many, although a newer result of another mutant has the same hash as the old one,
+// and the entry that keeps it from being used does not.
+func TestChooseEntryAfterRemoval(t *testing.T) {
+	hashes := map[string]string{"TestA": "a"}
+	plan := cache.Plan{ScopeHash: "now", Tests: []string{"TestA"}, Alone: []string{"TestA"}, TestHashes: hashes}
+	entry := func(st Status) cache.Entry {
+		return cache.Entry{ScopeHash: "now", Status: st.String(), Tests: []string{"TestA"}, TestHashes: hashes}
+	}
+	unchecked, killed := entry(Survived), entry(Killed)
+	unchecked.Unchecked, killed.KilledBy = []string{"TestA"}, "TestA"
+	for name, guard := range map[string]cache.Entry{"Unchecked": unchecked, "Killed": killed} {
+		dir := t.TempDir()
+		save := func(fp string, whole bool, key string, e cache.Entry) {
+			t.Helper()
+			e.Fingerprint = fp
+			if err := cache.OpenSegments(dir, "", "env").Save(cache.Update{PkgPath: "p", Fingerprint: fp, Whole: whole, Entries: map[string]cache.Entry{key: e}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		used := func() bool {
+			_, ok := chooseEntry(entriesOf(cache.OpenSegments(dir, "", "env").Candidates("p", "cc"), "m"), plan, false)
+			return ok
+		}
+		save("aa", true, "m", entry(Survived))
+		if !used() {
+			t.Errorf("%s: a single Survived is not used", name)
+		}
+		save("bb", true, "m", guard)
+		save("aa", false, "other", killed)
+		for i := range 40 {
+			if used() {
+				t.Errorf("%s: the old Survived is used after %d more package hashes", name, i)
+				break
+			}
+			save(fmt.Sprintf("%04x", i), false, "other", killed)
+		}
+	}
+}
+
 const candPkg = "example.com/cand"
 
 var candModule = map[string]string{

@@ -36,6 +36,16 @@ func put(t *testing.T, dir string, at time.Time, writer, fp string, whole bool, 
 	}
 }
 
+// listed returns the segments of the package p that s finds, the newest first.
+func listed(t *testing.T, s *SegmentStore) []segmentFile {
+	t.Helper()
+	files, _, err := s.list("p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
 // compactNow combines the segments of the package p with the hash fp in the directory of s, however few
 // there are, and returns how many.
 func compactNow(t *testing.T, s *SegmentStore, fp string) int {
@@ -43,8 +53,11 @@ func compactNow(t *testing.T, s *SegmentStore, fp string) int {
 	old := s.compactAt
 	defer func() { s.compactAt = old }()
 	s.compactAt = 1
-	hashes, _ := readPackage(s.packageDir(s.dir, "p"))
-	for _, h := range hashes {
+	p, err := readPackage(s.packageDir(s.dir, "p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range p.hashes {
 		if h.fp == fp {
 			n, _, err := s.compact(h, "p")
 			if err != nil {
@@ -215,7 +228,7 @@ func TestCompactLeaves(t *testing.T) {
 		"control": {last: killed(fpA, "T1")},
 		"too large": {last: killed(fpA, "T1"), prepare: func(t *testing.T, s *SegmentStore) {
 			var largest int64
-			for _, f := range s.list("p") {
+			for _, f := range listed(t, s) {
 				file, err := os.Open(f.path)
 				if err != nil {
 					t.Fatal(err)
@@ -230,7 +243,7 @@ func TestCompactLeaves(t *testing.T) {
 			s.maxFileBytes = largest
 		}},
 		"unreadable": {last: killed(fpA, "T1"), prepare: func(t *testing.T, s *SegmentStore) {
-			if err := os.WriteFile(s.list("p")[1].path, []byte("broken"), 0o644); err != nil {
+			if err := os.WriteFile(listed(t, s)[1].path, []byte("broken"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}},

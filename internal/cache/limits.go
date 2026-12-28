@@ -23,7 +23,7 @@ const day = 24 * time.Hour
 type Limits struct {
 	// TTL is for how long the results with a package hash are kept after they were last used. 0 means
 	// forever. Uses are recorded only every few days (useDays), so with a shorter TTL, results that are
-	// in use can be removed too.
+	// in use can be removed too. Results that are newer than others of the package stay as long as those.
 	TTL time.Duration
 	// MaxBytes is the size that all files together may have. 0 means that there is no limit.
 	MaxBytes int64

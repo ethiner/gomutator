@@ -12,7 +12,7 @@ const compactThreshold = 5
 // compact combines the segments of h, which are in the store's own directory, into a new one and deletes
 // them, if there are still enough of them that can be read. An empty pkgPath stands for the package that the
 // directory belongs to. It returns the number of segments that were combined and how many bytes are gained,
-// and updates h.
+// which is negative if they cannot be deleted, and updates h.
 //
 // Whatever is looked up afterwards is the same as before (combine). Other processes can go on reading and
 // writing: the new segment is complete before the first of the old ones is deleted, a reader that misses
@@ -24,6 +24,7 @@ const compactThreshold = 5
 func (s *SegmentStore) compact(h *hashFiles, pkgPath string) (merged int, freed int64, err error) {
 	var in []loadedSegment
 	for _, f := range h.segs {
+		f := f.segmentFile
 		file, err := openFile(f.path, openLimit)
 		if err != nil {
 			continue
@@ -31,6 +32,7 @@ func (s *SegmentStore) compact(h *hashFiles, pkgPath string) (merged int, freed 
 		l, err := s.decode(file, f, pkgPath, -1)
 		file.Close()
 		if err == nil {
+			l.seg.drop(h.cutAt)
 			in, pkgPath = append(in, l), l.seg.Pkg
 		}
 	}
@@ -58,16 +60,12 @@ func (s *SegmentStore) compact(h *hashFiles, pkgPath string) (merged int, freed 
 	}
 	freed = -int64(len(data))
 	for _, l := range in {
-		if l.file.path == f.path {
-			continue // the random writers are the same
-		}
 		if n, err := remove(l.file.path); err == nil {
 			freed += n
-			h.segs = slices.DeleteFunc(h.segs, func(old segmentFile) bool { return old.path == l.file.path })
+			h.segs = slices.DeleteFunc(h.segs, func(old storedSegment) bool { return old.path == l.file.path })
 		}
 	}
-	h.segs = append(h.segs, f)
-	h.size -= freed
+	h.segs = append(h.segs, storedSegment{f, int64(len(data))})
 	return len(in), freed, nil
 }
 
@@ -99,6 +97,10 @@ func combine(segs []loadedSegment) (out *segment, ok bool) {
 		Warnings: newest.seg.Warnings,
 		Mutants:  map[string]storedEntry{},
 		Doubts:   map[string][]string{},
+	}
+	// The time is that of one of segs, so the name would be too if the writer was the same.
+	for slices.ContainsFunc(segs, func(l loadedSegment) bool { return l.file.writer == out.Writer }) {
+		out.Writer = newWriter()
 	}
 	for key, e := range mergeEntries(segs) {
 		out.Mutants[key] = storedEntry{Entry: e.Entry, At: e.At, Writer: e.Writer}

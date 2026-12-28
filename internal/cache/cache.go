@@ -34,6 +34,10 @@ import (
 // stopped making every mutant of its package run all tests together, and Together became a list.
 // Version 11 is when EnvKey stopped hashing file paths and the value of GOWORK (also a path), so that
 // it is the same for every checkout with the same contents.
+//
+// Prune works on the results of all environments, so it also combines and removes those of other versions of
+// gomutator with the same FormatVersion. A new field of a segment or an entry, even an optional one, and a new
+// kind of file therefore need a new version: the version of gomutator that the results are of would not know it.
 const FormatVersion = 11
 
 // EnvDir is the environment variable that sets the cache directory. The CLI reads it, and

@@ -47,9 +47,9 @@ func scrambleTimes(t *testing.T, dir string) {
 
 // hashesOf returns the package hashes of the package pkgPath that have segments in dir.
 func hashesOf(s *SegmentStore, dir, pkgPath string) []string {
-	hashes, _ := readPackage(s.packageDir(dir, pkgPath))
+	p, _ := readPackage(s.packageDir(dir, pkgPath))
 	var out []string
-	for _, h := range hashes {
+	for _, h := range p.hashes {
 		if len(h.segs) > 0 {
 			out = append(out, h.fp)
 		}
@@ -69,9 +69,9 @@ func paths(t *testing.T, dir string) []string {
 	return out
 }
 
-// TestSaveMaxHashes checks that Save keeps the results for a limited number of package hashes, that a mark
-// of Reused counts as a use, that the hash that was just saved stays in any case, and that neither the
-// seed nor other packages matter.
+// TestSaveMaxHashes checks that Save keeps the results for the newest package hashes, whatever was reused
+// since (TestTidyGuards), that the hash that was just saved stays in any case, and that neither the seed nor
+// other packages matter.
 func TestSaveMaxHashes(t *testing.T) {
 	dir, seed := t.TempDir(), t.TempDir()
 	c := &testClock{testStart}
@@ -98,8 +98,8 @@ func TestSaveMaxHashes(t *testing.T) {
 		t.Fatalf("%d package hashes, want %d", len(got), maxHashes)
 	}
 	mustSave(t, s, one(hash(50), killed(hash(50), "T1")), one(hash(51), killed(hash(51), "T1")))
-	want := []string{hash(1), hash(50), hash(51)}
-	for i := 3; i < maxHashes; i++ {
+	want := []string{hash(50), hash(51)}
+	for i := 2; i < maxHashes; i++ {
 		want = append(want, hash(i))
 	}
 	slices.Sort(want)
@@ -130,7 +130,8 @@ func TestDaily(t *testing.T) {
 	c := &testClock{time.Date(2026, 3, 1, 12, 0, 0, 0, time.FixedZone("east", 9*60*60))}
 	old := func(dir string, i int) {
 		t.Helper()
-		put(t, dir, c.t.Add(-31*day), "11111111", hash(i), true, segment{Mutants: map[string]storedEntry{"m": {Entry: killed(hash(i), "T1")}}})
+		at := c.t.Add(-31*day + time.Duration(i)*time.Second) // newer than what was removed before
+		put(t, dir, at, "11111111", hash(i), true, segment{Mutants: map[string]storedEntry{"m": {Entry: killed(hash(i), "T1")}}})
 	}
 	step := func(name string, want []string, marks ...string) {
 		t.Helper()
@@ -221,9 +222,10 @@ func TestPrune(t *testing.T) {
 		}
 	}
 	at(testEnv, "p", 1, 31*day)
+	at(testEnv, "p", 3, 31*day) // with marks
 	at(testEnv, "p", 2, 31*day)
+	at(testEnv, "p", 6, 30*day+12*time.Hour) // too old, but newer than 3, which is still in use
 	at(testEnv, "p", 2, 29*day)
-	at(testEnv, "p", 3, 90*day) // with marks
 	at(testEnv, "expired", 1, 31*day)
 	at(otherEnv, "expired", 1, 31*day)
 	const thirdEnv = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
@@ -235,6 +237,9 @@ func TestPrune(t *testing.T) {
 	touch(t, p, hash(3)+".20260110.use")
 	touch(t, p, hash(3)+".20260130.use") // 30 days before 2026-03-01, and it may have been late that day
 	touch(t, p, hash(4)+".20260110.use")
+	for _, ago := range []time.Duration{45 * day, 46 * day} {
+		touch(t, p, cutName(c.t.Add(-ago).UnixNano(), c.t.Add(-ago)))
+	}
 	touch(t, p, hash(5)+".20260228.use")
 	hour := func(ago time.Duration) string { return fmt.Sprintf("%x.123.tmp", c.t.Add(-ago).Unix()) }
 	touch(t, p, hour(2*time.Hour))
@@ -274,7 +279,7 @@ func TestPrune(t *testing.T) {
 	if want := (PruneStats{Merged: compactThreshold + 1, Compacted: 1, Expired: 3, Temporary: 3, Freed: sizeBefore.Bytes - stats.Bytes}); st != want {
 		t.Errorf("Prune: %+v, want %+v", st, want)
 	}
-	if want := (Stats{Envs: 2, Packages: 2, Hashes: 3, Segments: 4, Bytes: stats.Bytes, Oldest: testStart.Add(-29 * day), Newest: testStart.Add(-5 * day)}); stats.Bytes == 0 || !equalStats(stats, want) {
+	if want := (Stats{Envs: 2, Packages: 2, Hashes: 4, Segments: 5, Bytes: stats.Bytes, Oldest: testStart.Add(-30*day - 12*time.Hour), Newest: testStart.Add(-5 * day)}); stats.Bytes == 0 || !equalStats(stats, want) {
 		t.Errorf("Stats: %+v, want %+v", stats, want)
 	}
 	if got := []*Package{s.Current("p", hash(2)), s.Current("p", hash(3)), third.Current("q", hash(1))}; !reflect.DeepEqual(got, views) {
@@ -286,17 +291,31 @@ func TestPrune(t *testing.T) {
 	if got := names(t, s, dir, ".tmp"); len(got) != 2 || !slices.Contains(got, "222.tmp") {
 		t.Errorf("temporary files %q", got)
 	}
-	left := paths(t, dir)
-	for _, path := range others {
-		if !slices.Contains(left, path) {
-			t.Errorf("%s was removed", path)
+	if got := names(t, s, dir, ".cut"); len(got) != 1 {
+		t.Errorf("files that say what was removed: %q, want only the last one", got)
+	}
+	expectLeft := func(step string, dirs ...string) {
+		t.Helper()
+		left := paths(t, dir)
+		for _, path := range others {
+			if !slices.Contains(left, path) {
+				t.Errorf("%s: %s was removed", step, path)
+			}
+		}
+		for _, d := range []string{"v11/" + otherEnv, "v11/" + otherEnv[1:], "v11/" + testEnv + "/" + packageName("expired")} {
+			if slices.Contains(left, d) != slices.Contains(dirs, d) {
+				t.Errorf("%s: the directory %s is there: %v", step, d, slices.Contains(left, d))
+			}
 		}
 	}
-	for _, d := range []string{"v11/" + otherEnv, "v11/" + otherEnv[1:], "v11/" + testEnv + "/" + packageName("expired")} {
-		if slices.Contains(left, d) {
-			t.Errorf("the empty directory %s was not removed", d)
-		}
+	// The seed still has old results of these packages, so the store has to remember what was removed.
+	remembered := []string{"v11/" + otherEnv, "v11/" + testEnv + "/" + packageName("expired")}
+	expectLeft("after Prune", remembered...)
+	c.add(2 * time.Hour)
+	if st, err := s.Prune(); err != nil || st != (PruneStats{Temporary: 2}) {
+		t.Errorf("two hours later: %+v, %v", st, err)
 	}
+	expectLeft("two hours later", remembered...)
 	if after := listTree(t, seed); !slices.Equal(before, after) {
 		t.Errorf("the seed changed from %q to %q", before, after)
 	}
@@ -305,16 +324,17 @@ func TestPrune(t *testing.T) {
 	c.add(1000 * day)
 	forever := c.open(dir, "", "2")
 	forever.limits = Limits{}
-	if st, err := forever.Prune(); err != nil || st != (PruneStats{Temporary: 2}) {
+	if st, err := forever.Prune(); err != nil || st != (PruneStats{}) {
 		t.Errorf("without limits: %+v, %v", st, err)
 	}
+	expectLeft("without a seed")
 
 	touch(t, p, hour(0))
 	st, err = s.Clean()
-	if err != nil || st.Removed != 3 || st.Freed != stats.Bytes || st.Temporary != 1 {
+	if err != nil || st.Removed != 4 || st.Freed != stats.Bytes || st.Temporary != 1 {
 		t.Errorf("Clean: %+v, %v", st, err)
 	}
-	left = slices.DeleteFunc(paths(t, dir), func(path string) bool { return slices.Contains(others, path) })
+	left := slices.DeleteFunc(paths(t, dir), func(path string) bool { return slices.Contains(others, path) })
 	if want := []string{".", ".gitignore", "v10", "v10/a", "v10/a/b", "v11", "v11/" + testEnv, "v11/dir", "v11/dir/sub", "v11/dir/sub/deep"}; !slices.Equal(left, want) {
 		t.Errorf("Clean left %q, want %q", left, want)
 	}
@@ -334,7 +354,8 @@ func (s *SegmentStore) withClock(c *testClock) *SegmentStore {
 }
 
 // TestPruneMaxBytes checks that Prune removes the results that were not used for the longest time in any
-// package until the rest is within the limit.
+// package until the rest is within the limit, and that older results of a package go first even if they were
+// used later.
 func TestPruneMaxBytes(t *testing.T) {
 	dir := t.TempDir()
 	c := &testClock{testStart}
@@ -371,11 +392,13 @@ func TestPruneMaxBytes(t *testing.T) {
 	}
 	prune(all.Bytes, 0, left()...)
 	prune(all.Bytes-1, 1, hash(0), hash(2), hash(3), hash(4), hash(5))
-	prune(all.Bytes/2, 2, hash(0), hash(4), hash(5))
+	prune(all.Bytes/2, 2, hash(0), hash(3), hash(5))
 	if _, err := os.Stat(s.packageDir(dir, "p")); err != nil {
 		t.Errorf("the directory of a package with results: %v", err)
 	}
 	prune(1, 3)
+	c.add(2 * time.Hour) // until then, another process could be combining what was removed
+	prune(1, 0)
 	if got := paths(t, dir); !slices.Equal(got, []string{".", ".gitignore", "v11"}) {
 		t.Errorf("nothing left: %q", got)
 	}
