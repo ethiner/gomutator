@@ -25,9 +25,10 @@ package runner
 // that as well. Each test has its own coverage and can be rewritten on its own. The test checks that
 // the verdicts and the saved entries are backed by the ledger.
 //
-// Most scopes have two runs, and the saved entries are checked after each. Only aba and two_writers
-// have more, which share a cache directory the way runs on different branches do, one after the
-// other or at the same time. The check does not cover what a run does with doubts
+// Most scopes have two runs, and the saved entries are checked after each. aba, two_writers, candidates,
+// unchecked_suppress, and disagree have more, which share a cache directory the way runs on different
+// branches do, one after the other or at the same time. The last three check which of the entries with
+// different package hashes a run uses (chooseEntry), and which doubts it takes over (openDoubts). The check does not cover what a run does with doubts
 // (cache.Entry.Unchecked) that another one saves while it is running (TestRunOtherRunsDoubt), the
 // order in which the store reads the segments (TestMergeOrder in internal/cache), how many builds a
 // run makes (TestRunBranchABA), how Run counts the mutants of a package (mutantCounts;
@@ -119,8 +120,8 @@ type vWorld struct {
 	// bver is the version of another function of B (F2, which has no mutants). If 1, TestB does not
 	// cover M0, though B's other tests do (this stands for TestB having called F0 through F2). The
 	// hash of B's own tests does not include B's code, so only the covered positions change while the
-	// content of TestB stays the same. Version 2 is like 0 (the dependent scope uses it to change
-	// depB and depA without changing the tests).
+	// content of TestB stays the same. Versions 2 and 3 are like 0, but give other package hashes (the
+	// dependent scope uses 2 to change depB and depA without changing the tests).
 	bver int
 	// Test results: pass, fail, slow (finishes if the limit is extended), hang (never finishes),
 	// stall (does not finish in the first launch with the mutant of a run, and passes after that),
@@ -857,7 +858,7 @@ func newVHarness(t *testing.T) *vHarness {
 	}
 	for sv0 := 0; sv0 < 2; sv0++ {
 		for acode := 0; acode < 2; acode++ {
-			for bver := 0; bver < 3; bver++ {
+			for bver := 0; bver < 4; bver++ {
 				dir := filepath.Join(root, fmt.Sprintf("src-%d-%d-%d", sv0, acode, bver))
 				g := "return b.F0(x) && b.F1(x)"
 				if acode != 0 {
@@ -2332,6 +2333,9 @@ func TestVerifyReuse(t *testing.T) {
 	}
 	t.Run("aba", func(t *testing.T) { verifyABA(t, h) })
 	t.Run("two_writers", func(t *testing.T) { verifyTwoWriters(t, h) })
+	t.Run("candidates", func(t *testing.T) { verifyCandidates(t, h) })
+	t.Run("unchecked_suppress", func(t *testing.T) { verifyUncheckedSuppress(t, h) })
+	t.Run("disagree", func(t *testing.T) { verifyDisagree(t, h) })
 }
 
 // vPool executes jobs at the same time and collects what check finds.
@@ -2751,6 +2755,393 @@ func verifyTwoWriters(t *testing.T, h *vHarness) {
 	if !p.stopped.Load() && (from1.Load() == 0 || from2.Load() == 0 || merged.Load() == 0) {
 		t.Error("the third runs do not use the results of both writers")
 	}
+}
+
+// vSequence is a sequence of runs in one of the scopes below, and what is wrong with it.
+type vSequence struct {
+	h      *vHarness
+	steps  []vStep
+	names  []string
+	broken map[string]string
+}
+
+// run makes one run with the files of the cache directory prev and of the seed (nil for none), adds it to the
+// sequence, and checks it (check).
+func (q *vSequence) run(name string, w vWorld, c vConfig, prev, seed vFiles) (*vRun, error) {
+	r, err := q.h.runSeeded(w, c, prev, seed)
+	if err != nil {
+		return nil, fmt.Errorf("%s (%s; %s): %w", name, c, w, err)
+	}
+	q.steps, q.names = append(q.steps, vStep{w, c, r}), append(q.names, name)
+	for rule, why := range check(q.steps, false) {
+		q.fail(rule, name+": "+why)
+	}
+	return r, nil
+}
+
+func (q *vSequence) fail(rule, why string) {
+	if q.broken == nil {
+		q.broken = map[string]string{}
+	}
+	if _, ok := q.broken[rule]; !ok {
+		q.broken[rule] = why
+	}
+}
+
+// expectReused checks that the last run reused the verdict of the run from for M0, that it launched nothing
+// with M0, and that the ledger of from alone backs the verdict.
+func (q *vSequence) expectReused(from *vRun) {
+	const rule = "valid results are reused"
+	s := q.steps[len(q.steps)-1]
+	got, want := s.run.results[0], from.results[0]
+	if n := linesOf(s.run, 0); !got.Reused || n > 0 {
+		q.fail(rule, fmt.Sprintf("M0 %s (reused %v), and %d lines in the ledger, although there is a valid %s", got.Status, got.Reused, n, want.Status))
+	}
+	if got.Status != want.Status || got.KilledBy != want.KilledBy || !vSameSet(got.Tests, want.Tests) {
+		q.fail(rule, fmt.Sprintf("M0 is %s, not %s", describe([]MutantResult{got}), describe([]MutantResult{want})))
+	}
+	if broken, why := backedIn(s.w, s.c, s.verdict(got), from.execs); broken != "" {
+		q.fail(rule, fmt.Sprintf("M0 %s is not backed by the run that it should come from: %s: %s", got.Status, broken, why))
+	}
+}
+
+// expectEvaluated checks that the last run evaluated M0, and that its own ledger alone backs the verdict.
+func (q *vSequence) expectEvaluated() {
+	const rule = "contradictory and doubtful results are not reused"
+	s := q.steps[len(q.steps)-1]
+	got := s.run.results[0]
+	if got.Reused || linesOf(s.run, 0) == 0 {
+		q.fail(rule, fmt.Sprintf("M0 %s (reused %v), and %d lines in the ledger", got.Status, got.Reused, linesOf(s.run, 0)))
+	}
+	if broken, why := backedIn(s.w, s.c, s.verdict(got), s.run.execs); broken != "" {
+		q.fail(rule, fmt.Sprintf("M0 %s is not backed by this run: %s: %s", got.Status, broken, why))
+	}
+}
+
+// expectDoubts checks for which tests the last run took over a doubt.
+func (q *vSequence) expectDoubts(want ...string) {
+	if got := q.steps[len(q.steps)-1].run.marked; !vSameSet(got, want) {
+		q.fail("doubts last until they are settled", fmt.Sprintf("the run took over doubts about %q, want %q", got, want))
+	}
+}
+
+// linesOf returns the number of lines in the ledger of r that are about launches with mutant id active.
+func linesOf(r *vRun, id int) int {
+	return len(slices.DeleteFunc(slices.Clone(r.execs), func(e vExec) bool { return e.rec || e.base || e.id != id }))
+}
+
+// vSequences runs each of seqs, records what is wrong with it, and reports everything.
+func vSequences(t *testing.T, h *vHarness, seqs []func(*vSequence) error) {
+	t.Helper()
+	p := newVPool()
+	for _, seq := range seqs {
+		p.jobs <- func() error {
+			if p.stopped.Load() {
+				return nil
+			}
+			q := &vSequence{h: h}
+			err := seq(q)
+			p.record(q.steps, q.names, q.broken)
+			return err
+		}
+	}
+	p.finish(t)
+}
+
+// unionOf returns the files that both runs left, which knew nothing of each other.
+func unionOf(a, b *vRun) vFiles {
+	files := maps.Clone(a.cache)
+	maps.Copy(files, b.cache)
+	return files
+}
+
+// verifyCandidates checks that a run finds the results for its code among those of several package hashes: a
+// run in the world w1, one after F0 was rewritten, and one with the F0 of w1 again, but with another function
+// of B rewritten, so that its package hash is new. The third run must take the verdict on M0 from the first
+// one, although the entry of the second one is newer, and launch nothing for it.
+func verifyCandidates(t *testing.T, h *vHarness) {
+	full := vConfig{cross: true, all: true}
+	noInf := full
+	noInf.noInf = true
+	type start struct {
+		w  vWorld
+		cs []vConfig
+	}
+	var starts []start
+	for _, o0B := range passFail() {
+		for _, o0A := range passFail() {
+			for _, o1A := range passFail() {
+				starts = append(starts, start{vWorld{out0B: o0B, out0A: o0A, out1A: o1A}, []vConfig{{}, {cross: true}, full, noInf}})
+			}
+		}
+	}
+	starts = append(starts,
+		start{vWorld{out0B: "pass", inf0B: "no", out0A: "pass", inf0A: "no", out1A: "pass"}, []vConfig{full}}, // Uninfected
+		start{vWorld{out0B: "pass", inf0B: "no", out0A: "fail", out1A: "pass"}, []vConfig{full}},              // Narrowed
+		start{vWorld{trio: true, depB: true, out0B: "pass", outBE: "pass", outBV: "fail", out0A: "pass", out1A: "pass"}, []vConfig{{}, full}},
+		start{vWorld{trio: true, depB: true, out0B: "pass", outBE: "pass", outBV: "pass", out0A: "pass", out1A: "pass"}, []vConfig{{}, full}},
+		start{vWorld{out0B: "hang", out0A: "pass", out1A: "pass"}, []vConfig{{short: true}}}, // Timeout
+	)
+	// Second runs that came to another verdict on M0. Without them, the third run could not be led astray.
+	var differ atomic.Int32
+	var seqs []func(*vSequence) error
+	for _, st := range starts {
+		for _, c := range st.cs {
+			for _, o0B := range passFail() {
+				for _, o0A := range passFail() {
+					for _, toggle := range both {
+						seqs = append(seqs, func(q *vSequence) error {
+							r1, err := q.run("run without a cache", st.w, c, nil, nil)
+							if err != nil {
+								return err
+							}
+							w2, c2 := st.w, c
+							w2.sv0, w2.out0B, w2.out0A, w2.inf0B, w2.inf0A = 1, o0B, o0A, "", ""
+							c2.noInf = c.noInf != toggle
+							r2, err := q.run("rewrite F0, run", w2, c2, r1.cache, nil)
+							if err != nil {
+								return err
+							}
+							q.expectEvaluated()
+							if verdictsOf(r2.results[:1]) != verdictsOf(r1.results[:1]) {
+								differ.Add(1)
+							}
+							w3 := st.w
+							w3.bver = 2
+							r3, err := q.run("first F0 again, and rewrite another function of B, run", w3, c, r2.cache, nil)
+							if err != nil {
+								return err
+							}
+							q.expectReused(r1)
+							if r3.fp == r1.fp || r3.fp == r2.fp {
+								return fmt.Errorf("the package hash %s of the third run is not new", r3.fp)
+							}
+							return nil
+						})
+					}
+				}
+			}
+		}
+	}
+	vSequences(t, h, seqs)
+	t.Logf("%d second runs with another verdict on M0", differ.Load())
+	if differ.Load() == 0 && os.Getenv("GOMUTATOR_VERIFY_FAST") == "" {
+		t.Error("no second run could have led the third one astray")
+	}
+}
+
+// verifyDisagree checks a run that finds the results of two others, which knew nothing of each other, for the
+// same F0 and the same tests, but with another function of B rewritten, which changes the result of a test.
+// If M0 is Killed according to one and Survived according to the other one, the run must evaluate it, and its
+// own ledger alone must back the verdict. In all other cases, it must reuse the newest result that is valid
+// with its limit: if both say the same, if one is Timeout because of a short --timeout, and if both have the
+// same package hash.
+func verifyDisagree(t *testing.T, h *vHarness) {
+	full, short := vConfig{cross: true, all: true}, vConfig{short: true}
+	noInf := full
+	noInf.noInf = true
+	var seqs []func(*vSequence) error
+	var refused, agreed, limits, replaced atomic.Int32
+	add := func(w1, w2 vWorld, c1, c2 vConfig, w3 vWorld, c3 vConfig) {
+		seqs = append(seqs, func(q *vSequence) error {
+			r1, err := q.run("run without a cache", w1, c1, nil, nil)
+			if err != nil {
+				return err
+			}
+			r2, err := q.run("run that does not see the results of the first one", w2, c2, nil, nil)
+			if err != nil {
+				return err
+			}
+			if _, err = q.run("rewrite another function of B, run with the results of both", w3, c3, unionOf(r1, r2), nil); err != nil {
+				return err
+			}
+			st1, st2 := r1.results[0].Status, r2.results[0].Status
+			switch {
+			case r1.fp == r2.fp:
+				replaced.Add(1)
+				q.expectReused(r2)
+			case st1 == st2:
+				agreed.Add(1)
+				q.expectReused(r2)
+			case st1 == Timeout && !c3.short:
+				limits.Add(1)
+				q.expectReused(r2)
+			case st2 == Timeout && !c3.short:
+				limits.Add(1)
+				q.expectReused(r1)
+			case st1 == Timeout || st2 == Timeout:
+				limits.Add(1)
+				q.expectReused(r2)
+			default:
+				refused.Add(1)
+				q.expectEvaluated()
+			}
+			return nil
+		})
+	}
+	for _, o1 := range passFail() {
+		for _, o2 := range passFail() {
+			for _, o3 := range passFail() {
+				for _, bver2 := range []int{0, 2} {
+					for _, swap := range both {
+						world := func(bver int, own, other string) vWorld {
+							return vWorld{bver: bver, out0B: own, out0A: other, out1A: "pass"}
+						}
+						bver1, bver2 := 0, bver2
+						if swap {
+							bver1, bver2 = bver2, bver1
+						}
+						// The test that makes the difference is TestB, or TestA after TestB has passed.
+						for _, c := range []vConfig{{}, full, noInf} {
+							add(world(bver1, o1, "pass"), world(bver2, o2, "pass"), c, c, world(3, o3, "pass"), c)
+						}
+						for _, c := range []vConfig{full, noInf} {
+							add(world(bver1, "pass", o1), world(bver2, "pass", o2), c, c, world(3, "pass", o3), c)
+						}
+					}
+				}
+			}
+		}
+	}
+	slow := func(bver int) vWorld { return vWorld{bver: bver, out0B: "slow", out0A: "pass", out1A: "pass"} }
+	for _, c3 := range []vConfig{short, {}} {
+		add(slow(0), slow(2), short, vConfig{}, slow(3), c3)
+		add(slow(0), slow(2), vConfig{}, short, slow(3), c3)
+	}
+	vSequences(t, h, seqs)
+	t.Logf("two results that disagree: %d, that agree: %d, with different limits: %d, with the same package hash: %d", refused.Load(), agreed.Load(), limits.Load(), replaced.Load())
+	if (refused.Load() == 0 || agreed.Load() == 0 || limits.Load() == 0 || replaced.Load() == 0) && os.Getenv("GOMUTATOR_VERIFY_FAST") == "" {
+		t.Error("a case does not occur")
+	}
+}
+
+// verifyUncheckedSuppress checks what later runs make of a doubt about TestA with M0 (cache.Entry.Unchecked),
+// which passes with M0 only while another launch is running, if there are results with other package hashes
+// too:
+//
+//   - older: an older result of a run that saw TestA pass or fail reliably does not make the doubt go away. The
+//     mutant is evaluated, and TestA is known to be contended. It does not matter whether the doubt is in the
+//     store's own directory or in the seed.
+//   - settled: a newer result without doubts, of a run with the same or another package hash that had time to
+//     run TestA again, is reused, and the doubt does not come back, not even for a run after F0 was rewritten.
+//   - seed: a newer Survived without doubts that is in the seed changes nothing about a doubt in the store's
+//     own directory, whether F0 was rewritten since or not. Once a run has settled it there, it is gone.
+func verifyUncheckedSuppress(t *testing.T, h *vHarness) {
+	over := vConfig{cross: true, all: true, short: true, over: true}
+	timely := over
+	timely.over = false
+	// In this world, TestA detects M0 if it runs alone.
+	flips := vWorld{crowdA: "flips", out0B: "pass", out0A: "fail", out1A: "pass"}
+	// This one has the same package hash and the same hashes of the tests. Only the environment differs.
+	calm := func(out0A string) vWorld { return vWorld{out0B: "pass", out0A: out0A, out1A: "pass"} }
+	at := func(w vWorld, bver, sv0 int) vWorld { w.bver, w.sv0 = bver, sv0; return w }
+	// doubtful makes a run without a cache that ends with the doubt. Whether TestA overlaps another launch
+	// depends on the machine, so it may take more than one attempt.
+	doubtful := func(q *vSequence, c vConfig) (*vRun, error) {
+		for range 10 {
+			n := len(q.steps)
+			r, err := q.run("run without a cache that has no time to check TestA again", flips, c, nil, nil)
+			if err != nil {
+				return nil, err
+			}
+			if r := r.results[0]; r.Status == Survived && slices.Equal(r.unchecked, []string{vTestA}) {
+				return q.steps[n].run, nil
+			}
+			q.steps, q.names = q.steps[:n], q.names[:n]
+		}
+		return nil, errors.New("no run has a doubt about TestA with M0")
+	}
+	var seqs []func(*vSequence) error
+	for _, noInf := range both {
+		over, timely := over, timely
+		over.noInf, timely.noInf = noInf, noInf
+		for _, old := range passFail() {
+			for _, bver := range []int{0, 2} {
+				for _, x := range []struct {
+					c3     vConfig
+					seeded bool // the doubt is in the seed
+				}{{timely, false}, {over, false}, {timely, true}} {
+					seqs = append(seqs, func(q *vSequence) error { // older
+						r1, err := q.run("run without a cache", at(calm(old), bver, 0), timely, nil, nil)
+						if err != nil {
+							return err
+						}
+						r2, err := doubtful(q, over)
+						if err != nil {
+							return err
+						}
+						prev, seed := unionOf(r1, r2), vFiles(nil)
+						if x.seeded {
+							prev, seed = r1.cache, r2.cache
+						}
+						r3, err := q.run("rewrite another function of B, run with the results of both", at(flips, 3, 0), x.c3, prev, seed)
+						if err != nil {
+							return err
+						}
+						q.expectEvaluated()
+						q.expectDoubts(vTestA)
+						if !x.c3.over && r3.results[0].Status != Killed {
+							q.fail("a doubt is settled", fmt.Sprintf("M0 %s, but TestA detects it", r3.results[0].Status))
+						}
+						return nil
+					})
+				}
+				seqs = append(seqs, func(q *vSequence) error { // settled
+					r1, err := doubtful(q, over)
+					if err != nil {
+						return err
+					}
+					w2 := at(flips, bver, 0)
+					w2.out0A = old
+					r2, err := q.run("run with time to check TestA again", w2, timely, r1.cache, nil)
+					if err != nil {
+						return err
+					}
+					q.expectEvaluated()
+					q.expectDoubts(vTestA)
+					r3, err := q.run("rewrite another function of B, run", at(w2, 3, 0), timely, r2.cache, nil)
+					if err != nil {
+						return err
+					}
+					q.expectReused(r2)
+					q.expectDoubts()
+					if _, err := q.run("rewrite F0, run", at(w2, 3, 1), timely, r3.cache, nil); err != nil {
+						return err
+					}
+					q.expectEvaluated()
+					q.expectDoubts()
+					return nil
+				})
+				for sv0 := range 2 {
+					seqs = append(seqs, func(q *vSequence) error { // seed
+						r1, err := doubtful(q, over)
+						if err != nil {
+							return err
+						}
+						seed, err := q.run("run without a cache whose results are the seed from now on", at(calm("pass"), bver, 0), timely, nil, nil)
+						if err != nil {
+							return err
+						}
+						r3, err := q.run("rewrite another function of B (and F0, if its version is 1), run with the results of the first run and the seed", at(flips, 3, sv0), timely, r1.cache, seed.cache)
+						if err != nil {
+							return err
+						}
+						q.expectEvaluated()
+						q.expectDoubts(vTestA)
+						if r3.results[0].Status != Killed {
+							q.fail("a doubt is settled", fmt.Sprintf("M0 %s, but TestA detects it", r3.results[0].Status))
+						}
+						if _, err := q.run("rewrite F0, run with the seed", at(flips, 3, 1-sv0), timely, r3.cache, seed.cache); err != nil {
+							return err
+						}
+						q.expectDoubts()
+						return nil
+					})
+				}
+			}
+		}
+	}
+	vSequences(t, h, seqs)
 }
 
 // sameViews compares what a run with each of the package hashes fps finds in stores that hold the
