@@ -31,8 +31,9 @@ func entriesOf(prev []cache.FPCandidate, key string) []cache.CandidateEntry {
 //     that saved the latter did not know about the doubt (cache.SegmentStore).
 //   - There is still a doubt about one of the tests of the entry, and the entry does not supersede the one
 //     with the doubt (supersedes). The newest entry does not show that if its run did not use the test, for
-//     example without --cross-package. An entry that does supersede it is either Survived, and settles the
-//     doubt, or its verdict does not depend on whether that test passes.
+//     example without --cross-package, or used another version of it. What a run found out about another
+//     version does not settle the doubt here. An entry that does supersede the one with the doubt is either
+//     Survived, and settles it, or its verdict does not depend on whether that test passes.
 //   - Of the entries that are valid for plan, one is Killed and another one Survived. They were evaluated
 //     with the same code of the function and the same tests, so something that neither covers made the
 //     difference, such as a function that this one calls. It is not known which of them applies now. This
@@ -68,23 +69,32 @@ func chooseEntry(entries []cache.CandidateEntry, plan cache.Plan, noInfection bo
 	if has(Killed) && has(Survived) {
 		return e, false
 	}
+	e = valid[i]
 	for _, d := range same {
-		if !supersedes(valid[i], d) && slices.ContainsFunc(openDoubtsOf(d, same), func(t string) bool { return slices.Contains(valid[i].Tests, t) }) {
-			return e, false
+		if supersedes(e, d) {
+			continue
+		}
+		for _, t := range d.Unchecked {
+			if slices.Contains(e.Tests, t) && !slices.ContainsFunc(same, func(n cache.CandidateEntry) bool {
+				return settles(n, d, t) && n.TestHashes[t] == e.TestHashes[t]
+			}) {
+				return e, false
+			}
 		}
 	}
-	return valid[i], true
+	return e, true
 }
 
 // openDoubts returns the tests that a run that evaluates a mutant again has to treat as contended
 // (markUnchecked): those about which any of entries, the previous results of the mutant (entriesOf), has a
-// doubt that is not settled (openDoubtsOf). Their ScopeHash does not matter, because an edit of the function
-// does not change how a test behaves.
+// doubt that no other one settles. Without the latter, the doubt would come back for as long as the store has
+// the entry. This is only a hint for the evaluation, so in contrast to chooseEntry, neither the ScopeHash nor
+// the hash of the test matters: an edit seldom changes whether a test gets along with others.
 func openDoubts(entries []cache.CandidateEntry) []string {
 	var out []string
 	for _, d := range entries {
-		for _, t := range openDoubtsOf(d, entries) {
-			if !slices.Contains(out, t) {
+		for _, t := range d.Unchecked {
+			if !slices.Contains(out, t) && !slices.ContainsFunc(entries, func(e cache.CandidateEntry) bool { return settles(e, d, t) }) {
 				out = append(out, t)
 			}
 		}
@@ -92,18 +102,9 @@ func openDoubts(entries []cache.CandidateEntry) []string {
 	return out
 }
 
-// openDoubtsOf returns those tests in the Unchecked of d, one of entries, about which none of entries settles
-// the doubt. One that supersedes d does so if its run has seen what the test does with the mutant (verified).
-// Otherwise, the doubt would come back for as long as the store has d.
-func openDoubtsOf(d cache.CandidateEntry, entries []cache.CandidateEntry) []string {
-	var out []string
-	for _, t := range d.Unchecked {
-		if !slices.ContainsFunc(entries, func(e cache.CandidateEntry) bool { return supersedes(e, d) && verified(e, t) }) {
-			out = append(out, t)
-		}
-	}
-	return out
-}
+// settles reports whether e settles the doubt of d about the test t: it supersedes d, and its run has seen
+// what the test does with the mutant.
+func settles(e, d cache.CandidateEntry, t string) bool { return supersedes(e, d) && verified(e, t) }
 
 // supersedes reports whether e says more about the mutant than d, because it is newer. An entry of the seed
 // does not supersede one of the store's own directory, about which its run did not know (chooseEntry).

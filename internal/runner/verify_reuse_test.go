@@ -3084,6 +3084,8 @@ func verifyDisagree(t *testing.T, h *vHarness) {
 //     one for which it does again.
 //   - other test: a newer Killed by TestB, for which TestA was not run, is reused, but does not settle the doubt.
 //     It is still there when TestB was rewritten and does not detect M0 any more.
+//   - other version: a run in between with TestA rewritten settles what the new version does with M0. The result
+//     from before the doubt is still not used once TestA is as before.
 //   - time limit: the same goes for a newer Timeout of TestB. A run with a longer limit does not use the result
 //     from before the doubt.
 //   - not covered: M0 is evaluated even if TestA does not cover it now. There is no doubt to take over then.
@@ -3151,6 +3153,29 @@ func verifyUncheckedSuppress(t *testing.T, h *vHarness) {
 			if r4.results[0].Status != Killed {
 				q.fail("a doubt is settled", fmt.Sprintf("M0 %s, but TestA detects it", r4.results[0].Status))
 			}
+			return nil
+		}, func(q *vSequence) error { // other version
+			r1, err := q.run("run without a cache", at(calm("pass"), 2, 0), timely, nil, nil)
+			if err != nil {
+				return err
+			}
+			r2, err := doubtful(q, over)
+			if err != nil {
+				return err
+			}
+			w3 := at(flips, 3, 0)
+			w3.tvA, w3.out0A = 1, "pass"
+			r3, err := q.run("rewrite TestA, which does not detect M0 any more, run with the results of both", w3, timely, unionOf(r1, r2), nil)
+			if err != nil {
+				return err
+			}
+			q.expectEvaluated()
+			q.expectDoubts(vTestA)
+			if _, err := q.run("first version of TestA again, run", at(flips, 3, 0), timely, r3.cache, nil); err != nil {
+				return err
+			}
+			// The hint about TestA is gone, so whether this run notices that it is contended depends on the machine.
+			q.expectEvaluated()
 			return nil
 		}, func(q *vSequence) error { // time limit
 			r1, err := q.run("run without a cache", at(calm("pass"), 2, 0), timely, nil, nil)
