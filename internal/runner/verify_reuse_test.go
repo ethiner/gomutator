@@ -25,21 +25,23 @@ package runner
 // that as well. Each test has its own coverage and can be rewritten on its own. The test checks that
 // the verdicts and the saved entries are backed by the ledger.
 //
-// It does not cover a third or later run (the saved entries are checked after every run instead),
-// what a run does with doubts (cache.Entry.Unchecked) that another one saves while it is running
-// (TestRunOtherRunsDoubt), the order in which the store reads the segments (TestMergeOrder in
-// internal/cache), how many builds a run makes (TestRunBranchABA), how Run counts the mutants of a
-// package (mutantCounts; snapshot_test.go), and CompileError. The coverage maps are made by hand
-// and the run of all tests with no mutant active is assumed to pass, so it covers neither the
-// coverage measurement (TestMeasureFailedCoverage and the other tests in internal/coverage) nor
-// what a stopped launch leaves behind for these two (TestRunLitterBaseline). There is only one
-// package with mutants, so it covers neither what the evaluation of one package leaves behind for
-// the next one, nor what Run saves after each package and what a later run makes of it if the run
-// was canceled (resume_test.go). With two mutants, a test also never fails for another reason while
-// something that a test of another test source has left behind is still there, so the check does
-// not notice if stopped launches are counted for each test source on its own
-// (TestRunLitterOtherPackage does). To see whether it catches a deliberate breakage, set
-// GOMUTATOR_VERIFY_FAST=1, which stops at the first violation.
+// Most scopes have two runs, and the saved entries are checked after each. Only aba and two_writers
+// have more, which share a cache directory the way runs on different branches do, one after the
+// other or at the same time. The check does not cover what a run does with doubts
+// (cache.Entry.Unchecked) that another one saves while it is running (TestRunOtherRunsDoubt), the
+// order in which the store reads the segments (TestMergeOrder in internal/cache), how many builds a
+// run makes (TestRunBranchABA), how Run counts the mutants of a package (mutantCounts;
+// snapshot_test.go), and CompileError. The coverage maps are made by hand and the run of all tests
+// with no mutant active is assumed to pass, so it covers neither the coverage measurement
+// (TestMeasureFailedCoverage and the other tests in internal/coverage) nor what a stopped launch
+// leaves behind for these two (TestRunLitterBaseline). There is only one package with mutants, so
+// it covers neither what the evaluation of one package leaves behind for the next one, nor what Run
+// saves after each package and what a later run makes of it if the run was canceled
+// (resume_test.go). With two mutants, a test also never fails for another reason while something
+// that a test of another test source has left behind is still there, so the check does not notice
+// if stopped launches are counted for each test source on its own (TestRunLitterOtherPackage does).
+// To see whether it catches a deliberate breakage, set GOMUTATOR_VERIFY_FAST=1, which stops at the
+// first violation.
 
 import (
 	"cmp"
@@ -52,6 +54,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -2258,6 +2261,8 @@ func TestVerifyReuse(t *testing.T) {
 			verifyScope(t, h, sc.scope)
 		})
 	}
+	t.Run("aba", func(t *testing.T) { verifyABA(t, h) })
+	t.Run("two_writers", func(t *testing.T) { verifyTwoWriters(t, h) })
 }
 
 // vPool executes jobs at the same time and collects what check finds.
@@ -2376,6 +2381,359 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 	}
 	firstWG.Wait()
 	p.finish(t)
+}
+
+// verifyABA checks going back to an earlier state: a run in the world w1, one in a world w2 with another
+// package hash, and one in w1 again, all with the same cache directory. The changes from w1 to w2 are those
+// of the timeless scope, and using another --cross-package, which changes the package hash too. The second
+// run also toggles --no-infection.
+//
+// If the first run settled everything, the third one must find all of it in stage 1: it launches nothing,
+// and its results are those of the first run, backed by the ledger of the first run alone. In the other
+// cases (A fails with no mutant active, so its results are not used in stage 1, or there was no time to
+// run contended tests again), any single run may back a verdict, as in the other scopes.
+func verifyABA(t *testing.T, h *vHarness) {
+	fast, full := vConfig{cross: true}, vConfig{cross: true, all: true}
+	type start struct {
+		w  vWorld
+		cs []vConfig
+	}
+	starts := []start{
+		{vWorld{out0B: "fail", out0A: "pass", out1A: "fail"}, []vConfig{{}, {noInf: true}, fast}},
+		{vWorld{out0B: "pass", out0A: "fail", out1A: "pass"}, []vConfig{{only0: true}, full, {cross: true, all: true, only0: true}}},
+		{vWorld{out0B: "pass", out0A: "pass", out1A: "pass"}, []vConfig{full, {cross: true, all: true, noInf: true}}},
+		{vWorld{out0B: "pass", inf0B: "no", out0A: "pass", inf0A: "no", out1A: "pass", inf1A: "no"}, []vConfig{full}}, // Uninfected
+		{vWorld{brokenA: true, out0B: "pass", out0A: "pass", out1A: "fail"}, []vConfig{{}, full}},
+		{vWorld{trio: true, depB: true, depA: true, out0B: "pass", outBE: "pass", outBV: "fail", out0A: "pass", out1A: "pass"}, []vConfig{full}}, // together
+		{vWorld{out0B: "hang", out0A: "pass", out1A: "pass"}, []vConfig{{short: true}}},                                                          // Timeout
+		{vWorld{crowdA: "flips", out0B: "pass", out0A: "fail", out1A: "pass"}, []vConfig{{cross: true, all: true, over: true}}},                  // unchecked
+	}
+	p := newVPool()
+	var wg sync.WaitGroup
+	// Sequences whose second run launched something, and those in which it also came to other verdicts.
+	// Without them, the third run could not be led astray.
+	var idle, launched, differ atomic.Int32
+	names := []string{"run without a cache", "", "first world again, run"}
+	third := func(s1 vStep, ch vChange, c2 vConfig) error {
+		defer wg.Done()
+		if p.stopped.Load() {
+			return nil
+		}
+		r2, err := h.run(ch.w, c2, s1.run.cache)
+		if err != nil {
+			return fmt.Errorf("second run (%s -> %s; %s): %w", s1.c, ch.name, c2, err)
+		}
+		if r2.fp == s1.run.fp {
+			return nil // the change does not concern the package with these flags
+		}
+		s2 := vStep{ch.w, c2, r2}
+		p.record([]vStep{s1, s2}, []string{names[0], ch.name + ", run"}, check([]vStep{s1, s2}, false))
+		r3, err := h.run(s1.w, s1.c, r2.cache)
+		if err != nil {
+			return fmt.Errorf("third run (%s -> %s; %s): %w", s1.c, ch.name, c2, err)
+		}
+		s3 := vStep{s1.w, s1.c, r3}
+		names := []string{names[0], ch.name + ", run", names[2]}
+		p.record([]vStep{s1, s2, s3}, names, check([]vStep{s1, s2, s3}, true))
+		if r3.fp != s1.run.fp {
+			return fmt.Errorf("the package hash of the third run is %s, not %s as in the first one", r3.fp, s1.run.fp)
+		}
+		settled := !(s1.c.cross && s1.w.brokenA) && !slices.ContainsFunc(s1.run.results, func(r MutantResult) bool { return len(r.unchecked) > 0 })
+		if !settled {
+			return nil
+		}
+		idle.Add(1)
+		if len(r2.execs) > 0 {
+			launched.Add(1)
+			if verdictsOf(r2.results) != verdictsOf(s1.run.results) {
+				differ.Add(1)
+			}
+		}
+		// The second run is left out, so nothing but the first one can back the results.
+		broken := check([]vStep{s1, s3}, true)
+		if a, b := describe(s1.run.results), describe(r3.results); strings.ReplaceAll(b, ", reused", "") != a {
+			broken["going back gives the same results"] = fmt.Sprintf("%s, not %s", b, a)
+		}
+		p.record([]vStep{s1, s2, s3}, names, broken)
+		return nil
+	}
+	for _, st := range starts {
+		for _, c := range st.cs {
+			wg.Add(1)
+			p.jobs <- func() error {
+				defer wg.Done()
+				r1, err := h.run(st.w, c, nil)
+				if err != nil {
+					return fmt.Errorf("first run (%s; %s): %w", c, st.w, err)
+				}
+				s1 := vStep{st.w, c, r1}
+				p.record([]vStep{s1}, names, check([]vStep{s1}, false))
+				toggled := c
+				toggled.noInf = !c.noInf
+				other := c
+				other.cross, other.all = !c.cross, !c.cross
+				for _, ch := range changes(st.w) {
+					// A test that fails with a mutant infects it.
+					for _, t := range []struct{ out, inf *string }{{&ch.w.out0B, &ch.w.inf0B}, {&ch.w.out0A, &ch.w.inf0A}, {&ch.w.out1A, &ch.w.inf1A}} {
+						if *t.out == "fail" {
+							*t.inf = ""
+						}
+					}
+					cs := []vConfig{c, toggled}
+					if ch.name == "no change" {
+						cs = []vConfig{other}
+					}
+					for _, c2 := range cs {
+						wg.Add(1)
+						go func() { p.jobs <- func() error { return third(s1, ch, c2) } }()
+					}
+				}
+				return nil
+			}
+		}
+	}
+	wg.Wait()
+	p.finish(t)
+	t.Logf("%d times back to a settled state, %d of them after a run that launched tests, %d after one with other verdicts", idle.Load(), launched.Load(), differ.Load())
+	if !p.stopped.Load() && (launched.Load() == 0 || differ.Load() == 0) {
+		t.Error("no second run could have led the third one astray")
+	}
+}
+
+// verdictsOf returns the verdicts in rs as a string.
+func verdictsOf(rs []MutantResult) string {
+	var parts []string
+	for _, r := range rs {
+		parts = append(parts, fmt.Sprintf("M%d %s %s", r.ID, r.Status, r.KilledBy))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// vPair is a case of two writers: runs in the worlds w1 and w2, which know nothing of each other, and
+// then runs in each of the worlds of third.
+type vPair struct {
+	base   vWorld
+	w1, w2 vWorld
+	c1, c2 []vConfig
+	third  []vWorld
+	c3     []vConfig
+}
+
+// writerPairs returns the cases of two writers:
+//
+//   - Two branches, one of which rewrites F0 and the other one A's tests or B's tests, and then each of
+//     them, and the merge of both. The merge has the scope of one branch and the tests of the other one, so
+//     nothing that either has found out about M0 with the rewritten tests applies to it.
+//   - Two runs in the same world with different flags: with and without --no-infection, of only M0 and of
+//     both, and with and without time to run contended tests again. The entries have the same package hash.
+func writerPairs() []vPair {
+	var ps []vPair
+	full := vConfig{cross: true, all: true}
+	noInf := full
+	noInf.noInf = true
+	base := vWorld{out0B: "pass", out0A: "pass", out1A: "pass"}
+	for _, o1 := range passFail() {
+		for _, o2 := range passFail() {
+			w1 := base
+			w1.sv0, w1.out0A = 1, o1
+			// A's tests. TestA is new, so its results are too.
+			w2 := base
+			w2.tvA, w2.out0A, w2.out1A = 1, o2, o1
+			third := []vWorld{w1, w2}
+			for _, o3 := range passFail() {
+				m := w2
+				m.sv0, m.out0A = 1, o3
+				third = append(third, m)
+			}
+			ps = append(ps, vPair{base: base, w1: w1, w2: w2, c1: []vConfig{full}, c2: []vConfig{full, noInf}, third: third, c3: []vConfig{full}})
+			// B's tests.
+			w2 = base
+			w2.tvB, w2.out0B = 1, o2
+			third = []vWorld{w1, w2}
+			for _, o3 := range passFail() {
+				m := w1
+				m.tvB, m.out0B = 1, o3
+				third = append(third, m)
+			}
+			ps = append(ps, vPair{base: base, w1: w1, w2: w2, c1: []vConfig{{}, full}, c2: []vConfig{full}, third: third, c3: []vConfig{{}, full}})
+		}
+	}
+	only0 := full
+	only0.only0 = true
+	for _, w := range []vWorld{
+		{out0B: "pass", out0A: "fail", out1A: "pass"},
+		{out0B: "pass", inf0B: "no", out0A: "pass", inf0A: "no", out1A: "fail"},
+	} {
+		n := w
+		n.tvB = 1
+		ps = append(ps, vPair{base: w, w1: n, w2: n, c1: []vConfig{only0, full}, c2: []vConfig{full, noInf}, third: []vWorld{n}, c3: []vConfig{full, noInf}})
+	}
+	over, short := full, full
+	short.short = true
+	over.short, over.over = true, true
+	for _, crowd := range []string{"fails", "flips"} {
+		for _, o := range passFail() {
+			w := vWorld{crowdA: crowd, out0B: "pass", out0A: o, out1A: "pass"}
+			n := w
+			n.tvB = 1
+			ps = append(ps, vPair{base: w, w1: n, w2: n, c1: []vConfig{over}, c2: []vConfig{over, short}, third: []vWorld{n}, c3: []vConfig{over, short}})
+		}
+	}
+	return ps
+}
+
+// verifyTwoWriters checks runs that use the same cache directory at the same time (writerPairs). Both start
+// from what a run in the base world has saved, or from an empty cache, and neither sees what the other one
+// saves, as if each had looked up everything before the other one saved anything. Which of them saves last
+// is tried both ways, because the newest entry wins. The third run finds the segments of both, and every one
+// of its verdicts must be backed by the ledger of a single run. If it is the same as the first or the
+// second run and the other one was in another world, it launches nothing.
+func verifyTwoWriters(t *testing.T, h *vHarness) {
+	p := newVPool()
+	var wg sync.WaitGroup
+	// Third runs that reused results of the first or the second writer in a union with results of both.
+	var from1, from2, merged atomic.Int32
+	sequence := func(x vPair, withBase, swap bool, c1, c2 vConfig) error {
+		defer wg.Done()
+		if p.stopped.Load() {
+			return nil
+		}
+		w1, w2 := x.w1, x.w2
+		if swap {
+			w1, w2, c1, c2 = w2, w1, c2, c1
+		}
+		var steps []vStep
+		var names []string
+		var before vFiles
+		if withBase {
+			r0, err := h.run(x.base, vConfig{cross: true, all: true, short: c1.short}, nil)
+			if err != nil {
+				return fmt.Errorf("base run (%s): %w", x.base, err)
+			}
+			steps, names, before = []vStep{{x.base, vConfig{cross: true, all: true, short: c1.short}, r0}}, []string{"run without a cache"}, r0.cache
+		}
+		var writers []vStep
+		for i, s := range []vStep{{w: w1, c: c1}, {w: w2, c: c2}} {
+			r, err := h.run(s.w, s.c, before)
+			if err != nil {
+				return fmt.Errorf("writer %d (%s; %s): %w", i+1, s.c, s.w, err)
+			}
+			s.run = r
+			own := append(slices.Clone(steps), s)
+			p.record(own, append(slices.Clone(names), fmt.Sprintf("writer %d", i+1)), check(own, false))
+			writers = append(writers, s)
+		}
+		union := maps.Clone(writers[0].run.cache)
+		for path, b := range writers[1].run.cache {
+			if old, ok := union[path]; ok && string(old) != string(b) {
+				return fmt.Errorf("both writers have a file %s, with different contents", path)
+			}
+			union[path] = b
+		}
+		steps, names = append(steps, writers...), append(names, "writer 1", "writer 2, which does not see the results of writer 1")
+		for _, w3 := range x.third {
+			for _, c3 := range x.c3 {
+				c3.short = c1.short
+				r3, err := h.run(w3, c3, union)
+				if err != nil {
+					return fmt.Errorf("third run (%s; %s): %w", c3, w3, err)
+				}
+				all := append(slices.Clone(steps), vStep{w3, c3, r3})
+				broken := check(all, false)
+				why, err := h.sameViews(writers[0].run.cache, writers[1].run.cache, union, []string{writers[0].run.fp, writers[1].run.fp, r3.fp})
+				if err != nil {
+					return err
+				}
+				if why != "" {
+					broken["the way the segments came together does not matter"] = why
+				}
+				for i, s := range writers {
+					if other := writers[1-i]; s.w != w3 || s.c != c3 || other.run.fp == s.run.fp {
+						continue
+					}
+					// The other writer is left out, so only this one, and the base run that it started from, can
+					// back the results.
+					maps.Copy(broken, check(append(slices.Clone(steps[:len(steps)-len(writers)]), s, all[len(all)-1]), true))
+					[]*atomic.Int32{&from1, &from2}[i].Add(1)
+				}
+				if r3.fp != writers[0].run.fp && r3.fp != writers[1].run.fp && slices.ContainsFunc(r3.results, func(r MutantResult) bool { return r.Reused }) {
+					merged.Add(1)
+				}
+				p.record(all, append(slices.Clone(names), "run with the results of both"), broken)
+			}
+		}
+		return nil
+	}
+	for _, x := range writerPairs() {
+		for _, c1 := range x.c1 {
+			for _, c2 := range x.c2 {
+				for _, withBase := range both {
+					for _, swap := range both {
+						wg.Add(1)
+						p.jobs <- func() error { return sequence(x, withBase, swap, c1, c2) }
+					}
+				}
+			}
+		}
+	}
+	wg.Wait()
+	p.finish(t)
+	t.Logf("third runs that reused everything of writer 1: %d, of writer 2: %d; merges that reused something: %d", from1.Load(), from2.Load(), merged.Load())
+	if !p.stopped.Load() && (from1.Load() == 0 || from2.Load() == 0 || merged.Load() == 0) {
+		t.Error("the third runs do not use the results of both writers")
+	}
+}
+
+// sameViews compares what a run with each of the package hashes fps finds in stores that hold the
+// segments of both a and b, whose union is union: all in the store's own directory, written in either
+// order, all in the seed, and those of one in the seed of the other. The last one is only the same if nothing
+// is Unchecked, because the seed cannot settle a doubt of the store's own directory (cache.SegmentStore).
+// It returns an explanation if there is a difference.
+func (h *vHarness) sameViews(a, b, union vFiles, fps []string) (string, error) {
+	dir := h.newDir()
+	at := func(name string, files ...vFiles) (string, error) {
+		d := filepath.Join(dir, name)
+		for _, f := range files {
+			if err := f.write(d); err != nil {
+				return "", err
+			}
+		}
+		return d, nil
+	}
+	dirs := map[string]string{}
+	for name, files := range map[string][]vFiles{"union": {union}, "a": {a}, "b": {b}, "a, b": {a, b}, "b, a": {b, a}, "none": nil} {
+		var err error
+		if dirs[name], err = at(name, files...); err != nil {
+			return "", err
+		}
+	}
+	for _, fp := range fps {
+		type view struct{ current, previous *cache.Package }
+		look := func(own, seed string) view {
+			return view{openStore(dirs[own], dirs[seed]).Current(vPkgB, fp), openStore(dirs[own], dirs[seed]).Previous(vPkgB, fp)}
+		}
+		want := look("union", "none")
+		others := [][2]string{{"a, b", "none"}, {"b, a", "none"}, {"none", "union"}}
+		doubt := false
+		for _, name := range []string{"a", "b"} {
+			for _, f := range fps {
+				if p := openStore(dirs[name], "").Previous(vPkgB, f); p != nil {
+					for _, e := range p.Mutants {
+						doubt = doubt || len(e.Unchecked) > 0
+					}
+				}
+			}
+		}
+		if !doubt {
+			others = append(others, [2]string{"a", "b"}, [2]string{"b", "a"})
+		}
+		for _, o := range others {
+			if got := look(o[0], o[1]); !reflect.DeepEqual(got, want) {
+				return fmt.Sprintf("with the segments %q and the seed %q, the hash %s finds %+v and %+v, not %+v and %+v", o[0], o[1], fp, got.current, got.previous, want.current, want.previous), nil
+			}
+		}
+	}
+	return "", nil
 }
 
 // passedAlone reports whether ledger, the ledger of one run, backs that test t passed alone with its
