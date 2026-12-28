@@ -5,7 +5,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime/debug"
 	"testing"
 	"time"
@@ -247,35 +246,7 @@ func TestTestHashesFiles(t *testing.T) {
 	}
 }
 
-func TestSaveLoad(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), ".gomutator")
-	path := filepath.Join(dir, FileName)
-	s := New("env1")
-	s.Packages["p"] = &Package{Mutants: map[string]Entry{
-		"k": {ScopeHash: "s", Status: "Survived"},
-		"r": {ScopeHash: "s", Status: "Killed", Tests: []string{"TestA"}, KilledBy: "TestA", Retried: []string{"p.TestA"}},
-	}, Warnings: []string{"w"}}
-	if err := s.Save(path); err != nil {
-		t.Fatal(err)
-	}
-	if got := Load(path, "env1"); !reflect.DeepEqual(got, s) {
-		t.Errorf("wrong contents after loading: %+v", got.Packages)
-	}
-	if got := Load(path, "env2"); len(got.Packages) != 0 {
-		t.Errorf("the contents remain although env is different")
-	}
-	if got := Load(filepath.Join(dir, "none.json"), "env1"); len(got.Packages) != 0 {
-		t.Errorf("got contents from a file that does not exist")
-	}
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		if e.Name() != FileName && e.Name() != ".gitignore" {
-			t.Errorf("unexpected file: %s", e.Name())
-		}
-	}
-}
-
-// TestEnvKeyTool checks that the snapshot is discarded when the gomutator executable changes.
+// TestEnvKeyTool checks that the previous results are not used when the gomutator executable changes.
 func TestEnvKeyTool(t *testing.T) {
 	tool, err := ToolID()
 	if err != nil || tool == "" {
@@ -290,23 +261,12 @@ func TestEnvKeyTool(t *testing.T) {
 		}
 		return k
 	}
-	path := filepath.Join(dir, ".gomutator", FileName)
-	// The env keys are hashes, so which of them is larger depends on the executable. Saving and
-	// loading are tried in both directions, to check that a different key discards the snapshot
-	// whichever key is larger.
-	a, b := env(tool), env(tool+"x")
-	for _, c := range [][2]string{{a, b}, {b, a}} {
-		s := New(c[0])
-		s.Packages["p"] = &Package{Mutants: map[string]Entry{"k": {ScopeHash: "s", Status: "Survived"}}}
-		if err := s.Save(path); err != nil {
-			t.Fatal(err)
-		}
-		if got := Load(path, c[0]); got.Packages["p"] == nil {
-			t.Error("the previous results are gone although the executable is the same")
-		}
-		if got := Load(path, c[1]); len(got.Packages) != 0 {
-			t.Error("the previous results remain although the executable changed")
-		}
+	mustSave(t, OpenSegments(dir, "", env(tool)), one(fpA, survived(fpA)))
+	if OpenSegments(dir, "", env(tool)).Previous("p", fpA) == nil {
+		t.Error("the previous results are gone although the executable is the same")
+	}
+	if got := OpenSegments(dir, "", env(tool+"x")).Previous("p", fpA); got != nil {
+		t.Errorf("the previous results remain although the executable changed: %+v", got)
 	}
 }
 

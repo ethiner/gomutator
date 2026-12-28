@@ -2,7 +2,6 @@ package runner
 
 import (
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -59,9 +58,8 @@ func loadCache(cfg Config, pkgs []*instrument.Package, sources *sourceSet, envJo
 		return runCache{}, "", err
 	}
 	c.dir = cfg.CacheDir
-	// Open it even with NoReuse. It is not used for evaluation, but saving must not drop the entries
-	// of packages that are not targets of this run.
-	c.store = cache.OpenSnapshot(filepath.Join(cfg.CacheDir, cache.FileName), env)
+	// Open it even with NoReuse. Nothing is looked up then, but the results are saved.
+	c.store = cache.OpenSegments(cfg.CacheDir, cfg.CacheSeedDir, env)
 	if cfg.wrapStore != nil {
 		c.store = cfg.wrapStore(c.store)
 	}
@@ -158,13 +156,7 @@ func (s *snapshotSaver) evaluated(path string, results []MutantResult, warnings 
 func (s *snapshotSaver) reused(path string, results []MutantResult, prev *cache.Package) {
 	excluded := slices.ContainsFunc(results, func(r MutantResult) bool { return !r.Reused })
 	s.add(pkgResults{path: path, warnings: prev.Warnings, reused: prev, dirty: excluded}, results)
-	var all []string
-	if s.whole(path, len(results)) {
-		for _, r := range results {
-			all = append(all, r.Key)
-		}
-	}
-	s.cache.store.Reused(path, s.cache.fps[path], all)
+	s.cache.store.Reused(path, s.cache.fps[path])
 }
 
 // exclude applies the mutation sites excluded so far to all results (excludeSites). The build for one
@@ -290,11 +282,11 @@ func (s *snapshotSaver) whole(path string, n int) bool {
 // stage 2. If p was reused in stage 1, only those that differ from the previous entries are, because
 // their mutation sites were excluded.
 //
-// If as many mutants of a package are saved as there are (whole), its entries are replaced as a whole,
-// so that those of mutants that no longer exist go away. Otherwise, it is only partly evaluated, and
-// the store merges the results into the previous entries by key. It does not matter why mutants are
-// missing: they may not have been selected (as with --since or --only) or have no verdict to save. For
-// a package reused in stage 1, the store learns from Store.Reused which entries can go away.
+// If as many mutants of a package are saved as there are (whole), the update stands for the package as a
+// whole, and its other entries are obsolete (cache.Update.Whole). Otherwise, it is only partly
+// evaluated, and the store merges the results with the previous entries by key. It does not matter why
+// mutants are missing: they may not have been selected (as with --since or --only) or have no verdict to
+// save.
 //
 // The entries of an unstamped package (evaluated without a test source that failed with no mutant
 // active) do not get the current package hash. The test source may have failed because of the

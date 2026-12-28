@@ -737,6 +737,46 @@ func TestRunQuietTests(t *testing.T) {
 	}
 }
 
+// TestRunOtherRunsDoubt checks what a run does with a doubt that another run saves while it is evaluating the
+// same package (cache.Entry.Unchecked). With --parallel 1, the run has seen the test pass with nothing else
+// running, so its entry can be used. Otherwise, the entry takes over the doubt.
+func TestRunOtherRunsDoubt(t *testing.T) {
+	parallelRun(t)
+	for _, parallel := range []int{1, 6} {
+		c := newFakeEnv(t, contendedModule, map[string][]*fakeTest{contendedPkg: {{name: "TestA", covers: []string{"Pos", "Neg"}, weak: true}}})
+		cfg := c.config()
+		cfg.CacheDir = t.TempDir()
+		c.runConfig(cfg)
+		env, _ := readStore(t, cfg.CacheDir)
+
+		cfg = c.config()
+		cfg.Parallel = parallel
+		s := spy(&cfg)
+		wrap := cfg.wrapStore
+		cfg.wrapStore = func(st cache.Store) cache.Store {
+			st = wrap(st)
+			s.before = func(updates []cache.Update) {
+				for _, u := range updates {
+					u.Entries = maps.Clone(u.Entries)
+					for k, e := range u.Entries {
+						e.Unchecked = []string{"TestA"}
+						u.Entries[k] = e
+					}
+					if err := cache.OpenSegments(c.cacheDir, "", env).Save(u); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			return st
+		}
+		c.runConfig(cfg)
+		rep, _ := c.run()
+		if want := map[int]int{1: 10, 6: 0}[parallel]; rep.Reused != want {
+			t.Errorf("--parallel %d: the next run reuses %d results, want %d", parallel, rep.Reused, want)
+		}
+	}
+}
+
 // TestRunQuietTestsCross checks that the tests of all test sources that evaluate a mutant are there, in
 // the form used in Entry.Tests.
 func TestRunQuietTestsCross(t *testing.T) {
@@ -765,26 +805,25 @@ func TestRunQuietTestsCross(t *testing.T) {
 	}
 }
 
-// TestSaveSnapshotUnchecked checks that the entry of a mutant that survived tests that may have
+// TestSaveResultsUnchecked checks that the entry of a mutant that survived tests that may have
 // passed only because of others names these tests, so that it is not reused, whether all or only some
 // of the mutants of the package were evaluated. If another test source then detected the mutant, the
 // verdict is saved as usual.
-func TestSaveSnapshotUnchecked(t *testing.T) {
+func TestSaveResultsUnchecked(t *testing.T) {
 	result := func(key string, st Status, unchecked ...string) MutantResult {
 		return MutantResult{Mutant: instrument.Mutant{Key: key, PkgPath: "p"}, Status: st, unchecked: unchecked}
 	}
 	results := []MutantResult{result("checked", Survived), result("unchecked", Survived, "TestA"), result("killed", Killed, "TestA")}
 	for _, partial := range []bool{false, true} {
-		snap := cache.New("")
-		snap.Packages["p"] = &cache.Package{Mutants: map[string]cache.Entry{"unchecked": {Fingerprint: "old"}}}
+		store := openTestStore(t, map[string]*cache.Package{"p": {Mutants: map[string]cache.Entry{"unchecked": {Fingerprint: oldFP}}}})
 		counts := map[string]int{"p": len(results)}
 		if partial {
 			counts["p"]++
 		}
-		saveSnapshot(snap, results, nil, map[string]string{"p": "new"}, counts, nil)
+		saveResults(t, store, results, nil, counts, nil)
 		for key, want := range map[string]bool{"checked": true, "unchecked": false, "killed": true} {
-			e := snap.Packages["p"].Mutants[key]
-			if got := e.ReusableIn(false) && e.ReusableIn(true); got != want || e.Fingerprint != "new" {
+			e := store.Current("p", newFP).Mutants[key]
+			if got := e.ReusableIn(false) && e.ReusableIn(true); got != want || e.Fingerprint != newFP {
 				t.Errorf("only some mutants evaluated %v: entry of %s: %+v, reusable %v, want %v", partial, key, e, got, want)
 			}
 		}

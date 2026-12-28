@@ -52,34 +52,19 @@ func (c *fakeEnv) interrupt(cfg Config, stop func(src string, m instrument.Mutan
 	return err
 }
 
-// saved returns the packages in the snapshot of c. There are none if it was not written.
+// saved returns the previous results of all packages in the cache of c (readStore). It is nil if there are
+// none.
 func (c *fakeEnv) saved() map[string]*cache.Package {
 	c.t.Helper()
-	path := filepath.Join(c.cacheDir, cache.FileName)
-	b, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	_, env, _ := strings.Cut(string(b), `"Env": "`)
-	env, _, _ = strings.Cut(env, `"`)
-	s := cache.Load(path, env)
-	if len(s.Packages) == 0 {
-		c.t.Fatalf("the snapshot cannot be read:\n%s", b)
-	}
-	if tmp, _ := filepath.Glob(filepath.Join(c.cacheDir, "*.tmp")); len(tmp) > 0 {
-		c.t.Errorf("temporary files are left: %q", tmp)
-	}
-	return s.Packages
+	_, pkgs := readStore(c.t, c.cacheDir)
+	return pkgs
 }
 
-// expectPackages checks which packages the snapshot has.
+// expectPackages checks which packages the cache has results of.
 func expectPackages(t *testing.T, got map[string]*cache.Package, want ...string) {
 	t.Helper()
 	if have := slices.Sorted(maps.Keys(got)); !slices.Equal(have, want) {
-		t.Fatalf("packages in the snapshot = %q, want %q", have, want)
+		t.Fatalf("packages in the cache = %q, want %q", have, want)
 	}
 }
 
@@ -190,7 +175,7 @@ func TestRunInterruptedKeepsOld(t *testing.T) {
 	c.f.test(cmSub, "TestAdult").survive = nil
 	c.interrupt(c.config(), in(cmPkg))
 	if got := c.saved(); !reflect.DeepEqual(got, old) {
-		t.Error("interrupted in the first package: the snapshot changed")
+		t.Error("interrupted in the first package: the saved results changed")
 	}
 	c.interrupt(c.config(), in(cmSub))
 	got := c.saved()
@@ -245,7 +230,7 @@ func TestRunNoReuseSavesAtEnd(t *testing.T) {
 	cfg.NoReuse = true
 	c.interrupt(cfg, func(src string, _ instrument.Mutant) bool { return src == cmSub })
 	if got := c.saved(); !reflect.DeepEqual(got, old) {
-		t.Error("the interrupted run changed the snapshot")
+		t.Error("the interrupted run changed the saved results")
 	}
 	c.runConfig(cfg)
 	expectPackages(t, c.saved(), cmPkg, cmSub)

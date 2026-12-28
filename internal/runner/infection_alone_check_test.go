@@ -1,15 +1,10 @@
 package runner
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/ethiner/gomutator/internal/cache"
 )
 
 // These tests cover edge cases of selecting tests by infection: KilledBy of fast tests, the wording
@@ -32,8 +27,7 @@ func TestRunAloneTogetherTests(t *testing.T) {
 	if !sameStrings(r.Tests, all) || !r.AllTests {
 		t.Errorf("Pos >→<: Tests %v, AllTests %v, want %v, true (all tests ran together)", r.Tests, r.AllTests, all)
 	}
-	snap := readSnapshot(t, c.cacheDir)
-	for _, pkg := range snap.Packages {
+	for _, pkg := range c.saved() {
 		for _, e := range pkg.Mutants {
 			if e.Status == "Killed" && e.KilledBy == "TestB" && len(e.Together) != 0 {
 				var keys []string
@@ -149,9 +143,8 @@ func TestRunCrossPackageDroppedTogether(t *testing.T) {
 	cfg := c.config("./...")
 	cfg.Mutators, cfg.CrossPackage = nil, true
 	c.runConfig(cfg)
-	snap := readSnapshot(t, c.cacheDir)
 	n := 0
-	for _, pkg := range snap.Packages {
+	for _, pkg := range c.saved() {
 		for key, e := range pkg.Mutants {
 			if len(e.Together) != 0 {
 				t.Errorf("%s: %s(%s) has Together set (e2e was dropped, so nothing ran together)", key, e.Status, e.KilledBy)
@@ -162,20 +155,6 @@ func TestRunCrossPackageDroppedTogether(t *testing.T) {
 	if n == 0 {
 		t.Fatal("no entries")
 	}
-}
-
-// readSnapshot reads the snapshot in the cache directory dir.
-func readSnapshot(t *testing.T, dir string) cache.Snapshot {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(dir, cache.FileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var s cache.Snapshot
-	if err := json.Unmarshal(b, &s); err != nil {
-		t.Fatal(err)
-	}
-	return s
 }
 
 // sameStrings reports whether a and b are equal, ignoring order.

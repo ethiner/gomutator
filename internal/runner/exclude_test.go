@@ -102,11 +102,9 @@ func excludeWorld() map[string][]*fakeTest {
 
 // TestRunExcludeFiles checks that the mutants of files excluded with --exclude-files are not
 // created and do not appear in the results, and how exclusion interacts with the cache. Exclusions
-// are not part of the key, and nothing is merged. A run that excludes some of the files of a
-// package saves the entries of that package with only the evaluated ones, so after the exclusion is
-// removed, only the mutants that were excluded are evaluated in stage 2. A run that excludes all
-// files of a package does not touch the entries of that package, so after the exclusion is removed,
-// they are reused in stage 1.
+// are not part of the key, and nothing is merged. The entries of the excluded mutants stay in the cache,
+// whether some or all files of a package are excluded, so after the exclusion is removed, they are reused
+// in stage 1. If there are none yet, only the mutants that were excluded are evaluated.
 func TestRunExcludeFiles(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, excludeModule, excludeWorld())
@@ -150,12 +148,19 @@ func TestRunExcludeFiles(t *testing.T) {
 		t.Errorf("b.go excluded: warnings %q", rep.Warnings)
 	}
 
-	// After the exclusion is removed, only the mutants of b.go are evaluated (because the entries
-	// were not merged).
+	// After the exclusion is removed, everything is reused.
 	rep, got = run()
 	sameStatus(t, "exclusion removed", first, got)
+	if rep.Builds != 0 || rep.Reused != 18 {
+		t.Errorf("exclusion removed: builds %d, reused %d; want 0 and 18", rep.Builds, rep.Reused)
+	}
+	// Without results from before the exclusion, only the mutants of b.go are evaluated.
+	c.cacheDir = filepath.Join(t.TempDir(), "other")
+	run("b.go")
+	rep, got = run()
+	sameStatus(t, "exclusion removed after the first run", first, got)
 	if rep.Builds != 1 || rep.Reused != 12 {
-		t.Errorf("exclusion removed: builds %d, reused %d; want 1 and 12 (only the 6 of b.go are evaluated)", rep.Builds, rep.Reused)
+		t.Errorf("exclusion removed after the first run: builds %d, reused %d; want 1 and 12 (only the 6 of b.go are evaluated)", rep.Builds, rep.Reused)
 	}
 
 	// Excluding all files of a package does not touch the entries of that package.

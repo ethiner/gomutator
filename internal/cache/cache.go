@@ -3,7 +3,6 @@ package cache
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -25,7 +24,7 @@ import (
 	"github.com/ethiner/gomutator/internal/identity"
 )
 
-// FormatVersion is the version of the snapshot format. Bump it when the format or the conditions
+// FormatVersion is the version of the format of the cache. Bump it when the format or the conditions
 // for reuse change. Changes to the code of gomutator itself are handled by ToolID (version and sum
 // for a release, hash of the executable for a development build). Version 9 is when evaluation also
 // started to run each test alone, which changed the meaning of Killed. On 2026-12-12, Limit and
@@ -37,10 +36,7 @@ import (
 // it is the same for every checkout with the same contents.
 const FormatVersion = 11
 
-// FileName is the name of the snapshot file.
-const FileName = "snapshot.json"
-
-// EnvDir is the environment variable that sets the directory of the snapshot. The CLI reads it, and
+// EnvDir is the environment variable that sets the cache directory. The CLI reads it, and
 // the runner removes it from the environment of the tests.
 const EnvDir = "GOMUTATOR_CACHE_DIR"
 
@@ -119,67 +115,6 @@ type Package struct {
 	Warnings []string         `json:",omitempty"` // warnings of the last run that evaluated the package, to print again in stage 1
 }
 
-// Snapshot holds all saved results.
-type Snapshot struct {
-	Format   int
-	Env      string
-	Packages map[string]*Package
-}
-
-// New returns an empty snapshot.
-func New(env string) *Snapshot {
-	return &Snapshot{Format: FormatVersion, Env: env, Packages: map[string]*Package{}}
-}
-
-// Load reads the snapshot at path. If the file does not exist or cannot be read, or if the format
-// version or env differs, it returns an empty snapshot (everything is invalidated).
-func Load(path, env string) *Snapshot {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return New(env)
-	}
-	var s Snapshot
-	if err := json.Unmarshal(b, &s); err != nil || s.Format != FormatVersion || s.Env != env || s.Packages == nil {
-		return New(env)
-	}
-	return &s
-}
-
-// Save writes s to path. It writes to a temporary file and renames it, so that an interruption does
-// not leave a broken file. It also places a .gitignore in the directory that keeps its contents out
-// of Git.
-func (s *Snapshot) Save(path string) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	if err := writeIgnore(dir); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(s, "", " ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, FileName+".*.tmp")
-	if err != nil {
-		return err
-	}
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		os.Remove(tmp.Name())
-		return err
-	}
-	return nil
-}
-
 // writeIgnore places a .gitignore in the cache directory dir, if there is none, that keeps its contents
 // out of Git. It never opens an existing one for writing, so processes that start at the same time cannot
 // truncate each other's.
@@ -249,7 +184,7 @@ func exeHash() (string, error) {
 // and build settings such as GOOS (goEnv, the values of go env run in the target directory), the
 // contents of goMods (go.mod) and their go.sum, the contents of goWork (go.work; empty if not
 // used), the version of gomutator, the value that identifies gomutator (tool; ToolID), and the
-// version of the snapshot format.
+// version of the format of the cache.
 //
 // The key does not depend on where the module is checked out. The files are included by their
 // contents only, with CRLF read as LF (Git may convert line endings on checkout, and they mean

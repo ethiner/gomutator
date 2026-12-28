@@ -192,9 +192,8 @@ func (s *SegmentStore) loadStage2(pkgPath, fp string) []loadedSegment {
 
 // Reused implements Store. It leaves a mark that the results are still in use, unless a segment or an
 // earlier mark from the last few days (useDays) shows it already. The mark is only a hint, so errors are
-// ignored. all is not needed: segments are never changed, and entries of mutants that no longer exist do
-// no harm.
-func (s *SegmentStore) Reused(pkgPath, fp string, _ []string) {
+// ignored.
+func (s *SegmentStore) Reused(pkgPath, fp string) {
 	if !isHex(fp) {
 		return
 	}

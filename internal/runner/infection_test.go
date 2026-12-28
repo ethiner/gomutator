@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -324,21 +323,9 @@ func TestRunInfectionCache(t *testing.T) {
 	world["example.com/inf"][0].uninfected = []string{"Pos >→>="}
 	world["example.com/inf"][1].uninfected = []string{"Pos >→>="}
 	c := newFakeEnv(t, infModule, world)
-	snapPath := filepath.Join(c.cacheDir, cache.FileName)
 	saved := func(step string) cache.Entry {
 		t.Helper()
-		b, err := os.ReadFile(snapPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var s cache.Snapshot
-		if err := json.Unmarshal(b, &s); err != nil {
-			t.Fatal(err)
-		}
-		if s.Format != 11 {
-			t.Errorf("%s: format version %d, want 11", step, s.Format)
-		}
-		for _, e := range s.Packages["example.com/inf"].Mutants {
+		for _, e := range c.saved()["example.com/inf"].Mutants {
 			if e.Uninfected {
 				return e
 			}

@@ -1,10 +1,10 @@
 // Package cache saves the previous results and decides whether they can be reused.
 //
 // Saving goes through Store, which works on one package at a time: the caller looks up the previous
-// results of a package and passes the entries that a run adds to them (Update). SnapshotStore, which
-// internal/runner uses, keeps everything in one file (Snapshot) and merges the updates into it.
-// SegmentStore writes each update to a file of its own and merges them when reading, so that several
-// processes can share a directory. It keeps the results for several states of a package side by side.
+// results of a package and passes the entries that a run adds to them (Update). SegmentStore, which
+// internal/runner uses, writes each update to a file of its own and merges them when reading, so that
+// several processes can share a directory. It keeps the results for several states of a package side by
+// side.
 //
 // The decision has two stages (the caller is internal/runner).
 //
@@ -57,7 +57,7 @@
 // Everything is invalidated if any of these change: the Go version, build settings such as GOOS,
 // go.mod and go.sum (for a single module), go.work, the version of gomutator, the value that
 // identifies gomutator (ToolID: version and sum for a release, hash of the executable for a
-// development build), or the version of the snapshot format. The module versions of dependencies
+// development build), or the version of the format of the cache. The module versions of dependencies
 // selected by go are included in the package hash (code dependencies) and in the test contents
 // (test-only dependencies). The language version of the package's module is included in both. In a
 // workspace, go.mod is not part of the key, and these two track it instead (the go.mod files of the

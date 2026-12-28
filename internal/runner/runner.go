@@ -142,9 +142,11 @@ type Config struct {
 	Parallel int
 	// CacheDir is the directory for the previous results. If it is empty, the cache is not used.
 	CacheDir string
+	// CacheSeedDir is the cache directory of another checkout whose results are used too, but which is
+	// never written to (cache.OpenSegments). It may be empty and has no effect without CacheDir.
+	CacheSeedDir string
 	// NoReuse starts over without using the previous results. The results of this run are saved to
-	// CacheDir (the entries of packages that are not targets of this run are kept), but only at the
-	// end, not after each package.
+	// CacheDir, but only at the end, not after each package.
 	NoReuse bool
 	// Mutators holds the names of the mutators to use (from mutators.All; not case-sensitive). nil
 	// means all of them. If it is not nil, it is checked with mutators.Select (empty is an error).

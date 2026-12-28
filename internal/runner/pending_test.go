@@ -178,10 +178,10 @@ func TestPkgRunSettles(t *testing.T) {
 	}
 }
 
-// TestSaveSnapshotSkipsUndecided checks that Pending and Ignored results are not saved and do not
+// TestSaveResultsSkipsUndecided checks that Pending and Ignored results are not saved and do not
 // change what an earlier run has saved for these mutants, whether or not there is a count of the
 // mutants of the package.
-func TestSaveSnapshotSkipsUndecided(t *testing.T) {
+func TestSaveResultsSkipsUndecided(t *testing.T) {
 	result := func(pkg, key string, st Status) MutantResult {
 		return MutantResult{Mutant: instrument.Mutant{Key: key, PkgPath: pkg}, Status: st}
 	}
@@ -198,37 +198,36 @@ func TestSaveSnapshotSkipsUndecided(t *testing.T) {
 	for _, counted := range []bool{false, true} {
 		old := func() *cache.Package {
 			return &cache.Package{Warnings: []string{"old"}, Mutants: map[string]cache.Entry{
-				"evaluated": {Fingerprint: "old", Status: "Survived"},
-				"pending":   {Fingerprint: "old", Status: "Killed", KilledBy: "TestA", Tests: []string{"TestA"}, Retried: []string{"p.TestA"}},
-				"ignored":   {Fingerprint: "old", Status: "Timeout", Limit: time.Second, Tests: []string{"TestB"}},
+				"evaluated": {Fingerprint: oldFP, Status: "Survived"},
+				"pending":   {Fingerprint: oldFP, Status: "Killed", KilledBy: "TestA", Tests: []string{"TestA"}, Retried: []string{"p.TestA"}},
+				"ignored":   {Fingerprint: oldFP, Status: "Timeout", Limit: time.Second, Tests: []string{"TestB"}},
 			}}
 		}
-		snap := cache.New("")
-		for _, pkg := range []string{"p", "undecided", "complete"} {
-			snap.Packages[pkg] = old()
-		}
+		store := openTestStore(t, map[string]*cache.Package{"p": old(), "undecided": old(), "complete": old()})
 		counts := map[string]int{"complete": 1}
 		if counted {
 			counts["p"], counts["undecided"], counts["fresh"] = 4, 2, 1
 		}
-		saveSnapshot(snap, results, map[string][]string{"p": {"new"}, "undecided": {"new"}}, map[string]string{"p": "new", "undecided": "new", "complete": "new"}, counts, nil)
+		updates := saveResults(t, store, results, map[string][]string{"p": {"new"}, "undecided": {"new"}}, counts, nil)
 
 		want := old().Mutants
-		want["evaluated"] = cache.Entry{Fingerprint: "new", Status: "Killed"}
+		want["evaluated"] = cache.Entry{Fingerprint: newFP, Status: "Killed"}
 		// An entry that was not evaluated still names its retried test, and the warnings are those of
 		// this run only.
-		if got := snap.Packages["p"]; !reflect.DeepEqual(got, &cache.Package{Mutants: want, Warnings: []string{"new"}}) {
+		if got := store.Previous("p", newFP); !reflect.DeepEqual(got, &cache.Package{Mutants: want, Warnings: []string{"new"}}) {
 			t.Errorf("counted %v: package with one verdict: %+v", counted, got)
 		}
-		if got := snap.Packages["undecided"]; !reflect.DeepEqual(got, old()) {
+		if got := store.Previous("undecided", newFP); !reflect.DeepEqual(got, old()) {
 			t.Errorf("counted %v: package without a verdict: %+v, want it unchanged", counted, got)
 		}
-		if got, ok := snap.Packages["fresh"]; ok {
+		if got := store.Previous("fresh", newFP); got != nil {
 			t.Errorf("counted %v: new package without a verdict: %+v, want none", counted, got)
 		}
-		// A package that was evaluated as a whole is still replaced, so that old entries go away.
-		if got := snap.Packages["complete"]; !reflect.DeepEqual(got, &cache.Package{Mutants: map[string]cache.Entry{"evaluated": {Fingerprint: "new", Status: "Survived"}}}) {
-			t.Errorf("counted %v: package that was evaluated as a whole: %+v", counted, got)
+		// Only the results of the package that was evaluated as a whole stand for all its mutants.
+		for _, u := range updates {
+			if u.Whole != (u.PkgPath == "complete") {
+				t.Errorf("counted %v: %s was saved with Whole = %v", counted, u.PkgPath, u.Whole)
+			}
 		}
 	}
 }

@@ -8,7 +8,7 @@ import (
 )
 
 // TestRunDryRun checks that DryRun only returns the list of mutants, as Pending: it starts no go
-// env, go list, builds or tests, and writes no snapshot.
+// env, go list, builds or tests, and saves nothing.
 func TestRunDryRun(t *testing.T) {
 	parallelRun(t)
 	dir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "sample"))

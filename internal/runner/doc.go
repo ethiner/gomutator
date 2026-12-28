@@ -88,8 +88,8 @@
 // selection has three steps, of which these flags use the first: one that looks at each mutant, one
 // that looks at all mutants left, and one that looks at the tests that cover each mutant, once the
 // coverage has been measured (selection; selection.go). The entries of the mutants left out stay in
-// the cache as they are: when the results of a package are saved, they replace its entries only if
-// they stand for all its mutants (mutantCounts and snapshotSaver.update; snapshot.go). So do
+// the cache as they are: when the results of a package are saved, they make its other entries obsolete
+// only if they stand for all its mutants (mutantCounts and snapshotSaver.update; snapshot.go). So do
 // those of mutants without a verdict (Pending and Ignored), which are never saved.
 //
 // Saving: packages are evaluated one after another, and the results are saved to the cache each time
@@ -111,8 +111,10 @@
 // Store.Previous for stage 2) and passes on what is new (Store.Save): for a package that was
 // evaluated, the entries evaluated or revalidated in this run; for a package reused in stage 1, only
 // the mutants whose sites were excluded since. Merging them with the previous entries is up to the
-// store. Store.Reused tells it about each package reused in stage 1, so that it can drop the entries
-// of mutants that no longer exist. Tests put a store that records the calls in between
+// store. Store.Reused tells it about each package reused in stage 1, so that it knows which results are
+// still in use. The store that Run opens is a cache.SegmentStore in Config.CacheDir, which keeps the
+// results of earlier states of the code. So after switching to another branch and back, stage 1 reuses
+// everything (TestRunBranchABA). Tests put a store that records the calls in between
 // (Config.wrapStore; store_test.go).
 //
 // The hashes that decide about reuse contain no path that depends on where the module is checked out

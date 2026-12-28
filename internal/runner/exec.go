@@ -196,8 +196,8 @@ func (w *failWatcher) name() string {
 // with the ID id set if it is 0 or greater. The recording variables are removed too, so that when
 // gomutator is applied to itself, the test binaries launched by the gomutator inside the runner
 // tests do not write unrelated IDs to the outer record file and do not inherit the outer order.
-// GOMUTATOR_CACHE_DIR is removed for a similar reason: a gomutator launched by the tests would replace
-// the results of this run with its own.
+// GOMUTATOR_CACHE_DIR is removed for a similar reason: a gomutator launched by the tests would save its
+// own results to the cache of this run.
 // Windows does not distinguish case in the names of environment variables, so neither does the
 // comparison.
 func environ(id int) []string {

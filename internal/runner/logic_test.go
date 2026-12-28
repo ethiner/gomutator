@@ -166,9 +166,7 @@ func TestRunCache(t *testing.T) {
 		t.Errorf("first run: reused = %d, want 0", rep1.Reused)
 	}
 	c.expectRan("first run", first, "IsAdult", "Discount", "Steps", "Adult")
-	if _, err := os.Stat(filepath.Join(c.cacheDir, cache.FileName)); err != nil {
-		t.Fatalf("no snapshot: %v", err)
-	}
+	expectPackages(t, c.saved(), cmPkg, cmSub)
 	if _, err := os.Stat(filepath.Join(c.cacheDir, ".gitignore")); err != nil {
 		t.Errorf("no .gitignore in the cache: %v", err)
 	}
@@ -265,7 +263,54 @@ func TestRunCache(t *testing.T) {
 	c.expectRan("after changing go.mod", got, "IsAdult", "Discount", "Unused", "Steps", "Adult")
 }
 
-// TestRunCacheBroken checks that a broken snapshot is treated as empty.
+// TestRunBranchABA checks that a run on one branch, one on another branch, and one on the first branch
+// again, all with the same cache directory, leave nothing to do for the third one, although the second one
+// changed the code, a test, and a verdict in both packages. A cache directory that is only the seed is
+// enough for that.
+func TestRunBranchABA(t *testing.T) {
+	parallelRun(t)
+	c := newFakeEnv(t, cacheModule, cacheWorld())
+	isAdult := c.f.test(cmPkg, "TestIsAdult")
+	survive := isAdult.survive
+	_, first := c.run()
+
+	const old, now = "IsAdult(10) {", "IsAdult(10) || !IsAdult(18) {"
+	c.edit("a.go", "return total - total/10\n", "return total - total/10 + 0\n")
+	c.edit("a_test.go", old, now)
+	isAdult.survive = nil
+	c.f.takeRuns()
+	rep, other := c.run()
+	c.expectRan("other branch", other, "IsAdult", "Discount")
+	sameStatus(t, "other branch", first, other, "IsAdult")
+	if first[keyOf(t, first, "IsAdult >=→>")].Status != Survived || other[keyOf(t, other, "IsAdult >=→>")].Status != Killed {
+		t.Error("the verdicts of the two branches are the same")
+	}
+	if rep.Builds == 0 || rep.CoverBuilds == 0 {
+		t.Errorf("other branch: builds = %d, coverage builds = %d, want some", rep.Builds, rep.CoverBuilds)
+	}
+
+	c.edit("a.go", "return total - total/10 + 0\n", "return total - total/10\n")
+	c.edit("a_test.go", now, old)
+	isAdult.survive = survive
+	seeded := c.config()
+	seeded.CacheDir, seeded.CacheSeedDir = filepath.Join(t.TempDir(), "own"), c.cacheDir
+	for step, cfg := range map[string]Config{"first branch again": c.config(), "first branch again, with a seed": seeded} {
+		rep, got := c.runConfig(cfg)
+		if rep.Builds != 0 || rep.CoverBuilds != 0 || rep.TestRuns != 0 || rep.RecordRuns != 0 || rep.AloneChecks != 0 || rep.Reused != len(first) {
+			t.Errorf("%s: %+v, want no builds, no launches, and %d results reused", step, rep, len(first))
+		}
+		c.expectRan(step, got)
+		sameStatus(t, step, first, got)
+		for k, w := range first {
+			if g := got[k]; g.KilledBy != w.KilledBy || !slices.Equal(g.Tests, w.Tests) {
+				t.Errorf("%s: %s: killed by %q of %q, want %q of %q", step, fakeRunName(w), g.KilledBy, g.Tests, w.KilledBy, w.Tests)
+			}
+		}
+	}
+}
+
+// TestRunCacheBroken checks that saved results that cannot be read count as missing, and that the next run
+// uses the new ones.
 func TestRunCacheBroken(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, map[string]string{
@@ -273,10 +318,12 @@ func TestRunCacheBroken(t *testing.T) {
 		"a.go":      "package br\n\nfunc Less(a, b int) bool { return a < b }\n",
 		"a_test.go": "package br\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {\n\tif !Less(1, 2) {\n\t\tt.Fatal()\n\t}\n}\n",
 	}, map[string][]*fakeTest{"example.com/br": {{name: "TestLess", covers: []string{"Less"}}}})
-	if err := os.MkdirAll(c.cacheDir, 0o755); err != nil {
-		t.Fatal(err)
+	c.run()
+	segs, err := filepath.Glob(filepath.Join(c.cacheDir, "*", "*", "*", "*.seg"))
+	if err != nil || len(segs) != 1 {
+		t.Fatalf("segments %q, %v; want one", segs, err)
 	}
-	if err := os.WriteFile(filepath.Join(c.cacheDir, cache.FileName), []byte("{broken"), 0o644); err != nil {
+	if err := os.WriteFile(segs[0], []byte("{broken"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	rep, _ := c.run()

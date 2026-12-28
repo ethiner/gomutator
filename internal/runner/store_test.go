@@ -1,11 +1,15 @@
 package runner
 
 import (
+	"cmp"
+	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -23,9 +27,10 @@ type spyStore struct {
 	cache.Store
 	// calls holds, for each call, the name of the method and what it was about: the last element of
 	// the package path, and for Save, the number of entries of each package.
-	calls []string
-	saves [][]cache.Update
-	fail  func() error // if not nil, Save returns its error instead of saving
+	calls  []string
+	saves  [][]cache.Update
+	before func([]cache.Update) // called at the start of Save, if not nil
+	fail   func() error         // if not nil, Save returns its error instead of saving
 }
 
 func (s *spyStore) record(call, pkgPath string) {
@@ -42,9 +47,9 @@ func (s *spyStore) Previous(pkgPath, fp string) *cache.Package {
 	return s.Store.Previous(pkgPath, fp)
 }
 
-func (s *spyStore) Reused(pkgPath, fp string, all []string) {
+func (s *spyStore) Reused(pkgPath, fp string) {
 	s.record("reused", pkgPath)
-	s.Store.Reused(pkgPath, fp, all)
+	s.Store.Reused(pkgPath, fp)
 }
 
 func (s *spyStore) Save(updates ...cache.Update) error {
@@ -54,6 +59,9 @@ func (s *spyStore) Save(updates ...cache.Update) error {
 	}
 	s.calls = append(s.calls, call)
 	s.saves = append(s.saves, updates)
+	if s.before != nil {
+		s.before(updates)
+	}
 	if s.fail != nil {
 		return s.fail()
 	}
@@ -69,6 +77,59 @@ func spy(cfg *Config) *spyStore {
 		return s
 	}
 	return s
+}
+
+// readStore reads the segments in the cache directory dir. It returns the environment of the newest one, and
+// for each package that has segments with it, what a run would get in stage 2 if nothing had changed since
+// the newest one: the entries with its package hash, and the newest of the others. Both are empty if there
+// are no segments.
+func readStore(t *testing.T, dir string) (env string, pkgs map[string]*cache.Package) {
+	t.Helper()
+	type header struct {
+		Env, Pkg, FP string
+		At           int64
+	}
+	var all []header
+	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		switch filepath.Ext(path) {
+		case ".tmp":
+			t.Errorf("a temporary file is left: %s", path)
+		case ".seg":
+			f, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			var h header
+			zr, err := gzip.NewReader(f)
+			if err == nil {
+				err = json.NewDecoder(zr).Decode(&h)
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+			all = append(all, h)
+		}
+		return err
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	slices.SortFunc(all, func(a, b header) int { return cmp.Compare(b.At, a.At) })
+	for _, h := range all {
+		if h.Env != all[0].Env || pkgs[h.Pkg] != nil {
+			continue
+		}
+		p := cache.OpenSegments(dir, "", h.Env).Previous(h.Pkg, h.FP)
+		if p == nil {
+			t.Fatalf("the store does not find its results of %s", h.Pkg)
+		}
+		if pkgs == nil {
+			env, pkgs = h.Env, map[string]*cache.Package{}
+		}
+		pkgs[h.Pkg] = p
+	}
+	return env, pkgs
 }
 
 // expectCalls checks the calls of the last run.
@@ -103,7 +164,7 @@ func TestRunStoreCalls(t *testing.T) {
 	c.runConfig(cfg)
 	s.expectCalls(t, "unchanged", "current cm", "reused cm", "current sub", "reused sub", "save")
 	if got := c.saved(); !reflect.DeepEqual(got, first) {
-		t.Error("unchanged: the snapshot changed")
+		t.Error("unchanged: the saved results changed")
 	}
 
 	// sub is evaluated again after cm is reused, and then the other way round.
@@ -259,9 +320,10 @@ func TestRunStoreExcludedEarlier(t *testing.T) {
 	}
 }
 
-// TestRunStoreObsolete checks that a run that reuses all mutants of a package in stage 1 drops the
-// entries of the mutants that it does not create, but keeps those that were only not selected.
-func TestRunStoreObsolete(t *testing.T) {
+// TestRunStoreReused checks that a run that reuses all mutants of a package in stage 1 saves nothing and
+// keeps the entries of the mutants that were not selected or not created, so that they are reused once they
+// are back.
+func TestRunStoreReused(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, snapModule, snapWorld())
 	cfg := c.config()
@@ -275,19 +337,23 @@ func TestRunStoreObsolete(t *testing.T) {
 	c.runConfig(only)
 	s.expectCalls(t, "one selected", "current snap", "reused snap", "save")
 	if got := c.saved(); !reflect.DeepEqual(got, old) {
-		t.Error("one selected: the snapshot changed")
+		t.Error("one selected: the saved results changed")
 	}
 
 	cfg.ExcludeFiles = []string{"b.go"}
 	_, got := c.runConfig(cfg)
 	s.expectCalls(t, "a file excluded", "current snap", "reused snap", "save")
-	want := maps.Clone(old[snapPkg].Mutants)
-	maps.DeleteFunc(want, func(k string, _ cache.Entry) bool { _, ok := got[k]; return !ok })
-	if len(want) == 0 || len(want) == len(all) {
-		t.Fatalf("a file excluded: %d of %d mutants left", len(want), len(all))
+	if len(got) == 0 || len(got) == len(all) {
+		t.Fatalf("a file excluded: %d of %d mutants left", len(got), len(all))
 	}
-	if now := c.saved()[snapPkg].Mutants; !reflect.DeepEqual(now, want) {
-		t.Errorf("a file excluded: saved %d entries, want %d", len(now), len(want))
+	if now := c.saved(); !reflect.DeepEqual(now, old) {
+		t.Error("a file excluded: the saved results changed")
+	}
+	cfg.ExcludeFiles = nil
+	rep, _ := c.runConfig(cfg)
+	expectRuns(t, "nothing excluded", rep, 0, 0, 0)
+	if rep.Reused != len(all) {
+		t.Errorf("nothing excluded: reused = %d, want %d", rep.Reused, len(all))
 	}
 }
 
@@ -297,9 +363,9 @@ func TestSaverDirty(t *testing.T) {
 	result := func(pkg, key string, site int, st Status) MutantResult {
 		return MutantResult{Mutant: instrument.Mutant{Key: key, PkgPath: pkg, Site: site}, Status: st}
 	}
-	store := &spyStore{Store: cache.OpenSnapshot(t.TempDir()+"/"+cache.FileName, "")}
+	store := &spyStore{Store: cache.OpenSegments(t.TempDir(), "", "env")}
 	b := &builder{excluded: map[int]string{}}
-	saver := &snapshotSaver{cache: runCache{store: store, dir: "DIR", fps: map[string]string{}}, rep: &Report{}, b: b, counts: map[string]int{"p": 1, "q": 4}}
+	saver := &snapshotSaver{cache: runCache{store: store, dir: "DIR", fps: map[string]string{"none": "aa", "p": "aa", "empty": "aa", "q": "aa"}}, rep: &Report{}, b: b, counts: map[string]int{"p": 1, "q": 4}}
 
 	// A package without a verdict does not touch the store.
 	saver.evaluated("none", []MutantResult{result("none", "a", 0, Pending), result("none", "b", 1, Ignored)}, []string{"warning"}, false)
@@ -354,7 +420,7 @@ func TestSaverDirty(t *testing.T) {
 	saver.checkpoint()
 	saver.save()
 	store.expectCalls(t, "excluded sites", "save p:1", "save none:1", "save")
-	if e := store.Current("p", "").Mutants["a"]; e.Status != CompileError.String() || e.Reason != "does not compile" {
+	if e := store.Current("p", "aa").Mutants["a"]; e.Status != CompileError.String() || e.Reason != "does not compile" {
 		t.Errorf("the entry of the excluded site is %+v, want CompileError", e)
 	}
 }

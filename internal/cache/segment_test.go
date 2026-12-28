@@ -537,8 +537,8 @@ func TestSegmentReused(t *testing.T) {
 		t.Helper()
 		c.add(after)
 		s := c.open(dir, seed, "2")
-		s.Reused("p", fpA, nil)
-		s.Reused("p", fpA, []string{"m"})
+		s.Reused("p", fpA)
+		s.Reused("p", fpA)
 		for i, w := range want {
 			want[i] = fpA + "." + w + ".use"
 		}
@@ -561,7 +561,7 @@ func TestSegmentReused(t *testing.T) {
 	if after := listTree(t, seed); !slices.Equal(before, after) {
 		t.Errorf("the seed changed from %q to %q", before, after)
 	}
-	c.open(dir, "", "2").Reused("p", "../../x", nil)
+	c.open(dir, "", "2").Reused("p", "../../x")
 	if got := names(t, c.open(dir, "", "2"), dir, ".use"); len(got) != 3 {
 		t.Errorf("a mark for an invalid hash: %q", got)
 	}
@@ -589,8 +589,8 @@ func TestSegmentSeed(t *testing.T) {
 	if len(views) != 1 || !views[0].Mutants["seed"].Seed || !views[0].Mutants["newer in seed"].Seed || views[0].Mutants["newer in own"].Seed {
 		t.Errorf("Candidates: %+v", views)
 	}
-	s.Reused("p", fpA, nil)
-	s.Reused("only in the store's own", fpA, nil)
+	s.Reused("p", fpA)
+	s.Reused("only in the store's own", fpA)
 	mustSave(t, s, one(fpB, survived(fpB)), Update{PkgPath: "q", Fingerprint: fpB, Entries: map[string]Entry{"m": survived(fpB)}})
 	if after := listTree(t, seed); !slices.Equal(before, after) {
 		t.Errorf("the seed changed from %q to %q", before, after)
@@ -895,7 +895,7 @@ func TestSegmentHelperProcess(t *testing.T) {
 					t.Errorf("%s: update %s is not there", key, k)
 				}
 			}
-			s.Reused("p", fp, nil)
+			s.Reused("p", fp)
 		}
 		if p := s.Previous("p", fpA); p == nil || p.Mutants["contended"].Fingerprint != fpA {
 			t.Errorf("%s: Previous is %+v", key, p)

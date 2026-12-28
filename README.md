@@ -317,7 +317,7 @@ Switching modes re-verifies affected cached entries. Downstream test packages th
   ```powershell
   $env:GOFLAGS = '-tags=integration'; gomutator run ./...; Remove-Item Env:GOFLAGS
   ```
-  `GOFLAGS` is part of the cache key, and only one cache snapshot is stored—alternating tags re-evaluates. Packages whose test files are all excluded by build tags are reported as `NoCoverage` with a warning.
+  `GOFLAGS` is part of the cache key, and the results for each value are kept side by side, so alternating tags reuses them. Packages whose test files are all excluded by build tags are reported as `NoCoverage` with a warning.
 
 ### Parallelism, Isolation & Caveats
 
@@ -390,7 +390,7 @@ Commit changes before benchmarking (both revisions are built from Git commits). 
 | `internal/coverage` | Per-test coverage measurement |
 | `internal/runner` | Build orchestration, infection recording, parallel evaluation, contention handling, and reuse |
 | `internal/proctree` | Process-tree termination (Unix process groups / Windows Job Objects) and isolated temp dirs |
-| `internal/cache` | Snapshot persistence and cache invalidation |
+| `internal/cache` | Cache persistence and invalidation |
 | `internal/diff` | `git diff` span extraction for `--since` |
 | `internal/report` | `text`, `json` (mutation-testing-elements), `github`, and `agent` output formatters |
 | `skills` | Agent Skills installed by `gomutator init-skill` |

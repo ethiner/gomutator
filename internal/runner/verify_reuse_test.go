@@ -14,7 +14,7 @@ package runner
 //
 // It uses the real fingerprints, sourceSet.linking, testHashesFor, reuseAll, pkgRun.run
 // (selectTests, useUnits, runMutants, testLimit, togetherLimit, execTest), cache.Entry.Reusable and
-// WithinLimit, snapshotSaver, and cache.SnapshotStore. The test binary is a small fake that returns
+// WithinLimit, snapshotSaver, and cache.SegmentStore. The test binary is a small fake that returns
 // results given from outside (pass, fail, slow but finishes, never finishes). On every launch it
 // records the mutant and the tests that ran and how far it got (the ledger). In record mode
 // (selecting tests by infection) it writes infections given from outside (infects, does not infect,
@@ -26,26 +26,28 @@ package runner
 // the verdicts and the saved entries are backed by the ledger.
 //
 // It does not cover a third or later run (the saved entries are checked after every run instead),
-// how Run counts the mutants of a package (mutantCounts; snapshot_test.go), and CompileError. The
-// coverage maps are made by hand and the run of all tests with no mutant active is assumed to pass,
-// so it covers neither the coverage measurement (TestMeasureFailedCoverage and the other tests in
-// internal/coverage) nor what a stopped launch leaves behind for these two
-// (TestRunLitterBaseline). There is only one package with
-// mutants, so it covers neither what the evaluation of one package leaves behind for the next one,
-// nor what Run saves after each package and what a later run makes of it if the run was canceled
-// (resume_test.go). With two mutants, a test also never fails for another reason while something
-// that a test of another test source has left behind is still there, so the check does not notice
-// if stopped launches are counted for each test source on its own (TestRunLitterOtherPackage does).
-// To see whether it catches a deliberate breakage, set GOMUTATOR_VERIFY_FAST=1, which stops at the
-// first violation.
+// what a run does with doubts (cache.Entry.Unchecked) that another one saves while it is running
+// (TestRunOtherRunsDoubt), the order in which the store reads the segments (TestMergeOrder in
+// internal/cache), how many builds a run makes (TestRunBranchABA), how Run counts the mutants of a
+// package (mutantCounts; snapshot_test.go), and CompileError. The coverage maps are made by hand
+// and the run of all tests with no mutant active is assumed to pass, so it covers neither the
+// coverage measurement (TestMeasureFailedCoverage and the other tests in internal/coverage) nor
+// what a stopped launch leaves behind for these two (TestRunLitterBaseline). There is only one
+// package with mutants, so it covers neither what the evaluation of one package leaves behind for
+// the next one, nor what Run saves after each package and what a later run makes of it if the run
+// was canceled (resume_test.go). With two mutants, a test also never fails for another reason while
+// something that a test of another test source has left behind is still there, so the check does
+// not notice if stopped launches are counted for each test source on its own
+// (TestRunLitterOtherPackage does). To see whether it catches a deliberate breakage, set
+// GOMUTATOR_VERIFY_FAST=1, which stops at the first violation.
 
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"go/token"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -888,7 +890,7 @@ func (h *vHarness) mutants(w vWorld) []instrument.Mutant {
 	var ms []instrument.Mutant
 	for id := 0; id < 2; id++ {
 		ms = append(ms, instrument.Mutant{
-			ID: id, Site: id, Key: fmt.Sprintf("k%d", id), ScopeHash: w.scopeHash(id), PkgPath: vPkgB, File: file,
+			ID: id, Site: id, Key: vKey(id), ScopeHash: w.scopeHash(id), PkgPath: vPkgB, File: file,
 			Pos: token.Position{Filename: file, Line: 3 + id, Column: 30}, StartLine: 3 + id, EndLine: 3 + id,
 		})
 	}
@@ -903,15 +905,67 @@ func covBlock(line, count int) coverage.Block {
 type vRun struct {
 	results []MutantResult
 	fp      string
-	snap    []byte
+	cache   vFiles // the cache directory after the run
 	execs   []vExec
+	// stage1 means that all results were reused in stage 1. launches is Report.TestRuns.
+	stage1   bool
+	launches int
+	// known is what the store said before the run about the tests to check again (verdict.known), by
+	// mutant. saved holds the entries that the next run finds for the hash fp.
+	known map[int][]string
+	saved *cache.Package
 }
+
+// vFiles holds the contents of the files in a directory by their paths relative to it.
+type vFiles map[string][]byte
+
+func readFiles(dir string) (vFiles, error) {
+	files := vFiles{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		files[rel], err = os.ReadFile(path)
+		return err
+	})
+	return files, err
+}
+
+// write writes the files to dir, which it creates, in the order of their paths.
+func (f vFiles) write(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, rel := range slices.Sorted(maps.Keys(f)) {
+		path := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, f[rel], 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// openStore opens the store in dir with the environment that all runs use.
+func openStore(dir, seedDir string) *cache.SegmentStore {
+	return cache.OpenSegments(dir, seedDir, "env")
+}
+
+// vKey returns the key of mutant id.
+func vKey(id int) string { return fmt.Sprintf("k%d", id) }
 
 // run performs one run with w and c, following stage 1, stage 2 and the saving of Run in runner.go
 // (the part for one package, copied by hand: the loop over packages with reuseAll and pkgRun, the
 // calls to the store and to snapshotSaver, and clearing Uninfected for --no-infection; when that part
-// of Run changes, change this too). prevSnap is the previous snapshot, or nil if there is none.
-func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
+// of Run changes, change this too). prev holds the files of the cache directory, which may be none. The run
+// works on a copy of them.
+func (h *vHarness) run(w vWorld, c vConfig, prev vFiles) (*vRun, error) {
 	dir := h.newDir()
 	dirB, dirA := filepath.Join(dir, "b"), filepath.Join(dir, "a")
 	var bTest strings.Builder
@@ -938,11 +992,9 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 			return nil, err
 		}
 	}
-	snapPath := filepath.Join(dir, "snapshot.json")
-	if prevSnap != nil {
-		if err := os.WriteFile(snapPath, prevSnap, 0o644); err != nil {
-			return nil, err
-		}
+	cacheDir := filepath.Join(dir, "cache")
+	if err := prev.write(cacheDir); err != nil {
+		return nil, err
 	}
 
 	// The loaded packages are shared between runs, so point the directory of a copy at this run's
@@ -1012,7 +1064,13 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		sa.baselined = true
 	}
 
-	store := cache.OpenSnapshot(snapPath, "env")
+	known := map[int][]string{}
+	if p := openStore(cacheDir, "").Previous(vPkgB, fps[vPkgB]); p != nil {
+		for id := range mutants {
+			known[id] = p.Mutants[vKey(id)].Unchecked
+		}
+	}
+	store := openStore(cacheDir, "")
 	selected := mutants
 	if c.only0 {
 		selected = mutants[:1]
@@ -1064,7 +1122,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 			results[i].Uninfected = false
 		}
 	}
-	saved, err := os.ReadFile(snapPath)
+	after, err := readFiles(cacheDir)
 	if err != nil {
 		return nil, err
 	}
@@ -1082,7 +1140,8 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 			execs = append(execs, vExec{id: -1, test: t, version: w.version(t), result: "fail", base: true, alone: true, cov: true})
 		}
 	}
-	return &vRun{results: results, fp: fps[vPkgB], snap: saved, execs: execs}, nil
+	return &vRun{results: results, fp: fps[vPkgB], cache: after, execs: execs, stage1: done, launches: rep.TestRuns,
+		known: known, saved: openStore(cacheDir, "").Current(vPkgB, fps[vPkgB])}, nil
 }
 
 // vLog is what one launch of the fake test binary wrote to its log.
@@ -1334,8 +1393,9 @@ type verdict struct {
 	// reported Survived for which there was no time to run contended tests again
 	// (MutantResult.unchecked).
 	fresh, unchecked bool
-	// known holds the tests for which the previous run said so about this mutant. This run has to
-	// treat them as contended.
+	// known holds the tests for which the entry of this mutant that this run found in the store said so.
+	// This run has to treat them as contended. It need not be the entry of the run before, because the
+	// store prefers one with the same package hash.
 	known []string
 }
 
@@ -1608,14 +1668,7 @@ type vStep struct {
 // violated properties.
 func check(steps []vStep, idle bool) map[string]string {
 	last := steps[len(steps)-1]
-	known := map[int][]string{} // verdict.known for each mutant
-	if len(steps) > 1 {
-		for _, r := range steps[len(steps)-2].run.results {
-			if r.Status == Survived {
-				known[r.ID] = r.unchecked
-			}
-		}
-	}
+	known := last.run.known
 	var ledger []vExec
 	for i, s := range steps {
 		for _, e := range s.run.execs {
@@ -1646,14 +1699,15 @@ func check(steps []vStep, idle bool) map[string]string {
 	// Stage 1 uses an entry without any check if the package hash of the entry is the same as this
 	// run's. So every entry that carries this run's hash (and whose scope is the same as this
 	// run's) must be backed in this run's world. Entries with Unchecked are never used.
-	snap := &cache.Snapshot{}
-	if err := json.Unmarshal(last.run.snap, snap); err != nil {
-		fail("snapshot is readable", err.Error())
-		return broken
-	}
-	if p := snap.Packages[vPkgB]; p != nil {
+	unchecked := func(r MutantResult) bool { return len(r.unchecked) > 0 && r.Status == Survived }
+	if p := last.run.saved; p != nil {
+		for _, r := range last.run.results {
+			if e := p.Mutants[r.Key]; unchecked(r) && !vSameSet(e.Unchecked, r.unchecked) {
+				fail("doubts are saved", fmt.Sprintf("M%d could not be checked again with %v, but the entry says %v", r.ID, r.unchecked, e.Unchecked))
+			}
+		}
 		for id := 0; id < 2; id++ {
-			e, ok := p.Mutants[fmt.Sprintf("k%d", id)]
+			e, ok := p.Mutants[vKey(id)]
 			if !ok || len(e.Unchecked) > 0 || e.Fingerprint != last.run.fp || e.ScopeHash != last.w.scopeHash(id) {
 				continue
 			}
@@ -1667,6 +1721,8 @@ func check(steps []vStep, idle bool) map[string]string {
 				fail(rule, fmt.Sprintf("entry of M%d saved with this run's hash, %s: %s", id, v.status, why))
 			}
 		}
+	} else {
+		fail("results are saved", "the store has nothing for the hash of this run")
 	}
 	// Entries that dropped test source A because it fails with no mutant active are not used in
 	// stage 1 but rechecked in stage 2 (if the environment was the cause, it may have been fixed).
@@ -1674,9 +1730,10 @@ func check(steps []vStep, idle bool) map[string]string {
 	// changed.
 	//
 	// The same goes for survivors that could not be checked again.
-	unchecked := func(r MutantResult) bool { return len(r.unchecked) > 0 && r.Status == Survived }
-	if idle && !(last.c.cross && last.w.brokenA) && !slices.ContainsFunc(steps[0].run.results, unchecked) && len(last.run.execs) > 0 {
-		fail("nothing runs when nothing changes", fmt.Sprintf("%d lines in the ledger although the world and the configuration are the same as in the previous run", len(last.run.execs)))
+	if r := last.run; idle && !(last.c.cross && last.w.brokenA) && !slices.ContainsFunc(steps[0].run.results, unchecked) &&
+		(!r.stage1 || r.launches > 0 || len(r.execs) > 0 || slices.ContainsFunc(r.results, func(m MutantResult) bool { return !m.Reused })) {
+		fail("nothing runs when nothing changes", fmt.Sprintf("the world and the configuration are the same as in an earlier run, but stage 1 was used: %v, %d launches with a mutant, %d lines in the ledger",
+			r.stage1, r.launches, len(r.execs)))
 	}
 	return broken
 }
@@ -2168,7 +2225,7 @@ func TestVerifyReuseAloneStall(t *testing.T) {
 			w2 := w1
 			w2.sv0 = 1
 			t.Setenv("GOMUTATOR_VERIFY_STALL", pos)
-			r2, err := h.run(w2, c2, r1.snap)
+			r2, err := h.run(w2, c2, r1.cache)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2203,58 +2260,83 @@ func TestVerifyReuse(t *testing.T) {
 	}
 }
 
-func verifyScope(t *testing.T, h *vHarness, sc vScope) {
-	workers := max(2, runtime.NumCPU()/2)
-	type job func() error
-	jobs := make(chan job)
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	var errs []error
-	found := map[string]string{} // violated property -> first counterexample
-	transitions := 0
-	// With GOMUTATOR_VERIFY_FAST set, stop the remaining runs at the first violated property (for
-	// trying out breakages).
-	fast := os.Getenv("GOMUTATOR_VERIFY_FAST") != ""
-	var stopped atomic.Bool
-	for range workers {
-		wg.Add(1)
+// vPool executes jobs at the same time and collects what check finds.
+type vPool struct {
+	jobs    chan func() error
+	workers sync.WaitGroup
+	// fast (GOMUTATOR_VERIFY_FAST) sets stopped at the first violated property, so that the remaining
+	// runs are left out (for trying out breakages).
+	fast    bool
+	stopped atomic.Bool
+
+	mu        sync.Mutex
+	errs      []error
+	found     map[string]string // violated property -> first counterexample
+	sequences int
+}
+
+func newVPool() *vPool {
+	p := &vPool{jobs: make(chan func() error), fast: os.Getenv("GOMUTATOR_VERIFY_FAST") != "", found: map[string]string{}}
+	for range max(2, runtime.NumCPU()/2) {
+		p.workers.Add(1)
 		go func() {
-			defer wg.Done()
-			for j := range jobs {
+			defer p.workers.Done()
+			for j := range p.jobs {
 				if err := j(); err != nil {
-					mu.Lock()
-					errs = append(errs, err)
-					mu.Unlock()
+					p.mu.Lock()
+					p.errs = append(p.errs, err)
+					p.mu.Unlock()
 				}
 			}
 		}()
 	}
-	record := func(steps []vStep, names []string, broken map[string]string) {
-		mu.Lock()
-		defer mu.Unlock()
-		transitions++
-		for rule, why := range broken {
-			if fast {
-				stopped.Store(true)
-			}
-			if _, ok := found[rule]; ok {
-				continue
-			}
-			var b strings.Builder
-			for i, s := range steps {
-				fmt.Fprintf(&b, "\n  %d. %s; %s; %s\n     results: %s", i+1, names[i], s.c, s.w, describe(s.run.results))
-			}
-			found[rule] = fmt.Sprintf("%s\n  violation: %s", b.String(), why)
+	return p
+}
+
+// record counts an execution sequence, whose steps have the given names, and the properties that it breaks.
+func (p *vPool) record(steps []vStep, names []string, broken map[string]string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sequences++
+	for rule, why := range broken {
+		if p.fast {
+			p.stopped.Store(true)
 		}
+		if _, ok := p.found[rule]; ok {
+			continue
+		}
+		var b strings.Builder
+		for i, s := range steps {
+			fmt.Fprintf(&b, "\n  %d. %s; %s; %s\n     results: %s", i+1, names[i], s.c, s.w, describe(s.run.results))
+		}
+		p.found[rule] = fmt.Sprintf("%s\n  violation: %s", b.String(), why)
 	}
+}
+
+// finish waits for the jobs, after which there must be no more, and reports what was found.
+func (p *vPool) finish(t *testing.T) {
+	t.Helper()
+	close(p.jobs)
+	p.workers.Wait()
+	if err := errors.Join(p.errs...); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("checked %d execution sequences", p.sequences)
+	for _, r := range slices.Sorted(maps.Keys(p.found)) {
+		t.Errorf("property \"%s\" violated; first example found (not necessarily the shortest):%s", r, p.found[r])
+	}
+}
+
+func verifyScope(t *testing.T, h *vHarness, sc vScope) {
+	p := newVPool()
 	// Queue the first runs, and queue the second runs as each first run finishes.
 	var firstWG sync.WaitGroup
 	for _, w := range sc.first {
 		for _, c := range sc.firstCfg {
 			firstWG.Add(1)
-			jobs <- func() error {
+			p.jobs <- func() error {
 				defer firstWG.Done()
-				if stopped.Load() {
+				if p.stopped.Load() {
 					return nil
 				}
 				r1, err := h.run(w, c, nil)
@@ -2262,7 +2344,7 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 					return fmt.Errorf("first run (%s; %s): %w", c, w, err)
 				}
 				s1 := vStep{w, c, r1}
-				record([]vStep{s1}, []string{"run without a cache"}, check([]vStep{s1}, false))
+				p.record([]vStep{s1}, []string{"run without a cache"}, check([]vStep{s1}, false))
 				for _, ch := range sc.change(w) {
 					second := sc.second
 					if sc.secondFor != nil {
@@ -2271,18 +2353,18 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 					for _, c2 := range second {
 						firstWG.Add(1)
 						go func() {
-							jobs <- func() error {
+							p.jobs <- func() error {
 								defer firstWG.Done()
-								if stopped.Load() {
+								if p.stopped.Load() {
 									return nil
 								}
-								r2, err := h.run(ch.w, c2, r1.snap)
+								r2, err := h.run(ch.w, c2, r1.cache)
 								if err != nil {
 									return fmt.Errorf("second run (%s -> %s; %s): %w", c, ch.name, c2, err)
 								}
 								steps := []vStep{s1, {ch.w, c2, r2}}
 								idle := ch.name == "no change" && c2 == c
-								record(steps, []string{"run without a cache", ch.name + ", run"}, check(steps, idle))
+								p.record(steps, []string{"run without a cache", ch.name + ", run"}, check(steps, idle))
 								return nil
 							}
 						}()
@@ -2293,20 +2375,7 @@ func verifyScope(t *testing.T, h *vHarness, sc vScope) {
 		}
 	}
 	firstWG.Wait()
-	close(jobs)
-	wg.Wait()
-	if err := errors.Join(errs...); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("checked %d execution sequences", transitions)
-	rules := make([]string, 0, len(found))
-	for r := range found {
-		rules = append(rules, r)
-	}
-	slices.Sort(rules)
-	for _, r := range rules {
-		t.Errorf("property \"%s\" violated; first example found (not necessarily the shortest):%s", r, found[r])
-	}
+	p.finish(t)
 }
 
 // passedAlone reports whether ledger, the ledger of one run, backs that test t passed alone with its

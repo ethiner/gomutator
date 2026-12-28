@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
@@ -35,19 +33,12 @@ func checkout(t *testing.T, module map[string]string, pkg string) *fakeEnv {
 	return c
 }
 
-// savedHashes returns the environment key and the package hash of every entry in the snapshot of c.
+// savedHashes returns the environment key and the package hash of every entry in the cache of c.
 func (c *fakeEnv) savedHashes() (env string, fps map[string]string) {
 	c.t.Helper()
-	b, err := os.ReadFile(filepath.Join(c.cacheDir, cache.FileName))
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	var s cache.Snapshot
-	if err := json.Unmarshal(b, &s); err != nil {
-		c.t.Fatal(err)
-	}
+	env, pkgs := readStore(c.t, c.cacheDir)
 	fps = map[string]string{}
-	for pkg, p := range s.Packages {
+	for pkg, p := range pkgs {
 		for k, e := range p.Mutants {
 			if e.Fingerprint == "" {
 				c.t.Errorf("%s %s has no package hash", pkg, k)
@@ -55,16 +46,17 @@ func (c *fakeEnv) savedHashes() (env string, fps map[string]string) {
 			fps[pkg+" "+k] = e.Fingerprint
 		}
 	}
-	return s.Env, fps
+	return env, fps
 }
 
 // TestRunCacheOtherCheckout checks two checkouts, a and b, of the same module in different
 // directories:
 //   - With a cache each, they get the same environment key and the same package hashes.
 //   - With the cache of a, b reuses everything in stage 1, with the same results.
+//   - With the cache of a as the seed, b does the same, and does not write to it.
 //   - After a change to a local dependency of b, b measures again, although the cache holds the
-//     results of a. Then a, whose files have not changed, does not take over the results of b either
-//     (unless the dependency is one directory that both use).
+//     results of a. Then a, whose files have not changed, still reuses its own results in stage 1, and not
+//     those of b (unless the dependency is one directory that both use).
 func TestRunCacheOtherCheckout(t *testing.T) {
 	crlf := func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") }
 	// with returns a copy of module with the files in changes added or replaced.
@@ -190,32 +182,46 @@ func TestRunCacheOtherCheckout(t *testing.T) {
 				t.Errorf("the package hashes differ (or are not 10):\n%v\n%v", fpsA, fpsB)
 			}
 
-			b.f.takeRuns()
-			b.cacheDir = a.cacheDir
-			rep, got := b.run()
-			expectRuns(t, "b with the cache of a", rep, 0, 0, 0)
-			if rep.TestRuns != 0 || rep.RecordRuns != 0 || rep.Reused != len(want) {
-				t.Errorf("b with the cache of a: %d test runs, %d recording runs, %d reused; want 0, 0, %d", rep.TestRuns, rep.RecordRuns, rep.Reused, len(want))
-			}
-			sameStatus(t, "b with the cache of a", want, got)
-			for k, w := range want {
-				if g := got[k]; g.KilledBy != w.KilledBy || !slices.Equal(g.Tests, w.Tests) {
-					t.Errorf("%s: killed by %q of %q, want %q of %q", key(g), g.KilledBy, g.Tests, w.KilledBy, w.Tests)
+			reusesAll := func(step string, cfg Config) {
+				t.Helper()
+				rep, got := b.runConfig(cfg)
+				expectRuns(t, step, rep, 0, 0, 0)
+				if rep.TestRuns != 0 || rep.RecordRuns != 0 || rep.Reused != len(want) {
+					t.Errorf("%s: %d test runs, %d recording runs, %d reused; want 0, 0, %d", step, rep.TestRuns, rep.RecordRuns, rep.Reused, len(want))
+				}
+				sameStatus(t, step, want, got)
+				for k, w := range want {
+					if g := got[k]; g.KilledBy != w.KilledBy || !slices.Equal(g.Tests, w.Tests) {
+						t.Errorf("%s: %s: killed by %q of %q, want %q of %q", step, key(g), g.KilledBy, g.Tests, w.KilledBy, w.Tests)
+					}
 				}
 			}
+			b.f.takeRuns()
+			seeded := b.config()
+			seeded.CacheDir, seeded.CacheSeedDir = filepath.Join(t.TempDir(), "own"), a.cacheDir
+			before := snapshot(t, a.cacheDir)
+			reusesAll("b with the cache of a as the seed", seeded)
+			if !maps.Equal(snapshot(t, a.cacheDir), before) {
+				t.Error("b wrote to the seed")
+			}
+			b.cacheDir = a.cacheDir
+			reusesAll("b with the cache of a", b.config())
 
 			b.fitToggle(tt.pkg, "b after changing its dependency", tt.file, tt.old, tt.new, true)
 			if shared {
 				// The dependency of a has changed too, in the same way.
 				a.f.test(tt.pkg, "TestFit").covers = []string{"Fit", "Other"}
-				rep, _ = a.run()
+				rep, _ := a.run()
 				expectRuns(t, "a after changing the shared dependency", rep, 0, 0, 0)
-				a.f.takeRuns()
-				a.fitToggle(tt.pkg, "a after changing the shared dependency back", tt.file, tt.new, tt.old, false)
+				// With the files of the first run, its results are used again.
+				a.edit(tt.file, tt.new, tt.old)
+				rep, got := a.run()
+				expectRuns(t, "a after changing the shared dependency back", rep, 0, 0, 0)
+				sameStatus(t, "a after changing the shared dependency back", want, got)
 				return
 			}
-			rep, got = a.run()
-			expectRuns(t, "a after changing the dependency of b", rep, 0, 1, 0)
+			rep, got := a.run()
+			expectRuns(t, "a after changing the dependency of b", rep, 0, 0, 0)
 			sameStatus(t, "a after changing the dependency of b", want, got)
 		})
 	}
@@ -279,11 +285,7 @@ func TestRunCacheFileFlags(t *testing.T) {
 		return map[string]string{"GOVERSION": "go1.fake", "GOFLAGS": goflags}, nil
 	}
 	c.run()
-	path := filepath.Join(c.cacheDir, cache.FileName)
-	saved, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	saved := snapshot(t, c.cacheDir)
 
 	for _, tt := range []struct{ goflags, flag string }{
 		{"-modfile=other.mod", "-modfile"},
@@ -300,8 +302,8 @@ func TestRunCacheFileFlags(t *testing.T) {
 			if len(rep.Warnings) != 1 || !strings.HasPrefix(rep.Warnings[0], "GOFLAGS contains "+tt.flag+",") {
 				t.Errorf("%s (NoReuse %t): warnings = %q", goflags, noReuse, rep.Warnings)
 			}
-			if now, err := os.ReadFile(path); err != nil || string(now) != string(saved) {
-				t.Errorf("%s (NoReuse %t): the snapshot changed (%v)", goflags, noReuse, err)
+			if now := snapshot(t, c.cacheDir); !maps.Equal(now, saved) {
+				t.Errorf("%s (NoReuse %t): the files in the cache changed", goflags, noReuse)
 			}
 		}
 	}

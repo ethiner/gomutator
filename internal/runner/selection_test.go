@@ -162,7 +162,7 @@ func TestRunThin(t *testing.T) {
 
 // TestRunCovered checks whole runs whose selection goes by the covering tests. The results are merged
 // into the previous entries, a package of which no mutant is left keeps its entries as they are, and
-// a later full run evaluates the rest and replaces the entries as usual.
+// a later full run evaluates the rest.
 func TestRunCovered(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, cacheModule, cacheWorld())
@@ -195,7 +195,7 @@ func TestRunCovered(t *testing.T) {
 		t.Errorf("unchanged: reused %d of %d", rep.Reused, len(got))
 	}
 	if now := c.saved(); !reflect.DeepEqual(now, old) {
-		t.Error("unchanged: the snapshot changed")
+		t.Error("unchanged: the saved results changed")
 	}
 
 	// Change the package, so that the entries of the others show that they were left alone, and
@@ -221,12 +221,14 @@ func TestRunCovered(t *testing.T) {
 	rep, got = c.runConfig(none)
 	c.expectRan("none", got)
 	if len(got) != 0 || rep.Total == 0 || !reflect.DeepEqual(c.saved(), now) {
-		t.Errorf("none: %d results of %d mutants, or the snapshot changed", len(got), rep.Total)
+		t.Errorf("none: %d results of %d mutants, or the saved results changed", len(got), rep.Total)
 	}
 
+	s := spy(&cfg)
 	_, all = c.runConfig(cfg)
-	if have, want := slices.Sorted(maps.Keys(c.saved()[cmPkg].Mutants)), keysOf(all, cmPkg); !slices.Equal(have, want) {
-		t.Errorf("full run at the end: saved %q, want %q", have, want)
+	u := s.saves[0][0]
+	if have, want := slices.Sorted(maps.Keys(u.Entries)), keysOf(all, cmPkg); u.PkgPath != cmPkg || !u.Whole || !slices.Equal(have, want) {
+		t.Errorf("full run at the end: saved %q of %s (Whole %v), want %q", have, u.PkgPath, u.Whole, want)
 	}
 }
 

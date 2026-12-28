@@ -912,8 +912,8 @@ func TestRunCacheDirShared(t *testing.T) {
 	if out := checkout(); strings.Contains(out, "[reused]") {
 		t.Errorf("first checkout: reused results from nowhere:\n%s", out)
 	}
-	if _, err := os.Stat(filepath.Join(shared, cache.FileName)); err != nil {
-		t.Errorf("no snapshot in the shared directory: %v", err)
+	if segs, err := filepath.Glob(filepath.Join(shared, "*", "*", "*", "*.seg")); err != nil || len(segs) == 0 {
+		t.Errorf("no results in the shared directory: %q, %v", segs, err)
 	}
 	t.Setenv(cache.EnvDir, "")
 	if out := checkout("--cache-dir", shared); strings.Count(out, "[reused]") != 5 {

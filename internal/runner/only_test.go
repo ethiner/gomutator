@@ -47,7 +47,7 @@ func TestRunOnly(t *testing.T) {
 		t.Errorf("unchanged: results = %+v, Total %d, Only %q", rep.Results, rep.Total, rep.Only)
 	}
 	if now := c.saved(); !reflect.DeepEqual(now, old) {
-		t.Error("unchanged: the snapshot changed")
+		t.Error("unchanged: the saved results changed")
 	}
 
 	// NoReuse runs the selected mutant again, but keeps the entries of the others too.
@@ -59,7 +59,7 @@ func TestRunOnly(t *testing.T) {
 		t.Errorf("NoReuse: ran %q, reused %d; want only the selected mutant to be run", runs, rep.Reused)
 	}
 	if now := c.saved(); !reflect.DeepEqual(now, old) {
-		t.Error("NoReuse: the snapshot changed")
+		t.Error("NoReuse: the saved results changed")
 	}
 
 	c.edit("a_test.go", "IsAdult(10) {", "IsAdult(10) || !IsAdult(18) {")
@@ -113,7 +113,7 @@ func TestRunOnlyAllMutators(t *testing.T) {
 	}
 	c.only(cfg, keyOf(t, all, "IsAdult >=→>"))
 	if now := c.saved(); !reflect.DeepEqual(now, old) {
-		t.Errorf("the snapshot changed: %d entries for %s, want %d", len(now[cmPkg].Mutants), cmPkg, len(old[cmPkg].Mutants))
+		t.Errorf("the saved results changed: %d entries for %s, want %d", len(now[cmPkg].Mutants), cmPkg, len(old[cmPkg].Mutants))
 	}
 }
 

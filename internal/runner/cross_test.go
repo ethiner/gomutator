@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -344,15 +345,18 @@ func TestRunCrossPackageCache(t *testing.T) {
 		t.Errorf("./b: NoCoverage = %d, reused = %d, want 8 and 0", n, rep.Reused)
 	}
 	expectRuns(t, "./b", rep, 0, 0, 0)
-	// The following ./... reuses a in stage 1, runs the 6 mutants of Pos in b again, and returns to
-	// the original verdicts (coverage and switch builds for a and e2e; 5 mutants run once each in
-	// a, and >→>= runs twice).
+	// The results of the last ./... are still there, so the following one reuses all of them in stage 1.
 	rep = run("./...")
 	checkCross(t, "./... after ./b", rep, crossAll)
-	expectRuns(t, "./... after ./b", rep, 2, 2, 7)
-	if r, n := countReused(results(rep), "Sign"); r != 3 || n != 3 {
-		t.Errorf("./... after ./b: reused %d / %d in Sign, want 3 / 3", r, n)
-	}
+	expectRuns(t, "./... after ./b", rep, 0, 0, 0)
+
+	// Without them, ./... uses none of the results of ./b. It evaluates everything (coverage and switch
+	// builds for a and e2e; the 3 mutants of Sign and 5 of Pos run once each in a, and >→>= runs twice).
+	c.cacheDir = filepath.Join(t.TempDir(), "other")
+	run("./b")
+	rep = run("./...")
+	checkCross(t, "./... after only ./b", rep, crossAll)
+	expectRuns(t, "./... after only ./b", rep, 2, 2, 10)
 }
 
 // TestRunCrossPackageToggle checks that toggling --cross-package does not mix the cached results
@@ -382,13 +386,20 @@ func TestRunCrossPackageToggle(t *testing.T) {
 		t.Errorf("with the flag: reused %d / %d in Sign, want 3 / 3", r, n)
 	}
 
-	// Without the flag again, stage 1 is again not used. a is reused in stage 2, and b goes back to
-	// NoCoverage.
+	// Without the flag again, the results of the first run are used in stage 1.
 	rep = run(false)
 	checkCross(t, "back to no flag", rep, crossOff())
-	expectRuns(t, "back to no flag", rep, 0, 1, 0)
+	expectRuns(t, "back to no flag", rep, 0, 0, 0)
+
+	// If there are only results with the flag, stage 1 is again not used. a is reused in stage 2, and b
+	// goes back to NoCoverage.
+	c.cacheDir = filepath.Join(t.TempDir(), "other")
+	run(true)
+	rep = run(false)
+	checkCross(t, "no flag after the flag", rep, crossOff())
+	expectRuns(t, "no flag after the flag", rep, 0, 1, 0)
 	if rep.Reused != 3 {
-		t.Errorf("back to no flag: reused = %d, want 3", rep.Reused)
+		t.Errorf("no flag after the flag: reused = %d, want 3", rep.Reused)
 	}
 }
 
@@ -881,12 +892,19 @@ func TestRunCrossPackageScope(t *testing.T) {
 		t.Errorf("full mode: other test sources that ran mutants of b = %q", got)
 	}
 
-	// Back to fast mode: the Killed detected by e2e is not reused; >→>= is evaluated again with
-	// TestPos only and is Survived.
+	// Back to fast mode: the results of the first run are used in stage 1.
 	rep = run(false)
 	checkCross(t, "back to fast mode", rep, fast)
+	expectRuns(t, "back to fast mode", rep, 0, 0, 0)
+
+	// If there are only results of full mode, the Killed detected by e2e is not reused; >→>= is
+	// evaluated again with TestPos only and is Survived.
+	c.cacheDir = filepath.Join(t.TempDir(), "other")
+	run(true)
+	rep = run(false)
+	checkCross(t, "fast mode after full mode", rep, fast)
 	if got := c.f.takeRuns(); !slices.Equal(got, []string{"Pos 3:>→>="}) {
-		t.Errorf("back to fast mode: mutants run = %q, want only >→>=", got)
+		t.Errorf("fast mode after full mode: mutants run = %q, want only >→>=", got)
 	}
 }
 
