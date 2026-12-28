@@ -83,6 +83,15 @@ func TestChooseEntry(t *testing.T) {
 		{name: "settled, then doubtful again", entries: []cache.CandidateEntry{entry(Survived, edited, doubt("TestA")), entry(Survived, edited), entry(Survived, edited, doubt("TestB"))}, want: -1, doubts: "TestB"},
 		{name: "entry with another doubt settles nothing", entries: []cache.CandidateEntry{entry(Survived, edited, doubt("TestA")), entry(Survived, edited, doubt("TestB"))}, want: -1, doubts: "TestB TestA"},
 
+		{name: "Survived, Unchecked, then without the test", entries: []cache.CandidateEntry{entry(Survived), entry(Survived, doubt("TestA")), entry(Survived, onlyB)}, want: -1, doubts: "TestA"},
+		{name: "Killed, Unchecked, then without the test", entries: []cache.CandidateEntry{entry(Killed), entry(Survived, doubt("TestA")), entry(Survived, onlyB)}, want: -1, doubts: "TestA"},
+		{name: "Survived, Unchecked, then other code", entries: []cache.CandidateEntry{entry(Survived), entry(Survived, doubt("TestA")), entry(Survived, onlyB), entry(Survived, edited)}, want: -1},
+		{name: "Survived, Unchecked, settled, then without the test", entries: []cache.CandidateEntry{entry(Survived), entry(Survived, doubt("TestA")), entry(Survived), entry(Survived, onlyB)}, want: 2},
+		{name: "Unchecked and without the test, newer in the seed", entries: []cache.CandidateEntry{entry(Survived, doubt("TestA")), entry(Survived, onlyB), entry(Survived, seed)}, want: -1, doubts: "TestA"},
+		{name: "Unchecked about a test not used now", entries: []cache.CandidateEntry{entry(Survived), entry(Survived, doubt("TestC"))}, want: -1, doubts: "TestC"},
+		{name: "Unchecked in the seed about a test not used now", entries: []cache.CandidateEntry{entry(Survived), entry(Survived, seed, doubt("TestC"))}, want: -1, doubts: "TestC"},
+		{name: "Unchecked about a test not used now, newer in the seed", entries: []cache.CandidateEntry{entry(Survived, doubt("TestC")), entry(Survived, seed)}, want: -1, doubts: "TestC"},
+
 		{name: "Unchecked, newer in the seed", entries: []cache.CandidateEntry{entry(Survived, doubt("TestA")), entry(Survived, seed)}, want: -1, doubts: "TestA"},
 		{name: "Unchecked, newer Killed in the seed", entries: []cache.CandidateEntry{entry(Survived, doubt("TestA")), entry(Killed, seed)}, want: -1, doubts: "TestA"},
 		{name: "Unchecked and settled, newer in the seed", entries: []cache.CandidateEntry{entry(Survived, doubt("TestA")), entry(Survived), entry(Survived, seed)}, want: 2},

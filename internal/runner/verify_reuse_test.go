@@ -3026,6 +3026,9 @@ func verifyDisagree(t *testing.T, h *vHarness) {
 //     run TestA again, is reused, and the doubt does not come back, not even for a run after F0 was rewritten.
 //   - seed: a newer Survived without doubts that is in the seed changes nothing about a doubt in the store's
 //     own directory, whether F0 was rewritten since or not. Once a run has settled it there, it is gone.
+//   - other tests: a run in between, for which TestA does not cover M0, does not hide the doubt from a later
+//     one for which it does again.
+//   - not covered: M0 is evaluated even if TestA does not cover it now. There is no doubt to take over then.
 func verifyUncheckedSuppress(t *testing.T, h *vHarness) {
 	over := vConfig{cross: true, all: true, short: true, over: true}
 	timely := over
@@ -3035,8 +3038,10 @@ func verifyUncheckedSuppress(t *testing.T, h *vHarness) {
 	// This one has the same package hash and the same hashes of the tests. Only the environment differs.
 	calm := func(out0A string) vWorld { return vWorld{out0B: "pass", out0A: out0A, out1A: "pass"} }
 	at := func(w vWorld, bver, sv0 int) vWorld { w.bver, w.sv0 = bver, sv0; return w }
-	// doubtful makes a run without a cache that ends with the doubt. Whether TestA overlaps another launch
-	// depends on the machine, so it may take more than one attempt.
+	uncovered := func(w vWorld, bver int) vWorld { w.bver, w.acode = bver, 1; return w }
+	// doubtful makes a run without a cache that ends with the doubt, and with none about TestA with M1, which
+	// would look the same to expectDoubts. Whether TestA overlaps another launch depends on the machine, so it
+	// may take more than one attempt.
 	doubtful := func(q *vSequence, c vConfig) (*vRun, error) {
 		for range 10 {
 			n := len(q.steps)
@@ -3044,12 +3049,12 @@ func verifyUncheckedSuppress(t *testing.T, h *vHarness) {
 			if err != nil {
 				return nil, err
 			}
-			if r := r.results[0]; r.Status == Survived && slices.Equal(r.unchecked, []string{vTestA}) {
+			if m0, m1 := r.results[0], r.results[1]; m0.Status == Survived && slices.Equal(m0.unchecked, []string{vTestA}) && len(m1.unchecked) == 0 {
 				return q.steps[n].run, nil
 			}
 			q.steps, q.names = q.steps[:n], q.names[:n]
 		}
-		return nil, errors.New("no run has a doubt about TestA with M0")
+		return nil, errors.New("no run has a doubt about TestA with M0 alone")
 	}
 	var seqs []func(*vSequence) error
 	for _, noInf := range both {
@@ -3082,6 +3087,45 @@ func verifyUncheckedSuppress(t *testing.T, h *vHarness) {
 						q.expectDoubts(vTestA)
 						if !x.c3.over && r3.results[0].Status != Killed {
 							q.fail("a doubt is settled", fmt.Sprintf("M0 %s, but TestA detects it", r3.results[0].Status))
+						}
+						return nil
+					})
+				}
+				for _, seeded := range both { // the reliable result is newer, but in the seed
+					seqs = append(seqs, func(q *vSequence) error { // other tests
+						r2, err := doubtful(q, over)
+						if err != nil {
+							return err
+						}
+						r3, err := q.run("rewrite A's code, so that TestA does not cover M0, run", uncovered(flips, 2), timely, r2.cache, nil)
+						if err != nil {
+							return err
+						}
+						q.expectEvaluated()
+						q.expectDoubts()
+						r1, err := q.run("run without a cache, whose results are the seed or older than all others", at(calm(old), bver, 0), timely, nil, nil)
+						if err != nil {
+							return err
+						}
+						prev, seed := r3.cache, r1.cache
+						if !seeded {
+							// Make the first two runs once more, so that their results are newer.
+							if r2, err = doubtful(q, over); err != nil {
+								return err
+							}
+							if r3, err = q.run("rewrite A's code, so that TestA does not cover M0, run with the results of both", uncovered(flips, 2), timely, unionOf(r1, r2), nil); err != nil {
+								return err
+							}
+							prev, seed = r3.cache, nil
+						}
+						r4, err := q.run("first code of A again, and rewrite another function of B, run", at(flips, 3, 0), timely, prev, seed)
+						if err != nil {
+							return err
+						}
+						q.expectEvaluated()
+						q.expectDoubts(vTestA)
+						if r4.results[0].Status != Killed {
+							q.fail("a doubt is settled", fmt.Sprintf("M0 %s, but TestA detects it", r4.results[0].Status))
 						}
 						return nil
 					})
@@ -3140,6 +3184,35 @@ func verifyUncheckedSuppress(t *testing.T, h *vHarness) {
 				}
 			}
 		}
+	}
+	for _, seeded := range []string{"", "doubt", "other"} { // what is in the seed
+		seqs = append(seqs, func(q *vSequence) error { // not covered
+			var rs [2]*vRun // the doubt, and the other result, which is older unless it is in the seed
+			for _, i := range map[bool][]int{true: {0, 1}, false: {1, 0}}[seeded == "other"] {
+				var err error
+				if i == 0 {
+					rs[i], err = doubtful(q, over)
+				} else {
+					rs[i], err = q.run("run without a cache for which TestA does not cover M0", uncovered(flips, 2), timely, nil, nil)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			prev, seed := unionOf(rs[0], rs[1]), vFiles(nil)
+			switch seeded {
+			case "doubt":
+				prev, seed = rs[1].cache, rs[0].cache
+			case "other":
+				prev, seed = rs[0].cache, rs[1].cache
+			}
+			if _, err := q.run("rewrite another function of B, run with the results of both", uncovered(flips, 3), timely, prev, seed); err != nil {
+				return err
+			}
+			q.expectEvaluated()
+			q.expectDoubts()
+			return nil
+		})
 	}
 	vSequences(t, h, seqs)
 }

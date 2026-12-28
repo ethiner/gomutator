@@ -582,8 +582,14 @@ func (c *fakeEnv) fitToggle(pkg, step, file, old, new string, reachOther bool, p
 	}
 	expectRuns(c.t, step, rep, 0, 1, 0)
 	for _, r := range got {
-		if strings.HasSuffix(r.Scope, " Other") && (r.Status == NoCoverage || !r.Reused) == reachOther {
-			c.t.Errorf("%s: Other %s: %s (reused %v), Other reached: %v", step, key(r), r.Status, r.Reused, reachOther)
+		if !strings.HasSuffix(r.Scope, " Other") {
+			continue
+		}
+		if reachOther && (r.Status == NoCoverage || !r.Reused) {
+			c.t.Errorf("%s: Other %s: %s (reused %v), want the earlier verdict", step, key(r), r.Status, r.Reused)
+		}
+		if !reachOther && r.Status != NoCoverage {
+			c.t.Errorf("%s: Other %s: %s, want NoCoverage", step, key(r), r.Status)
 		}
 	}
 }

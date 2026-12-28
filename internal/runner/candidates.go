@@ -29,6 +29,8 @@ func entriesOf(prev []cache.FPCandidate, key string) []cache.CandidateEntry {
 //     doubtful.
 //   - The newest entry of the store's own directory is Unchecked, even if one of the seed is newer. The run
 //     that saved the latter did not know about the doubt (cache.SegmentStore).
+//   - The entry is based on a test about which there is still a doubt (openDoubts). The newest entry does not
+//     show that if its run did not use the test, for example without --cross-package.
 //   - Of the entries that could be used, one is Killed and another one Survived. They were evaluated with
 //     the same code of the function and the same tests, so something that neither covers made the
 //     difference, such as a function that this one calls. It is not known which of them applies now.
@@ -60,8 +62,15 @@ func chooseEntry(entries []cache.CandidateEntry, plan cache.Plan, noInfection bo
 	if has(Killed) && has(Survived) {
 		return e, false
 	}
-	return usable[0], true
+	e = usable[0]
+	if slices.ContainsFunc(openDoubts(same), func(t string) bool { return basedOn(e, t) }) {
+		return e, false
+	}
+	return e, true
 }
+
+// basedOn reports whether the test t is among those that the entry e was evaluated with.
+func basedOn(e cache.CandidateEntry, t string) bool { return e.AllTests || slices.Contains(e.Tests, t) }
 
 // openDoubts returns the tests that a run that evaluates a mutant again has to treat as contended
 // (markUnchecked): those in the Unchecked of any of entries, the previous results of the mutant (entriesOf),
@@ -75,7 +84,7 @@ func openDoubts(entries []cache.CandidateEntry) []string {
 	for i, e := range entries {
 		for _, t := range e.Unchecked {
 			settled := slices.ContainsFunc(entries[:i], func(n cache.CandidateEntry) bool {
-				return len(n.Unchecked) == 0 && (n.AllTests || slices.Contains(n.Tests, t)) && (e.Seed || !n.Seed)
+				return len(n.Unchecked) == 0 && basedOn(n, t) && (e.Seed || !n.Seed)
 			})
 			if !settled && !slices.Contains(out, t) {
 				out = append(out, t)
