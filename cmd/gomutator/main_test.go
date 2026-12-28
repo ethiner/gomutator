@@ -921,6 +921,37 @@ func TestRunCacheDirShared(t *testing.T) {
 	}
 }
 
+// TestRunCacheSaveFails checks with a real run that results that cannot be saved in the default directory,
+// which is not checked before the run, are reported like any others, with a warning. The exit code is that
+// of the gates.
+func TestRunCacheSaveFails(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go test -c; skipped with -short")
+	}
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		".gomutator": "a file, so no directory can be created\n",
+		"go.mod":     "module example.com/nosave\n\ngo 1.22\n",
+		"a.go":       "package nosave\n\nfunc IsAdult(age int) bool { return age >= 18 }\n",
+		"a_test.go":  "package nosave\n\nimport \"testing\"\n\nfunc TestIsAdult(t *testing.T) {\n\tif !IsAdult(18) || IsAdult(17) {\n\t\tt.Fatal(\"IsAdult\")\n\t}\n}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+	t.Setenv(cache.EnvDir, "")
+	for minScore, want := range map[string]int{"0": exitOK, "100": exitGate} {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"run", "--mutators", "ROR", "--no-progress", "--min-score", minScore}, &stdout, &stderr, runner.Run); code != want {
+			t.Errorf("--min-score %s: exit code = %d, want %d", minScore, code, want)
+		}
+		if n := strings.Count(stderr.String(), "warning: could not save results to the cache in "); n != 1 || !strings.Contains(stdout.String(), "Killed") {
+			t.Errorf("--min-score %s: %d warnings about the cache, want 1 and the results\nstdout:\n%s\nstderr:\n%s", minScore, n, stdout.String(), stderr.String())
+		}
+	}
+}
+
 // TestRunDryRunFlag checks that --dry-run is passed to runner.Config and that it cannot be used
 // with --format github.
 func TestRunDryRunFlag(t *testing.T) {

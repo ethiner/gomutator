@@ -251,10 +251,12 @@ func TestRunNoReuseSavesAtEnd(t *testing.T) {
 	expectPackages(t, c.saved(), cmPkg, cmSub)
 }
 
-// TestRunResumeSaveFails checks that a snapshot that cannot be written after a package does not stop
-// the run there, and that the error of an interrupted run says that nothing was saved.
-func TestRunResumeSaveFails(t *testing.T) {
+// TestRunSaveFails checks that a run whose results cannot be saved has the same results as any other,
+// and one warning about it, however many saves failed. The error of an interrupted run, which has no
+// report, says that nothing was saved.
+func TestRunSaveFails(t *testing.T) {
 	parallelRun(t)
+	_, want := newFakeEnv(t, cacheModule, cacheWorld()).run()
 	c := newFakeEnv(t, cacheModule, cacheWorld())
 	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
@@ -266,13 +268,47 @@ func TestRunResumeSaveFails(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), note) {
 		t.Errorf("interrupted: err = %v, want context.Canceled with %q", err, note)
 	}
-	c.f.takeRuns()
-	_, err = Run(context.Background(), c.config())
-	if err == nil || !strings.HasPrefix(err.Error(), "could not save the cache: ") {
-		t.Errorf("complete: err = %v, want the error of the save at the end", err)
+	for _, noReuse := range []bool{false, true} { // with NoReuse, the only save is the one at the end
+		cfg := c.config()
+		cfg.NoReuse = noReuse
+		rep, got := c.runConfig(cfg)
+		sameStatus(t, "complete", want, got)
+		if len(rep.Warnings) != 1 || !strings.HasPrefix(rep.Warnings[0], "could not save results to the cache in "+c.cacheDir+",") {
+			t.Errorf("complete (NoReuse %v): warnings = %q, want one about the cache", noReuse, rep.Warnings)
+		}
 	}
-	if !slices.Contains(c.f.switchBuilds, cmSub) {
-		t.Error("the run stopped after the first package")
+}
+
+// TestRunSaveRecovers checks that the results of a save that failed are part of the next one, at the end
+// of the run as well as when the run is interrupted, and that the warning is not saved with them.
+func TestRunSaveRecovers(t *testing.T) {
+	parallelRun(t)
+	for _, interrupted := range []bool{false, true} {
+		c := newFakeEnv(t, cacheModule, cacheWorld())
+		cfg := c.config()
+		s := spy(&cfg)
+		wrap := cfg.wrapStore
+		cfg.wrapStore = func(st cache.Store) cache.Store {
+			st = wrap(st)
+			s.fail = func() error { s.fail = nil; return errors.New("in use") } // the first save only
+			return st
+		}
+		want := []string{cmPkg}
+		if interrupted {
+			if err := c.interrupt(cfg, func(src string, _ instrument.Mutant) bool { return src == cmSub }); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "in use") {
+				t.Errorf("err = %v, want only context.Canceled", err)
+			}
+		} else {
+			rep, _ := c.runConfig(cfg)
+			if len(rep.Warnings) != 1 || !strings.HasSuffix(rep.Warnings[0], ": in use") {
+				t.Errorf("warnings = %q, want one about the failed save", rep.Warnings)
+			}
+			want = append(want, cmSub)
+		}
+		expectPackages(t, c.saved(), want...)
+		if rep, _ := c.run(); rep.Reused < 25 || len(rep.Warnings) != 0 {
+			t.Errorf("interrupted %v: next run: reused = %d, warnings = %q; want at least 25 and none", interrupted, rep.Reused, rep.Warnings)
+		}
 	}
 }
 

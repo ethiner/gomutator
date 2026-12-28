@@ -15,6 +15,7 @@ import (
 // zero value means that the cache is not used.
 type runCache struct {
 	store      cache.Store                  // nil if the cache is not used
+	dir        string                       // Config.CacheDir, for messages
 	fps        map[string]string            // package hashes
 	testHashes map[string]map[string]string // see fingerprints
 }
@@ -57,6 +58,7 @@ func loadCache(cfg Config, pkgs []*instrument.Package, sources *sourceSet, envJo
 	if err != nil {
 		return runCache{}, "", err
 	}
+	c.dir = cfg.CacheDir
 	// Open it even with NoReuse. It is not used for evaluation, but saving must not drop the entries
 	// of packages that are not targets of this run.
 	c.store = cache.OpenSnapshot(filepath.Join(cfg.CacheDir, cache.FileName), env)
@@ -117,10 +119,8 @@ type snapshotSaver struct {
 	b      *builder       // knows the excluded mutation sites
 	counts map[string]int // mutantCounts
 	pkgs   []*pkgResults  // in the order of the results in rep.Results
-	// checkpointErr is the error of the last save made after a package (checkpoint). It does not stop
-	// the run, because a later save, which includes the same results, may succeed. It only matters if
-	// the run ends early (interrupted).
-	checkpointErr error
+	// saveErr is the error of the last save. It does not stop the run (commit).
+	saveErr error
 }
 
 // pkgResults says where the results of one package are and what the cache needs to know about them.
@@ -180,28 +180,33 @@ func (s *snapshotSaver) exclude() {
 
 // save saves what is not in the store yet, if the cache is used. It is for the end of the run: it calls
 // the store even if there is nothing new.
-func (s *snapshotSaver) save() error {
-	if s.cache.store == nil {
-		return nil
+func (s *snapshotSaver) save() {
+	if s.cache.store != nil {
+		s.commit(s.updates())
 	}
-	return s.commit(s.updates())
 }
 
-// checkpoint saves the results after a package, if there is anything new. If the last checkpoint
-// failed, its packages are still dirty, so they are saved again.
+// checkpoint saves the results after a package, if there is anything new. If the last save failed, its
+// packages are still dirty, so they are saved again.
 func (s *snapshotSaver) checkpoint() {
 	if s.cache.store == nil {
 		return
 	}
 	if updates := s.updates(); len(updates) > 0 {
-		s.checkpointErr = s.commit(updates)
+		s.commit(updates)
 	}
 }
 
-// updates returns what the dirty packages have to add to the store. Packages that turn out to have
-// nothing to add are left out and are no longer dirty.
+// updates returns what the dirty packages have to add to the store, after applying the mutation sites
+// excluded so far.
 func (s *snapshotSaver) updates() []cache.Update {
 	s.exclude()
+	return s.pending()
+}
+
+// pending returns what the dirty packages have to add to the store. Packages that turn out to have
+// nothing to add are left out and are no longer dirty.
+func (s *snapshotSaver) pending() []cache.Update {
 	var out []cache.Update
 	for _, p := range s.pkgs {
 		if !p.dirty {
@@ -216,22 +221,32 @@ func (s *snapshotSaver) updates() []cache.Update {
 	return out
 }
 
-// commit passes updates, those of all dirty packages, to the store. The packages stay dirty if that
-// fails.
-func (s *snapshotSaver) commit(updates []cache.Update) error {
-	if err := s.cache.store.Save(updates...); err != nil {
-		return err
+// commit passes updates, those of all dirty packages, to the store. If that fails, the verdicts are as
+// good as ever, so it does not stop the run but only adds a warning. The packages stay dirty, so that
+// the next save includes them.
+func (s *snapshotSaver) commit(updates []cache.Update) {
+	if s.saveErr = s.cache.store.Save(updates...); s.saveErr != nil {
+		s.rep.warn(saveWarning(s.cache.dir, s.saveErr))
+		return
 	}
 	for _, p := range s.pkgs {
 		p.dirty = false
 	}
-	return nil
 }
 
-// interrupted returns err, the error that ends the run early, with checkpointErr added if there is one.
+// interrupted returns err, the error that ends the run early. If the results of completed packages
+// could not be saved, it tries once more. If that fails too, it adds this to err, because there will be
+// no report with a warning.
+//
+// It does not apply the sites excluded since the last save, because the build that was going on may
+// have excluded sites that it would have restored later (builder). A run with Config.NoReuse has not
+// tried to save anything yet, so nothing is saved for it here either.
 func (s *snapshotSaver) interrupted(err error) error {
-	if s.checkpointErr != nil {
-		return fmt.Errorf("%w (the results of the packages completed before this could not be saved: %v)", err, s.checkpointErr)
+	if s.saveErr != nil {
+		s.commit(s.pending())
+	}
+	if s.saveErr != nil {
+		return fmt.Errorf("%w (the results of the packages completed before this could not be saved: %v)", err, s.saveErr)
 	}
 	return err
 }
@@ -297,7 +312,7 @@ func (s *snapshotSaver) whole(path string, n int) bool {
 // retryWarnings gives the warnings again when stage 2 reuses them.
 func (s *snapshotSaver) update(p *pkgResults) cache.Update {
 	fp := s.cache.fps[p.path]
-	u := cache.Update{PkgPath: p.path, Fingerprint: fp, Entries: map[string]cache.Entry{}, Warnings: p.warnings}
+	u := cache.Update{PkgPath: p.path, Fingerprint: fp, Entries: map[string]cache.Entry{}, Warnings: p.warnings, QuietTests: map[string][]string{}}
 	// Both the results evaluated this time and the results revalidated and reused this time count as
 	// evaluated with the current hash.
 	stamp := fp
@@ -315,6 +330,9 @@ func (s *snapshotSaver) update(p *pkgResults) cache.Update {
 		}
 		saved++
 		u.Entries[r.Key] = e
+		if len(r.quiet) > 0 {
+			u.QuietTests[r.Key] = r.quiet
+		}
 	}
 	u.Whole = p.reused == nil && s.whole(p.path, saved)
 	return u

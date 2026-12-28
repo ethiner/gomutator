@@ -3,6 +3,7 @@ package runner
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -645,6 +646,121 @@ func TestRunUncheckedOtherPackage(t *testing.T) {
 			if r.Status != want {
 				t.Errorf("--no-infection %v: second run: %s: %s (reused %v), want %s", noInf, name, r.Status, r.Reused, want)
 			}
+		}
+	}
+}
+
+// quietTests runs cfg and returns the tests that it passes to the store as those that passed with
+// nothing else running (cache.Update.QuietTests), by mutant ("function original→replacement"). They must
+// be among the tests of an entry and not be Unchecked.
+func (c *fakeEnv) quietTests(cfg Config) map[string][]string {
+	c.t.Helper()
+	s := spy(&cfg)
+	_, got := c.runConfig(cfg)
+	out := map[string][]string{}
+	for _, us := range s.saves {
+		for _, u := range us {
+			for k, tests := range u.QuietTests {
+				name, e := mutantName(got[k].Mutant), u.Entries[k]
+				for _, test := range tests {
+					if !slices.Contains(e.Tests, test) || slices.Contains(e.Unchecked, test) {
+						c.t.Errorf("%s: %s passed with nothing else running, but the entry is %+v", name, test, e)
+					}
+				}
+				if e.Status == Survived.String() {
+					out[name] = tests
+				}
+			}
+		}
+	}
+	return out
+}
+
+// TestRunQuietTests checks which passes count as made with nothing else running: all of those with
+// --parallel 1, and otherwise only those that were made again because the test is contended. A test that
+// was left out because it does not infect the mutant has not passed, and neither has one that only ran
+// together with all others.
+func TestRunQuietTests(t *testing.T) {
+	parallelRun(t)
+	world := func() map[string][]*fakeTest {
+		return map[string][]*fakeTest{contendedPkg: {
+			{name: "TestA", covers: []string{"Pos", "Neg"}, weak: true, crowdFails: true, uninfected: []string{"Pos >→>=", "Neg <→<="}},
+			{name: "TestB", covers: []string{"Pos"}, survive: []string{"Pos >→>="}},
+			{name: "TestC", covers: []string{"Neg"}, weak: true, uninfected: []string{"Neg <→<="}},
+		}}
+	}
+	c := newFakeEnv(t, contendedModule, world())
+	both := []string{"TestA", "TestC"}
+	want := map[string][]string{"Pos >→>=": {"TestB"}, "Neg <→>": both, "Neg <→>=": both, "Neg <→==": both, "Neg <→!=": both}
+	if got := c.quietTests(c.config()); !reflect.DeepEqual(got, want) {
+		t.Errorf("--parallel 1: %q, want %q", got, want)
+	}
+
+	c = newFakeEnv(t, contendedModule, world())
+	c.f.crowd = true
+	cfg := c.config()
+	cfg.Parallel = 6
+	got, loud := c.quietTests(cfg), 0
+	for name := range want {
+		if strings.HasPrefix(name, "Neg ") {
+			if !slices.Contains(got[name], "TestA") {
+				t.Errorf("--parallel 6: %s: %q, want TestA, which had to be run again", name, got[name])
+			}
+			if !slices.Contains(got[name], "TestC") {
+				loud++
+			}
+		}
+	}
+	if loud < 3 { // the last mutant may be left alone
+		t.Errorf("--parallel 6: %q, want no TestC, which passed at the first attempt", got)
+	}
+
+	// TestB passes only because of other tests, and there is no time to run it again.
+	c = newFakeEnv(t, contendedModule, map[string][]*fakeTest{contendedPkg: {
+		{name: "TestB", covers: []string{"Pos"}, crowdFails: true, crowdPasses: true, survive: []string{"Pos >→>="}},
+		{name: "TestC", covers: []string{"Neg"}, weak: true},
+	}})
+	c.f.crowd = true
+	cfg = c.config()
+	cfg.Parallel, cfg.recheckFloor = 6, -time.Hour
+	c.quietTests(cfg)
+
+	// TestB fails alone, so it only runs together with TestA.
+	c = newFakeEnv(t, contendedModule, map[string][]*fakeTest{contendedPkg: {
+		{name: "TestA", covers: []string{"Pos", "Neg"}, weak: true},
+		{name: "TestB", covers: []string{"Neg"}, weak: true, alone: true},
+	}})
+	for name, tests := range c.quietTests(c.config()) {
+		if !slices.Equal(tests, []string{"TestA"}) {
+			t.Errorf("a test that fails alone: %s: %q, want TestA", name, tests)
+		}
+	}
+}
+
+// TestRunQuietTestsCross checks that the tests of all test sources that evaluate a mutant are there, in
+// the form used in Entry.Tests.
+func TestRunQuietTestsCross(t *testing.T) {
+	parallelRun(t)
+	const a, y = "example.com/unc/a", "example.com/unc/y"
+	c := newFakeEnv(t, map[string]string{
+		"go.mod":      "module example.com/unc\n\ngo 1.22\n",
+		"a/a.go":      "package a\n\nfunc Pos(n int) bool { return n > 0 }\n",
+		"a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestPos(t *testing.T) {}\n",
+		"y/y_test.go": "package y\n\nimport (\n\t\"testing\"\n\n\t\"example.com/unc/a\"\n)\n\nfunc TestPos(t *testing.T) { _ = a.Pos }\n",
+	}, map[string][]*fakeTest{
+		a: {{name: "TestPos", covers: []string{"Pos"}, weak: true}},
+		y: {{name: "TestPos", covers: []string{a + ".Pos"}, weak: true}},
+	})
+	c.f.list = memoList(realToolchain{}.listDeps)
+	cfg := c.config("./...")
+	cfg.CrossPackage = true
+	got := c.quietTests(cfg)
+	if len(got) != 5 {
+		t.Fatalf("got %d survivors, want 5: %q", len(got), got)
+	}
+	for name, tests := range got {
+		if !slices.Equal(tests, []string{"TestPos", y + ".TestPos"}) {
+			t.Errorf("%s: %q, want TestPos of both packages", name, tests)
 		}
 	}
 }

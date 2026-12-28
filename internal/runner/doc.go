@@ -100,7 +100,9 @@
 // can still change them is the build for a later package, which may exclude mutation sites
 // (CompileError). So snapshotSaver (snapshot.go) keeps track of the packages with results that may not
 // be in the cache: those evaluated since the last save, those of which a later build changed the
-// results, and those of a save that failed. Each save is only about these. Nothing is saved for a
+// results, and those of a save that failed. Each save is only about these. A save that fails does not
+// stop the run, because the verdicts are not affected: it adds a warning (snapshotSaver.commit), and the
+// next save includes the same results. Nothing is saved for a
 // package in which the run was canceled or failed; its entries from earlier runs stay. A run with
 // Config.NoReuse (--no-cache) saves only at the end.
 //

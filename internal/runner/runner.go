@@ -105,6 +105,10 @@ type MutantResult struct {
 	// other tests may have caused, because making them again would have taken too long
 	// (evaluator.recheck). Such a verdict is not reused (cache.Entry.Unchecked).
 	unchecked []string
+	// quiet holds the tests (in the same form as in Tests) that passed with the mutant when they were run
+	// alone with nothing else running. It is only complete for Survived. It keeps the doubts of other runs
+	// about these tests out of the saved entry (cache.Update.QuietTests).
+	quiet []string
 	// together holds the paths of the test sources for which running all their tests together in one
 	// process is part of the evaluation (runUnit.together). It is empty if the mutant was Killed by a
 	// test that was run alone (saved to the cache, cache.Entry.Together).
@@ -307,7 +311,8 @@ func DefaultParallel(numCPU int) int {
 //
 // If the previous results are used, the results are saved each time the evaluation of a package is
 // complete, so that a run that is interrupted later, or that fails in a later package, does not lose
-// them: the next run reuses them. Nothing is saved for the package in progress.
+// them: the next run reuses them. Nothing is saved for the package in progress. If results cannot be
+// saved, the run goes on, and a warning in the report says so.
 func Run(ctx context.Context, cfg Config) (*Report, error) {
 	patterns := cfg.Patterns
 	if len(patterns) == 0 {
@@ -506,9 +511,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, saver.interrupted(err)
 	}
-	if err := saver.save(); err != nil {
-		return nil, fmt.Errorf("could not save the cache: %w", err)
-	}
+	saver.save()
 	// Mutants ignored by directives and statements left out by --skip-calls. They are not evaluated
 	// and not kept in the cache (they are added after saving).
 	rep.Results = append(rep.Results, ignoredResults(ignored, in.Ignored)...)

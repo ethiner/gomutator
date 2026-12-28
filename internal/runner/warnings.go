@@ -1,8 +1,11 @@
 package runner
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -81,6 +84,22 @@ func baselineFailureWarning(pkgPath, failed string) string {
 func coverFailureWarning(pkgPath, stage string) string {
 	return fmt.Sprintf("%s: could not measure the coverage of the tests (%s failed). They are not used to evaluate mutants of other packages",
 		pkgPath, stage)
+}
+
+// saveWarning is the warning for when results could not be saved in the cache directory dir because of
+// err. A run tries to save them again with the next package, so the warning leaves open what is lost in
+// the end. It does not contain the names of the files in err, which differ each time, so that the same
+// problem gives only one warning per run.
+func saveWarning(dir string, err error) string {
+	var pathErr *fs.PathError
+	var linkErr *os.LinkError
+	switch {
+	case errors.As(err, &pathErr):
+		err = pathErr.Err
+	case errors.As(err, &linkErr):
+		err = linkErr.Err
+	}
+	return fmt.Sprintf("could not save results to the cache in %s, so the next run may have to evaluate these mutants again: %v", dir, err)
 }
 
 // noticeWarnings turns the notices about directives (instrument.Notice) into warnings that start

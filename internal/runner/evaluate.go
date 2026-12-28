@@ -113,7 +113,8 @@ func (l *launch) loops() bool { return l.status == Timeout && l.cpu >= l.limit/2
 // A mutant that gets through everything stays Pending, and its KilledBy stays empty: other test
 // sources may still detect it, so only the caller knows when it is Survived (pkgRun.run). On a
 // timeout, the limit and the default limit of that launch are stored in limit and defaultLimit
-// (Entry.Limit and DefaultLimit in the cache).
+// (Entry.Limit and DefaultLimit in the cache). The tests that passed alone with nothing else running
+// are added to quiet.
 //
 // The size of the batch and each finished mutant are recorded in Config.Progress (only for display).
 func (env *runEnv) runMutants(ctx context.Context, s *testSource, results []MutantResult, toRun []int, own bool) (int, error) {
@@ -176,6 +177,13 @@ func (env *runEnv) runMutants(ctx context.Context, s *testSource, results []Muta
 			e.u.ranAll = true
 			if err := v.decide(ctx, e, "", Survived); err != nil {
 				return 0, err
+			}
+		}
+		if !e.r.Status.detected() {
+			for i, p := range e.passes {
+				if p.quiet {
+					e.r.quiet = append(e.r.quiet, s.testName(e.r.PkgPath, e.u.pick[i]))
+				}
 			}
 		}
 		finished(e)

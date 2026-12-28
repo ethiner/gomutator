@@ -1055,8 +1055,8 @@ func (h *vHarness) run(w vWorld, c vConfig, prevSnap []byte) (*vRun, error) {
 		}
 		saver.evaluated(vPkgB, results, warnings, pr.dropped)
 	}
-	if err := saver.save(); err != nil {
-		return nil, err
+	if saver.save(); saver.saveErr != nil {
+		return nil, saver.saveErr
 	}
 	results := rep.Results
 	if c.noInf {

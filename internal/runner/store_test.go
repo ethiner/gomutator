@@ -3,7 +3,9 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -23,7 +25,7 @@ type spyStore struct {
 	// the package path, and for Save, the number of entries of each package.
 	calls []string
 	saves [][]cache.Update
-	fail  error // returned by Save instead of saving, if not nil
+	fail  func() error // if not nil, Save returns its error instead of saving
 }
 
 func (s *spyStore) record(call, pkgPath string) {
@@ -53,7 +55,7 @@ func (s *spyStore) Save(updates ...cache.Update) error {
 	s.calls = append(s.calls, call)
 	s.saves = append(s.saves, updates)
 	if s.fail != nil {
-		return s.fail
+		return s.fail()
 	}
 	return s.Store.Save(updates...)
 }
@@ -297,7 +299,7 @@ func TestSaverDirty(t *testing.T) {
 	}
 	store := &spyStore{Store: cache.OpenSnapshot(t.TempDir()+"/"+cache.FileName, "")}
 	b := &builder{excluded: map[int]string{}}
-	saver := &snapshotSaver{cache: runCache{store: store, fps: map[string]string{}}, rep: &Report{}, b: b, counts: map[string]int{"p": 1, "q": 4}}
+	saver := &snapshotSaver{cache: runCache{store: store, dir: "DIR", fps: map[string]string{}}, rep: &Report{}, b: b, counts: map[string]int{"p": 1, "q": 4}}
 
 	// A package without a verdict does not touch the store.
 	saver.evaluated("none", []MutantResult{result("none", "a", 0, Pending), result("none", "b", 1, Ignored)}, []string{"warning"}, false)
@@ -305,24 +307,41 @@ func TestSaverDirty(t *testing.T) {
 	store.expectCalls(t, "no verdict")
 
 	// The packages of a failed save are passed again until one succeeds, also with a package
-	// without a verdict in between, which does not hide the error.
-	store.fail = errors.New("disk full")
+	// without a verdict in between, which does not hide the error. The names of the files in the
+	// errors differ, but there is only one warning.
+	store.fail = func() error {
+		n := len(store.saves)
+		if n%2 == 0 {
+			return fmt.Errorf("saving: %w", &os.LinkError{Op: "rename", Old: fmt.Sprint(n), New: "new", Err: errors.New("disk full")})
+		}
+		return &fs.PathError{Op: "write", Path: fmt.Sprint(n), Err: errors.New("disk full")}
+	}
 	saver.evaluated("p", []MutantResult{result("p", "a", 2, Killed)}, nil, false)
 	saver.checkpoint()
 	saver.evaluated("empty", nil, nil, false)
 	saver.checkpoint()
-	if err := saver.interrupted(errors.New("interrupted")); !strings.Contains(err.Error(), "disk full") {
+	// A run that ends early tries once more. The sites excluded since the last save do not count.
+	cause := errors.New("interrupted")
+	b.excluded[2] = "build in progress"
+	if err := saver.interrupted(cause); !errors.Is(err, cause) || !strings.Contains(err.Error(), "disk full") {
 		t.Errorf("after failed saves: %v, want the error of the save too", err)
+	}
+	if e := store.saves[len(store.saves)-1][0].Entries["a"]; e.Status != Killed.String() {
+		t.Errorf("after failed saves: the interrupted run saved %+v, want Killed", e)
+	}
+	delete(b.excluded, 2)
+	if want := []string{saveWarning("DIR", errors.New("disk full"))}; !slices.Equal(saver.rep.Warnings, want) {
+		t.Errorf("after failed saves: warnings %q, want %q", saver.rep.Warnings, want)
 	}
 	store.fail = nil
 	q := []MutantResult{result("q", "a", 3, Killed), result("q", "b", 4, Survived), result("q", "c", 5, Pending), result("q", "d", 6, Ignored)}
 	saver.evaluated("q", q, nil, false)
 	saver.checkpoint()
 	saver.checkpoint()
-	if saver.checkpointErr != nil {
-		t.Errorf("after a save that succeeded: %v", saver.checkpointErr)
+	if err := saver.interrupted(cause); err != cause { //nolint:errorlint // It must not be wrapped.
+		t.Errorf("after a save that succeeded: %v, want %v alone", err, cause)
 	}
-	store.expectCalls(t, "failed saves", "save p:1", "save p:1", "save p:1 q:2")
+	store.expectCalls(t, "failed saves", "save p:1", "save p:1", "save p:1", "save p:1 q:2")
 
 	// Only the package whose site is excluded is saved again, also if Run applies the exclusion
 	// before the save.
@@ -333,9 +352,7 @@ func TestSaverDirty(t *testing.T) {
 	b.excluded[1] = "does not compile" // now, there is a verdict
 	saver.checkpoint()
 	saver.checkpoint()
-	if err := saver.save(); err != nil {
-		t.Error(err)
-	}
+	saver.save()
 	store.expectCalls(t, "excluded sites", "save p:1", "save none:1", "save")
 	if e := store.Current("p", "").Mutants["a"]; e.Status != CompileError.String() || e.Reason != "does not compile" {
 		t.Errorf("the entry of the excluded site is %+v, want CompileError", e)
