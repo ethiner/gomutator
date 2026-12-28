@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -23,14 +24,17 @@ import (
 
 // SegmentStore is a Store that any number of processes can use at the same time, for example one in
 // each worktree of a repository. There are no locks: every update becomes a file of its own, a segment,
-// which is never changed afterwards, and reading merges the segments. The files are
+// which is never changed afterwards, and reading merges the segments. To keep their number small, several
+// of them are replaced by one with the same entries from time to time (compact), and results that were not
+// used for a long time are removed (Limits). The files are
 //
 //	<root>/.gitignore
 //	<root>/v<FormatVersion>/<env>/<hash of the package path>/
 //		<package hash>.<time>.<writer>.full.seg  // an update of the whole package (Update.Whole)
 //		<package hash>.<time>.<writer>.part.seg  // any other update
 //		<package hash>.<day>.use                 // empty: the results were used on that day (Reused)
-//		*.tmp                                    // being written; never read
+//		<seconds>.<random number>.tmp            // being written since that time; never read
+//	<root>/v<FormatVersion>/gc.<day>             // empty: there was a daily Prune on that day (Save)
 //
 // where time is in nanoseconds since 1970 with 16 hexadecimal digits, and writer is a random number that
 // tells the stores apart. The names say all that is needed to decide which segments to read, and nothing
@@ -46,6 +50,8 @@ import (
 // a ScopeHash is Unchecked, no entry of the seed for them is used, however new it is. The seed's run did
 // not know about the doubt, so only a newer entry in the store's own directory can settle it.
 //
+// The seed is not tidied up either: its files are neither counted nor deleted.
+//
 // A segment that cannot be read counts as missing, and is not an error.
 type SegmentStore struct {
 	dir, seedDir, env string
@@ -54,6 +60,9 @@ type SegmentStore struct {
 	last              int64  // time of the last segment written
 	maxBytes          int64  // see chooseStage2
 	maxFileBytes      int64  // see decode
+	limits            Limits
+	compactAt         int           // see compactThreshold
+	dailyLimit        time.Duration // see dailyLimit
 	// seen holds the paths of the segments that the caller knows about: what the lookups returned takes
 	// them into account, or this store wrote them. Save looks for Unchecked entries in all others.
 	seen map[string]bool
@@ -74,6 +83,9 @@ const (
 	maxSingleSegmentBytes = 256 << 20
 	// useDays is for how many days a segment or a mark of Reused shows that results are in use.
 	useDays = 3
+	// maxPasses is how often load lists the segments if some of them are always gone by the time it opens
+	// them.
+	maxPasses = 10
 	// renameLimit and openLimit are how long to retry while another program, such as a virus scanner,
 	// has the file open (transient).
 	renameLimit = 2 * time.Second
@@ -94,13 +106,18 @@ type segment struct {
 	Whole    bool                   `json:"Whole,omitempty"`
 	Warnings []string               `json:"Warnings,omitempty"`
 	Mutants  map[string]storedEntry `json:"Mutants,omitempty"`
+	// Doubts holds, by the keys of Mutants, the Unchecked tests of older entries with the same ScopeHash
+	// that are not in the segment any more (combine). Only unseenDoubts uses them.
+	Doubts map[string][]string `json:"Doubts,omitempty"`
 }
 
-// storedEntry is an entry with the time when it was written, which decides which one is newer. It is
-// that of the segment, but it is kept per entry so that segments can be combined into one.
+// storedEntry is an entry with the time when it was written and the writer, which decide which one is
+// newer. They are those of the segment, unless it was combined from others. Then they are those of the
+// segment that the entry comes from. An empty Writer stands for that of the segment.
 type storedEntry struct {
 	Entry
-	At int64 `json:"At"`
+	At     int64  `json:"At"`
+	Writer string `json:"Writer,omitempty"`
 }
 
 // segmentFile is what the path of a segment says about it.
@@ -137,20 +154,30 @@ type CandidateEntry struct {
 
 // OpenSegments opens the store in the directory dir for the environment env (EnvKey). seedDir is the
 // directory of another store to read from, or empty. No directory needs to exist, and nothing is written
-// until there is something to save.
+// until there is something to save. The limits are those of the environment variables (LimitsFromEnv). Prune,
+// Clean, and Stats are about all environments, so env can be empty for them.
 func OpenSegments(dir, seedDir, env string) *SegmentStore {
-	var id [4]byte
-	rand.Read(id[:])
+	limits, _ := LimitsFromEnv() // the CLI reports invalid values
 	return &SegmentStore{
 		dir:          dir,
 		seedDir:      seedDir,
 		env:          env,
 		now:          time.Now,
-		writer:       hex.EncodeToString(id[:]),
+		writer:       newWriter(),
 		maxBytes:     maxSegmentBytes,
 		maxFileBytes: maxSingleSegmentBytes,
+		limits:       limits,
+		compactAt:    compactThreshold,
+		dailyLimit:   dailyLimit,
 		seen:         map[string]bool{},
 	}
+}
+
+// newWriter returns a random writer: 8 hexadecimal digits.
+func newWriter() string {
+	var id [4]byte
+	rand.Read(id[:])
+	return hex.EncodeToString(id[:])
 }
 
 // Current implements Store. It merges all segments with the package hash fp.
@@ -202,7 +229,7 @@ func (s *SegmentStore) Reused(pkgPath, fp string) {
 	now := s.now().UTC()
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
-		if used, ok := lastUse(e.Name(), fp); ok && dayNumber(now)-dayNumber(used) < useDays {
+		if h, used, ok := lastUse(e.Name()); ok && h == fp && dayNumber(now)-dayNumber(used) < useDays {
 			return
 		}
 	}
@@ -223,7 +250,16 @@ func (s *SegmentStore) Reused(pkgPath, fp string) {
 // Unchecked of the new entry, except for those in Update.QuietTests. If nothing of the package was looked
 // up, as with --no-cache, those are all segments. Two runs that save at the very same moment can still
 // miss each other.
+//
+// After each update, Save combines the segments with its package hash if there are many (compact), and removes
+// the package hashes of the package that were not used for the longest time if there are more than maxHashes.
+// Without updates, which means that the run is over, the first call of the day in any process applies the
+// limits to the whole directory (Prune). It is not done earlier, because it could remove results that the run
+// is about to use. Save does not report errors of any of this, because the results are saved.
 func (s *SegmentStore) Save(updates ...Update) error {
+	if len(updates) == 0 {
+		s.daily()
+	}
 	for _, u := range updates {
 		if err := s.save(u); err != nil {
 			return err
@@ -257,16 +293,24 @@ func (s *SegmentStore) save(u Update) error {
 		}
 		seg.Mutants[key] = storedEntry{Entry: e, At: at}
 	}
-	dir := s.packageDir(s.dir, u.PkgPath)
-	if err := s.makeDir(dir); err != nil {
+	data, _, err := encode(&seg)
+	if err != nil {
 		return err
 	}
+	dir := s.packageDir(s.dir, u.PkgPath)
 	path := filepath.Join(dir, segmentName(u.Fingerprint, at, s.writer, u.Whole))
-	if err := writeSegment(path, &seg); err != nil {
+	err = retry(openLimit, dirRemoved, func() error {
+		if err := s.makeDir(dir); err != nil {
+			return err
+		}
+		return createFile(path, data, s.now(), false)
+	})
+	if err != nil {
 		return err
 	}
 	s.last = at
 	s.seen[path] = true
+	s.tidy(dir, u.PkgPath, u.Fingerprint)
 	return nil
 }
 
@@ -302,6 +346,10 @@ func (s *SegmentStore) unseenDoubts(u Update) (doubts map[mutantScope][]string, 
 				ms := mutantScope{key, e.ScopeHash}
 				doubts[ms] = append(doubts[ms], e.Unchecked...)
 			}
+		}
+		for key, tests := range l.seg.Doubts {
+			ms := mutantScope{key, l.seg.Mutants[key].ScopeHash}
+			doubts[ms] = append(doubts[ms], tests...)
 		}
 	}
 	return doubts, newest
@@ -360,7 +408,7 @@ func heldBack(segs []loadedSegment) map[mutantScope]CandidateEntry {
 }
 
 func (l loadedSegment) entry(e storedEntry) CandidateEntry {
-	return CandidateEntry{Entry: e.Entry, At: e.At, Writer: l.file.writer, Seed: l.file.seed}
+	return CandidateEntry{Entry: e.Entry, At: e.At, Writer: cmp.Or(e.Writer, l.file.writer), Seed: l.file.seed}
 }
 
 // mergeEntries returns the newest entry of each mutant in segs, except for those of the seed that are held
@@ -412,8 +460,13 @@ func mergePackage(segs []loadedSegment, fp string) *Package {
 	if len(same) == 0 {
 		same = segs
 	}
-	p.Warnings = slices.MinFunc(same, func(a, b loadedSegment) int { return newestFirst(a.file, b.file) }).seg.Warnings
+	p.Warnings = newestOf(same).seg.Warnings
 	return p
+}
+
+// newestOf returns the newest of segs, which must not be empty.
+func newestOf(segs []loadedSegment) loadedSegment {
+	return slices.MinFunc(segs, func(a, b loadedSegment) int { return newestFirst(a.file, b.file) })
 }
 
 // candidates merges segs separately for each package hash (Candidates). The order of segs does not matter.
@@ -510,41 +563,51 @@ func chooseStage2(files []segmentFile, fp string, maxBytes int64, read readFunc)
 // returns those and the list, without the files that could not be opened.
 //
 // If a file cannot be opened, another process may have just deleted it after combining it with others into
-// a new one. So load lists the files and calls choose once more, this time also waiting for files that are
-// in use.
+// a new one (compact). So load lists the files and calls choose once more, this time also waiting for files
+// that are in use. If files are gone again, it goes on with that, up to maxPasses times in all.
 func (s *SegmentStore) load(pkgPath string, choose func([]segmentFile, readFunc) []loadedSegment) ([]loadedSegment, []segmentFile) {
-	pass := func(wait time.Duration) ([]loadedSegment, []segmentFile, bool) {
+	wait := time.Duration(0)
+	for pass := 1; ; pass++ {
 		files := s.list(pkgPath)
-		missing := map[string]bool{}
+		missing, gone := map[string]bool{}, false
 		segs := choose(files, func(f segmentFile, limit int64) (loadedSegment, error) {
-			var file *os.File
-			err := retryTransient(wait, func() (err error) {
-				file, err = os.Open(f.path)
-				return err
-			})
+			file, err := openFile(f.path, wait)
 			if err != nil {
 				missing[f.path] = true
+				gone = gone || errors.Is(err, fs.ErrNotExist)
 				return loadedSegment{}, err
 			}
 			defer file.Close()
 			return s.decode(file, f, pkgPath, limit)
 		})
-		files = slices.DeleteFunc(files, func(f segmentFile) bool { return missing[f.path] })
-		return segs, files, len(missing) == 0
+		if len(missing) == 0 || pass > 1 && !gone || pass == maxPasses {
+			return segs, slices.DeleteFunc(files, func(f segmentFile) bool { return missing[f.path] })
+		}
+		wait = openLimit
 	}
-	segs, files, ok := pass(0)
-	if !ok {
-		segs, files, _ = pass(openLimit)
-	}
-	return segs, files
+}
+
+// openFile opens the file at path for reading. If another program has it open, it waits for no longer than
+// about limit.
+func openFile(path string, limit time.Duration) (file *os.File, err error) {
+	err = retryTransient(limit, func() (err error) {
+		file, err = os.Open(path)
+		return err
+	})
+	return file, err
 }
 
 // list returns the segments of the package pkgPath in both directories, the newest first. A segment that is
 // in both, because one is a copy of the other, is only listed as one of the store's own.
+//
+// It reads each directory twice. If other segments are replaced by a new one (compact) while a directory is
+// being read, the new one can be missing because its place was read before it was there, and the others because
+// theirs was read after they were gone. The second time, the new one is there. If it is the second time that
+// this happens, the others are known from the first, and load notices that they are gone.
 func (s *SegmentStore) list(pkgPath string) []segmentFile {
 	var out []segmentFile
 	names := map[string]bool{}
-	for _, root := range []string{s.dir, s.seedDir} {
+	for _, root := range []string{s.dir, s.dir, s.seedDir, s.seedDir} {
 		if root == "" {
 			continue
 		}
@@ -568,8 +631,9 @@ func newestFirst(a, b segmentFile) int {
 	return cmp.Or(cmp.Compare(b.at, a.at), cmp.Compare(b.writer, a.writer), cmp.Compare(a.path, b.path))
 }
 
-// decode reads the segment f of the package pkgPath from r (readFunc). It never uncompresses more than
-// s.maxFileBytes, because a small file can expand to any size.
+// decode reads the segment f of the package pkgPath from r (readFunc). An empty pkgPath stands for any
+// package that the directory of f can belong to. It never uncompresses more than s.maxFileBytes, because a
+// small file can expand to any size.
 func (s *SegmentStore) decode(r io.Reader, f segmentFile, pkgPath string, limit int64) (loadedSegment, error) {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
@@ -590,43 +654,61 @@ func (s *SegmentStore) decode(r io.Reader, f segmentFile, pkgPath string, limit 
 	if err := json.Unmarshal(b, &seg); err != nil {
 		return loadedSegment{}, err
 	}
-	if seg.Format != FormatVersion || seg.Env != s.env || seg.Pkg != pkgPath ||
+	right := seg.Pkg == pkgPath || pkgPath == "" && packageName(seg.Pkg) == filepath.Base(filepath.Dir(f.path))
+	if seg.Format != FormatVersion || seg.Env != s.env || !right ||
 		seg.FP != f.fp || seg.At != f.at || seg.Writer != f.writer || seg.Whole != f.whole {
 		return loadedSegment{}, errInvalid
 	}
 	return loadedSegment{file: f, seg: &seg, size: int64(len(b))}, nil
 }
 
-// packageDir returns the directory of the package pkgPath under root. A hash stands for the package path,
-// which can be too long or contain names that are not allowed on Windows.
+// packageDir returns the directory of the package pkgPath under root.
 func (s *SegmentStore) packageDir(root, pkgPath string) string {
-	return filepath.Join(root, fmt.Sprintf("v%d", FormatVersion), s.env, identity.Hash(pkgPath)[:16])
+	return filepath.Join(s.versionDir(root), s.env, packageName(pkgPath))
 }
 
-// makeDir creates dir, which is in s.dir, and the .gitignore of s.dir.
+// packageName returns the name of the directory of the package pkgPath. It is a hash, because the package
+// path can be too long or contain names that are not allowed on Windows.
+func packageName(pkgPath string) string { return identity.Hash(pkgPath)[:16] }
+
+// makeDir creates dir, which is in s.dir, and the .gitignore of s.dir. On Windows, a directory that another
+// process is removing (Prune) can be in the way for a moment.
 func (s *SegmentStore) makeDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := retryTransient(openLimit, func() error { return os.MkdirAll(dir, 0o755) }); err != nil {
 		return err
 	}
 	return writeIgnore(s.dir)
 }
 
-// writeSegment writes seg to path, which must not exist. Other processes see either nothing or all of it,
-// because it writes to a temporary file and renames it.
-func writeSegment(path string, seg *segment) error {
+// encode returns the contents of the file of seg and their uncompressed size.
+func encode(seg *segment) (data []byte, size int64, err error) {
+	b, err := json.Marshal(seg)
+	if err != nil {
+		return nil, 0, err
+	}
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
-	if err := json.NewEncoder(zw).Encode(seg); err != nil {
-		return err
+	if _, err := zw.Write(b); err != nil {
+		return nil, 0, err
 	}
 	if err := zw.Close(); err != nil {
-		return err
+		return nil, 0, err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "*.tmp")
+	return buf.Bytes(), int64(len(b)), nil
+}
+
+// createFile writes data to path, which must not exist. now is the current time. Other processes see either
+// nothing or all of it, because it writes to a temporary file and renames it. With sync, this is so even after
+// a crash of the system.
+func createFile(path string, data []byte, now time.Time, sync bool) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), tmpPattern(now))
 	if err != nil {
 		return err
 	}
-	_, err = tmp.Write(buf.Bytes())
+	_, err = tmp.Write(data)
+	if err == nil && sync {
+		err = tmp.Sync()
+	}
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
@@ -639,14 +721,22 @@ func writeSegment(path string, seg *segment) error {
 	return err
 }
 
-// retryTransient calls op until it succeeds or fails with an error that is not transient, but for no longer
+// dirRemoved reports whether err can mean that another process removed a directory before there was anything in
+// it (Prune). os.MkdirAll returns fs.ErrExist if the directory was there at first, but not any more when it
+// looks at what is in the way.
+func dirRemoved(err error) bool { return errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist) }
+
+// retryTransient is retry for errors that are transient.
+func retryTransient(limit time.Duration, op func() error) error { return retry(limit, transient, op) }
+
+// retry calls op until it succeeds or fails with an error for which again returns false, but for no longer
 // than about limit. It waits twice as long after each failure.
-func retryTransient(limit time.Duration, op func() error) error {
+func retry(limit time.Duration, again func(error) bool, op func() error) error {
 	deadline := time.Now().Add(limit)
 	for wait := time.Millisecond; ; wait *= 2 {
 		err := op()
 		left := time.Until(deadline)
-		if err == nil || !transient(err) || left <= 0 {
+		if err == nil || !again(err) || left <= 0 {
 			return err
 		}
 		time.Sleep(min(wait, left))
@@ -676,22 +766,17 @@ func parseSegmentName(name string) (f segmentFile, ok bool) {
 	return segmentFile{fp: parts[0], at: at, writer: parts[2], whole: parts[3] == "full"}, true
 }
 
-// lastUse returns the time when the file name shows that the results with the package hash fp were in use:
-// when they were written for a segment, and the day of the mark for a mark of Reused. It returns false for
-// any other file.
-func lastUse(name, fp string) (time.Time, bool) {
+// lastUse returns the package hash in the name of a file and the time when that shows that its results were in
+// use: when they were written for a segment, and the day of the mark for a mark of Reused. It returns false
+// for any other file.
+func lastUse(name string) (fp string, t time.Time, ok bool) {
 	if f, ok := parseSegmentName(name); ok {
-		return time.Unix(0, f.at), f.fp == fp
+		return f.fp, time.Unix(0, f.at), true
 	}
-	day, ok := strings.CutPrefix(name, fp+".")
-	if !ok {
-		return time.Time{}, false
-	}
-	if day, ok = strings.CutSuffix(day, ".use"); !ok {
-		return time.Time{}, false
-	}
-	t, err := time.Parse(dayFormat, day)
-	return t, err == nil
+	name, ok = strings.CutSuffix(name, ".use")
+	fp, date, _ := strings.Cut(name, ".")
+	t, err := time.Parse(dayFormat, date)
+	return fp, t, ok && err == nil && isHex(fp)
 }
 
 // dayNumber returns the number of the day of t in UTC.

@@ -4,7 +4,8 @@
 // results of a package and passes the entries that a run adds to them (Update). SegmentStore, which
 // internal/runner uses, writes each update to a file of its own and merges them when reading, so that
 // several processes can share a directory. It keeps the results for several states of a package side by
-// side.
+// side, combines files as their number grows, and removes results that were not used for a long time
+// (Limits, SegmentStore.Prune).
 //
 // The decision has two stages (the caller is internal/runner).
 //

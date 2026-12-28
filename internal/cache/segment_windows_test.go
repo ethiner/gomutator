@@ -66,3 +66,30 @@ func TestSegmentLockedRead(t *testing.T) {
 	time.AfterFunc(30*time.Millisecond, lock(t, path))
 	expectEntries(t, "a segment locked for a moment", c.open(dir, "", "3").Current("p", fpA), map[string]Entry{"m": survived(fpA, "T1")})
 }
+
+// TestPruneLocked checks that Prune reports a file that it cannot delete, and that it does not delete a newer
+// segment then, because the older one would count again.
+func TestPruneLocked(t *testing.T) {
+	dir := t.TempDir()
+	c := &testClock{testStart}
+	c.save(t, dir, "1", one(fpA, survived(fpA)))
+	s := c.open(dir, "", "2")
+	unlock := lock(t, s.list("p")[0].path)
+	doubt := map[string]Entry{"m": survived(fpA, "T1")}
+	mustSave(t, s, one(fpA, doubt["m"]))
+	c.add(100 * day)
+	if st, err := s.Prune(); !errors.Is(err, errSharingViolation) || st != (PruneStats{}) {
+		t.Errorf("Prune: %+v, %v", st, err)
+	}
+	unlock()
+	expectEntries(t, "a locked file", c.open(dir, "", "3").Current("p", fpA), doubt)
+
+	// Combined segments that cannot be deleted do not matter.
+	unlock = lock(t, s.list("p")[0].path)
+	s.limits, s.compactAt = Limits{}, 1
+	if _, err := s.Prune(); err != nil {
+		t.Errorf("Prune: %v", err)
+	}
+	unlock()
+	expectEntries(t, "a combined segment", c.open(dir, "", "3").Current("p", fpA), doubt)
+}

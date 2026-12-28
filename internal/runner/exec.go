@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -191,21 +192,24 @@ func (w *failWatcher) name() string {
 	return w.first
 }
 
+// ownVars are the environment variables that environ removes.
+var ownVars = []string{instrument.EnvActive, instrument.EnvRecord, instrument.EnvMapOrder, cache.EnvDir, cache.EnvTTL, cache.EnvMax}
+
 // environ returns the environment variables of the parent without GOMUTATOR_ACTIVE,
 // GOMUTATOR_RECORD (the record mode), and GOMUTATOR_MAPORDER (the map order while recording), and
 // with the ID id set if it is 0 or greater. The recording variables are removed too, so that when
 // gomutator is applied to itself, the test binaries launched by the gomutator inside the runner
 // tests do not write unrelated IDs to the outer record file and do not inherit the outer order.
 // GOMUTATOR_CACHE_DIR is removed for a similar reason: a gomutator launched by the tests would save its
-// own results to the cache of this run.
+// own results to the cache of this run. GOMUTATOR_CACHE_TTL and GOMUTATOR_CACHE_MAX, which are about that
+// cache, are removed with it.
 // Windows does not distinguish case in the names of environment variables, so neither does the
 // comparison.
 func environ(id int) []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if strings.EqualFold(name, instrument.EnvActive) || strings.EqualFold(name, instrument.EnvRecord) ||
-			strings.EqualFold(name, instrument.EnvMapOrder) || strings.EqualFold(name, cache.EnvDir) {
+		if slices.ContainsFunc(ownVars, func(own string) bool { return strings.EqualFold(name, own) }) {
 			continue
 		}
 		env = append(env, kv)

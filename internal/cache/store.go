@@ -21,9 +21,9 @@ type Store interface {
 	// Reused says that the results of the package pkgPath with the hash fp were used in stage 1. They
 	// are in the store already, so there is nothing to save.
 	Reused(pkgPath, fp string)
-	// Save saves updates, at most one for each package, and returns once they are on disk. There may
-	// be none, in which case the store only does what it has to do at the end of a run. If Save fails,
-	// any part of updates may have been saved, and the caller can pass them again.
+	// Save saves updates, at most one for each package, and returns once they are on disk. If Save fails,
+	// any part of updates may have been saved, and the caller can pass them again. A call without updates
+	// says that the run is over, so that the store can tidy up without getting in its way.
 	Save(updates ...Update) error
 }
 

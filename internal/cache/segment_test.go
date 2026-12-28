@@ -199,13 +199,13 @@ func TestSegmentTimes(t *testing.T) {
 	dir := t.TempDir()
 	c := &testClock{testStart}
 	s := c.open(dir, "", "9")
-	for i := range 5 {
+	for i := range compactThreshold - 1 {
 		mustSave(t, s, one(fpA, killed(fpA, fmt.Sprint("T", i))))
 	}
-	if got := names(t, s, dir, ".seg"); len(got) != 5 {
+	if got := names(t, s, dir, ".seg"); len(got) != compactThreshold-1 {
 		t.Errorf("segments: %q", got)
 	}
-	expectEntries(t, "clock stands still", s.Current("p", fpA), map[string]Entry{"m": killed(fpA, "T4")})
+	expectEntries(t, "clock stands still", s.Current("p", fpA), map[string]Entry{"m": killed(fpA, "T3")})
 	c.add(-time.Hour)
 	mustSave(t, c.open(dir, "", "1"), one(fpA, killed(fpA, "T5")))
 	expectEntries(t, "clock set back", s.Current("p", fpA), map[string]Entry{"m": killed(fpA, "T5")})
@@ -228,7 +228,7 @@ func TestMergeOrder(t *testing.T) {
 				}
 				e.ScopeHash = fmt.Sprint(r.IntN(2))
 				if r.IntN(4) > 0 {
-					seg.Mutants[key] = storedEntry{e, f.at}
+					seg.Mutants[key] = storedEntry{Entry: e, At: f.at}
 				}
 			}
 			segs = append(segs, loadedSegment{file: f, seg: seg})
@@ -246,28 +246,28 @@ func TestMergeOrder(t *testing.T) {
 		}
 	}
 
-	// Combining: each entry keeps its time, so the groups do not matter.
+	// Combining: each entry keeps its time and writer, so the groups do not matter.
 	var segs []loadedSegment
 	for i := range 6 {
 		f := segmentFile{path: fmt.Sprint(i), fp: fpA, at: int64(i), writer: fmt.Sprintf("%08x", 9-i)}
 		seg := &segment{Mutants: map[string]storedEntry{}}
 		for j, key := range []string{"a", "b", "c"} {
 			if (i+j)%3 != 0 {
-				seg.Mutants[key] = storedEntry{killed(fpA, f.path), f.at}
+				seg.Mutants[key] = storedEntry{Entry: killed(fpA, f.path), At: f.at}
 			}
 		}
 		segs = append(segs, loadedSegment{file: f, seg: seg})
 	}
-	combine := func(segs ...loadedSegment) loadedSegment {
-		seg := &segment{Mutants: map[string]storedEntry{}}
-		for key, e := range mergeEntries(segs) {
-			seg.Mutants[key] = storedEntry{e.Entry, e.At}
+	combined := func(segs ...loadedSegment) loadedSegment {
+		seg, ok := combine(segs)
+		if !ok {
+			t.Fatal("the segments cannot be combined")
 		}
-		return loadedSegment{file: segmentFile{fp: fpA, at: 10, writer: "ffffffff"}, seg: seg}
+		return loadedSegment{file: segmentFile{fp: fpA, at: seg.At, writer: seg.Writer}, seg: seg}
 	}
-	want := mergePackage(segs, fpA)
+	want := candidates(segs)
 	for i := 1; i < len(segs); i++ {
-		got := mergePackage([]loadedSegment{combine(segs[i:]...), combine(segs[:i]...)}, fpA)
+		got := candidates([]loadedSegment{combined(segs[i:]...), combined(segs[:i]...)})
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("combining the first %d: %+v, want %+v", i, got, want)
 		}
@@ -315,7 +315,10 @@ func TestSegmentInvalid(t *testing.T) {
 			u.Whole = true
 			c.save(t, dir, "1", u)
 			for range maxWhole + 1 {
-				c.save(t, dir, "2", Update{PkgPath: "p", Fingerprint: fpB, Whole: true, Entries: map[string]Entry{"m": killed(fpB, "invalid"), "n": killed(fpB, "invalid")}})
+				c.add(time.Second)
+				s := c.open(dir, "", "2")
+				s.compactAt = maxWhole + 2
+				mustSave(t, s, Update{PkgPath: "p", Fingerprint: fpB, Whole: true, Entries: map[string]Entry{"m": killed(fpB, "invalid"), "n": killed(fpB, "invalid")}})
 			}
 			s := c.open(dir, "", "3")
 			for _, f := range s.list("p") {
@@ -800,7 +803,7 @@ func TestSegmentVanishes(t *testing.T) {
 		}
 		return chooseFP(files, fpA, read)
 	})
-	if calls != 2 || len(segs) != 0 || len(files) != 0 {
+	if calls != maxPasses || len(segs) != 0 || len(files) != 0 {
 		t.Errorf("listed %d times, segments %+v, files %+v", calls, segs, files)
 	}
 }
@@ -816,7 +819,8 @@ func stressHash(proc int) string { return fmt.Sprintf("%032x", proc+1) }
 func stressKey(proc, i int) string { return fmt.Sprintf("%d-%d", proc, i) }
 
 // TestSegmentProcesses runs several processes that read and write the same package at the same time and
-// checks that none of them fails and that no update is lost.
+// checks that none of them fails and that no update is lost, although they also combine the segments that the
+// others are reading and combining.
 func TestSegmentProcesses(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -861,8 +865,8 @@ func TestSegmentProcesses(t *testing.T) {
 	if want := stressProcs*stressUpdates + 1; len(shared.Mutants) != want {
 		t.Errorf("%d entries, want %d", len(shared.Mutants), want)
 	}
-	if got := names(t, s, dir, ".seg"); len(got) != 2*stressProcs*stressUpdates {
-		t.Errorf("%d segments", len(got))
+	if got := names(t, s, dir, ".seg"); len(got) >= stressProcs*stressUpdates {
+		t.Errorf("%d segments, so they were not combined", len(got))
 	}
 	if got := names(t, s, dir, ".tmp"); len(got) > 0 {
 		t.Errorf("temporary files are left: %q", got)

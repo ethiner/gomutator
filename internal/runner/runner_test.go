@@ -392,7 +392,9 @@ func TestExecTestStopsGrandchild(t *testing.T) {
 
 func TestEnviron(t *testing.T) {
 	t.Setenv(instrument.EnvActive, "7")
-	t.Setenv(cache.EnvDir, "outer")
+	for _, name := range []string{cache.EnvDir, cache.EnvTTL, cache.EnvMax} {
+		t.Setenv(name, "outer")
+	}
 	has := func(env []string, kv string) bool {
 		for _, e := range env {
 			if strings.EqualFold(e, kv) {
@@ -408,8 +410,10 @@ func TestEnviron(t *testing.T) {
 	if !has(env, instrument.EnvActive+"=3") || has(env, instrument.EnvActive+"=7") {
 		t.Errorf("want only %s=3 to be set", instrument.EnvActive)
 	}
-	if has(env, cache.EnvDir+"=outer") {
-		t.Errorf("the parent's %s is still set", cache.EnvDir)
+	for _, name := range []string{cache.EnvDir, cache.EnvTTL, cache.EnvMax} {
+		if has(env, name+"=outer") {
+			t.Errorf("the parent's %s is still set", name)
+		}
 	}
 }
 

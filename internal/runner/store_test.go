@@ -178,7 +178,7 @@ func TestRunStoreCalls(t *testing.T) {
 	// Without reuse, nothing is looked up, and everything is saved at the end.
 	cfg.NoReuse = true
 	c.runConfig(cfg)
-	s.expectCalls(t, "no reuse", "save"+cm+sub)
+	s.expectCalls(t, "no reuse", "save"+cm+sub, "save")
 }
 
 // TestRunStoreDelta checks that a run that evaluates only some mutants of a package passes only these
@@ -308,10 +308,10 @@ func TestRunStoreExcludedEarlier(t *testing.T) {
 			c.f.badSites[r.Site] = "does not compile"
 		}
 	}
-	for i, last := range []string{"save sub:5", "save"} {
+	for i, last := range [][]string{{"save sub:5", "save"}, {"save"}} {
 		c.edit("a_test.go", []string{"IsAdult(20)", "IsAdult(21)"}[i], []string{"IsAdult(21)", "IsAdult(22)"}[i])
 		c.runConfig(cfg)
-		s.expectCalls(t, last, "current cm", "candidates cm", "save cm:25", "current sub", "reused sub", last)
+		s.expectCalls(t, last[0], append([]string{"current cm", "candidates cm", "save cm:25", "current sub", "reused sub"}, last...)...)
 		for k, e := range c.saved()[cmSub].Mutants {
 			if e.Status != CompileError.String() || e.Tests != nil {
 				t.Errorf("run %d: %s of sub is saved as %+v, want CompileError without tests", i+1, k, e)

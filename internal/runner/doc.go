@@ -112,7 +112,8 @@
 // evaluated, the entries evaluated or revalidated in this run; for a package reused in stage 1, only
 // the mutants whose sites were excluded since. Merging them with the previous entries is up to the
 // store. Store.Reused tells it about each package reused in stage 1, so that it knows which results are
-// still in use. The store that Run opens is a cache.SegmentStore in Config.CacheDir, which keeps the
+// still in use, and Store.Save without anything to save that the run is over, so that it can tidy up. The
+// store that Run opens is a cache.SegmentStore in Config.CacheDir, which keeps the
 // results of earlier states of the code. So after switching to another branch and back, stage 1 reuses
 // everything (TestRunBranchABA), and stage 2 can use the results of each of these states, unless they
 // contradict each other or are in doubt (chooseEntry). Tests put a store that records the calls in between

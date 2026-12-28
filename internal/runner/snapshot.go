@@ -170,11 +170,12 @@ func (s *snapshotSaver) exclude() {
 	}
 }
 
-// save saves what is not in the store yet, if the cache is used. It is for the end of the run: it calls
-// the store even if there is nothing new.
+// save saves what is not in the store yet, if the cache is used. It is for the end of the run: unless that
+// fails, it also tells the store that the run is over, with a call without updates.
 func (s *snapshotSaver) save() {
-	if s.cache.store != nil {
-		s.commit(s.updates())
+	s.checkpoint()
+	if s.cache.store != nil && s.saveErr == nil {
+		s.commit(nil)
 	}
 }
 
