@@ -42,9 +42,9 @@ func (s *spyStore) Current(pkgPath, fp string) *cache.Package {
 	return s.Store.Current(pkgPath, fp)
 }
 
-func (s *spyStore) Previous(pkgPath, fp string) *cache.Package {
-	s.record("previous", pkgPath)
-	return s.Store.Previous(pkgPath, fp)
+func (s *spyStore) Candidates(pkgPath, fp string) []cache.FPCandidate {
+	s.record("candidates", pkgPath)
+	return s.Store.Candidates(pkgPath, fp)
 }
 
 func (s *spyStore) Reused(pkgPath, fp string) {
@@ -151,7 +151,7 @@ func TestRunStoreCalls(t *testing.T) {
 	_, all := c.runConfig(cfg)
 	n, m := len(keysOf(all, cmPkg)), len(keysOf(all, cmSub))
 	cm, sub := fmt.Sprintf(" cm:%d", n), fmt.Sprintf(" sub:%d", m)
-	s.expectCalls(t, "first run", "current cm", "previous cm", "save"+cm, "current sub", "previous sub", "save"+sub, "save")
+	s.expectCalls(t, "first run", "current cm", "candidates cm", "save"+cm, "current sub", "candidates sub", "save"+sub, "save")
 	for _, us := range s.saves {
 		for _, u := range us {
 			if !u.Whole || u.Fingerprint == "" {
@@ -170,10 +170,10 @@ func TestRunStoreCalls(t *testing.T) {
 	// sub is evaluated again after cm is reused, and then the other way round.
 	c.edit("sub/s_test.go", "Adult(300) {", "Adult(300) || Adult(200) {")
 	c.runConfig(cfg)
-	s.expectCalls(t, "sub changed", "current cm", "reused cm", "current sub", "previous sub", "save"+sub, "save")
+	s.expectCalls(t, "sub changed", "current cm", "reused cm", "current sub", "candidates sub", "save"+sub, "save")
 	c.edit("a_test.go", "IsAdult(10) {", "IsAdult(10) || !IsAdult(18) {")
 	c.runConfig(cfg)
-	s.expectCalls(t, "cm changed", "current cm", "previous cm", "save"+cm, "current sub", "reused sub", "save")
+	s.expectCalls(t, "cm changed", "current cm", "candidates cm", "save"+cm, "current sub", "reused sub", "save")
 
 	// Without reuse, nothing is looked up, and everything is saved at the end.
 	cfg.NoReuse = true
@@ -249,9 +249,9 @@ func TestRunStoreExcludedLater(t *testing.T) {
 	}
 	n1, n2, n3 := sizes[ceP1], sizes[ceP2], sizes[ceP3]
 	s.expectCalls(t, "first run",
-		"current p1", "previous p1", fmt.Sprintf("save p1:%d", n1),
-		"current p2", "previous p2", fmt.Sprintf("save p1:%d p2:%d", n1, n2),
-		"current p3", "previous p3", fmt.Sprintf("save p3:%d", n3), "save")
+		"current p1", "candidates p1", fmt.Sprintf("save p1:%d", n1),
+		"current p2", "candidates p2", fmt.Sprintf("save p1:%d p2:%d", n1, n2),
+		"current p3", "candidates p3", fmt.Sprintf("save p3:%d", n3), "save")
 	count := func(st Status) (n int) {
 		for _, e := range c.saved()[ceP1].Mutants {
 			if e.Status == st.String() {
@@ -267,7 +267,7 @@ func TestRunStoreExcludedLater(t *testing.T) {
 	// p1 is reused, and the build for p2 excludes the same site again, which changes nothing.
 	c.edit("p2/f_test.go", "F(1)", "F(2)")
 	c.runConfig(cfg)
-	s.expectCalls(t, "same site", "current p1", "reused p1", "current p2", "previous p2", fmt.Sprintf("save p2:%d", n2),
+	s.expectCalls(t, "same site", "current p1", "reused p1", "current p2", "candidates p2", fmt.Sprintf("save p2:%d", n2),
 		"current p3", "reused p3", "save")
 
 	// If p1 was saved without the excluded site, only the mutants of this site are new.
@@ -282,7 +282,7 @@ func TestRunStoreExcludedLater(t *testing.T) {
 	c.f.badSites = bad
 	c.edit("p2/f_test.go", "F(2)", "F(3)")
 	c.runConfig(cfg)
-	s.expectCalls(t, "new site", "current p1", "reused p1", "current p2", "previous p2", fmt.Sprintf("save p1:5 p2:%d", n2),
+	s.expectCalls(t, "new site", "current p1", "reused p1", "current p2", "candidates p2", fmt.Sprintf("save p1:5 p2:%d", n2),
 		"current p3", "reused p3", "save")
 	for k, e := range c.saved()[ceP1].Mutants {
 		if u, ok := s.saves[0][0].Entries[k]; ok != (e.Status == CompileError.String()) || ok && !reflect.DeepEqual(u, e) {
@@ -311,7 +311,7 @@ func TestRunStoreExcludedEarlier(t *testing.T) {
 	for i, last := range []string{"save sub:5", "save"} {
 		c.edit("a_test.go", []string{"IsAdult(20)", "IsAdult(21)"}[i], []string{"IsAdult(21)", "IsAdult(22)"}[i])
 		c.runConfig(cfg)
-		s.expectCalls(t, last, "current cm", "previous cm", "save cm:25", "current sub", "reused sub", last)
+		s.expectCalls(t, last, "current cm", "candidates cm", "save cm:25", "current sub", "reused sub", last)
 		for k, e := range c.saved()[cmSub].Mutants {
 			if e.Status != CompileError.String() || e.Tests != nil {
 				t.Errorf("run %d: %s of sub is saved as %+v, want CompileError without tests", i+1, k, e)

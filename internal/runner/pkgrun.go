@@ -74,9 +74,9 @@ type pkgRun struct {
 	// itself).
 	sources    []*testSource
 	mutants    []instrument.Mutant
-	prev       *cache.Package    // previous results; nil if there are none
-	testHashes map[string]string // test hashes of this run (looked up in the same form as in Tests); nil if the cache is not used
-	sel        selection         // its last step is applied to mutants (pickCovered)
+	prev       []cache.FPCandidate // previous results; empty if there are none
+	testHashes map[string]string   // test hashes of this run (looked up in the same form as in Tests); nil if the cache is not used
+	sel        selection           // its last step is applied to mutants (pickCovered)
 	// dropped means that a test source that failed with no mutant active was dropped from the
 	// evaluation of this package (set by run).
 	dropped bool
@@ -130,7 +130,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	}
 	var early *job[struct{}]
 	var earlyErr error
-	if pr.prev == nil && own != nil && own.bin == "" {
+	if len(pr.prev) == 0 && own != nil && own.bin == "" {
 		bin := own.binPath(e.tmp, "")
 		// Only this job touches builder until it finishes.
 		early = start(ctx, func(ctx context.Context) (struct{}, error) {
@@ -271,8 +271,8 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 }
 
 // reuse uses the previous results (stage 2) for those of results, whose tests have just been selected,
-// for which they are still valid, and returns the indexes of the others that have to be evaluated.
-// Results that are not Pending are left as they are.
+// for which they are still valid (chooseEntry), and returns the indexes of the others that have to be
+// evaluated. Results that are not Pending are left as they are.
 func (pr *pkgRun) reuse(results []MutantResult) (toRun []int) {
 	cfg := &pr.env.cfg
 	for i := range results {
@@ -281,12 +281,11 @@ func (pr *pkgRun) reuse(results []MutantResult) (toRun []int) {
 			continue
 		}
 		r.testHashes = subset(pr.testHashes, r.Tests)
-		if pr.prev != nil {
+		if entries := entriesOf(pr.prev, r.Key); len(entries) > 0 {
 			// A unit that becomes together only because of a test that fails its alone check is not
 			// known at this point, so such an entry may be evaluated again instead of being used (this
 			// only runs more than necessary).
-			ent, ok := pr.prev.Mutants[r.Key]
-			if ok && ent.ReusableIn(cfg.NoInfection) && ent.Reusable(cachePlan(r, pr.testHashes, cfg.Timeout)) {
+			if ent, ok := chooseEntry(entries, cachePlan(r, pr.testHashes, cfg.Timeout), cfg.NoInfection); ok {
 				if st, ok := statusFromString(ent.Status); ok {
 					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
 					r.limit, r.defaultLimit, r.took, r.cpu = ent.Limit, ent.DefaultLimit, ent.Took, ent.CPU
@@ -298,7 +297,7 @@ func (pr *pkgRun) reuse(results []MutantResult) (toRun []int) {
 					continue
 				}
 			}
-			r.markUnchecked(ent.Unchecked)
+			r.markUnchecked(openDoubts(entries))
 		}
 		toRun = append(toRun, i)
 	}

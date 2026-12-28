@@ -19,7 +19,10 @@
 //     .syso) are included by name and contents. External modules are included by the version that
 //     go selected. With --cross-package, a marker for it and the code and tests of the other test
 //     sources that link the package are included too.
-//  2. Otherwise, the coverage is measured again, and Entry.Reusable decides for each mutant.
+//  2. Otherwise, the coverage is measured again, and Entry.Reusable decides for each mutant and each of
+//     its entries. There can be one for each package hash (Store.Candidates), for example of several
+//     branches. If more than one can be used, the caller uses the newest, unless they contradict each
+//     other or there is a newer doubt (Entry.Unchecked).
 //
 // Conditions for reuse in stage 2:
 //   - Killed by a test that was run alone: ScopeHash is the same, and the test that killed the

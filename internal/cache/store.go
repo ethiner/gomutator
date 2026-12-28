@@ -13,11 +13,11 @@ type Store interface {
 	// entries with other hashes, so the caller has to check Entry.Fingerprint. The caller must not
 	// change the result.
 	Current(pkgPath, fp string) *Package
-	// Previous returns the previous results of the package pkgPath to look at in stage 2, which can
-	// use entries with any package hash (Entry.Reusable). It returns nil if there are none. If the
-	// store has several entries of a mutant, one with the hash fp is the best choice. The caller must
-	// not change the result.
-	Previous(pkgPath, fp string) *Package
+	// Candidates returns the previous results of the package pkgPath to look at in stage 2, which can
+	// use entries with any package hash (Entry.Reusable), including fp. They are separate for each
+	// package hash, with at most one entry of a mutant for each, the newest one. The caller has to
+	// choose between them, and must not change the result. There may be none.
+	Candidates(pkgPath, fp string) []FPCandidate
 	// Reused says that the results of the package pkgPath with the hash fp were used in stage 1. They
 	// are in the store already, so there is nothing to save.
 	Reused(pkgPath, fp string)

@@ -913,10 +913,41 @@ type vRun struct {
 	// stage1 means that all results were reused in stage 1. launches is Report.TestRuns.
 	stage1   bool
 	launches int
-	// known is what the store said before the run about the tests to check again (verdict.known), by
-	// mutant. saved holds the entries that the next run finds for the hash fp.
-	known map[int][]string
+	// known holds the tests that the run had to check again because of what the store said before it
+	// (vDoubts; verdict.known), by mutant that it evaluated. marked holds those that it took for such
+	// tests (markUnchecked).
+	known  map[int][]string
+	marked []string
+	// saved holds the entries that the next run finds for the hash fp.
 	saved *cache.Package
+}
+
+// vDoubts returns the tests whose passes with mutant id are still in doubt according to prev: those that an
+// entry with any package hash and any ScopeHash names as Unchecked, unless a newer entry that names none is
+// based on the test. An entry of the seed does not count as newer than one of the store's own directory. This
+// is openDoubts, written once more, so that a mistake in one of the two is noticed.
+func vDoubts(prev []cache.FPCandidate, id int) []string {
+	open := map[string]bool{}
+	for _, c := range prev {
+		doubt, ok := c.Mutants[vKey(id)]
+		if !ok {
+			continue
+		}
+		for _, t := range doubt.Unchecked {
+			settled := false
+			for _, other := range prev {
+				e, ok := other.Mutants[vKey(id)]
+				newer := e.At > doubt.At || e.At == doubt.At && e.Writer > doubt.Writer
+				if ok && newer && len(e.Unchecked) == 0 && (e.AllTests || slices.Contains(e.Tests, t)) && !(e.Seed && !doubt.Seed) {
+					settled = true
+				}
+			}
+			if !settled {
+				open[t] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(open))
 }
 
 // vFiles holds the contents of the files in a directory by their paths relative to it.
@@ -969,6 +1000,12 @@ func vKey(id int) string { return fmt.Sprintf("k%d", id) }
 // of Run changes, change this too). prev holds the files of the cache directory, which may be none. The run
 // works on a copy of them.
 func (h *vHarness) run(w vWorld, c vConfig, prev vFiles) (*vRun, error) {
+	return h.runSeeded(w, c, prev, nil)
+}
+
+// runSeeded is run with a second cache directory with the files seed, which the run only reads
+// (Config.CacheSeedDir). There is none if seed is nil.
+func (h *vHarness) runSeeded(w vWorld, c vConfig, prev, seed vFiles) (*vRun, error) {
 	dir := h.newDir()
 	dirB, dirA := filepath.Join(dir, "b"), filepath.Join(dir, "a")
 	var bTest strings.Builder
@@ -998,6 +1035,13 @@ func (h *vHarness) run(w vWorld, c vConfig, prev vFiles) (*vRun, error) {
 	cacheDir := filepath.Join(dir, "cache")
 	if err := prev.write(cacheDir); err != nil {
 		return nil, err
+	}
+	seedDir := ""
+	if seed != nil {
+		seedDir = filepath.Join(dir, "seed")
+		if err := seed.write(seedDir); err != nil {
+			return nil, err
+		}
 	}
 
 	// The loaded packages are shared between runs, so point the directory of a copy at this run's
@@ -1067,13 +1111,8 @@ func (h *vHarness) run(w vWorld, c vConfig, prev vFiles) (*vRun, error) {
 		sa.baselined = true
 	}
 
-	known := map[int][]string{}
-	if p := openStore(cacheDir, "").Previous(vPkgB, fps[vPkgB]); p != nil {
-		for id := range mutants {
-			known[id] = p.Mutants[vKey(id)].Unchecked
-		}
-	}
-	store := openStore(cacheDir, "")
+	before := openStore(cacheDir, seedDir).Candidates(vPkgB, fps[vPkgB])
+	store := openStore(cacheDir, seedDir)
 	selected := mutants
 	if c.only0 {
 		selected = mutants[:1]
@@ -1109,7 +1148,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prev vFiles) (*vRun, error) {
 	}
 	if !done {
 		linking := sources.linking(vPkgB)
-		pr := pkgRun{env: env, p: pkgB, sources: linking, mutants: selected, prev: store.Previous(vPkgB, fps[vPkgB]), testHashes: testHashesFor(testHashes, vPkgB, linking)}
+		pr := pkgRun{env: env, p: pkgB, sources: linking, mutants: selected, prev: store.Candidates(vPkgB, fps[vPkgB]), testHashes: testHashesFor(testHashes, vPkgB, linking)}
 		results, warnings, err := pr.run(context.Background())
 		if err != nil {
 			return nil, err
@@ -1120,6 +1159,20 @@ func (h *vHarness) run(w vWorld, c vConfig, prev vFiles) (*vRun, error) {
 		return nil, saver.saveErr
 	}
 	results := rep.Results
+	known := map[int][]string{}
+	for _, r := range results {
+		if !r.Reused {
+			known[r.ID] = vDoubts(before, r.ID)
+		}
+	}
+	var marked []string
+	for _, s := range []*testSource{sa, sb} {
+		for t, b := range s.behaviors {
+			if b.wasUnchecked {
+				marked = append(marked, s.testName(vPkgB, t))
+			}
+		}
+	}
 	if c.noInf {
 		for i := range results {
 			results[i].Uninfected = false
@@ -1144,7 +1197,7 @@ func (h *vHarness) run(w vWorld, c vConfig, prev vFiles) (*vRun, error) {
 		}
 	}
 	return &vRun{results: results, fp: fps[vPkgB], cache: after, execs: execs, stage1: done, launches: rep.TestRuns,
-		known: known, saved: openStore(cacheDir, "").Current(vPkgB, fps[vPkgB])}, nil
+		known: known, marked: marked, saved: openStore(cacheDir, "").Current(vPkgB, fps[vPkgB])}, nil
 }
 
 // vLog is what one launch of the fake test binary wrote to its log.
@@ -1396,9 +1449,8 @@ type verdict struct {
 	// reported Survived for which there was no time to run contended tests again
 	// (MutantResult.unchecked).
 	fresh, unchecked bool
-	// known holds the tests for which the entry of this mutant that this run found in the store said so.
-	// This run has to treat them as contended. It need not be the entry of the run before, because the
-	// store prefers one with the same package hash.
+	// known holds the tests for which the entries of this mutant that this run found in the store said so
+	// (vDoubts). This run has to treat them as contended. It is empty if the verdict was reused.
 	known []string
 }
 
@@ -1667,6 +1719,12 @@ type vStep struct {
 	run *vRun
 }
 
+// verdict returns the reported result r of the run s for backed.
+func (s vStep) verdict(r MutantResult) verdict {
+	return verdict{id: r.ID, status: r.Status.String(), tests: r.Tests, killedBy: r.KilledBy, narrowed: r.Narrowed, uninfected: r.Uninfected, fresh: !r.Reused,
+		unchecked: len(r.unchecked) > 0 && r.Status == Survived, known: s.run.known[r.ID]}
+}
+
 // check checks the results of the last run in steps and the entries it saved. It returns the
 // violated properties.
 func check(steps []vStep, idle bool) map[string]string {
@@ -1692,11 +1750,22 @@ func check(steps []vStep, idle bool) map[string]string {
 	if len(last.run.results) != want {
 		fail("number of verdicts is right", fmt.Sprintf("got %d verdicts, want %d", len(last.run.results), want))
 	}
+	var doubts []string
 	for _, r := range last.run.results {
-		v := verdict{id: r.ID, status: r.Status.String(), tests: r.Tests, killedBy: r.KilledBy, narrowed: r.Narrowed, uninfected: r.Uninfected, fresh: !r.Reused,
-			unchecked: len(r.unchecked) > 0 && r.Status == Survived, known: known[r.ID]}
+		v := last.verdict(r)
 		if rule, why := backed(last.w, last.c, v, ledger); rule != "" {
 			fail(rule, fmt.Sprintf("reported M%d %s: %s", r.ID, v.status, why))
+		}
+		doubts = append(doubts, v.known...)
+		for _, t := range last.w.candidates(last.c, r.ID) {
+			if slices.Contains(v.known, t) && !slices.Contains(last.run.marked, t) {
+				fail("doubts are taken over", fmt.Sprintf("M%d was evaluated, and an earlier run could not check it again with %s, but this one does not know", r.ID, t))
+			}
+		}
+	}
+	for _, t := range last.run.marked {
+		if !slices.Contains(doubts, t) {
+			fail("settled doubts are gone", fmt.Sprintf("%s is taken for a test that an earlier run could not check, but there is no such doubt, or not any more", t))
 		}
 	}
 	// Stage 1 uses an entry without any check if the package hash of the entry is the same as this

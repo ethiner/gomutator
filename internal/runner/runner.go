@@ -480,9 +480,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			}
 		}
 
-		var prev *cache.Package
+		var prev []cache.FPCandidate
 		if reuse {
-			prev = saved.store.Previous(p.PkgPath, fp)
+			prev = saved.store.Candidates(p.PkgPath, fp)
 		}
 		linking := sources.linking(p.PkgPath)
 		pr := pkgRun{env: env, p: p, sources: linking, mutants: mutants, prev: prev, testHashes: testHashesFor(saved.testHashes, p.PkgPath, linking), sel: sel}

@@ -127,8 +127,7 @@ type FPCandidate struct {
 	Mutants map[string]CandidateEntry
 }
 
-// CandidateEntry is an entry and where it comes from. Of two entries of a mutant, the one with the higher
-// At is newer, or if they are equal, the one with the higher Writer.
+// CandidateEntry is an entry and where it comes from. Compare tells which of two is newer.
 type CandidateEntry struct {
 	Entry
 	At     int64
@@ -165,15 +164,17 @@ func (s *SegmentStore) Current(pkgPath, fp string) *Package {
 	return mergePackage(segs, fp)
 }
 
-// Previous implements Store. It merges the segments with the package hash fp and the newest of the others
-// (chooseStage2). An entry with the hash fp is preferred even if there is a newer one.
+// Previous returns the same previous results as Candidates, but merged into one entry for each mutant, for
+// callers that want to see what the store has. An entry with the hash fp is preferred even if there is a newer
+// one. A run does not use it, because one entry is not enough to decide about reuse.
 func (s *SegmentStore) Previous(pkgPath, fp string) *Package {
 	return mergePackage(s.loadStage2(pkgPath, fp), fp)
 }
 
-// Candidates returns the same previous results as Previous, but separately for each package hash, the one
-// with the newest segment first. Within one hash, the entries are merged as in Current. The rule about
-// Unchecked entries and the seed (SegmentStore) is not applied across hashes, which is up to the caller.
+// Candidates implements Store. It reads the segments with the package hash fp and the newest of the others
+// (chooseStage2). The package hash with the newest segment comes first. Within one hash, the entries are
+// merged as in Current. The rule about Unchecked entries and the seed (SegmentStore) is not applied across
+// hashes, which is up to the caller.
 func (s *SegmentStore) Candidates(pkgPath, fp string) []FPCandidate {
 	return candidates(s.loadStage2(pkgPath, fp))
 }
@@ -322,12 +323,17 @@ func carriedOver(e Entry, doubts, quiet []string) []string {
 	return slices.Compact(out)
 }
 
-// newer reports whether e is to be preferred over old.
-func (e CandidateEntry) newer(old CandidateEntry) bool {
-	if c := cmp.Or(cmp.Compare(e.At, old.At), cmp.Compare(e.Writer, old.Writer)); c != 0 {
-		return c > 0
+// Compare returns a positive number if e is newer than other, a negative one if it is older, and 0 if
+// neither is. The one with the higher At is newer, or if they are equal, the one with the higher Writer. If
+// these are equal too, one of the store's own directory counts as newer than one of the seed.
+func (e CandidateEntry) Compare(other CandidateEntry) int {
+	if c := cmp.Or(cmp.Compare(e.At, other.At), cmp.Compare(e.Writer, other.Writer)); c != 0 || e.Seed == other.Seed {
+		return c
 	}
-	return old.Seed && !e.Seed
+	if e.Seed {
+		return -1
+	}
+	return 1
 }
 
 // heldBack returns the entries that no entry of the seed may replace: for each mutant and ScopeHash, the
@@ -340,7 +346,7 @@ func heldBack(segs []loadedSegment) map[mutantScope]CandidateEntry {
 		}
 		for key, stored := range l.seg.Mutants {
 			e, ms := l.entry(stored), mutantScope{key, stored.ScopeHash}
-			if old, ok := held[ms]; !ok || e.newer(old) {
+			if old, ok := held[ms]; !ok || e.Compare(old) > 0 {
 				held[ms] = e
 			}
 		}
@@ -368,7 +374,7 @@ func mergeEntries(segs []loadedSegment) map[string]CandidateEntry {
 			if _, ok := held[mutantScope{key, e.ScopeHash}]; ok && e.Seed {
 				continue
 			}
-			if old, ok := out[key]; !ok || e.newer(old) {
+			if old, ok := out[key]; !ok || e.Compare(old) > 0 {
 				out[key] = e
 			}
 		}

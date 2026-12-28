@@ -108,13 +108,14 @@
 //
 // The runner reads and saves previous results only through the seam cache.Store, which hides how they
 // are laid out on disk. Run looks up a package when it gets to it (Store.Current for stage 1 and
-// Store.Previous for stage 2) and passes on what is new (Store.Save): for a package that was
+// Store.Candidates for stage 2) and passes on what is new (Store.Save): for a package that was
 // evaluated, the entries evaluated or revalidated in this run; for a package reused in stage 1, only
 // the mutants whose sites were excluded since. Merging them with the previous entries is up to the
 // store. Store.Reused tells it about each package reused in stage 1, so that it knows which results are
 // still in use. The store that Run opens is a cache.SegmentStore in Config.CacheDir, which keeps the
 // results of earlier states of the code. So after switching to another branch and back, stage 1 reuses
-// everything (TestRunBranchABA). Tests put a store that records the calls in between
+// everything (TestRunBranchABA), and stage 2 can use the results of each of these states, unless they
+// contradict each other or are in doubt (chooseEntry). Tests put a store that records the calls in between
 // (Config.wrapStore; store_test.go).
 //
 // The hashes that decide about reuse contain no path that depends on where the module is checked out

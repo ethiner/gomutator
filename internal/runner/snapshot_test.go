@@ -37,7 +37,7 @@ func Logs() { log.Println("x") }
 const oldFP, newFP = "01d", "ee"
 
 // openTestStore returns a store in a new directory with the packages pkgs, saved with the hash oldFP.
-func openTestStore(t *testing.T, pkgs map[string]*cache.Package) cache.Store {
+func openTestStore(t *testing.T, pkgs map[string]*cache.Package) *cache.SegmentStore {
 	t.Helper()
 	dir := t.TempDir()
 	for path, p := range pkgs {

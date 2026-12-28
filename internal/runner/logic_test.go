@@ -26,6 +26,8 @@ type fakeEnv struct {
 	dir      string
 	cacheDir string // no cache if empty
 	f        *fakeToolchain
+	// reachedOther means that an earlier fitToggle made TestFit reach Other.
+	reachedOther bool
 }
 
 func newFakeEnv(t *testing.T, module map[string]string, world map[string][]*fakeTest) *fakeEnv {
@@ -558,10 +560,11 @@ func TestRunCacheChain(t *testing.T) {
 
 // fitToggle edits something that the tests of package pkg depend on (code of a package it imports,
 // possibly in another module, go.mod, or a non-Go file) to toggle whether TestFit of pkg reaches
-// Other, and checks that pkg measured coverage again. If Other is now reached, only its 5 mutants
-// are run; if it is no longer reached, Other goes back to NoCoverage without running anything. Fit
-// is reused in both cases. If the previous results were reused without measuring again, there would
-// be neither a build nor a coverage measurement (0, 0, 0).
+// Other, and checks that pkg measured coverage again. If Other is reached for the first time, only its
+// 5 mutants are run. If it is reached again, their results from the last time it was are reused, but only
+// because the new measurement says so. If it is no longer reached, Other goes back to NoCoverage without
+// running anything. Fit is reused in all cases. If the previous results were reused without measuring
+// again, there would be neither a build nor a coverage measurement (0, 0, 0).
 func (c *fakeEnv) fitToggle(pkg, step, file, old, new string, reachOther bool, patterns ...string) {
 	c.t.Helper()
 	c.edit(file, old, new)
@@ -571,15 +574,16 @@ func (c *fakeEnv) fitToggle(pkg, step, file, old, new string, reachOther bool, p
 	}
 	c.f.test(pkg, "TestFit").covers = covers
 	rep, got := c.run(patterns...)
-	if reachOther {
+	if reachOther && !c.reachedOther {
+		c.reachedOther = true
 		expectRuns(c.t, step, rep, 1, 1, 5)
 		c.expectRan(step, got, "Other")
 		return
 	}
 	expectRuns(c.t, step, rep, 0, 1, 0)
 	for _, r := range got {
-		if strings.HasSuffix(r.Scope, " Other") && r.Status != NoCoverage {
-			c.t.Errorf("%s: Other %s: %s, want NoCoverage", step, key(r), r.Status)
+		if strings.HasSuffix(r.Scope, " Other") && (r.Status == NoCoverage || !r.Reused) == reachOther {
+			c.t.Errorf("%s: Other %s: %s (reused %v), Other reached: %v", step, key(r), r.Status, r.Reused, reachOther)
 		}
 	}
 }
