@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -60,6 +59,8 @@ func run(args []string, stdout, stderr io.Writer, runMutation mutationRunner) in
 		return exitOK
 	case "run":
 		return runCmd(args[1:], stdout, stderr, runMutation)
+	case "cache":
+		return cacheCmd(args[1:], stdout, stderr)
 	case "init-skill":
 		return initSkillCmd(args[1:], stdout, stderr)
 	default:
@@ -74,6 +75,8 @@ func usage(w io.Writer) {
 
 Subcommands:
   run [flags] [packages...]     run mutation testing (default: ./...)
+  cache <subcommand>            show, prune, or remove the results kept for later runs: dir, info, prune, clean
+                                (see gomutator cache --help)
   init-skill [flags]            install Agent Skills that teach coding agents to use gomutator
   version                       print the version
   help                          print this help
@@ -451,6 +454,11 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		fmt.Fprintf(stderr, "gomutator: %v\n", err)
 		return exitError
 	}
+	if _, err := cache.LimitsFromEnv(); err != nil && !opts.dryRun {
+		for _, msg := range strings.Split(err.Error(), "\n") {
+			fmt.Fprintf(stderr, "warning: %s; the default is used\n", msg)
+		}
+	}
 	// Progress goes to stderr so that it does not pollute the results on stdout. A dry run finishes
 	// quickly, so it prints none.
 	var progress *runner.Progress
@@ -507,28 +515,21 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 	return code
 }
 
-// resolveCacheDir returns the directory for the previous results: --cache-dir, or else the environment
-// variable cache.EnvDir, or else .gomutator in dir, which is the current directory. A directory that
-// the user chose is created and checked here, so that a mistake is reported before the tests run and
-// not when the results are saved. A dry run does not use the directory, so nothing is checked.
+// resolveCacheDir returns the directory for the previous results (locateCache) for a run in dir, the
+// current directory. A directory that the user chose is created and checked here, so that a mistake is
+// reported before the tests run and not when the results are saved. A dry run does not use the directory,
+// so nothing is checked.
 func resolveCacheDir(dir string, opts runOptions) (string, error) {
-	chosen, source := opts.cacheDir, "--cache-dir"
-	if chosen == "" {
-		chosen, source = os.Getenv(cache.EnvDir), cache.EnvDir
-	}
-	if chosen == "" {
-		return filepath.Join(dir, ".gomutator"), nil
-	}
-	// Not filepath.Join(dir, chosen): on Windows, \x and C:x are not absolute, but they are not
-	// relative to dir either.
-	path, err := filepath.Abs(chosen)
-	if err == nil && !opts.dryRun {
-		err = makeWritableDir(path)
-	}
+	l, err := locateCache(dir, opts.cacheDir)
 	if err != nil {
-		return "", fmt.Errorf("%s: cannot use %q as the cache directory: %w", source, chosen, err)
+		return "", err
 	}
-	return path, nil
+	if l.source != "" && !opts.dryRun {
+		if err := makeWritableDir(l.path); err != nil {
+			return "", l.unusable(err)
+		}
+	}
+	return l.path, nil
 }
 
 // makeWritableDir creates the directory path if it does not exist, and checks that files can be

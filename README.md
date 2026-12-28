@@ -308,6 +308,21 @@ Switching modes re-verifies affected cached entries. Downstream test packages th
 
 - **Incremental cache (`.gomutator/`):** Uses position-independent mutant IDs and per-function AST hashes, so moving functions or editing unrelated code preserves cached verdicts. Automatically invalidates on changes to imported packages, local `replace` targets, `go.work` modules, `go:embed` files, non-Go files (`.c`, `.s`, `.h`, `.syso`), `testdata` (following symlinks/junctions), external module versions, Go version, `GOFLAGS`, or the `gomutator` binary/version. Use `go build -trimpath` for reproducible dev binary hashes across directories. If `GOFLAGS` contains `-modfile` or `-overlay`, nothing is reused or saved (with a warning), because changes to the files they point to cannot be tracked.
 - **Cache directory:** `--cache-dir <dir>`, or else the environment variable `GOMUTATOR_CACHE_DIR`, replaces `.gomutator/`, for example to share the results between worktrees of a repository. It is created if needed; if it cannot be written to, the run stops with exit code `1` before any test. Use a directory that holds nothing else, because `gomutator` puts a `.gitignore` in it that ignores everything, and a separate one for each module: different modules, and runs at the same time, replace each other's results.
+- **Cache size:** The cache looks after itself. Saving combines files and keeps the results for at most 32 states of a package (versions of its code and tests, such as those of several branches). At the end of a run, once a day, results that were not used for 30 days are removed, and then those not used for the longest time while the files take up more than 1 GiB. Two environment variables change these limits; `0` turns a limit off, and with an invalid value, a run prints a warning and uses the default:
+
+  | Variable | Default | Examples |
+  |---|---|---|
+  | `GOMUTATOR_CACHE_TTL` | `30d` | `7d`, `12h`. Uses are recorded only every 3 days, so a shorter limit can also remove results that are in use |
+  | `GOMUTATOR_CACHE_MAX` | `1GiB` | `500MB` (powers of 1000), `2GiB` or `2G` (powers of 1024), `1073741824` |
+
+- **Managing the cache:** These commands use the same directory as `gomutator run`, so they take `--cache-dir` and `GOMUTATOR_CACHE_DIR` too. None of them creates it.
+
+  | Command | Description |
+  |---|---|
+  | `gomutator cache dir` | Print the path of the cache directory |
+  | `gomutator cache info` | Print the number of packages, states, and files, the size, when the results were last used, and the limits |
+  | `gomutator cache prune` | Apply the limits and combine files now, and print what was removed. With an invalid limit, it exits with code `1` and removes nothing |
+  | `gomutator cache clean` | Remove all results. Only files that `gomutator` has saved in the current format are removed, so other files in the directory are safe |
 - **Resuming interrupted runs:** Results are saved each time a package is finished. If a run is interrupted (Ctrl-C, a CI timeout) or fails in a later package, run the same command again: finished packages are reused, and evaluation continues with the package that was in progress, which starts over. In CI, this needs `.gomutator/` to be kept between runs. With `--no-cache`, results are saved only when the whole run succeeds.
 - **Equivalent mutants:** `gomutator` statically identifies comparisons that cannot change behavior—specifically `len`/`cap` compared with `0` (e.g. `len(s) > 0` ↔ `len(s) != 0`, `len(s) <= 0` ↔ `len(s) == 0`, and reversed operand order) and strings compared with `""`. They are **not run** (even with `--no-infection`), reported as `Survived` with `equivalent, not run`, and still counted in the score unless ignored with `//gomutator:ignore`. Methods such as `b.Len() > 0` are still executed.
 - **Build tags:** Pass build tags via `GOFLAGS` (there is no `-tags` flag):
