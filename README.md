@@ -13,6 +13,8 @@ Fast, diff-driven mutation testing for Go. `gomutator` injects small code mutati
 - **Static equivalent-mutant pruning** — Detects provably equivalent comparisons (such as `len(s) > 0` → `len(s) != 0` or `s > ""` → `s != ""`) and skips running them.
 - **Zero external runtime dependencies** — Single Go binary built on the standard `go` toolchain (requires `git` only for `--since` and relative paths in `--format github`).
 
+![Automatic Git worktree cache sharing](docs/worktree-cache-demo.png)
+
 ## Install
 
 Requires **Go 1.26** or later. `gomutator` type-checks your code with the Go release that built it, so build it with a release at least as new as the `go` line of the module you test: a binary built with Go 1.26 rejects a module that says `go 1.27`.
