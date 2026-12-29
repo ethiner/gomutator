@@ -275,7 +275,7 @@ type PruneStats struct {
 	Expired   int   // package hashes removed because of Limits.TTL
 	Evicted   int   // package hashes removed because of Limits.MaxBytes
 	Removed   int   // package hashes removed by Clean
-	Temporary int   // temporary files left behind by a process that was stopped
+	Temporary int   // temporary files and activeFiles left behind by a process that was stopped
 	Freed     int64 // bytes
 }
 
@@ -292,6 +292,9 @@ func (s *SegmentStore) Prune() (PruneStats, error) {
 // so nothing happens there. Errors do not matter: there is another day.
 func (s *SegmentStore) daily() {
 	root, name := s.versionDir(s.dir), dailyMark+s.now().UTC().Format(dayFormat)
+	if envs, _ := subdirs(root); len(envs) == 0 {
+		return // Announce has created the directory
+	}
 	f, err := os.OpenFile(filepath.Join(root, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return
@@ -343,6 +346,11 @@ func (s *SegmentStore) prune(late func() bool, compact bool) (st PruneStats, err
 		fail(err)
 		st.Freed += freed
 		*count += gone
+	}
+	for _, a := range activeFiles(s.versionDir(s.dir)) {
+		if !a.live(now) && drop(a.path) {
+			st.Temporary++
+		}
 	}
 	var left []removal
 	var total int64
@@ -453,7 +461,8 @@ func (s *SegmentStore) cutIsDone(p *packageFiles, now time.Time) bool {
 }
 
 // Clean removes all results from the store's own directory. It leaves the directory itself, its .gitignore,
-// what other versions of the format have saved, and all files that are not from a SegmentStore.
+// what other versions of the format have saved, the activeFiles of runs that are still going on, and all files
+// that are not from a SegmentStore. The results in the seed are used again as if there had never been any others.
 func (s *SegmentStore) Clean() (st PruneStats, err error) {
 	root := s.versionDir(s.dir)
 	envs, err := subdirs(root)
@@ -496,8 +505,14 @@ func (s *SegmentStore) Clean() (st PruneStats, err error) {
 		}
 		os.Remove(env)
 	}
-	for _, m := range dailyMarks(root) {
-		_, err := remove(m)
+	left := dailyMarks(root)
+	for _, a := range activeFiles(root) {
+		if !a.live(s.now()) {
+			left = append(left, a.path)
+		}
+	}
+	for _, path := range left {
+		_, err := remove(path)
 		errs = append(errs, err)
 	}
 	os.Remove(root)

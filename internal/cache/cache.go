@@ -38,6 +38,7 @@ import (
 // Prune works on the results of all environments, so it also combines and removes those of other versions of
 // gomutator with the same FormatVersion. A new field of a segment or an entry, even an optional one, and a new
 // kind of file therefore need a new version: the version of gomutator that the results are of would not know it.
+// This does not apply to files that no result depends on, such as an activeFile.
 const FormatVersion = 11
 
 // EnvDir is the environment variable that sets the cache directory. The CLI reads it, and

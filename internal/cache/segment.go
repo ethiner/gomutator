@@ -37,6 +37,7 @@ import (
 //		<time>.<seconds>.cut                     // empty: older entries were removed at that time (cutFile)
 //		<seconds>.<random number>.tmp            // being written since that time; never read
 //	<root>/v<FormatVersion>/gc.<day>             // empty: there was a daily Prune on that day (Save)
+//	<root>/v<FormatVersion>/run.<host>.<PID>.<seconds>.<writer>.active // empty: a run is using it (activeFile)
 //
 // where time is in nanoseconds since 1970 with 16 hexadecimal digits, and writer is a random number that
 // tells the stores apart. The names say all that is needed to decide which segments to read, and nothing
