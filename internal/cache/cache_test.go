@@ -404,6 +404,8 @@ func TestWithinLimit(t *testing.T) {
 	short := Entry{Status: "Timeout", Limit: time.Second, DefaultLimit: 8 * time.Second}
 	// A Timeout from --timeout 1m.
 	long := Entry{Status: "Timeout", Limit: time.Minute, DefaultLimit: 8 * time.Second}
+	// A Timeout from --timeout 1s that evaluated the mutation site too often.
+	hits := Entry{Status: "Timeout", Limit: time.Second, DefaultLimit: 8 * time.Second, HitLimit: true}
 	tests := []struct {
 		name    string
 		e       Entry
@@ -417,6 +419,10 @@ func TestWithinLimit(t *testing.T) {
 		{"short to default: redone", short, 0, false},
 		{"short to a longer limit: redone", short, 2 * time.Second, false},
 		{"long to default: reused", long, 0, true},
+		{"limit of hits, then the same time limit: reused", hits, time.Second, true},
+		{"limit of hits, then a shorter time limit: reused", hits, time.Millisecond, true},
+		{"limit of hits, then default: redone", hits, 0, false},
+		{"limit of hits, then a longer time limit: redone", hits, 2 * time.Second, false},
 		{"Timeout without a recorded limit: redone", Entry{Status: "Timeout"}, 0, false},
 		{"the limit is ignored unless the status is Timeout", Entry{Status: "Survived"}, time.Hour, true},
 	}
@@ -433,5 +439,12 @@ func TestWithinLimit(t *testing.T) {
 	byDefaultLimit.Timeout = 0
 	if !e.Reusable(p) || e.Reusable(byDefaultLimit) {
 		t.Error("Reusable does not check the limit")
+	}
+	e.HitLimit = true
+	if !e.Reusable(p) || e.Reusable(byDefaultLimit) {
+		t.Error("Reusable does not check the limit of a Timeout with HitLimit")
+	}
+	if byTime := short; !e.ReusableIn(false) || e.ReusableIn(true) || !byTime.ReusableIn(false) || !byTime.ReusableIn(true) {
+		t.Error("only a Timeout with HitLimit depends on the recordings, which a run with --no-infection does not have")
 	}
 }

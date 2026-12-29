@@ -37,19 +37,21 @@
 //   - Survived, Timeout: ScopeHash, the set of covering tests (or of all tests, if they are also run
 //     together), and their contents are the same, and so are the packages whose tests are run
 //     together. For Timeout, this run's limit must also not be longer than the recorded one (the
-//     limit of the launch that timed out; Entry.WithinLimit, which is checked in stage 1 too)
+//     limit of the launch that timed out; Entry.WithinLimit, which is checked in stage 1 too),
+//     also if the launch was stopped before because it evaluated the mutation site too often
+//     (Entry.HitLimit)
 //   - NoCoverage, CompileError: not used, because they can be determined again without running
 //     anything
 //   - Survived from a run that does not select by infection (--no-infection; Entry.NoInfection):
 //     not used in a run that selects by infection (so that the mark is shown)
 //   - Survived although some tests may have passed only because of other tests that were running
 //     (Entry.Unchecked): not used in either stage
-//   - Verdicts narrowed by infection (Entry.Narrowed; Killed, Survived, Timeout): not used in
-//     either stage in a run that does not select by infection (--no-infection; checked by the
-//     caller, internal/runner). In a run that selects by infection, they are used under the same
-//     conditions as the respective verdicts (with the same code and the same tests, the set of
-//     infecting tests is assumed to be the same). When reused, the marks (Narrowed and Uninfected)
-//     are carried over
+//   - Verdicts narrowed by infection (Entry.Narrowed; Killed, Survived, Timeout), and Timeout with
+//     Entry.HitLimit: not used in either stage in a run that does not select by infection
+//     (--no-infection; checked by the caller, internal/runner). In a run that selects by infection,
+//     they are used under the same conditions as the respective verdicts (with the same code and the
+//     same tests, the recordings are assumed to be the same). When reused, the marks (Narrowed and
+//     Uninfected) are carried over
 //
 // Warnings are repeated along with the verdicts that they are about: stage 1 prints all warnings of
 // the package again (Package.Warnings), and stage 2 only those about tests that had to be retried in

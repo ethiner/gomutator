@@ -513,8 +513,9 @@ func G(m MyBool, x float64) (float64, error) {
 		"if _gomutator_cond(1, _gomutator_cmp(3, 0, a , b)) {",
 		// The return result is outside, the comparison inside.
 		"return _gomutator_zero[bool](8, _gomutator_cmp(9, 0, a , b))",
-		// A return with two results wraps both with the same ID. The types come from the signature.
-		"return _gomutator_zero[float64](18, 1), _gomutator_zero[error](18, nil)",
+		// A return with two results wraps both with the same ID, but only the first one counts hits.
+		// The types come from the signature.
+		"return _gomutator_zero[float64](18, 1), _gomutator_zeroalso[error](18, nil)",
 		// A return inside a function literal uses the signature of the literal.
 		"return _gomutator_zero[int](",
 		// Statement deletion.

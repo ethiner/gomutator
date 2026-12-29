@@ -73,22 +73,29 @@ func recordTest(ctx context.Context, bin, dir, test, file, order string, timeout
 	return readRecord(file), took, nil
 }
 
-// recordSet is the result of one real recording run. ids holds the IDs of the infected mutants, and
-// maps reports whether a wrapped map range was reached (the map line in the record file).
+// recordSet is the result of one real recording run. ids holds the IDs of the infected mutants, maps
+// reports whether a wrapped map range was reached (the map line in the record file), and hitsAt holds
+// the number of hits of each mutation site (Site.ID) that was reached (the hit lines).
 type recordSet struct {
-	ids  idSet
-	maps bool
+	ids    idSet
+	maps   bool
+	hitsAt map[int]int64
 }
 
 func (r recordSet) infects(m instrument.Mutant) bool { return r.ids.infects(m) }
 
 func (r recordSet) reachedMap() bool { return r.maps }
 
-// readRecord reads a record file (one ID of an infected mutant per line, and a map line if a
-// wrapped map range was reached). If the file does not exist, no mutant was infected and no wrapped
-// range was reached. It returns nil if the file cannot be read or if a line is broken (a last line
-// cut off in the middle of a write does not end with a newline; reading it as a shorter number
-// would lose the real ID).
+func (r recordSet) hits(m instrument.Mutant) int64 { return r.hitsAt[m.Site] }
+
+// readRecord reads a record file: one ID of an infected mutant per line, a map line if a wrapped map
+// range was reached, and lines "hit SITE COUNT" (instrument.RuntimeSource). A site has several hit
+// lines, in any order, and child processes that a test starts add those of their own counts. The
+// highest one is used, because the limit made from it applies to one process (hitLimit).
+//
+// If the file does not exist, no mutant was infected and no site and no wrapped range was reached. It
+// returns nil if the file cannot be read or if a line is broken (a last line cut off in the middle of
+// a write does not end with a newline; reading it as a shorter number would lose the real ID).
 func readRecord(file string) infections {
 	data, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
@@ -104,6 +111,19 @@ func readRecord(file string) infections {
 	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
 		if line == "map" {
 			set.maps = true
+			continue
+		}
+		if hit, ok := strings.CutPrefix(line, "hit "); ok {
+			at, count, _ := strings.Cut(hit, " ")
+			site, err := strconv.Atoi(at)
+			n, err2 := strconv.ParseInt(count, 10, 64)
+			if err != nil || err2 != nil || site < 0 || n <= 0 {
+				return nil
+			}
+			if set.hitsAt == nil {
+				set.hitsAt = map[int]int64{}
+			}
+			set.hitsAt[site] = max(set.hitsAt[site], n)
 			continue
 		}
 		id, err := strconv.Atoi(line)
@@ -317,6 +337,18 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 func (s *testSource) recordedAlone(t string) bool {
 	rec := s.rec[t]
 	return rec != nil && rec.runs[0] != nil && rec.runs[1] != nil
+}
+
+// recordedHits returns how many times the test t of the test source s evaluated the mutation site of
+// m with no mutant active: the higher count of the two natural-order recording runs. (The runs that
+// vary the order are not used, as in recordedAlone.) It is 0 if this is not known, because t was not
+// recorded or one of these runs failed, or if neither of them reached the site.
+func (s *testSource) recordedHits(t string, m instrument.Mutant) int64 {
+	if !s.recordedAlone(t) {
+		return 0
+	}
+	rec := s.rec[t]
+	return max(rec.runs[0].hits(m), rec.runs[1].hits(m))
 }
 
 // checkAlone checks the tests, among the candidates of the units of batch (indexes into results)

@@ -76,7 +76,7 @@ Builds: 1 (for coverage: 1), runs with a mutant active: 64, mutants reused from 
 | Verdict | Meaning | Score |
 |---|---|---|
 | `Killed` | A covering test fails when run alone (or all package tests fail together if a covering test fails alone) | Detected |
-| `Timeout` | A test launch exceeded its time limit | Detected |
+| `Timeout` | A test launch exceeded its time limit, or was stopped earlier because the mutation seems to make a loop [endless](#how-it-works) (marked `hit limit`) | Detected |
 | `Survived` | No test detected the mutant (includes statically detected equivalent mutants) | Undetected |
 | `NoCoverage` | No test covers the mutation site | Undetected |
 | `CompileError` | Code failed to build with the mutant embedded; the site is automatically excluded | Excluded |
@@ -163,10 +163,10 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | `--exclude-files <globs>` | *(none)* | Comma-separated file/path patterns to omit completely (repeatable). Omitted files do not appear in results; totals print at the end of `text`/`github` output |
 | `--skip-calls <patterns>` | `default` | Comma-separated call patterns (`pkg` or `pkg.Name` / `pkg.Type.Method`, wildcards allowed in names) that `STMT` skips as `Ignored` (repeatable). Use `default,…` to extend or `none` to disable |
 | `--parallel <n>` | `min(CPUs, 6)` | Concurrent test binary launches for coverage and evaluation (packages run one at a time) |
-| `--timeout <duration>` | auto | Per-launch test timeout (e.g. `30s`, `2m`). Default: `3 × max(coverage_time, switch_time) + 5s` per test, or `3 × T + 5s` for full-package runs |
+| `--timeout <duration>` | auto | Per-launch test timeout (e.g. `30s`, `2m`). Default: `3 × max(coverage_time, switch_time) + 5s` per test, or `3 × T + 5s` for full-package runs. Loops that seem [endless](#how-it-works) are stopped earlier (`hit limit`); they get at least 1/16 of the timeout |
 | `--cache-dir <dir>` | shared by the worktrees | Directory of the cached results, relative to the current directory. Overrides the environment variable `GOMUTATOR_CACHE_DIR`. The default is `.git/gomutator` of the main worktree, or `.gomutator` in CI and outside of Git. See [Cache Directory](#cache-directory--worktrees) |
 | `--no-cache` | `false` | Ignore cached results and re-evaluate everything (still saves new results, but only at the end of the run) |
-| `--no-infection` | `false` | Disable infection filtering and run every covering test individually |
+| `--no-infection` | `false` | Disable infection filtering and run every covering test individually. Also never stops a loop before the time limit |
 | `--dry-run` | `false` | List target mutants (`Pending`) and counts without building, testing, or touching the cache (not with `--format github`) |
 | `--no-progress` | `false` | Suppress progress output on stderr |
 
@@ -367,7 +367,7 @@ Every test runs alone (`-test.run=^TestX$`) in its own process with a fresh temp
 - **Tests that fail alone:** Order-dependent tests that still fail when retried alone are never used solo; mutants they cover fall back to running all tests of the package together serially.
 - **Practical caveats:**
   - **Heavy `TestMain` / init:** Because tests launch individually (2–4 recording launches per test, plus mutant runs), packages with slow `TestMain` pay per-launch overhead.
-  - **Parallel load & timeouts:** Default `--parallel` is `min(CPUs, 6)`. Multi-core tests running side-by-side can hit auto timeouts (`3 × measured + 5s`); lower `--parallel` or pass `--timeout`. Cached `Timeout` verdicts are automatically re-evaluated if a later run increases the timeout.
+  - **Parallel load & timeouts:** Default `--parallel` is `min(CPUs, 6)`. Multi-core tests running side-by-side can hit auto timeouts (`3 × measured + 5s`); lower `--parallel` or pass `--timeout`. Cached `Timeout` verdicts are automatically re-evaluated if a later run increases the timeout, including those marked `hit limit`.
   - **Isolated temp directories:** Each launch starts with an empty temp dir (~13 characters longer than the parent path). Tests expecting pre-populated files in `TMPDIR` will fail, and Unix socket tests near the ~100-char path limit may need a shorter `TMPDIR` (e.g. `TMPDIR=/tmp`).
   - **Child processes:** Descendants on Unix that call `setsid` or `setpgid` cannot be stopped automatically by the process group.
 
@@ -379,8 +379,8 @@ For each target package, `gomutator` runs a six-stage pipeline:
 2. **Reuse** — If the package hash (code, tests, dependencies, `testdata`, `GOFLAGS`, toolchain) is unchanged, reuses cached verdicts and skips building/testing.
 3. **Measure coverage** — Builds an unmutated coverage binary and runs each test individually to map mutants to covering tests, then reuses per-mutant cached results for unchanged functions/tests.
 4. **Build switch binary** — Compiles one test binary embedding all mutants for the package. If compilation fails, offending sites are pinpointed (by error position or bisection), marked `CompileError`, and excluded.
-5. **Record infection** — Runs each covering test with no mutant active in record mode (twice in natural map order, plus ascending/descending map order if the test hits a wrapped map range) to find which mutants actually change runtime values. If map-range wrapping breaks a test (e.g. allocation counting or stack inspection), wrappers are automatically removed with a warning.
-6. **Evaluate** — Runs only infecting tests and fast tests (`< 0.5s`) one at a time, shortest first, stopping at the first confirmed failure or timeout. Mutants with no infecting test and passing fast tests are reported as `Survived` (`value unchanged while recording`). Pass `--no-infection` to bypass infection filtering for troubleshooting.
+5. **Record infection** — Runs each covering test with no mutant active in record mode (twice in natural map order, plus ascending/descending map order if the test hits a wrapped map range) to find which mutants actually change runtime values, and how often the test evaluates each mutation site. If map-range wrapping breaks a test (e.g. allocation counting or stack inspection), wrappers are automatically removed with a warning.
+6. **Evaluate** — Runs only infecting tests and fast tests (`< 0.5s`) one at a time, shortest first, stopping at the first confirmed failure or timeout. A launch that seems to be in an endless loop is stopped as `Timeout` (marked `hit limit`) long before its time limit. Two things must come together: it has evaluated the site of the mutant more than 100 times as often as recorded (and more than 10,000 times), and it has run for at least 3 times the duration of the test and 1/16 of the time limit (about 0.3s for a fast test). So a loop that only gets longer and ends within that time is left to the tests. Mutants with no infecting test and passing fast tests are reported as `Survived` (`value unchanged while recording`). Pass `--no-infection` to bypass infection filtering, and with it the early stop of endless loops, for troubleshooting.
 
 ## Development
 

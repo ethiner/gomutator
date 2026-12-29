@@ -30,6 +30,25 @@ const EnvRecord = "GOMUTATOR_RECORD"
 // record mode (asc or desc) (_gomutator_seq in RuntimeSource).
 const EnvMapOrder = "GOMUTATOR_MAPORDER"
 
+// EnvHitLimit is the name of the environment variable that passes how many times the site of the
+// active mutant may be evaluated before the process exits with ExitHitLimit, if it has also run for as
+// long as EnvHitTime says. If one of them is not set, or this one is 0, there is no limit
+// (_gomutator_hit in RuntimeSource).
+const EnvHitLimit = "GOMUTATOR_HIT_LIMIT"
+
+// EnvHitTime is the name of the environment variable that passes, in milliseconds, how long the process
+// must have run before it exits because of EnvHitLimit.
+const EnvHitTime = "GOMUTATOR_HIT_TIME"
+
+// EnvVars returns the names of all environment variables that the embedded code reads. They must be
+// removed from the environment that a test binary inherits.
+func EnvVars() []string { return []string{EnvActive, EnvRecord, EnvMapOrder, EnvHitLimit, EnvHitTime} }
+
+// ExitHitLimit is the exit code of a process that has exceeded EnvHitLimit (and EnvHitTime). It differs from those of
+// a test binary (1 for a failure, 2 for a panic), of a record that cannot be written (3), of the race
+// detector (66) and the fuzz workers (70) of Go, and from those that shells use (from 124).
+const ExitHitLimit = 117
+
 // mapOrderGoVersion is the language version required to wrap map ranges (with range over func).
 const mapOrderGoVersion = "go1.23"
 
@@ -39,24 +58,26 @@ const RuntimeFileName = "zz_gomutator_runtime.go"
 // Identifiers used by the embedded code. They are checked for collisions with the identifiers of
 // the target package.
 const (
-	identActive  = "_gomutator_active"
-	identOrdered = "_gomutator_ordered"
-	identCmp     = "_gomutator_cmp"
-	identTable   = "_gomutator_ror"
-	identInt     = "_gomutator_int"
-	identFloat   = "_gomutator_float"
-	identAOR     = "_gomutator_aor"
-	identIArith  = "_gomutator_iarith"
-	identFArith  = "_gomutator_farith"
-	identCond    = "_gomutator_cond"
-	identOn      = "_gomutator_on"
-	identZero    = "_gomutator_zero"
-	identIAssign = "_gomutator_iassign"
-	identFAssign = "_gomutator_fassign"
-	identFlip    = "_gomutator_flip"
-	identLogic   = "_gomutator_logic"
-	identNot     = "_gomutator_not"
-	identSeq     = "_gomutator_seq"
+	identActive   = "_gomutator_active"
+	identOrdered  = "_gomutator_ordered"
+	identCmp      = "_gomutator_cmp"
+	identTable    = "_gomutator_ror"
+	identInt      = "_gomutator_int"
+	identFloat    = "_gomutator_float"
+	identAOR      = "_gomutator_aor"
+	identIArith   = "_gomutator_iarith"
+	identFArith   = "_gomutator_farith"
+	identCond     = "_gomutator_cond"
+	identOn       = "_gomutator_on"
+	identZero     = "_gomutator_zero"
+	identIAssign  = "_gomutator_iassign"
+	identFAssign  = "_gomutator_fassign"
+	identFlip     = "_gomutator_flip"
+	identLogic    = "_gomutator_logic"
+	identNot      = "_gomutator_not"
+	identLeft     = "_gomutator_left"
+	identZeroAlso = "_gomutator_zeroalso"
+	identSeq      = "_gomutator_seq"
 )
 
 // srcTrue and srcFalse are the constants true and false in the embedded code. The names true and
@@ -68,13 +89,16 @@ const (
 
 var runtimeIdents = []string{identActive, identOrdered, identCmp, identTable, identInt, identFloat,
 	identAOR, identIArith, identFArith, identCond, identOn, identZero, identIAssign, identFAssign,
-	identFlip, identLogic, identNot,
+	identFlip, identLogic, identNot, identLeft, identZeroAlso,
 	// Identifiers of the record mode (RuntimeSource), and import aliases
 	"_gomutator_recPath", "_gomutator_recOn", "_gomutator_recSeen", "_gomutator_recMu", "_gomutator_recFile",
 	"_gomutator_infect", "_gomutator_recFail", "_gomutator_recDone", "_gomutator_cmpop", "_gomutator_recCmp", "_gomutator_iop",
 	"_gomutator_recIArith", "_gomutator_fop", "_gomutator_recFArith", "_gomutator_fsame", "_gomutator_recZero",
 	"_gomutator_isZero", "_gomutator_math", "_gomutator_reflect", "_gomutator_sync", "_gomutator_atomic",
-	"_gomutator_unsafe",
+	"_gomutator_unsafe", "_gomutator_recWrite",
+	// Counting hits (RuntimeSource)
+	"_gomutator_recHits", "_gomutator_recHit", "_gomutator_hitLimit", "_gomutator_hitTime", "_gomutator_hitStart",
+	"_gomutator_hits", "_gomutator_hit", "_gomutator_hitOver", "_gomutator_reach", "_gomutator_time",
 	// Wrapper for map ranges (RuntimeSource)
 	identSeq, "_gomutator_mapOrder", "_gomutator_mapSlow", "_gomutator_seqSlow", "_gomutator_recMap", "_gomutator_recMapSeen",
 	"_gomutator_seqSorted", "_gomutator_keyCmp", "_gomutator_cmp3", "_gomutator_sort"}
@@ -861,7 +885,7 @@ func (pl *planner) assign(s *ast.AssignStmt) {
 
 // logic examines the logical operators that can be replaced (LOR). It turns a && b into
 //
-//	_gomutator_logic(id, (0 == 0), _gomutator_flip(id, a) && _gomutator_flip(id, b))
+//	_gomutator_logic(id, (0 == 0), _gomutator_left(id, a) && _gomutator_flip(id, b))
 //
 // and a || b into the same with (0 != 0), which is false, and ||. The operator stays in the source,
 // so b is evaluated only if a does not decide the result. If the mutant is active, both operands and
@@ -870,7 +894,7 @@ func (pl *planner) assign(s *ast.AssignStmt) {
 //
 // So for any a, only one of the original and the mutant evaluates b. If that can make a difference
 // apart from the result (it is not mutators.Skippable), a is wrapped in _gomutator_not instead of
-// _gomutator_flip. It does the same, but the mutant is infected as soon as a has been evaluated,
+// _gomutator_left. It does the same, but the mutant is infected as soon as a has been evaluated,
 // before b can panic or end the test.
 func (pl *planner) logic(e *ast.BinaryExpr) {
 	if !pl.opts.use(mutators.LORName) {
@@ -885,7 +909,7 @@ func (pl *planner) logic(e *ast.BinaryExpr) {
 	if e.Op == token.LAND {
 		same = srcTrue
 	}
-	left := identFlip
+	left := identLeft
 	if !mutators.Skippable(e.Y, pl.p.Info) {
 		left = identNot
 	}
@@ -999,11 +1023,13 @@ func (pl *planner) zero(r *ast.ReturnStmt) {
 	}
 	id := *pl.nextID
 	var wraps []wrap
+	helper := identZero
 	for i, e := range r.Results {
 		wraps = append(wraps, wrap{
 			start: pl.off(e.Pos()), end: pl.off(e.End()), rank: rankOuter,
-			open: fmt.Sprintf("%s[%s](%d, ", identZero, typs[i], id), close: ")",
+			open: fmt.Sprintf("%s[%s](%d, ", helper, typs[i], id), close: ")",
 		})
+		helper = identZeroAlso // the return is one site, so only the first result counts as a hit
 	}
 	pl.add(r, r.Pos(), r.End(), r.Pos(), r.End(), mutators.ZeroName, [][2]string{{"return", "zero value"}}, wraps)
 }

@@ -98,6 +98,10 @@ type MutantResult struct {
 	// the expression may never be evaluated; the value may still change in runs that were not
 	// recorded).
 	Narrowed, Uninfected bool
+	// HitLimit means, for Timeout, that the launch did not reach its time limit. It was stopped before,
+	// because it had evaluated the mutation site far more often than the test does with no mutant
+	// active, and had run for longer than the test takes (hitLimit and hitTime in limits.go).
+	HitLimit bool
 	// noInfection means that the mutant was evaluated in a run that does not select by infection
 	// (Config.NoInfection) (saved to the cache for Survived).
 	noInfection bool

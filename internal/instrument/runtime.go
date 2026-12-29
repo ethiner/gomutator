@@ -20,13 +20,15 @@ import (
 //   - _gomutator_cond(id, c): returns true if id is active, false if id+1 is active, and c
 //     otherwise (COND). It is generic over ~bool so that it also works for conditions of a named
 //     bool type.
-//   - _gomutator_flip(id, v): returns !v if id is active, and v otherwise. It wraps the operands of
-//     logical operators and records nothing.
+//   - _gomutator_flip(id, v): returns !v if id is active, and v otherwise. It wraps the right operand
+//     of logical operators, and neither records nor counts anything.
+//   - _gomutator_left(id, v): the same for the left operand of a logical operator. It counts a hit,
+//     because the left operand is evaluated exactly once whenever the expression is.
 //   - _gomutator_logic(id, same, v): the same for the result v of a logical expression (LOR). same
 //     is the result for which the replacement gives the same: true for a && b, which is only true if
 //     both operands are, and false for a || b. For any other result, the mutant is infected. That
 //     includes the results that a decided alone, for which only the mutant evaluates b.
-//   - _gomutator_not(id, v): the same as _gomutator_flip, but the mutant is infected whenever this is
+//   - _gomutator_not(id, v): the same as _gomutator_left, but the mutant is infected whenever this is
 //     reached. It wraps the operand of ! (NOT), where the result always differs, and the left operand
 //     a of a logical operator if evaluating b can have side effects, panic, or not return
 //     (mutators.Skippable). Only one of the original and the mutant evaluates b, so they differ even
@@ -36,7 +38,8 @@ import (
 //     that are not ordered (ROR) uses the form ((a == b) != _gomutator_on(id)), which inverts the
 //     result of the comparison if the mutant is active.
 //   - _gomutator_zero[T](id, v): returns the zero value of T if id is active, and v otherwise
-//     (ZERO). T is written explicitly as the result type of the function.
+//     (ZERO). T is written explicitly as the result type of the function. It is for the first result
+//     of a return. _gomutator_zeroalso is the same for the others, but does not count a hit.
 //   - _gomutator_iassign and _gomutator_fassign(id, op, p, v): compute *p op= v, using the
 //     replacement operator if the mutant id is active (AOR for assignment operators). p is the
 //     address of the left-hand side.
@@ -47,9 +50,21 @@ import (
 // Writes are not buffered, so what has been written survives os.Exit, a panic, or a timeout.
 // Whether an ID has already been written is checked atomically in an array that covers the range
 // [first, first+n) of the mutant IDs of this package (IDs outside the range are written every
-// time). When not recording, every helper only checks one bool variable. The new imports get
-// aliases that start with _gomutator_ (so that they do not collide with identifiers of the target
-// package). The code is written so that it also builds in modules whose go.mod says go 1.18.
+// time). When not recording, every helper only checks one bool variable.
+//
+// A hit is one evaluation of a site. Each site has exactly one helper that counts it, whatever the
+// values are. The record mode counts the hits of every site and appends a line "hit ID COUNT", with
+// the ID of the first mutant of the site, whenever the count reaches a power of 2. So the highest
+// count written for a site is right to within a factor of 2, also if the process is stopped.
+// While a mutant is active, only the hits of its own site are counted, by the same helpers. The
+// process exits with ExitHitLimit when there have been more hits than EnvHitLimit allows and it has
+// also run for as long as EnvHitTime says: the mutation has made a loop run (almost) forever. The
+// hits alone do not show that. A mutation can also make a loop much longer that still ends, and a
+// computer evaluates a site millions of times in a few milliseconds.
+//
+// The new imports get aliases that start with _gomutator_ (so that they do not collide with
+// identifiers of the target package). The code is written so that it also builds in modules whose
+// go.mod says go 1.18.
 func RuntimeSource(pkgName string, first, n int) []byte {
 	var table strings.Builder
 	for _, op := range mutators.Comparisons {
@@ -93,6 +108,7 @@ import (
 	_gomutator_reflect "reflect"
 	_gomutator_sort "sort"
 	_gomutator_sync "sync"
+	_gomutator_time "time"
 	_gomutator_atomic "sync/atomic"
 	_gomutator_unsafe "unsafe"
 )
@@ -115,10 +131,14 @@ var %[5]s = [%[7]d][%[8]d]int{
 %[9]s}
 
 func %[4]s[T %[3]s](id, op int, a, b T) bool {
-	if _gomutator_recOn && !_gomutator_recDone(id, %[8]d) {
-		_gomutator_recCmp(id, op, a, b)
+	if _gomutator_recOn {
+		_gomutator_recHit(id)
+		if !_gomutator_recDone(id, %[8]d) {
+			_gomutator_recCmp(id, op, a, b)
+		}
 	}
 	if d := %[2]s - id; d >= 0 && d < %[8]d {
+		_gomutator_hit()
 		op = %[5]s[op][d]
 	}
 	switch op {
@@ -138,10 +158,14 @@ type %[12]s interface {
 var %[13]s = [...]int{%[14]s}
 
 func %[15]s[T %[11]s](id, op int, a, b T) T {
-	if _gomutator_recOn && !_gomutator_recDone(id, 1) {
-		_gomutator_recIArith(id, op, a, b)
+	if _gomutator_recOn {
+		_gomutator_recHit(id)
+		if !_gomutator_recDone(id, 1) {
+			_gomutator_recIArith(id, op, a, b)
+		}
 	}
 	if %[2]s == id {
+		_gomutator_hit()
 		op = %[13]s[op]
 	}
 	switch op {
@@ -150,10 +174,14 @@ func %[15]s[T %[11]s](id, op int, a, b T) T {
 }
 
 func %[17]s[T %[12]s](id, op int, a, b T) T {
-	if _gomutator_recOn && !_gomutator_recDone(id, 1) {
-		_gomutator_recFArith(id, op, a, b)
+	if _gomutator_recOn {
+		_gomutator_recHit(id)
+		if !_gomutator_recDone(id, 1) {
+			_gomutator_recFArith(id, op, a, b)
+		}
 	}
 	if %[2]s == id {
+		_gomutator_hit()
 		op = %[13]s[op]
 	}
 	switch op {
@@ -163,6 +191,7 @@ func %[17]s[T %[12]s](id, op int, a, b T) T {
 
 func %[19]s[B ~bool](id int, c B) B {
 	if _gomutator_recOn {
+		_gomutator_recHit(id)
 		if c {
 			_gomutator_infect(id + 1)
 		} else {
@@ -171,8 +200,10 @@ func %[19]s[B ~bool](id int, c B) B {
 	}
 	switch %[2]s {
 	case id:
+		_gomutator_hit()
 		return true
 	case id + 1:
+		_gomutator_hit()
 		return false
 	}
 	return c
@@ -180,6 +211,13 @@ func %[19]s[B ~bool](id int, c B) B {
 
 func %[24]s[B ~bool](id int, v B) B {
 	if %[2]s == id {
+		return !v
+	}
+	return v
+}
+
+func %[27]s[B ~bool](id int, v B) B {
+	if (_gomutator_recOn || %[2]s == id) && _gomutator_reach(id, false) {
 		return !v
 	}
 	return v
@@ -193,20 +231,27 @@ func %[25]s[B ~bool](id int, same, v B) B {
 }
 
 func %[26]s[B ~bool](id int, v B) B {
-	if _gomutator_recOn {
-		_gomutator_infect(id)
+	if (_gomutator_recOn || %[2]s == id) && _gomutator_reach(id, true) {
+		return !v
 	}
-	return %[24]s(id, v)
+	return v
 }
 
 func %[20]s(id int) bool {
-	if _gomutator_recOn {
-		_gomutator_infect(id)
-	}
-	return %[2]s == id
+	return (_gomutator_recOn || %[2]s == id) && _gomutator_reach(id, true)
 }
 
 func %[21]s[T any](id int, v T) T {
+	if _gomutator_recOn {
+		_gomutator_recHit(id)
+	}
+	if %[2]s == id {
+		_gomutator_hit()
+	}
+	return %[28]s(id, v)
+}
+
+func %[28]s[T any](id int, v T) T {
 	if _gomutator_recOn && !_gomutator_recDone(id, 1) {
 		_gomutator_recZero(id, v)
 	}
@@ -228,11 +273,12 @@ func %[23]s[T %[12]s](id, op int, p *T, v T) {
 		len(mutators.Comparisons), len(mutators.Comparisons)-1, table.String(), cases.String(),
 		identInt, identFloat, identAOR, aor.String(), identIArith, arithCases(true), identFArith, arithCases(false),
 		identCond, identOn, identZero, identIAssign, identFAssign,
-		identFlip, identLogic, identNot)
+		identFlip, identLogic, identNot, identLeft, identZeroAlso)
 	// _gomutator_iop returns two values: the result and whether it panicked.
 	iopCases := strings.ReplaceAll(arithCases(true), " b\n", " b, false\n")
 	src = fmt.Appendf(src, recordSource, EnvRecord, first, n, cases.String(), identTable, len(mutators.Comparisons)-1,
 		identInt, iopCases, identAOR, identFloat, arithCases(false))
+	src = fmt.Appendf(src, hitSource, EnvHitLimit, first, n, ExitHitLimit, identActive, EnvHitTime)
 	return fmt.Appendf(src, mapOrderSource, identSeq, EnvMapOrder)
 }
 
@@ -323,16 +369,7 @@ func _gomutator_recMap() {
 	if _gomutator_atomic.LoadUint32(&_gomutator_recMapSeen) != 0 {
 		return
 	}
-	if _gomutator_recFile == nil {
-		f, err := os.OpenFile(_gomutator_recPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-		if err != nil {
-			_gomutator_recFail(err)
-		}
-		_gomutator_recFile = f
-	}
-	if _, err := _gomutator_recFile.WriteString("map\n"); err != nil {
-		_gomutator_recFail(err)
-	}
+	_gomutator_recWrite("map")
 	_gomutator_atomic.StoreUint32(&_gomutator_recMapSeen, 1)
 }
 
@@ -490,6 +527,14 @@ func _gomutator_infect(id int) {
 	if in && _gomutator_atomic.LoadUint32(&_gomutator_recSeen[i]) != 0 {
 		return
 	}
+	_gomutator_recWrite(strconv.Itoa(id))
+	if in {
+		_gomutator_atomic.StoreUint32(&_gomutator_recSeen[i], 1)
+	}
+}
+
+// _gomutator_recWrite appends a line to the record file. The caller holds _gomutator_recMu.
+func _gomutator_recWrite(line string) {
 	if _gomutator_recFile == nil {
 		f, err := os.OpenFile(_gomutator_recPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
@@ -497,11 +542,8 @@ func _gomutator_infect(id int) {
 		}
 		_gomutator_recFile = f
 	}
-	if _, err := _gomutator_recFile.WriteString(strconv.Itoa(id) + "\n"); err != nil {
+	if _, err := _gomutator_recFile.WriteString(line + "\n"); err != nil {
 		_gomutator_recFail(err)
-	}
-	if in {
-		_gomutator_atomic.StoreUint32(&_gomutator_recSeen[i], 1)
 	}
 }
 
@@ -613,5 +655,105 @@ func _gomutator_isZero(v _gomutator_reflect.Value) bool {
 		return v.IsNil()
 	}
 	return v.IsZero()
+}
+`
+
+// hitSource is the part of the runtime file that counts hits (RuntimeSource).
+//
+//   - _gomutator_recHit(id): counts a hit of the site id in the record mode, and appends a hit line
+//     to the record file if the count is a power of 2. IDs outside the range of the package are not
+//     counted.
+//   - _gomutator_reach(id, infects): for the helpers of sites with a single mutant that do not look at
+//     values. It counts a hit, records the infection of id if infects is set, and reports whether id
+//     is active. The helpers only call it if there is something to do, so that they can be inlined.
+//   - _gomutator_hit(): counts a hit of the site of the active mutant. It is called only if there is
+//     an active mutant and this is its site.
+//   - _gomutator_hitOver(n): called for each hit n beyond the limit. It exits if enough time has
+//     passed. To keep loops fast, it only reads the clock at the first of these hits, for a loop that
+//     takes long for each turn, and at every 4096th hit. (In a loop that reaches the limit before
+//     the time has passed, the turns are short.)
+//
+// In a bubble of testing/synctest, the clock shows a time before the start of the process, so the
+// process does not exit there, and only the time limit of the runner stops a loop.
+//
+// The process exits instead of panicking, because a recover in the target code could swallow a
+// panic. It prints nothing, because the target code may have replaced os.Stderr with something that
+// blocks.
+//
+// The limit applies only to the process that the runner has started. Only the package of the active
+// mutant reads EnvHitLimit and EnvHitTime, and it removes them from the environment, so that child
+// processes do not inherit them. (A test can expect a child process to fail, or ignore that it does.
+// If a child that loops forever exited, such a test would pass, and the mutant would not be
+// detected. Without a limit, the child keeps the test waiting until its time limit.)
+const hitSource = `
+// _gomutator_recHits holds the number of hits of each site, at the ID of its first mutant.
+var _gomutator_recHits = func() []int64 {
+	if !_gomutator_recOn {
+		return nil
+	}
+	return make([]int64, %[3]d)
+}()
+
+func _gomutator_recHit(id int) {
+	i := id - %[2]d
+	if i < 0 || i >= len(_gomutator_recHits) {
+		return
+	}
+	n := _gomutator_atomic.AddInt64(&_gomutator_recHits[i], 1)
+	if n&(n-1) != 0 {
+		return
+	}
+	_gomutator_recMu.Lock()
+	defer _gomutator_recMu.Unlock()
+	_gomutator_recWrite("hit " + strconv.Itoa(id) + " " + strconv.FormatInt(n, 10))
+}
+
+// The process exits after more than _gomutator_hitLimit hits, but not before it has run for
+// _gomutator_hitTime. There is no limit if _gomutator_hitLimit is 0.
+var _gomutator_hitLimit, _gomutator_hitTime = func() (int64, _gomutator_time.Duration) {
+	if i := %[5]s - %[2]d; i < 0 || i >= %[3]d {
+		return 0, 0
+	}
+	n, err := strconv.ParseInt(os.Getenv(%[1]q), 10, 64)
+	ms, err2 := strconv.ParseInt(os.Getenv(%[6]q), 10, 64)
+	os.Unsetenv(%[1]q)
+	os.Unsetenv(%[6]q)
+	if err != nil || err2 != nil {
+		return 0, 0
+	}
+	return n, _gomutator_time.Duration(ms) * _gomutator_time.Millisecond
+}()
+
+var _gomutator_hitStart = _gomutator_time.Now()
+
+// _gomutator_hits is the number of hits of the site of the active mutant. It is only counted if there is a limit.
+var _gomutator_hits int64
+
+func _gomutator_reach(id int, infects bool) bool {
+	if _gomutator_recOn {
+		_gomutator_recHit(id)
+		if infects {
+			_gomutator_infect(id)
+		}
+	}
+	if %[5]s != id {
+		return false
+	}
+	_gomutator_hit()
+	return true
+}
+
+func _gomutator_hit() {
+	if _gomutator_hitLimit > 0 {
+		if n := _gomutator_atomic.AddInt64(&_gomutator_hits, 1); n > _gomutator_hitLimit {
+			_gomutator_hitOver(n)
+		}
+	}
+}
+
+func _gomutator_hitOver(n int64) {
+	if (n == _gomutator_hitLimit+1 || n&4095 == 0) && _gomutator_time.Since(_gomutator_hitStart) >= _gomutator_hitTime {
+		os.Exit(%[4]d)
+	}
 }
 `

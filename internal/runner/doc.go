@@ -66,6 +66,9 @@
 //   - All launches passed, or their failures and timeouts were discarded: Survived
 //   - A launch reached its limit (if it hardly used the CPU, twice, the second time with nothing else
 //     running): Timeout (the whole process tree is killed)
+//   - A launch evaluated the mutation site far more often than the test does with no mutant active,
+//     and ran for much longer than the test takes: Timeout (the test binary exits by itself, and no
+//     other launch has to confirm it; MutantResult.HitLimit)
 //   - The build fails with the mutant embedded: CompileError (not run, and not part of the score)
 //
 // If the switch build fails, the offending mutation site (Site; a comparison, arithmetic, a
@@ -80,6 +83,12 @@
 // time of the baseline run of all tests), plus 5 seconds (testLimit). For a launch that runs all
 // tests together, it is 3 times T plus 5 seconds, with T of that test source (togetherLimit; both in
 // limits.go).
+// The recordings also say how often a test evaluates each mutation site. A launch of a single test
+// that does so more than 100 times as often, and more than 10000 times (hitLimit), is stopped once it
+// has also run for 3 times the time of the test and 1/16 of its time limit (hitTime). Both conditions
+// are needed, because a mutation can make a loop much longer that still ends in no time.
+// There is no such limit without the recordings of the test, which means with Config.NoInfection or if
+// one failed, nor for a launch that runs all tests together, nor if the time limit is reached first.
 // Config.Timeout (--timeout of the CLI) sets the same value for all launches. The number of
 // launches at once is the number of CPUs, up to 6 (DefaultParallel). It can be changed with
 // Config.Parallel (--parallel of the CLI).
@@ -168,8 +177,10 @@
 //     the module is behind a symbolic link
 //   - TestRunZeroShadowedType: the offending mutation site is identified from the position of a
 //     real compiler error and excluded
-//   - TestRunLoopsAndAssign: a mutation that never stops is cut off at the limit with a real test
-//     binary (Timeout)
+//   - TestRunLoopsAndAssign and TestRunHitLimitReal: a mutation that never stops is cut off with a
+//     real test binary (Timeout), by the limit of hits long before the time limit, also in a function
+//     that recovers from panics, and at the time limit with --no-infection. Mutations that make a
+//     loop or a recursion thousands of times longer, but not endless, get the verdict of the tests
 //   - TestRunSince: --since works with the real git and go (the tests with the fake implementation
 //     use the real git too)
 //   - TestExecTest: verdicts from a test binary, and no grandchild process left after a timeout or

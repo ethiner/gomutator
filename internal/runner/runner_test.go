@@ -313,6 +313,8 @@ func TestHelperProcess(t *testing.T) {
 	case "fail":
 		t.Fatal("failing on purpose")
 	case "pass":
+	case "hits":
+		os.Exit(instrument.ExitHitLimit)
 	}
 }
 
@@ -321,24 +323,30 @@ func TestExecTest(t *testing.T) {
 	tests := []struct {
 		mode       string
 		timeout    time.Duration
+		hitLimited bool
 		want       Status
 		wantKiller string
 	}{
-		{"pass", time.Minute, Survived, ""},
-		{"fail", time.Minute, Killed, "TestHelperProcess"},
-		{"sleep", 500 * time.Millisecond, Timeout, ""},
+		{"pass", time.Minute, true, Survived, ""},
+		{"fail", time.Minute, true, Killed, "TestHelperProcess"},
+		{"sleep", 500 * time.Millisecond, true, Timeout, ""},
+		{"hits", time.Minute, true, Timeout, ""},
+		{"hits", time.Minute, false, Killed, ""}, // the exit code is the test's own
 	}
 	for _, tt := range tests {
-		t.Run(tt.mode, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/%v", tt.mode, tt.hitLimited), func(t *testing.T) {
 			t.Parallel()
 			env := append(os.Environ(), "GOMUTATOR_HELPER="+tt.mode)
 			start := time.Now()
-			got, err := execTest(context.Background(), os.Args[0], t.TempDir(), []string{"-test.run=^TestHelperProcess$"}, env, tt.timeout)
+			got, err := execTest(context.Background(), os.Args[0], t.TempDir(), []string{"-test.run=^TestHelperProcess$"}, env, tt.timeout, tt.hitLimited)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got.status != tt.want || got.failed != tt.wantKiller {
 				t.Errorf("verdict = %s(%q), want %s(%q)", got.status, got.failed, tt.want, tt.wantKiller)
+			}
+			if got.hitLimit != (tt.mode == "hits" && tt.hitLimited) {
+				t.Errorf("hitLimit = %v", got.hitLimit)
 			}
 			if got.took <= 0 || tt.mode == "sleep" && (got.took < tt.timeout || got.cpu > tt.timeout/2) {
 				t.Errorf("took %v, CPU time %v (limit %v)", got.took, got.cpu, tt.timeout)
@@ -373,7 +381,7 @@ func TestExecTestStopsGrandchild(t *testing.T) {
 				}()
 			}
 			start := time.Now()
-			got, err := execTest(ctx, os.Args[0], t.TempDir(), []string{"-test.run=^TestHelperProcess$"}, env, 2*time.Minute)
+			got, err := execTest(ctx, os.Args[0], t.TempDir(), []string{"-test.run=^TestHelperProcess$"}, env, 2*time.Minute, false)
 			switch {
 			case mode == "pass" && (err != nil || got.status != Survived):
 				t.Errorf("verdict = %s, err = %v, want Survived", got.status, err)
@@ -391,10 +399,11 @@ func TestExecTestStopsGrandchild(t *testing.T) {
 }
 
 func TestEnviron(t *testing.T) {
-	t.Setenv(instrument.EnvActive, "7")
-	for _, name := range []string{cache.EnvDir, cache.EnvTTL, cache.EnvMax} {
+	others := []string{instrument.EnvRecord, instrument.EnvMapOrder, instrument.EnvHitLimit, instrument.EnvHitTime, cache.EnvDir, cache.EnvTTL, cache.EnvMax}
+	for _, name := range others {
 		t.Setenv(name, "outer")
 	}
+	t.Setenv(instrument.EnvActive, "7")
 	has := func(env []string, kv string) bool {
 		for _, e := range env {
 			if strings.EqualFold(e, kv) {
@@ -410,7 +419,7 @@ func TestEnviron(t *testing.T) {
 	if !has(env, instrument.EnvActive+"=3") || has(env, instrument.EnvActive+"=7") {
 		t.Errorf("want only %s=3 to be set", instrument.EnvActive)
 	}
-	for _, name := range []string{cache.EnvDir, cache.EnvTTL, cache.EnvMax} {
+	for _, name := range others {
 		if has(env, name+"=outer") {
 			t.Errorf("the parent's %s is still set", name)
 		}

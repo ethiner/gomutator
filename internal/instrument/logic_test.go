@@ -291,16 +291,16 @@ func G(a, b bool) bool { return a && b }
 	got := writeSites(t, in, dir, nil)
 	for _, want := range []string{
 		// The left operand of the outer && is the whole inner one.
-		"_ = _gomutator_logic(4, (0 == 0), _gomutator_flip(4, _gomutator_logic(5, (0 == 0), _gomutator_flip(5, a) && _gomutator_flip(5, b))) && _gomutator_flip(4, c)) }",
+		"_ = _gomutator_logic(4, (0 == 0), _gomutator_left(4, _gomutator_logic(5, (0 == 0), _gomutator_left(5, a) && _gomutator_flip(5, b))) && _gomutator_flip(4, c)) }",
 		"_ = !_gomutator_not(6, (!_gomutator_not(7, a))) }",
 		// The operand is outside, the comparison inside.
-		"_ = _gomutator_logic(8, (0 == 0), (_gomutator_flip(8, _gomutator_cmp(9, 0, x , y)) == (0 == 0)) && _gomutator_flip(8, !_gomutator_not(14, b))) }",
+		"_ = _gomutator_logic(8, (0 == 0), (_gomutator_left(8, _gomutator_cmp(9, 0, x , y)) == (0 == 0)) && _gomutator_flip(8, !_gomutator_not(14, b))) }",
 		// With an operand of a named type, the result has that type too.
-		"_ = _gomutator_logic(15, (0 != 0), _gomutator_flip(15, f) || (_gomutator_flip(15, (_gomutator_cmp(16, 0, x , y) == (0 == 0))) == (0 == 0))) }",
+		"_ = _gomutator_logic(15, (0 != 0), _gomutator_left(15, f) || (_gomutator_flip(15, (_gomutator_cmp(16, 0, x , y) == (0 == 0))) == (0 == 0))) }",
 		"var _ flag = !(_gomutator_not(21, ((_gomutator_cmp(22, 0, x , y) == (0 == 0)))) == (0 == 0))\n",
 		// The if condition and the return result are outside.
-		"if _gomutator_cond(27, _gomutator_logic(29, (0 != 0), _gomutator_flip(29, a) || _gomutator_flip(29, b))) {",
-		"return _gomutator_zero[bool](30, _gomutator_logic(31, (0 == 0), _gomutator_flip(31, a) && _gomutator_flip(31, b))) }",
+		"if _gomutator_cond(27, _gomutator_logic(29, (0 != 0), _gomutator_left(29, a) || _gomutator_flip(29, b))) {",
+		"return _gomutator_zero[bool](30, _gomutator_logic(31, (0 == 0), _gomutator_left(31, a) && _gomutator_flip(31, b))) }",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the transformed source does not contain %q:\n%s", want, got)
@@ -598,7 +598,10 @@ func testLogicInfection(t *testing.T, bin string, in *Instrumenter) {
 			t.Fatal(err)
 		}
 		var ids []int
-		for _, line := range strings.Fields(string(b)) {
+		for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+			if line == "" || strings.HasPrefix(line, "hit ") {
+				continue
+			}
 			id, err := strconv.Atoi(line)
 			if err != nil {
 				t.Fatalf("unexpected line %q", line)

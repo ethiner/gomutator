@@ -78,12 +78,14 @@ type launch struct {
 	limit, def time.Duration
 }
 
-// loops reports whether the launch used the CPU until it was stopped at its limit, as a mutation
-// that loops forever does. If it hardly used the CPU, it waited for something. A mutation that makes
-// the code wait forever does that, but so does anything that holds up the process from outside, such
-// as a server that another test has started on the same port, or a machine that stands still for a
-// moment.
-func (l *launch) loops() bool { return l.status == Timeout && l.cpu >= l.limit/2 }
+// loops reports whether the launch was in a loop that the mutation keeps from ending: it evaluated the
+// mutation site too often for too long (hitLimit, hitTime), or it used the CPU until it was stopped at
+// its time limit. If it hardly used the CPU, it waited for something. A mutation that makes the code
+// wait forever does that, but so does anything that holds up the process from outside, such as a server
+// that another test has started on the same port, or a machine that stands still for a moment.
+func (l *launch) loops() bool {
+	return l.status == Timeout && (l.hitLimit || l.cpu >= l.limit/2)
+}
 
 // runMutants runs the elements of results whose indexes are in toRun with the binary of the test
 // source s, fills in Status and KilledBy (and together, for Killed) of those that the tests detect,
@@ -93,8 +95,8 @@ func (l *launch) loops() bool { return l.status == Timeout && l.cpu >= l.limit/2
 //
 // For each mutant, the tests in pick are run alone, one at a time (-test.run=^(TestX)$), in the
 // order of pick (shortest measured time first), and the first failure or timeout is the verdict.
-// The default limit of a launch is decided from the time of its test (testLimit). This happens in
-// rounds:
+// The default limit of a launch is decided from the time of its test (testLimit), and how often it may
+// evaluate the mutation site from the recordings of the test (hitLimit, hitTime). This happens in rounds:
 //
 //  1. Up to Config.Parallel mutants run at once, each until its tests have passed or one has not.
 //  2. Each test that did not pass is then run again with nothing else running (decide), unless it
@@ -112,9 +114,9 @@ func (l *launch) loops() bool { return l.status == Timeout && l.cpu >= l.limit/2
 //
 // A mutant that gets through everything stays Pending, and its KilledBy stays empty: other test
 // sources may still detect it, so only the caller knows when it is Survived (pkgRun.run). On a
-// timeout, the limit and the default limit of that launch are stored in limit and defaultLimit
-// (Entry.Limit and DefaultLimit in the cache). The tests that passed alone with nothing else running
-// are added to quiet.
+// timeout, the limit and the default limit of that launch are stored in limit and defaultLimit, and
+// whether it exceeded the limit of hits in hitLimit (Entry.Limit, DefaultLimit, and HitLimit in the
+// cache). The tests that passed alone with nothing else running are added to quiet.
 //
 // The size of the batch and each finished mutant are recorded in Config.Progress (only for display).
 func (env *runEnv) runMutants(ctx context.Context, s *testSource, results []MutantResult, toRun []int, own bool) (int, error) {
@@ -216,7 +218,7 @@ func (v *evaluator) advance(ctx context.Context, e *evaluation, quiet bool) erro
 // it is clear whether it detects the mutant, and settles the verdict of e if it does. odd is what an
 // earlier launch did instead of passing (evaluation.odd), or Survived if there was none.
 //
-//   - A launch that loops until its limit (launch.loops) detects the mutant.
+//   - A launch that loops until one of its limits (launch.loops) detects the mutant.
 //   - A launch that fails, or that waits until its limit, detects the mutant if an earlier launch has
 //     done the same.
 //   - However, a failure does not count if any launch has been stopped since the last time that
@@ -312,12 +314,19 @@ func (v *evaluator) recheck(ctx context.Context, all []*evaluation, budget time.
 // all tests together if test is empty.
 func (v *evaluator) launch(ctx context.Context, e *evaluation, test string) (launch, error) {
 	v.launches.Add(1)
+	// Only runs of a single test are recorded, so the number of hits of all tests together is not
+	// known, and such a launch only has a time limit.
 	run := mutantRun{bin: v.s.bin, pkgDir: v.s.dir, mutant: e.r.Mutant, args: []string{"-test.failfast"}}
 	def := togetherLimit(v.s)
 	if test != "" {
 		run.args, def = []string{"-test.run=" + coverage.RunPattern([]string{test})}, testLimit(v.s, test, v.own)
 	}
 	run.timeout = cmp.Or(v.env.cfg.Timeout, def)
+	if test != "" {
+		if t := hitTime(testTook(v.s, test, v.own), run.timeout); t < run.timeout {
+			run.hitLimit, run.hitTime = hitLimit(v.s.recordedHits(test, e.r.Mutant)), t
+		}
+	}
 	l := launch{test: test, limit: run.timeout, def: def}
 	var err error
 	l.launchResult, err = v.env.tc.runMutant(ctx, run)
@@ -333,7 +342,7 @@ func (e *evaluation) settle(s *testSource, l launch) {
 	r.Status = l.status
 	switch l.status {
 	case Timeout:
-		r.limit, r.defaultLimit, r.took, r.cpu = l.limit, l.def, l.took, l.cpu
+		r.limit, r.defaultLimit, r.took, r.cpu, r.HitLimit = l.limit, l.def, l.took, l.cpu, l.hitLimit
 	case Killed:
 		if l.test == "" {
 			r.together = together(r.units)

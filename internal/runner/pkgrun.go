@@ -23,10 +23,10 @@ func statusFromString(s string) (Status, bool) {
 
 // reuseAll creates the results of mutants from the previous entries (stage 1). ok is false if, for
 // any of them, there is no entry, the package hash of the entry differs from the current fp, the
-// current limit timeout is longer than the limit of a Timeout entry, or the run does not select by
-// infection (noInfection) and the entry was narrowed by infection (Narrowed). Mutation sites that
-// are already excluded (excluded; by the build of an earlier package) become CompileError without
-// looking at the entries.
+// current limit timeout is longer than the limit of a Timeout entry (WithinLimit), or the run does
+// not select by infection (noInfection) and the entry depends on the recordings (ReusableIn).
+// Mutation sites that are already excluded (excluded; by the build of an earlier package) become
+// CompileError without looking at the entries.
 func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int]string, fp string, timeout time.Duration, noInfection bool) ([]MutantResult, bool) {
 	results := make([]MutantResult, len(mutants))
 	for i, m := range mutants {
@@ -45,6 +45,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 		results[i] = MutantResult{
 			Mutant: m, Status: st, Tests: e.Tests, AllTests: e.AllTests, KilledBy: e.KilledBy,
 			Reason: e.Reason, Reused: true, testHashes: e.TestHashes, limit: e.Limit, defaultLimit: e.DefaultLimit, took: e.Took, cpu: e.CPU,
+			HitLimit: e.HitLimit,
 			Narrowed: e.Narrowed, Uninfected: e.Uninfected, noInfection: e.NoInfection, together: e.Together,
 			retried: e.Retried,
 		}
@@ -288,7 +289,7 @@ func (pr *pkgRun) reuse(results []MutantResult) (toRun []int) {
 			if ent, ok := chooseEntry(entries, cachePlan(r, pr.testHashes, cfg.Timeout), cfg.NoInfection); ok {
 				if st, ok := statusFromString(ent.Status); ok {
 					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
-					r.limit, r.defaultLimit, r.took, r.cpu = ent.Limit, ent.DefaultLimit, ent.Took, ent.CPU
+					r.limit, r.defaultLimit, r.took, r.cpu, r.HitLimit = ent.Limit, ent.DefaultLimit, ent.Took, ent.CPU, ent.HitLimit
 					r.Narrowed, r.Uninfected, r.noInfection, r.together = ent.Narrowed, ent.Uninfected, ent.NoInfection, ent.Together
 					// Keep all of them, not only those that are among the tests this time: they
 					// belong to the verdict, which goes on being reused.

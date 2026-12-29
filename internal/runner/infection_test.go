@@ -788,6 +788,14 @@ func TestReadRecord(t *testing.T) {
 		{"blank.txt", "3\n\n", false, nil},
 		{"map.txt", "3\nmap\n64\n", true, []int{3, 64}}, // a map line means a wrapped map range was reached
 		{"maptorn.txt", "3\nma", false, nil},
+		{"hit.txt", "hit 3 1\n3\nhit 3 2\nhit 64 1\nhit 3 8\nhit 3 4\nhit 3 1\n", true, []int{3}},
+		{"hittorn.txt", "3\nhit 3 12", false, nil},
+		{"hitcut.txt", "hit 3\n", false, nil},
+		{"hitcut2.txt", "hit 3 \n", false, nil},
+		{"hitbroken.txt", "hit 3 1 2\n", false, nil},
+		{"hitneg.txt", "hit -3 1\n", false, nil},
+		{"hitzero.txt", "hit 3 0\n", false, nil},
+		{"hitbig.txt", "hit 3 9223372036854775808\n", false, nil},
 	} {
 		p := filepath.Join(dir, tc.name)
 		if err := os.WriteFile(p, []byte(tc.data), 0o644); err != nil {
@@ -805,6 +813,15 @@ func TestReadRecord(t *testing.T) {
 		}
 		if r != nil && r.reachedMap() != (tc.name == "map.txt") {
 			t.Errorf("%s: reached a wrapped range = %v", tc.name, r.reachedMap())
+		}
+		// The highest count of a site is used, and it is the same for all mutants of the site.
+		for site, want := range map[int]int64{3: 8, 64: 1, 4: 0} {
+			if tc.name != "hit.txt" {
+				want = 0
+			}
+			if r != nil && r.hits(instrument.Mutant{ID: site + 2, Site: site}) != want {
+				t.Errorf("%s: hits of site %d = %d, want %d", tc.name, site, r.hits(instrument.Mutant{Site: site}), want)
+			}
 		}
 	}
 	if r := readRecord(filepath.Join(dir, "none.txt")); r == nil || r.reachedMap() {

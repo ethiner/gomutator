@@ -33,13 +33,14 @@ import (
 // are the same (older entries are discarded by ToolID). Version 10 is when a test that fails alone
 // stopped making every mutant of its package run all tests together, and Together became a list.
 // Version 11 is when EnvKey stopped hashing file paths and the value of GOWORK (also a path), so that
-// it is the same for every checkout with the same contents.
+// it is the same for every checkout with the same contents. Version 12 is when Entry.HitLimit was
+// added.
 //
 // Prune works on the results of all environments, so it also combines and removes those of other versions of
 // gomutator with the same FormatVersion. A new field of a segment or an entry, even an optional one, and a new
 // kind of file therefore need a new version: the version of gomutator that the results are of would not know it.
 // This does not apply to files that no result depends on, such as an activeFile.
-const FormatVersion = 11
+const FormatVersion = 12
 
 // EnvDir is the environment variable that sets the cache directory. The CLI reads it, and
 // the runner removes it from the environment of the tests.
@@ -70,6 +71,12 @@ type Entry struct {
 	// waited or was stalled (CPU close to 0). Nothing depends on them.
 	Took time.Duration `json:",omitempty"`
 	CPU  time.Duration `json:",omitempty"`
+	// HitLimit, for Timeout, means that the launch was stopped before its time limit, because it had
+	// evaluated the mutation site far more often than the test does with no mutant active. How long it
+	// had to run for that depends on the time limit, so Limit and DefaultLimit are recorded and
+	// compared as for any other Timeout (WithinLimit). A run that does not select by infection
+	// (--no-infection) does not use such an entry, because it only has the time limit.
+	HitLimit bool `json:",omitempty"`
 	// Narrowed means that some of Tests were not run because they did not change the value (did not
 	// infect the mutant) while recording. Uninfected, for Survived, means that no test infected the
 	// mutant while recording (slow tests were not run; fast tests were run and passed). A run that
@@ -100,16 +107,17 @@ type Entry struct {
 
 // ReusableIn reports whether the entry e can be used in a run that selects by infection
 // (noInfection is false) or one that does not (true). A run that does not select by infection does
-// not use verdicts narrowed by infection (Narrowed), and a run that does select does not use
-// Survived from a run that does not (NoInfection). The verdicts should be the same either way, but
-// this preserves the marks and the value of --no-infection for troubleshooting. No run uses an
-// entry with Unchecked.
+// not use verdicts narrowed by infection (Narrowed), nor a Timeout before the time limit (HitLimit),
+// which needs the same recordings. It gives such a mutant all of its time limit. A run that does
+// select does not use Survived from a run that does not (NoInfection). The verdicts should be the
+// same either way, but this preserves the marks and the value of --no-infection for troubleshooting.
+// No run uses an entry with Unchecked.
 func (e Entry) ReusableIn(noInfection bool) bool {
 	if len(e.Unchecked) > 0 {
 		return false
 	}
 	if noInfection {
-		return !e.Narrowed
+		return !e.Narrowed && !e.HitLimit
 	}
 	return !e.NoInfection
 }
@@ -495,6 +503,9 @@ func ancestor(chain []os.FileInfo, fi os.FileInfo) int {
 // default is therefore reused without comparing the fluctuations between runs. Launches before the
 // one that timed out passed within their limits last time, so even if a shorter limit makes one of
 // them time out this time, the verdict is still Timeout.
+//
+// The same holds for a Timeout with HitLimit: with a longer limit, it can also take longer until the
+// launch is stopped for evaluating the mutation site too often, so it could finish.
 func (e Entry) WithinLimit(timeout time.Duration) bool {
 	if e.Status != "Timeout" {
 		return true

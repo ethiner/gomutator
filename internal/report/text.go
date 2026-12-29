@@ -27,7 +27,7 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 	}
 	for _, r := range rep.Results {
 		tests := ""
-		note := survivedNote(&r)
+		note := verdictNote(&r)
 		if note != "" {
 			note = "; " + note
 		}
@@ -64,9 +64,9 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 	silencedLines(w, rep)
 }
 
-// survivedNote says in a few words why a mutant is Survived although not all covering tests were run.
-// It is empty for all other mutants.
-func survivedNote(r *runner.MutantResult) string {
+// verdictNote says in a few words why a mutant is Survived although not all covering tests were run, or
+// that a launch was stopped as Timeout before its time limit. It is empty for all other mutants.
+func verdictNote(r *runner.MutantResult) string {
 	switch {
 	case r.Undetectable():
 		return "equivalent, not run"
@@ -74,6 +74,8 @@ func survivedNote(r *runner.MutantResult) string {
 		return "value unchanged while recording"
 	case r.Narrowed && r.Status == runner.Survived:
 		return "only infected and fast tests were run"
+	case r.HitLimit && r.Status == runner.Timeout:
+		return "hit limit"
 	}
 	return ""
 }

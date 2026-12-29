@@ -141,6 +141,8 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 			m.StatusReason = uninfectedReason
 		case r.Narrowed && r.Status == runner.Survived:
 			m.StatusReason = narrowedReason
+		case r.HitLimit && r.Status == runner.Timeout:
+			m.StatusReason = hitLimitReason
 		}
 		for _, t := range r.Tests {
 			m.CoveredBy = append(m.CoveredBy, testID(r.PkgPath, t))
@@ -190,6 +192,10 @@ const (
 // run because they did not change the value while recording (Narrowed but not Uninfected). Some
 // tests were not run, so it does not say that all of them passed.
 const narrowedReason = "Of the covering tests, only the fast ones and those that changed the value at the mutation site in the recording runs were run, one at a time, and all of them passed. (The others did not change the value, so they were not run.)"
+
+// hitLimitReason is the statusReason of a Timeout that was stopped before its time limit
+// (runner.MutantResult.HitLimit).
+const hitLimitReason = "Stopped before the time limit, because it looked like an endless loop (hit limit): the test evaluated the mutation site more than 100 times as often as without the mutation, and more than 10000 times, and it ran for at least 3 times the time of the test and 1/16 of the time limit. If the loop would end, use a longer --timeout or --no-infection."
 
 // relPathInside makes name relative to dir and uses / as the separator. If it is outside dir, the
 // absolute path is kept.

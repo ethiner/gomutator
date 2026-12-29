@@ -248,8 +248,8 @@ func TestPrune(t *testing.T) {
 	touch(t, p, "222.tmp")
 	touch(t, s.versionDir(dir), otherEnv[1:], "0123", hour(2*time.Hour))
 	// Not from a SegmentStore of this version of the format.
-	others := []string{"snapshot.json", "notes.txt", "v10/a/b/" + hash(1) + ".0000000000000001.11111111.full.seg", "v11/notes.txt",
-		"v11/" + testEnv + "/x.tmp", "v11/dir/sub/main.go", "v11/dir/sub/" + hash(1) + ".seg", "v11/dir/sub/deep/" + hour(9*time.Hour)}
+	others := []string{"snapshot.json", "notes.txt", "v11/a/b/" + hash(1) + ".0000000000000001.11111111.full.seg", "v12/notes.txt",
+		"v12/" + testEnv + "/x.tmp", "v12/dir/sub/main.go", "v12/dir/sub/" + hash(1) + ".seg", "v12/dir/sub/deep/" + hour(9*time.Hour)}
 	for _, path := range others {
 		touch(t, dir, path)
 	}
@@ -302,14 +302,14 @@ func TestPrune(t *testing.T) {
 				t.Errorf("%s: %s was removed", step, path)
 			}
 		}
-		for _, d := range []string{"v11/" + otherEnv, "v11/" + otherEnv[1:], "v11/" + testEnv + "/" + packageName("expired")} {
+		for _, d := range []string{"v12/" + otherEnv, "v12/" + otherEnv[1:], "v12/" + testEnv + "/" + packageName("expired")} {
 			if slices.Contains(left, d) != slices.Contains(dirs, d) {
 				t.Errorf("%s: the directory %s is there: %v", step, d, slices.Contains(left, d))
 			}
 		}
 	}
 	// The seed still has old results of these packages, so the store has to remember what was removed.
-	remembered := []string{"v11/" + otherEnv, "v11/" + testEnv + "/" + packageName("expired")}
+	remembered := []string{"v12/" + otherEnv, "v12/" + testEnv + "/" + packageName("expired")}
 	expectLeft("after Prune", remembered...)
 	c.add(2 * time.Hour)
 	if st, err := s.Prune(); err != nil || st != (PruneStats{Temporary: 2}) {
@@ -335,7 +335,7 @@ func TestPrune(t *testing.T) {
 		t.Errorf("Clean: %+v, %v", st, err)
 	}
 	left := slices.DeleteFunc(paths(t, dir), func(path string) bool { return slices.Contains(others, path) })
-	if want := []string{".", ".gitignore", "v10", "v10/a", "v10/a/b", "v11", "v11/" + testEnv, "v11/dir", "v11/dir/sub", "v11/dir/sub/deep"}; !slices.Equal(left, want) {
+	if want := []string{".", ".gitignore", "v11", "v11/a", "v11/a/b", "v12", "v12/" + testEnv, "v12/dir", "v12/dir/sub", "v12/dir/sub/deep"}; !slices.Equal(left, want) {
 		t.Errorf("Clean left %q, want %q", left, want)
 	}
 }
@@ -399,7 +399,7 @@ func TestPruneMaxBytes(t *testing.T) {
 	prune(1, 3)
 	c.add(2 * time.Hour) // until then, another process could be combining what was removed
 	prune(1, 0)
-	if got := paths(t, dir); !slices.Equal(got, []string{".", ".gitignore", "v11"}) {
+	if got := paths(t, dir); !slices.Equal(got, []string{".", ".gitignore", "v12"}) {
 		t.Errorf("nothing left: %q", got)
 	}
 	prune(1, 0)

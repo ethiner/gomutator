@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"time"
 
 	"github.com/ethiner/gomutator/internal/coverage"
@@ -38,8 +39,8 @@ type toolchain interface {
 	// empty, it runs all tests; otherwise args (-test.run) is passed to the test binary. The error
 	// for a test failure wraps errBaselineFailed.
 	baseline(ctx context.Context, bin, pkgDir string, args []string) (time.Duration, error)
-	// runMutant runs a test binary once with a mutant active, as described by run. If it takes longer
-	// than the time limit, it is killed, and the status is Timeout.
+	// runMutant runs a test binary once with a mutant active, as described by run. If it exceeds one
+	// of the limits, it is stopped, and the status is Timeout.
 	runMutant(ctx context.Context, run mutantRun) (launchResult, error)
 	// record runs only the test test once in the record mode with the switch binary bin and returns
 	// the mutants whose value differed from the original (the mutants it infected). file is the
@@ -60,6 +61,10 @@ type mutantRun struct {
 	mutant      instrument.Mutant // the active mutant
 	args        []string          // arguments of the test binary
 	timeout     time.Duration     // time limit
+	// hitLimit is how many times the process may evaluate the mutation site of mutant once it has run
+	// for hitTime (instrument.EnvHitLimit and EnvHitTime). 0 means that there is only the time limit.
+	hitLimit int64
+	hitTime  time.Duration
 }
 
 // infections holds the mutants whose value differed from the original (the mutants that were
@@ -69,6 +74,9 @@ type infections interface {
 	// reachedMap reports whether that run reached a wrapped map range (the map line in the record
 	// file).
 	reachedMap() bool
+	// hits returns how many times that run evaluated the mutation site of m, to within a factor of 2
+	// (never more than it did), or 0 if it did not reach the site.
+	hits(m instrument.Mutant) int64
 }
 
 // realToolchain runs the real go command and test binaries.
@@ -131,5 +139,11 @@ func (realToolchain) record(ctx context.Context, bin, pkgDir, test, file, order 
 }
 
 func (realToolchain) runMutant(ctx context.Context, run mutantRun) (launchResult, error) {
-	return execTest(ctx, run.bin, run.pkgDir, run.args, environ(run.mutant.ID), run.timeout)
+	env := environ(run.mutant.ID)
+	if run.hitLimit > 0 {
+		env = append(env,
+			instrument.EnvHitLimit+"="+strconv.FormatInt(run.hitLimit, 10),
+			instrument.EnvHitTime+"="+strconv.FormatInt(run.hitTime.Milliseconds(), 10))
+	}
+	return execTest(ctx, run.bin, run.pkgDir, run.args, env, run.timeout, run.hitLimit > 0)
 }

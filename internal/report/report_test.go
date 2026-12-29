@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"go/token"
 	"os"
 	"path/filepath"
@@ -572,6 +573,39 @@ func TestJSONUninfected(t *testing.T) {
 	}
 	if r := got.Files["a.go"].Mutants[0].StatusReason; r != "" {
 		t.Errorf("statusReason of Killed = %q", r)
+	}
+}
+
+// TestHitLimit checks that text and json mark a Timeout that was stopped before its time limit, also
+// if it was reused, and no other one.
+func TestHitLimit(t *testing.T) {
+	dir := t.TempDir()
+	rs := wideResults(t, dir)
+	rs = append(rs[:2:2], rs[1], rs[1])
+	for i := range rs[1:] {
+		rs[i+1].Status, rs[i+1].Key = runner.Timeout, fmt.Sprintf("timeout%d", i)
+	}
+	rs[1].HitLimit, rs[2].HitLimit, rs[2].Reused = true, true, true
+	rep := &runner.Report{Results: rs}
+	var text, js bytes.Buffer
+	Text(&text, dir, rep)
+	for i, want := range []string{" (tests: 1; hit limit)", " (tests: 1; hit limit) [reused]", " (tests: 1)"} {
+		if line := strings.Split(text.String(), "\n")[i+1]; !strings.HasPrefix(line, "Timeout ") || !strings.HasSuffix(line, want) {
+			t.Errorf("line %q, want a Timeout that ends with %q", line, want)
+		}
+	}
+	if err := JSON(&js, dir, rep, "1.2.3"); err != nil {
+		t.Fatal(err)
+	}
+	checkSchema(t, js.Bytes())
+	var got mteReport
+	if err := json.Unmarshal(js.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"", hitLimitReason, hitLimitReason, ""} {
+		if m := got.Files["a.go"].Mutants[i]; m.StatusReason != want {
+			t.Errorf("%s: statusReason %q, want %q", m.Status, m.StatusReason, want)
+		}
 	}
 }
 

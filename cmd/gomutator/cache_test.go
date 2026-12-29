@@ -104,7 +104,7 @@ func TestCacheInfoPruneClean(t *testing.T) {
 	shared := filepath.Join(dir, "shared")
 	t.Setenv(cache.EnvDir, shared)
 	saveSegments(t, shared, 3)
-	others := []string{"notes.txt", "snapshot.json", filepath.Join("v11", "main.go")}
+	others := []string{"notes.txt", "snapshot.json", filepath.Join("v12", "main.go")}
 	for _, name := range others {
 		if err := os.WriteFile(filepath.Join(shared, name), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
@@ -112,7 +112,7 @@ func TestCacheInfoPruneClean(t *testing.T) {
 	}
 	files := func() int {
 		t.Helper()
-		segs, err := filepath.Glob(filepath.Join(shared, "v11", "*", "*", "*.seg"))
+		segs, err := filepath.Glob(filepath.Join(shared, "v12", "*", "*", "*.seg"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -130,7 +130,7 @@ func TestCacheInfoPruneClean(t *testing.T) {
 
 	stdout, _ := cacheRun(t, exitOK, "info")
 	today := time.Now().UTC().Format(time.DateOnly)
-	expect(stdout, "directory: "+shared, "format: v11", "environments: 1 ", "packages: 1 ", "package states: 3 ", "segment files: 3 ",
+	expect(stdout, "directory: "+shared, "format: v12", "environments: 1 ", "packages: 1 ", "package states: 3 ", "segment files: 3 ",
 		"last used: ", today, "30d (GOMUTATOR_CACHE_TTL)", "1 GiB (GOMUTATOR_CACHE_MAX)")
 	stdout, _ = cacheRun(t, exitOK, "prune")
 	expect(stdout, "pruned "+shared, "combined: 0 into 0", "removed: 0 not used within the limit (30d), 0 for the size limit (1 GiB)", "freed: 0 B")
@@ -160,7 +160,7 @@ func TestCacheInfoPruneClean(t *testing.T) {
 	stdout, _ = cacheRun(t, exitOK, "clean")
 	expect(stdout, "cleaned "+shared, "package states removed: 2")
 	var left []string
-	for _, sub := range []string{".", "v11"} {
+	for _, sub := range []string{".", "v12"} {
 		entries, err := os.ReadDir(filepath.Join(shared, sub))
 		if err != nil {
 			t.Fatal(err)
@@ -169,7 +169,7 @@ func TestCacheInfoPruneClean(t *testing.T) {
 			left = append(left, e.Name())
 		}
 	}
-	if got, want := strings.Join(left, " "), ".gitignore notes.txt snapshot.json v11 main.go"; got != want {
+	if got, want := strings.Join(left, " "), ".gitignore notes.txt snapshot.json v12 main.go"; got != want {
 		t.Errorf("clean left %q, want %q", got, want)
 	}
 	stdout, _ = cacheRun(t, exitOK, "info")

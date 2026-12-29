@@ -118,9 +118,11 @@ Flags for run:
                        covering tests fails when run alone (a mutant covered by a test that fails alone even without
                        the mutation, and not detected by the other tests, is also evaluated by running all tests of
                        the package together).
-                       Verdicts that were selected by infection are not reused in a run with this flag, and Survived
-                       from a run with this flag is redone without it. A run with this flag never reports
-                       "value unchanged while recording"
+                       Loops that seem endless are not stopped early (see --timeout), because this needs record mode:
+                       each of them runs until the time limit.
+                       Verdicts that were selected by infection or are marked "hit limit" are not reused in a run with
+                       this flag, and Survived from a run with this flag is redone without it. A run with this flag
+                       never reports "value unchanged while recording" or "hit limit"
   --since <ref>        evaluate only the mutants that overlap the changes from the common ancestor of ref and HEAD to the
                        working tree (including uncommitted changes and untracked files)
   --only <key,…>       evaluate only the mutants with these keys, for example to check whether a new test kills a
@@ -156,7 +158,13 @@ Flags for run:
                        instrumented binary with no mutant active (for the package's own tests, capped at the time T of
                        all tests with no mutant active), plus 5 seconds.
                        A launch that runs all tests of a package together gets 3 × T + 5 seconds).
-                       A mutant that timed out last time is redone if this run's limit is longer
+                       A launch of one test can become Timeout before its limit, if the mutation seems to make a loop
+                       endless: it evaluated the mutation site more than 100 times as often as without the mutation, and
+                       more than 10000 times, and has run for at least 3 times the time of the test and 1/16 of the
+                       limit (about 0.3 seconds for a fast test). It is marked "hit limit" in the results. If the loop
+                       would end, use a --timeout of more than 16 times the time that it needs, or --no-infection,
+                       which gives it all of the limit.
+                       A mutant that timed out last time, also by the hit limit, is redone if this run's limit is longer
   --parallel <n>       number of test binaries to run at once, both for mutants and for coverage measurement
                        (default: the number of CPUs, up to %d; %d on this machine). Packages are processed one by one.
                        Too many slow the tests down, and mutants that would finish can exceed the limit and become Timeout.

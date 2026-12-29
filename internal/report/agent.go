@@ -143,7 +143,7 @@ func Agent(w io.Writer, dir string, rep *runner.Report, version string) error {
 			Replacement:       r.Replacement,
 			Status:            r.Status.String(),
 			GapKind:           gapKind(r),
-			StatusReason:      survivedNote(r),
+			StatusReason:      verdictNote(r),
 			Hint:              gapHint(r),
 			EnclosingFunction: files.enclosing(r.Pos),
 		}

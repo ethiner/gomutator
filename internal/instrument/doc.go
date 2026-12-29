@@ -27,6 +27,12 @@
 // infected), its ID is written to a file. The runner uses this to find which mutants each test
 // infects and evaluates each mutant only with the tests that infect it (RuntimeSource).
 //
+// The record mode also counts how often each site is evaluated (its hits). With a mutant active, the
+// helpers count the hits of its site, and the process exits when there are more than EnvHitLimit
+// allows and it has run for at least the time in EnvHitTime. That way, a mutation that makes a loop run
+// forever is found long before a time limit, and one that only makes a short loop longer is not
+// mistaken for it.
+//
 // Some replacements of a comparison operator give the same result as the original in every run, such
 // as len(s) > 0 → len(s) != 0. They are found from the code and marked (Mutant.Equivalent), so that
 // the runner does not run them.

@@ -87,6 +87,9 @@ func coverPkgs(links, patterns []string, limit int) []string {
 // launchResult is the result of one launch of a test binary with a mutant active.
 type launchResult struct {
 	status Status // Killed, Survived, or Timeout
+	// hitLimit means, for Timeout, that the process stopped by itself because it had evaluated the
+	// mutation site too often (mutantRun.hitLimit and hitTime), and not because of the time limit.
+	hitLimit bool
 	// failed is, for Killed, the name of the first top-level test that failed, taken from the "---
 	// FAIL: name" lines in the output. It is empty if there was no such line.
 	failed string
@@ -97,12 +100,13 @@ type launchResult struct {
 
 // execTest runs the test binary once.
 //
-// Timeout means that the process was killed because of the limit. A process that exited by itself
-// counts as finished even if the limit passed before its output was read to the end.
+// Timeout means that the process was killed because of the limit timeout, or that it exited with
+// instrument.ExitHitLimit and hitLimited is set (env has a limit of hits). Any other process that
+// exited by itself counts as finished even if timeout passed before its output was read to the end.
 //
 // Both on timeout and on normal exit, it kills even the grandchild processes started by the tests
 // (proctree).
-func execTest(ctx context.Context, bin, dir string, args, env []string, timeout time.Duration) (launchResult, error) {
+func execTest(ctx context.Context, bin, dir string, args, env []string, timeout time.Duration, hitLimited bool) (launchResult, error) {
 	if err := ctx.Err(); err != nil {
 		return launchResult{}, err
 	}
@@ -123,6 +127,9 @@ func execTest(ctx context.Context, bin, dir string, args, env []string, timeout 
 	}
 	if s := cmd.ProcessState; s != nil {
 		res.cpu = s.UserTime() + s.SystemTime()
+		if hitLimited && res.status == Killed && s.ExitCode() == instrument.ExitHitLimit {
+			res.status, res.hitLimit = Timeout, true
+		}
 	}
 	if res.status == Killed {
 		res.failed = fw.name()
@@ -193,13 +200,13 @@ func (w *failWatcher) name() string {
 }
 
 // ownVars are the environment variables that environ removes.
-var ownVars = []string{instrument.EnvActive, instrument.EnvRecord, instrument.EnvMapOrder, cache.EnvDir, cache.EnvTTL, cache.EnvMax}
+var ownVars = append(instrument.EnvVars(), cache.EnvDir, cache.EnvTTL, cache.EnvMax)
 
-// environ returns the environment variables of the parent without GOMUTATOR_ACTIVE,
-// GOMUTATOR_RECORD (the record mode), and GOMUTATOR_MAPORDER (the map order while recording), and
-// with the ID id set if it is 0 or greater. The recording variables are removed too, so that when
-// gomutator is applied to itself, the test binaries launched by the gomutator inside the runner
-// tests do not write unrelated IDs to the outer record file and do not inherit the outer order.
+// environ returns the environment variables of the parent without those that the embedded code reads
+// (instrument.EnvVars), and with the ID id set if it is 0 or greater. The recording variables and the
+// limit of hits are removed too, so that when gomutator is applied to itself, the test binaries
+// launched by the gomutator inside the runner tests do not write unrelated IDs to the outer record
+// file and do not inherit the outer order or limit.
 // GOMUTATOR_CACHE_DIR is removed for a similar reason: a gomutator launched by the tests would save its
 // own results to the cache of this run. GOMUTATOR_CACHE_TTL and GOMUTATOR_CACHE_MAX, which are about that
 // cache, are removed with it. In a Git repository, it can still find the same directory by itself. That

@@ -461,7 +461,7 @@ func TestRecordMapRange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		lines := strings.Fields(string(b))
+		lines := slices.DeleteFunc(strings.Split(strings.TrimSpace(string(b)), "\n"), func(l string) bool { return strings.HasPrefix(l, "hit ") })
 		slices.Sort(lines)
 		return strings.Join(lines, " ")
 	}

@@ -210,7 +210,11 @@ type fakeTest struct {
 	// orderOnly lists the mutants that infect only in the recording passes with a varied map order
 	// (ascending and descending). It stands in for a site that depends on the order of a
 	// two-element map, where the two natural-order passes happened to see the same order.
-	orderOnly  []string
+	orderOnly []string
+	// hits gives, for a mutant, how many hits of its site each recording pass records (0 for passes
+	// that are not in the list). With a limit of hits, a launch with a mutant of hang that has hits
+	// exceeds it at once instead of running until the time limit.
+	hits       map[string][]int64
 	recordFail bool // the recording run fails (record returns nil, as on a timeout or when the record cannot be read)
 	// recordFailPass, if 1 to 4, makes only that recording pass fail, also when it is made again (the
 	// other passes follow the infection settings; 3 and 4 are the ascending and descending passes).
@@ -254,11 +258,13 @@ func (t *fakeTest) recordTime() time.Duration {
 
 // fakeRun is the log entry of one run with a mutant active.
 type fakeRun struct {
-	key   string // MutantKey
-	name  string // "function line:original→replacement"
-	src   string // package of the test binary that was run
-	tests string // tests that were run, or "*" for all tests
-	limit time.Duration
+	key     string // MutantKey
+	name    string // "function line:original→replacement"
+	src     string // package of the test binary that was run
+	tests   string // tests that were run, or "*" for all tests
+	limit   time.Duration
+	hits    int64 // limit of hits, which applies after hitTime
+	hitTime time.Duration
 	// failed means that a test failed. confirms means that the same launch was made right before and
 	// failed, so that this one confirms the failure.
 	failed, confirms bool
@@ -708,6 +714,13 @@ func (r fakeInfections) infects(m instrument.Mutant) bool {
 	return true
 }
 
+func (r fakeInfections) hits(m instrument.Mutant) int64 {
+	if h := r.t.hits[mutantName(m)]; r.pass <= len(h) {
+		return h[r.pass-1]
+	}
+	return 0
+}
+
 func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order string, _ time.Duration) (infections, time.Duration, error) {
 	f.recordStarts.Add(1)
 	if f.onRecord != nil {
@@ -834,7 +847,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, launch mutantRun) (res laun
 			names = append(names, t.name)
 		}
 	}
-	rec := fakeRun{key: m.Key, name: fmt.Sprintf("%s %d:%s→%s", m.Scope[strings.LastIndex(m.Scope, " ")+1:], m.Pos.Line, m.Original, m.Replacement), src: src, tests: "*", limit: timeout}
+	rec := fakeRun{key: m.Key, name: fmt.Sprintf("%s %d:%s→%s", m.Scope[strings.LastIndex(m.Scope, " ")+1:], m.Pos.Line, m.Original, m.Replacement), src: src, tests: "*", limit: timeout, hits: launch.hitLimit, hitTime: launch.hitTime}
 	if run != nil {
 		rec.tests = strings.Join(names, ",")
 	}
@@ -893,6 +906,9 @@ func (f *fakeToolchain) runMutant(_ context.Context, launch mutantRun) (res laun
 		switch v {
 		case fakeHang:
 			f.stopped(t)
+			if launch.hitLimit > 0 {
+				return launchResult{status: Timeout, hitLimit: true, took: fakeRunTime}, nil
+			}
 			return launchResult{status: Timeout, took: timeout, cpu: timeout}, nil
 		case fakeFail:
 			if killedBy == "" {

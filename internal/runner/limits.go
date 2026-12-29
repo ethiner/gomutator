@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"math"
 	"time"
 )
 
@@ -40,11 +41,16 @@ import (
 // stop longer (until 2026-12-12, a single value decided from the longer of the sum over all tests
 // of the mutant and the time of the baseline run was used for every launch).
 func testLimit(s *testSource, t string, own bool) time.Duration {
+	return 3*testTook(s, t, own) + 5*time.Second
+}
+
+// testTook returns how long the test t takes with no mutant active: max(d, w) of testLimit.
+func testTook(s *testSource, t string, own bool) time.Duration {
 	w := s.switchTook(t)
 	if own && s.baselined {
 		w = min(w, s.took)
 	}
-	return 3*max(s.cov.LimitDuration(t), w) + 5*time.Second
+	return max(s.cov.LimitDuration(t), w)
 }
 
 // togetherLimit returns the default limit of one launch that runs all tests of the test source s
@@ -54,4 +60,44 @@ func testLimit(s *testSource, t string, own bool) time.Duration {
 // always passed before such a launch (pkgRun.run).
 func togetherLimit(s *testSource) time.Duration {
 	return 3*s.took + 5*time.Second
+}
+
+// hitLimitFactor and minHitLimit decide the limit of hits of a launch (hitLimit).
+const (
+	hitLimitFactor = 100
+	minHitLimit    = 10_000
+)
+
+// hitLimit returns how many times a launch of a single test may evaluate the site of the active
+// mutant, if the test evaluated it recorded times with no mutant active (testSource.recordedHits). A
+// launch that exceeds this and has also run for hitTime is taken to be in a loop that the mutation
+// keeps from ending, so there is no need to wait for the time limit. It is 0, which means no limit,
+// if recorded is 0: nothing is known then about how often the test evaluates the site.
+//
+// The recorded number can be too low by a factor of 2 (infections.hits), and a loop that waits for
+// something can take more turns than while recording. The factor leaves room for both.
+func hitLimit(recorded int64) int64 {
+	switch {
+	case recorded <= 0:
+		return 0
+	case recorded > math.MaxInt64/hitLimitFactor:
+		return math.MaxInt64
+	}
+	return max(minHitLimit, recorded*hitLimitFactor)
+}
+
+// hitTime returns how long a launch of a single test must at least have run before its limit of hits
+// applies (hitLimit). took is the time of the test with no mutant active (testTook), and limit the time
+// limit of the launch.
+//
+// The number of hits alone does not tell an endless loop from one that the mutation only makes longer,
+// such as a search that goes on to the end of a long slice, or a recursion that no longer stores its
+// results. These can evaluate a site thousands of times as often as the original and still end within
+// milliseconds, and then the tests decide. So a launch gets 3 times the time of the test, and at least
+// 1/16 of the time limit (about 0.3 seconds of the default limit of a fast test). Because of the latter,
+// such a loop also gets more time if --timeout is more than 48 times the time of the test.
+//
+// If this is not less than limit, the time limit comes first, and the launch needs no limit of hits.
+func hitTime(took, limit time.Duration) time.Duration {
+	return max(3*took, limit/16)
 }

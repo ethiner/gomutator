@@ -125,6 +125,9 @@ func TestRecordInfection(t *testing.T) {
 	}
 	var got []int
 	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		if strings.HasPrefix(line, "hit ") {
+			continue // see TestHits
+		}
 		id, err := strconv.Atoi(line)
 		if err != nil {
 			t.Fatalf("unexpected line %q", line)

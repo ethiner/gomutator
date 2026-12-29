@@ -354,7 +354,7 @@ func (r *MutantResult) entry(fp string) cache.Entry {
 	if r.Status == Timeout {
 		// A reused Timeout also inherits the limit of its previous entry (if it were set to 0,
 		// the next run could not compare limits).
-		e.Limit, e.DefaultLimit, e.Took, e.CPU = r.limit, r.defaultLimit, r.took, r.cpu
+		e.Limit, e.DefaultLimit, e.Took, e.CPU, e.HitLimit = r.limit, r.defaultLimit, r.took, r.cpu, r.HitLimit
 	}
 	return e
 }
