@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -110,9 +111,9 @@ type segment struct {
 	Whole    bool                   `json:"Whole,omitempty"`
 	Warnings []string               `json:"Warnings,omitempty"`
 	Mutants  map[string]storedEntry `json:"Mutants,omitempty"`
-	// Doubts holds, by the keys of Mutants, the Unchecked tests of older entries with the same ScopeHash
-	// that are not in the segment any more (combine). Only unseenDoubts uses them.
-	Doubts map[string][]string `json:"Doubts,omitempty"`
+	// Doubts holds, by the keys of Mutants, what is left of older entries that are not in the segment any
+	// more: what they said about doubts, with their own times and writers (condense).
+	Doubts map[string][]storedEntry `json:"Doubts,omitempty"`
 }
 
 // storedEntry is an entry with the time when it was written and the writer, which decide which one is
@@ -146,6 +147,10 @@ type FPCandidate struct {
 	FP      string
 	At      int64 // time of the newest segment
 	Mutants map[string]CandidateEntry
+	// Doubts holds, by the keys of Mutants, the doubts of older entries that the one in Mutants has replaced,
+	// but that no entry with the package hash settles (hiddenDoubts). They are Survived with nothing but
+	// ScopeHash and Unchecked, and only speak against other entries (EntriesOf).
+	Doubts map[string][]CandidateEntry
 }
 
 // CandidateEntry is an entry and where it comes from. Compare tells which of two is newer.
@@ -154,6 +159,8 @@ type CandidateEntry struct {
 	At     int64
 	Writer string
 	Seed   bool // from the seed, and not from the store's own directory
+	// Replaced means that a newer entry with the same package hash has replaced this one (FPCandidate.Doubts).
+	Replaced bool
 }
 
 // OpenSegments opens the store in the directory dir for the environment env (EnvKey). seedDir is the
@@ -352,16 +359,10 @@ func (s *SegmentStore) unseenDoubts(u Update) (doubts map[mutantScope][]string, 
 		newest = files[0].at
 	}
 	doubts = map[mutantScope][]string{}
-	for _, l := range segs {
-		for key, e := range l.seg.Mutants {
-			if len(e.Unchecked) > 0 {
-				ms := mutantScope{key, e.ScopeHash}
-				doubts[ms] = append(doubts[ms], e.Unchecked...)
-			}
-		}
-		for key, tests := range l.seg.Doubts {
-			ms := mutantScope{key, l.seg.Mutants[key].ScopeHash}
-			doubts[ms] = append(doubts[ms], tests...)
+	for key, entries := range history(segs) {
+		for _, e := range entries {
+			ms := mutantScope{key, e.ScopeHash}
+			doubts[ms] = append(doubts[ms], e.Unchecked...)
 		}
 	}
 	return doubts, newest, complete
@@ -493,7 +494,16 @@ func candidates(segs []loadedSegment) []FPCandidate {
 		byFP[l.file.fp] = append(byFP[l.file.fp], l)
 	}
 	for i := range out {
-		out[i].Mutants = mergeEntries(byFP[out[i].FP])
+		segs := byFP[out[i].FP]
+		out[i].Mutants = mergeEntries(segs)
+		for key, all := range history(segs) {
+			if d := hiddenDoubts(all, out[i].Mutants[key]); len(d) > 0 {
+				if out[i].Doubts == nil {
+					out[i].Doubts = map[string][]CandidateEntry{}
+				}
+				out[i].Doubts[key] = d
+			}
+		}
 	}
 	return out
 }
@@ -637,11 +647,12 @@ func (s *SegmentStore) load(pkgPath string, choose func([]segmentFile, readFunc)
 	}
 }
 
-// drop removes the entries up to the time cutAt.
+// drop removes the entries up to the time cutAt, and what is left of others from that time.
 func (seg *segment) drop(cutAt int64) {
-	for key, e := range seg.Mutants {
-		if e.At <= cutAt {
-			delete(seg.Mutants, key)
+	old := func(e storedEntry) bool { return e.At <= cutAt }
+	maps.DeleteFunc(seg.Mutants, func(_ string, e storedEntry) bool { return old(e) })
+	for key, notes := range seg.Doubts {
+		if seg.Doubts[key] = slices.DeleteFunc(notes, old); len(seg.Doubts[key]) == 0 {
 			delete(seg.Doubts, key)
 		}
 	}

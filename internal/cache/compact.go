@@ -80,8 +80,9 @@ func (s *SegmentStore) compact(h *hashFiles, pkgPath string) (merged int, freed 
 //   - The warnings are those of the newest segment, whether it is of the whole package or not, because
 //     that is what mergePackage returns.
 //   - Whole is set if it is for any of segs.
-//   - Doubts keeps the tests of the Unchecked entries that a newer one replaces. Reading ignores them, but a
-//     run that has not seen these entries has to take over the doubts (unseenDoubts).
+//   - Doubts keeps what the entries that a newer one replaces said about doubts (condense): a doubt that
+//     nobody has settled still speaks against older results with other package hashes (Candidates), and a run
+//     that has not seen these entries has to take over all of their doubts (unseenDoubts).
 //
 // Two entries of a mutant with the same package hash have the same ScopeHash, because the package hash
 // covers the code. Otherwise, one entry could not stand for both (heldBack), so there is no result.
@@ -96,14 +97,16 @@ func combine(segs []loadedSegment) (out *segment, ok bool) {
 		Writer:   newWriter(),
 		Warnings: newest.seg.Warnings,
 		Mutants:  map[string]storedEntry{},
-		Doubts:   map[string][]string{},
+		Doubts:   map[string][]storedEntry{},
 	}
 	// The time is that of one of segs, so the name would be too if the writer was the same.
 	for slices.ContainsFunc(segs, func(l loadedSegment) bool { return l.file.writer == out.Writer }) {
 		out.Writer = newWriter()
 	}
-	for key, e := range mergeEntries(segs) {
-		out.Mutants[key] = storedEntry{Entry: e.Entry, At: e.At, Writer: e.Writer}
+	stored := func(e CandidateEntry) storedEntry { return storedEntry{Entry: e.Entry, At: e.At, Writer: e.Writer} }
+	merged := mergeEntries(segs)
+	for key, e := range merged {
+		out.Mutants[key] = stored(e)
 	}
 	for _, l := range segs {
 		out.Whole = out.Whole || l.file.whole
@@ -111,14 +114,11 @@ func combine(segs []loadedSegment) (out *segment, ok bool) {
 			if e.ScopeHash != out.Mutants[key].ScopeHash {
 				return nil, false
 			}
-			out.Doubts[key] = append(append(out.Doubts[key], e.Unchecked...), l.seg.Doubts[key]...)
 		}
 	}
-	for key, tests := range out.Doubts {
-		tests = slices.DeleteFunc(tests, func(t string) bool { return slices.Contains(out.Mutants[key].Unchecked, t) })
-		slices.Sort(tests)
-		if out.Doubts[key] = slices.Compact(tests); len(tests) == 0 {
-			delete(out.Doubts, key)
+	for key, all := range history(segs) {
+		for _, e := range condense(all, merged[key]) {
+			out.Doubts[key] = append(out.Doubts[key], stored(e))
 		}
 	}
 	return out, true

@@ -85,7 +85,7 @@ func viewsOf(s *SegmentStore, fp string) segmentViews {
 // to break ties, and those in the seed can be copies, or newer or older than those that are combined.
 func TestCompactViews(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 4))
-	combined := 0
+	combined, hidden := 0, 0
 	for round := range 60 {
 		dir, seed := t.TempDir(), t.TempDir()
 		// Within the limits for stage 2, or combining would let it see more.
@@ -136,6 +136,9 @@ func TestCompactViews(t *testing.T) {
 		for _, fp := range hashes {
 			want = append(want, viewsOf(c.open(dir, seed, "1"), fp))
 		}
+		for _, v := range want[0].candidates {
+			hidden += len(v.Doubts)
+		}
 		before := listTree(t, seed)
 		for _, fp := range hashes[:2] {
 			s := c.open(dir, "", "2")
@@ -167,8 +170,8 @@ func TestCompactViews(t *testing.T) {
 			t.Fatalf("round %d: the seed changed from %q to %q", round, before, after)
 		}
 	}
-	if combined < 200 {
-		t.Errorf("only %d segments were combined", combined)
+	if combined < 200 || hidden < 20 {
+		t.Errorf("only %d segments were combined, and %d mutants had doubts that were replaced", combined, hidden)
 	}
 }
 

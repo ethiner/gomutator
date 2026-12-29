@@ -925,22 +925,24 @@ type vRun struct {
 }
 
 // vDoubts returns the tests whose passes with mutant id are still in doubt according to prev: those that an
-// entry with any package hash and any ScopeHash names as Unchecked, unless a newer entry shows that a run has
+// entry with any package hash and any ScopeHash, replaced or not, names as Unchecked, unless a newer entry shows that a run has
 // settled what the test does with the mutant: a Survived without doubts that is based on the test, or a Killed
 // by the test. An entry of the seed does not count as newer than one of the store's own directory. This is
 // openDoubts, written once more, so that a mistake in one of the two is noticed (TestVerifyReuseDoubts).
 func vDoubts(prev []cache.FPCandidate, id int) []string {
 	open := map[string]bool{}
+	var all []cache.CandidateEntry
 	for _, c := range prev {
-		doubt, ok := c.Mutants[vKey(id)]
-		if !ok {
-			continue
+		if e, ok := c.Mutants[vKey(id)]; ok {
+			all = append(all, e)
 		}
+		all = append(all, c.Doubts[vKey(id)]...)
+	}
+	for _, doubt := range all {
 		for _, t := range doubt.Unchecked {
 			settled := false
-			for _, other := range prev {
-				e, ok := other.Mutants[vKey(id)]
-				if !ok || e.Compare(doubt) <= 0 || e.Seed && !doubt.Seed {
+			for _, e := range all {
+				if e.Compare(doubt) <= 0 || e.Seed && !doubt.Seed {
 					continue
 				}
 				passed := e.Status == "Survived" && len(e.Unchecked) == 0 && slices.Contains(e.Tests, t)
@@ -2336,7 +2338,14 @@ func TestVerifyReuseDoubts(t *testing.T) {
 			case "Killed":
 				e.KilledBy = []string{vTestA, vTestB, ""}[r.IntN(3)]
 			}
-			prev = append(prev, cache.FPCandidate{FP: e.Writer, Mutants: map[string]cache.CandidateEntry{vKey(0): e}})
+			c := cache.FPCandidate{FP: e.Writer, Mutants: map[string]cache.CandidateEntry{vKey(0): e}}
+			if r.IntN(4) == 0 {
+				d := cache.CandidateEntry{At: e.At - 1, Writer: e.Writer, Seed: r.IntN(3) == 0, Replaced: true}
+				d.ScopeHash, d.Status, d.Unchecked = e.ScopeHash, "Survived", []string{vTestA}
+				c.Doubts = map[string][]cache.CandidateEntry{vKey(0): {d}}
+				doubts++
+			}
+			prev = append(prev, c)
 		}
 		got, want := openDoubts(entriesOf(prev, vKey(0))), vDoubts(prev, 0)
 		if !vSameSet(got, want) {

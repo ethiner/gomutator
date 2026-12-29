@@ -190,6 +190,84 @@ func TestChooseEntryAfterRemoval(t *testing.T) {
 	}
 }
 
+// TestChooseEntryHiddenDoubts checks that a doubt in the store still counts after another entry with the same
+// package hash has replaced the one with the doubt, unless that entry or one in between settles it.
+func TestChooseEntryHiddenDoubts(t *testing.T) {
+	hashes := map[string]string{"TestA": "a", "TestB": "b"}
+	plan := cache.Plan{ScopeHash: "now", Tests: []string{"TestA", "TestB"}, Alone: []string{"TestA", "TestB"}, TestHashes: hashes, Timeout: 8 * time.Second}
+	type saved struct {
+		fp   string
+		seed bool
+		e    cache.Entry
+	}
+	entry := func(fp string, st Status, change ...func(*cache.Entry)) saved {
+		e := cache.Entry{Fingerprint: fp, ScopeHash: "now", Status: st.String(), Tests: []string{"TestA", "TestB"}, TestHashes: hashes}
+		for _, c := range change {
+			c(&e)
+		}
+		return saved{fp: fp, e: e}
+	}
+	inSeed := func(s saved) saved { s.seed = true; return s }
+	doubt := func(e *cache.Entry) { e.Unchecked = []string{"TestA"} }
+	onlyB := func(e *cache.Entry) { e.Tests = []string{"TestB"} }
+	unstamped := func(e *cache.Entry) { e.Fingerprint = "" }
+	// The limit is too short for the plan, and TestB was rewritten since, so neither entry can be used now.
+	short := func(e *cache.Entry) { e.Limit, e.DefaultLimit = time.Second, 5*time.Second }
+	byOldB := func(e *cache.Entry) {
+		e.KilledBy, e.TestHashes = "TestB", map[string]string{"TestA": "a", "TestB": "old"}
+	}
+	for _, tt := range []struct {
+		name    string
+		entries []saved // the oldest first
+		want    string  // package hash of the entry to use, if any
+		doubts  string
+	}{
+		{"Timeout", []saved{entry("aa", Survived), entry("bb", Survived, doubt), entry("bb", Timeout, short)}, "", "TestA"},
+		{"Killed by another test", []saved{entry("aa", Survived), entry("bb", Survived, doubt), entry("bb", Killed, byOldB)}, "", "TestA"},
+		{"NoCoverage", []saved{entry("aa", Survived), entry("bb", Survived, doubt), entry("bb", NoCoverage)}, "", "TestA"},
+		{"CompileError", []saved{entry("aa", Survived), entry("bb", Survived, doubt), entry("bb", CompileError)}, "", "TestA"},
+		{"without the test", []saved{entry("aa", Survived), entry("bb", Survived, doubt), entry("bb", Survived, onlyB)}, "", "TestA"},
+		{"no package hash", []saved{entry("aa", Survived), entry("bb", Survived, doubt), entry("bb", Survived, onlyB, unstamped)}, "", "TestA"},
+		{"newer in the seed", []saved{entry("bb", Survived, doubt), entry("bb", Timeout, short), inSeed(entry("aa", Survived))}, "", "TestA"},
+		{"newer in the seed with the same hash", []saved{entry("bb", Survived, doubt), entry("bb", Timeout, short), inSeed(entry("bb", Survived))}, "", "TestA"},
+		{"about a test not used, newer in the seed", []saved{entry("bb", Survived, func(e *cache.Entry) { e.Unchecked = []string{"TestC"} }), entry("bb", Timeout, short), inSeed(entry("bb", Survived))}, "bb", "TestC"},
+		{"older than the result", []saved{entry("bb", Survived, doubt), entry("bb", Timeout, short), entry("aa", Survived)}, "aa", ""},
+		{"settled with another hash", []saved{entry("aa", Survived), entry("bb", Survived, doubt), entry("bb", Timeout, short), entry("dd", Survived)}, "dd", ""},
+		{"settled, newer in the seed", []saved{entry("aa", Survived, doubt), entry("aa", Survived), inSeed(entry("aa", Survived))}, "aa", ""},
+		{"settled, then Timeout", []saved{entry("aa", Survived), entry("bb", Survived, doubt), entry("bb", Survived), entry("bb", Timeout, short)}, "aa", ""},
+	} {
+		for _, combined := range []bool{false, true} {
+			dirs := map[bool]string{false: t.TempDir(), true: t.TempDir()}
+			save := func(s saved, key string) {
+				t.Helper()
+				// The other directory is only there to make the time go past what is in it.
+				u := cache.Update{PkgPath: "p", Fingerprint: s.fp, Entries: map[string]cache.Entry{key: s.e}, QuietTests: map[string][]string{key: s.e.Tests}}
+				if err := cache.OpenSegments(dirs[s.seed], dirs[!s.seed], "env").Save(u); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, s := range tt.entries {
+				save(s, "m")
+			}
+			for i, s := range tt.entries {
+				if combined && !slices.ContainsFunc(tt.entries[:i], func(o saved) bool { return o.fp == s.fp && o.seed == s.seed }) {
+					for range 4 { // enough for the store to combine them
+						save(s, "other")
+					}
+				}
+			}
+			entries := entriesOf(cache.OpenSegments(dirs[false], dirs[true], "env").Candidates("p", "cc"), "m")
+			got, ok := chooseEntry(entries, plan, false)
+			if ok != (tt.want != "") || got.Fingerprint != tt.want && ok {
+				t.Errorf("%s (combined %v): used %v (%+v), want %q", tt.name, combined, ok, got, tt.want)
+			}
+			if doubts := strings.Join(openDoubts(entries), " "); doubts != tt.doubts {
+				t.Errorf("%s (combined %v): doubts %q, want %q", tt.name, combined, doubts, tt.doubts)
+			}
+		}
+	}
+}
+
 const candPkg = "example.com/cand"
 
 var candModule = map[string]string{
