@@ -54,7 +54,8 @@
 // all tests with no mutant active that fails (baseline; baseline.go). Launches that run all tests
 // together always have nothing else running. Warnings name the tests (contentionWarnings).
 //
-// Verdicts (a mutant is Pending until one of them is settled; only Config.DryRun returns Pending):
+// Verdicts (a mutant is Pending until one of them is settled; the results have Pending mutants only because of
+// Config.DryRun, Config.MutantsPerLine, and Config.TimeBudget, and MutantResult.PendingReason says which):
 //   - No covering tests: NoCoverage (nothing is run)
 //   - Equivalent to the original, as the instrumentation finds from the code
 //     (instrument.Mutant.Equivalent): Survived (nothing is run, since no test can detect it)
@@ -93,13 +94,29 @@
 // launches at once is the number of CPUs, up to 6 (DefaultParallel). It can be changed with
 // Config.Parallel (--parallel of the CLI).
 //
-// Config.Since and Config.Only (--since and --only of the CLI) narrow the mutants to evaluate. The
-// selection has three steps, of which these flags use the first: one that looks at each mutant, one
-// that looks at all mutants left, and one that looks at the tests that cover each mutant, once the
-// coverage has been measured (selection; selection.go). The entries of the mutants left out stay in
-// the cache as they are: when the results of a package are saved, they make its other entries obsolete
-// only if they stand for all its mutants (mutantCounts and snapshotSaver.update; snapshot.go). So do
-// those of mutants without a verdict (Pending and Ignored), which are never saved.
+// Config.Since and Config.Only (--since and --only of the CLI) narrow the mutants to evaluate, and so
+// does Config.MutantsPerLine (--mutants-per-line), which limits their number for each line. The
+// selection has three steps: one that looks at each mutant (Since and Only), one that looks at all
+// mutants left (MutantsPerLine; sample.go), and one that looks at the tests that cover each mutant, once
+// the coverage has been measured, which no setting uses yet (selection; selection.go). The entries of
+// the mutants left out stay in the cache as they are: when the results of a package are saved, they make
+// its other entries obsolete only if they stand for all its mutants (mutantCounts and
+// snapshotSaver.update; snapshot.go). So do those of mutants without a verdict (Pending and Ignored),
+// which are never saved.
+//
+// Config.TimeBudget (--time-budget) limits the time of the whole run. Once it is up, the run does not start
+// another package, test source, or mutant, but it finishes what it has started and kills nothing (budget.go).
+// Whether there is time is checked before each of them, before each launch of a recording or an alone check,
+// and for a mutant, with regard to the launches that confirm the failures of those before it
+// (runEnv.runMutants). A build and a coverage measurement always end by themselves, and once there is
+// the coverage, the previous results of the package can be reused in stage 2 even if there is no time for more.
+// Of the packages that are left, those results are used that stage 1 allows, for each mutant by itself
+// (reuseSome). All other mutants are Pending. In particular, a mutant that has survived the tests of some
+// test sources, but not been run with all of them, is not Survived. The verdicts that there are do not
+// differ from those of a run without a budget, and are saved in the same way, so that the next run goes on
+// with the other mutants. To have as many verdicts as possible when the time is up, a run with a budget
+// starts with the packages with the fewest mutants (cheapestFirst), and in each batch with the mutants with
+// the fastest tests (sortByCost).
 //
 // Saving: packages are evaluated one after another, and the results are saved to the cache each time
 // the evaluation of one is complete, so that the next run can go on where a run that was canceled,

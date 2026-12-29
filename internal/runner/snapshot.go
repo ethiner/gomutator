@@ -150,9 +150,16 @@ func (s *snapshotSaver) evaluated(path string, results []MutantResult, warnings 
 	s.add(pkgResults{path: path, warnings: warnings, unstamped: unstamped, dirty: true}, results)
 }
 
+// unevaluated adds the results of the package path, for which there was no time and no previous result
+// (reuseSome). There is nothing to save, unless its mutation sites were excluded by the build of another
+// package (exclude).
+func (s *snapshotSaver) unevaluated(path string, results []MutantResult) {
+	s.add(pkgResults{path: path, dirty: true}, results)
+}
+
 // reused adds the results of the package path, for which stage 1 used the previous results prev. They
 // are in the store already, except for mutants whose mutation sites were excluded by the build of an
-// earlier package (reuseAll).
+// earlier package (reuseAll). If there was no time for stage 2, some can be Pending (reuseSome).
 func (s *snapshotSaver) reused(path string, results []MutantResult, prev *cache.Package) {
 	excluded := slices.ContainsFunc(results, func(r MutantResult) bool { return !r.Reused })
 	s.add(pkgResults{path: path, warnings: prev.Warnings, reused: prev, dirty: excluded}, results)

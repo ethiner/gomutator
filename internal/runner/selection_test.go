@@ -9,12 +9,13 @@ import (
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
-// These tests check the steps of a selection that no setting uses yet (thin and covered).
-
-// TestSelectionChoose checks that thin sees only the mutants that pick left, cannot change the slice
-// of the caller, and does not affect pick, which is also used for mutants that are only reported.
+// TestSelectionChoose checks that perLine applies only to the mutants that pick left, that it does not
+// change the slice of the caller or affect pick, which is also used for mutants that are only reported,
+// and that it leaves out none of the mutants that only names.
 func TestSelectionChoose(t *testing.T) {
-	all := func() []instrument.Mutant { return []instrument.Mutant{{Key: "a"}, {Key: "b"}, {Key: "c"}} }
+	all := func() []instrument.Mutant {
+		return []instrument.Mutant{{Key: "b", ID: 0, StartLine: 1}, {Key: "a", ID: 1, StartLine: 1}, {Key: "c", ID: 2, StartLine: 2, EndLine: 2}}
+	}
 	keys := func(ms []instrument.Mutant) []string {
 		var out []string
 		for _, m := range ms {
@@ -22,22 +23,21 @@ func TestSelectionChoose(t *testing.T) {
 		}
 		return out
 	}
-	// dropFirst drops the first mutant in place.
-	dropFirst := func(ms []instrument.Mutant) []instrument.Mutant { return slices.Delete(ms, 0, 1) }
-	bc := map[string]bool{"b": true, "c": true}
+	ab := map[string]bool{"a": true, "b": true}
 	for _, tt := range []struct {
-		name         string
-		sel          selection
-		choose, pick []string
+		name               string
+		sel                selection
+		choose, left, pick []string
 	}{
-		{"zero value", selection{}, []string{"a", "b", "c"}, []string{"a", "b", "c"}},
-		{"only", selection{only: bc}, []string{"b", "c"}, []string{"b", "c"}},
-		{"thin", selection{thin: dropFirst}, []string{"b", "c"}, []string{"a", "b", "c"}},
-		{"only and thin", selection{only: bc, thin: dropFirst}, []string{"c"}, []string{"b", "c"}},
+		{"zero value", selection{}, []string{"b", "a", "c"}, nil, []string{"b", "a", "c"}},
+		{"only", selection{only: ab}, []string{"b", "a"}, nil, []string{"b", "a"}},
+		{"per line", selection{perLine: 1}, []string{"a", "c"}, []string{"b"}, []string{"b", "a", "c"}},
+		{"only and per line", selection{only: ab, perLine: 1}, []string{"b", "a"}, nil, []string{"b", "a"}},
 	} {
 		mutants := all()
-		if got := keys(tt.sel.choose(mutants)); !slices.Equal(got, tt.choose) {
-			t.Errorf("%s: choose = %q, want %q", tt.name, got, tt.choose)
+		selected, left := tt.sel.choose(mutants)
+		if got, got2 := keys(selected), keys(left); !slices.Equal(got, tt.choose) || !slices.Equal(got2, tt.left) {
+			t.Errorf("%s: choose = %q and %q, want %q and %q", tt.name, got, got2, tt.choose, tt.left)
 		}
 		if !reflect.DeepEqual(mutants, all()) {
 			t.Errorf("%s: choose changed its argument to %q", tt.name, keys(mutants))
@@ -119,45 +119,6 @@ func TestPkgRunCoveredNoSources(t *testing.T) {
 	if err != nil || len(results) != 1 || results[0].Key != "uncovered" || results[0].Status != NoCoverage {
 		t.Errorf("results %+v, err %v; want only uncovered, NoCoverage", results, err)
 	}
-}
-
-// TestRunThin checks a whole run whose selection thins out the mutants: the others are neither run
-// nor reported, their entries stay in the cache, ignored mutants are still reported, and a dry run
-// lists the same mutants.
-func TestRunThin(t *testing.T) {
-	parallelRun(t)
-	c := newFakeEnv(t, snapModule, snapWorld())
-	c.edit("b.go", "return n < 0 }", "return n < 0 } //gomutator:ignore all reason")
-	cfg := c.config()
-	cfg.Mutators = nil
-	_, all := c.runConfig(cfg)
-	old := c.saved()
-
-	// Change the test, so that nothing can be reused, and keep one mutant per line.
-	c.edit("a_test.go", "func TestAll(t *testing.T) {}", "func TestAll(t *testing.T) { _ = 1 }")
-	c.f.takeRuns()
-	cfg.tuneSelection = func(s *selection) {
-		s.thin = func(ms []instrument.Mutant) []instrument.Mutant {
-			return slices.CompactFunc(ms, func(a, b instrument.Mutant) bool { return a.File == b.File && a.StartLine == b.StartLine })
-		}
-	}
-	dry := cfg
-	dry.DryRun = true
-	listed, _ := c.runConfig(dry)
-	rep, got := c.runConfig(cfg)
-	if n := listed.Count(Pending); n != 3 || rep.Count(Killed) != 3 || len(c.f.takeRuns()) != 3 || rep.Total != len(all) || listed.Total != len(all) {
-		t.Errorf("listed %d, killed %d, total %d and %d; want 3, 3, and %d twice", n, rep.Count(Killed), listed.Total, rep.Total, len(all))
-	}
-	ignored := 0
-	for _, r := range all {
-		if r.Status == Ignored {
-			ignored++
-		}
-	}
-	if ignored == 0 || rep.Count(Ignored) != ignored || listed.Count(Ignored) != ignored {
-		t.Errorf("%d and %d ignored, want %d", listed.Count(Ignored), rep.Count(Ignored), ignored)
-	}
-	expectMerged(t, old[snapPkg].Mutants, c.saved()[snapPkg].Mutants, got)
 }
 
 // TestRunCovered checks whole runs whose selection goes by the covering tests. The results are merged

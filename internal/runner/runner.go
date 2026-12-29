@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,7 +28,16 @@ const (
 	NoCoverage                 // not run because no test covers it
 	CompileError               // excluded because the build fails with it embedded (not part of the score)
 	Ignored                    // ignored by a directive in the source (//gomutator:ignore) or left out by --skip-calls (not part of the score and not saved to the cache)
-	Pending                    // undecided: not evaluated yet, or only listed because of Config.DryRun (not part of the score and not saved to the cache)
+	Pending                    // undecided: not evaluated yet, or not at all (PendingReason) (not part of the score and not saved to the cache)
+)
+
+// PendingReason says why a mutant is still Pending at the end of a run.
+type PendingReason int
+
+const (
+	NotEvaluated PendingReason = iota // a dry run (Config.DryRun), which evaluates nothing
+	SampledOut                        // left out by Config.MutantsPerLine
+	OutOfTime                         // the time was up before its evaluation was complete (Config.TimeBudget)
 )
 
 // detected reports whether s means that the tests detected the mutant, which settles its verdict. If
@@ -69,6 +79,8 @@ func (s Status) String() string {
 type MutantResult struct {
 	instrument.Mutant
 	Status Status
+	// PendingReason is set for Pending.
+	PendingReason PendingReason
 	// Tests holds the tests used for the verdict. Tests of this package are given by name only and
 	// tests of other packages (Config.CrossPackage) as "package path.test name", in the order of
 	// the test sources (this package first) (TestID). If AllTests is true, they are all tests of
@@ -165,6 +177,16 @@ type Config struct {
 	// into the previous entries. A key that no mutant of the target packages has is an error. With
 	// Since too, a mutant has to be selected by both (newSelection).
 	Only []string
+	// TimeBudget is how long the run may take, from the call of Run on. Once that time has passed, no
+	// other package or mutant is started, and the mutants that are left are Pending (OutOfTime), except for
+	// those whose previous results can be used without building anything (stage 1). What has been started is
+	// finished, so the run takes somewhat longer. With a budget, the packages with the fewest mutants, and
+	// in each of them the mutants with the fastest tests, are evaluated first. 0 means no limit.
+	TimeBudget time.Duration
+	// MutantsPerLine is the maximum number of mutants to evaluate for each line of a file (sampleLines).
+	// The others are Pending (SampledOut), even if there are previous results for them. It does not apply
+	// to mutants selected by Only. 0 means no limit.
+	MutantsPerLine int
 	// ToolVersion is the version of gomutator. A change invalidates the whole cache.
 	ToolVersion string
 	// CrossPackage evaluates each mutant not only with the tests of its own package but also with
@@ -202,6 +224,8 @@ type Config struct {
 	// merged because of it.
 	SkipCalls []string
 
+	// now stands in for time.Now to measure the time for TimeBudget (tests use this). It may be nil.
+	now func() time.Time
 	// tools stands in for the go command and test binaries (tests replace it with a fake
 	// implementation). nil means the real ones (toolchain.go).
 	tools toolchain
@@ -246,6 +270,9 @@ type Report struct {
 	Total int
 	Since string
 	Only  []string
+	// TimeBudget and MutantsPerLine are the values of these settings.
+	TimeBudget     time.Duration
+	MutantsPerLine int
 	// DryRun means that Config.DryRun was set (the mutants were only listed and not evaluated).
 	DryRun bool
 	// ExcludedFiles and ExcludedMutants are the number of files excluded by --exclude-files
@@ -275,6 +302,17 @@ func (r *Report) Count(status Status) int {
 	n := 0
 	for _, m := range r.Results {
 		if m.Status == status {
+			n++
+		}
+	}
+	return n
+}
+
+// CountPending returns the number of Pending mutants with the reason why.
+func (r *Report) CountPending(why PendingReason) int {
+	n := 0
+	for _, m := range r.Results {
+		if m.Status == Pending && m.PendingReason == why {
 			n++
 		}
 	}
@@ -320,6 +358,7 @@ func DefaultParallel(numCPU int) int {
 // them: the next run reuses them. Nothing is saved for the package in progress. If results cannot be
 // saved, the run goes on, and a warning in the report says so.
 func Run(ctx context.Context, cfg Config) (*Report, error) {
+	budget := newBudget(cfg)
 	patterns := cfg.Patterns
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
@@ -400,8 +439,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if cfg.DryRun {
 		return dryRun(cfg, in, sel, notices), nil
 	}
-	// The mutants to evaluate, and the ignored ones to report.
-	selected, ignored := sel.choose(in.Mutants), sel.pick(ignoredMutants(in.Ignored))
+	// The mutants to evaluate, and those that are only reported.
+	selected, sampledOut := sel.choose(in.Mutants)
+	ignored := sel.pick(ignoredMutants(in.Ignored))
 	tmp, err := os.MkdirTemp("", "gomutator-")
 	if err != nil {
 		return nil, err
@@ -418,7 +458,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		return nil, err
 	}
 
-	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, Only: cfg.Only}
+	rep := newReport(cfg, in)
 	rep.ExcludedFiles, rep.ExcludedMutants = excludedCounts(sel, in.Excluded)
 	rep.warn(notices...)
 
@@ -460,8 +500,11 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		byPkg[m.PkgPath] = append(byPkg[m.PkgPath], m)
 	}
 	cfg.Progress.begin(len(byPkg))
-	env := &runEnv{cfg: cfg, dir: dir, tmp: tmp, rep: rep, b: b, tc: tc, patterns: patterns}
+	env := &runEnv{cfg: cfg, dir: dir, tmp: tmp, rep: rep, b: b, tc: tc, patterns: patterns, budget: budget}
 	saver := &snapshotSaver{cache: saved, rep: rep, b: b, counts: mutantCounts(in, use != nil)}
+	if budget.limited() {
+		pkgs = cheapestFirst(pkgs, byPkg)
+	}
 	for _, p := range pkgs {
 		mutants := byPkg[p.PkgPath]
 		if len(mutants) == 0 {
@@ -475,14 +518,29 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		// only some of them with --since or --only. It is skipped if mutants are selected by their
 		// covering tests, which are only known once the coverage has been measured. If there is a doubt
 		// about a verdict, stage 2 evaluates that mutant and reuses the others.
+		var current *cache.Package
 		if reuse && sel.covered == nil {
-			if prev := saved.store.Current(p.PkgPath, fp); prev != nil {
-				if results, ok := reuseAll(mutants, prev, b.excluded, fp, cfg.Timeout, cfg.NoInfection); ok {
-					saver.reused(p.PkgPath, results, prev)
-					rep.warn(prev.Warnings...)
+			if current = saved.store.Current(p.PkgPath, fp); current != nil {
+				if results, ok := reuseAll(mutants, current, b.excluded, fp, cfg.Timeout, cfg.NoInfection); ok {
+					saver.reused(p.PkgPath, results, current)
+					rep.warn(current.Warnings...)
 					continue
 				}
 			}
+		}
+		// If there is no time left for stage 2, use what stage 1 has.
+		outOfTime := func() {
+			results := reuseSome(mutants, current, b.excluded, fp, cfg.Timeout, cfg.NoInfection)
+			if !slices.ContainsFunc(results, func(r MutantResult) bool { return r.Reused }) {
+				saver.unevaluated(p.PkgPath, results)
+				return
+			}
+			saver.reused(p.PkgPath, results, current)
+			rep.warn(current.Warnings...)
+		}
+		if budget.spent() {
+			outOfTime()
+			continue
 		}
 
 		var prev []cache.FPCandidate
@@ -492,7 +550,10 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		linking := sources.linking(p.PkgPath)
 		pr := pkgRun{env: env, p: p, sources: linking, mutants: mutants, prev: prev, testHashes: testHashesFor(saved.testHashes, p.PkgPath, linking), sel: sel}
 		results, warnings, err := pr.run(ctx)
-		if err == nil {
+		if late := errors.Is(err, errOutOfTime); late && ctx.Err() == nil {
+			outOfTime()
+			continue
+		} else if late || err == nil {
 			// A launch that was killed because the run was canceled can look like one that failed, so
 			// do not trust the results even if nothing along the way returned an error.
 			err = ctx.Err()
@@ -519,9 +580,13 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		return nil, saver.interrupted(err)
 	}
 	saver.save()
-	// Mutants ignored by directives and statements left out by --skip-calls. They are not evaluated
-	// and not kept in the cache (they are added after saving).
+	if n := rep.CountPending(OutOfTime); n > 0 {
+		rep.warn(budgetWarning(cfg.TimeBudget, n, len(selected), rep.TestRuns > 0, saved.store != nil && !cfg.NoReuse && saver.saveErr == nil))
+	}
+	// Mutants ignored by directives, statements left out by --skip-calls, and mutants left out by
+	// --mutants-per-line. They are not evaluated and not kept in the cache (they are added after saving).
 	rep.Results = append(rep.Results, ignoredResults(ignored, in.Ignored)...)
+	rep.Results = append(rep.Results, pendingResults(sampledOut, SampledOut)...)
 	if cfg.NoInfection {
 		// A run that does not select by infection does not record, so do not show the Uninfected
 		// mark of the recordings even on reused verdicts (Survived decided only by fast tests, or
@@ -550,7 +615,7 @@ func excludeSites(results []MutantResult, excluded map[int]string) (changed bool
 			r := &results[i]
 			changed = changed || r.Status != CompileError || r.Reason != reason
 			r.Status, r.Reason, r.Tests, r.AllTests, r.Reused, r.KilledBy = CompileError, reason, nil, false, false, ""
-			r.Narrowed, r.Uninfected, r.retried = false, false, nil
+			r.Narrowed, r.Uninfected, r.retried, r.PendingReason = false, false, nil, NotEvaluated
 		}
 	}
 	return changed
@@ -570,17 +635,33 @@ func sortResults(results []MutantResult) {
 // diffChanged is diff.Changed (tests replace it to count the calls).
 var diffChanged = diff.Changed
 
+// newReport returns the report of a run of cfg without any results.
+func newReport(cfg Config, in *instrument.Instrumenter) *Report {
+	return &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, Only: cfg.Only, DryRun: cfg.DryRun,
+		TimeBudget: cfg.TimeBudget, MutantsPerLine: cfg.MutantsPerLine}
+}
+
+// pendingResults returns mutants as Pending, with the reason why.
+func pendingResults(mutants []instrument.Mutant, why PendingReason) []MutantResult {
+	out := make([]MutantResult, len(mutants))
+	for i, m := range mutants {
+		out[i] = MutantResult{Mutant: m, Status: Pending, PendingReason: why}
+	}
+	return out
+}
+
 // dryRun is the run for Config.DryRun. It returns the mutants selected by sel as Pending without
-// evaluating them. It does not write files with embedded mutants and does not read or write the
+// evaluating them, and those that a real run would leave Pending because of Config.MutantsPerLine with
+// that reason. It does not write files with embedded mutants and does not read or write the
 // cache.
 func dryRun(cfg Config, in *instrument.Instrumenter, sel selection, notices []string) *Report {
-	selected, ignored := sel.choose(in.Mutants), sel.pick(ignoredMutants(in.Ignored))
-	rep := &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, Only: cfg.Only, DryRun: true}
+	selected, sampledOut := sel.choose(in.Mutants)
+	ignored := sel.pick(ignoredMutants(in.Ignored))
+	rep := newReport(cfg, in)
 	rep.ExcludedFiles, rep.ExcludedMutants = excludedCounts(sel, in.Excluded)
 	rep.warn(notices...)
-	for _, m := range selected {
-		rep.Results = append(rep.Results, MutantResult{Mutant: m, Status: Pending})
-	}
+	rep.Results = append(rep.Results, pendingResults(selected, NotEvaluated)...)
+	rep.Results = append(rep.Results, pendingResults(sampledOut, SampledOut)...)
 	rep.Results = append(rep.Results, ignoredResults(ignored, in.Ignored)...)
 	sortResults(rep.Results)
 	return rep

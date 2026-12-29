@@ -17,19 +17,19 @@ import (
 //  1. pick looks at each mutant on its own, before anything is run: it has to overlap changes
 //     (Config.Since) and its key has to be in only (Config.Only). With both, a mutant has to satisfy
 //     both.
-//  2. thin looks at all mutants to evaluate at once (choose), also before anything is run. The mutants
-//     that are only reported or counted (ignored and excluded ones) do not go through it.
+//  2. choose looks at all mutants to evaluate at once, also before anything is run, and keeps at most
+//     perLine for each line (Config.MutantsPerLine; sampleLines). The others are still reported, as
+//     Pending. The mutants that are only reported or counted anyway (ignored and excluded ones) do not go
+//     through it.
 //  3. covered looks at each mutant of a package once the tests that cover it are known (pickCovered;
 //     pkgRun.run). A dry run ends before this step.
 //
-// No setting uses steps 2 and 3 yet. The zero value selects everything. Leaving out mutants in any
-// step keeps their entries in the cache (snapshotSaver.update).
+// No setting uses step 3 yet. The zero value selects everything. Leaving out mutants in any step keeps
+// their entries in the cache (snapshotSaver.update).
 type selection struct {
 	changes *diff.Changes   // nil without Config.Since
 	only    map[string]bool // nil without Config.Only
-	// thin returns the mutants to keep, in the same order. It may change the slice it gets. nil keeps
-	// all of them.
-	thin func([]instrument.Mutant) []instrument.Mutant
+	perLine int             // 0 without Config.MutantsPerLine
 	// covered reports whether to keep a mutant whose tests have been selected (selectTests; Tests).
 	// Its Status is Pending, or NoCoverage or CompileError if it will not be run. nil keeps all of
 	// them.
@@ -48,7 +48,7 @@ type selection struct {
 // The changes are computed only once per run, so that the ignored mutants and those to evaluate are
 // selected with the same ranges.
 func newSelection(ctx context.Context, dir string, cfg Config, in *instrument.Instrumenter) (selection, []string, error) {
-	var s selection
+	s := selection{perLine: cfg.MutantsPerLine}
 	if cfg.tuneSelection != nil {
 		cfg.tuneSelection(&s)
 	}
@@ -115,14 +115,15 @@ func (s selection) pick(mutants []instrument.Mutant) []instrument.Mutant {
 	return selected
 }
 
-// choose returns those of mutants, the ones that can be evaluated, that steps 1 and 2 of s select.
-func (s selection) choose(mutants []instrument.Mutant) []instrument.Mutant {
+// choose returns those of mutants, the ones that can be evaluated, that steps 1 and 2 of s select, and
+// those that only step 2 leaves out. With Config.Only, the user has named every mutant that step 1 leaves,
+// so step 2 keeps them all.
+func (s selection) choose(mutants []instrument.Mutant) (selected, sampledOut []instrument.Mutant) {
 	picked := s.pick(mutants)
-	if s.thin == nil {
-		return picked
+	if s.perLine <= 0 || s.only != nil {
+		return picked, nil
 	}
-	// pick may return mutants itself, which thin must not change.
-	return s.thin(slices.Clone(picked))
+	return sampleLines(picked, s.perLine)
 }
 
 // pickCovered returns only the results that step 3 of s selects. It reuses the array of results.

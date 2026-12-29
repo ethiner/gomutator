@@ -3,6 +3,7 @@ package runner
 import (
 	"cmp"
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"sync/atomic"
@@ -28,19 +29,34 @@ func statusFromString(s string) (Status, bool) {
 // Mutation sites that are already excluded (excluded; by the build of an earlier package) become
 // CompileError without looking at the entries.
 func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int]string, fp string, timeout time.Duration, noInfection bool) ([]MutantResult, bool) {
+	results := reuseSome(mutants, prev, excluded, fp, timeout, noInfection)
+	if slices.ContainsFunc(results, func(r MutantResult) bool { return r.Status == Pending }) {
+		return nil, false
+	}
+	return results, true
+}
+
+// reuseSome does the same as reuseAll for a run that has no time for stage 2 (Config.TimeBudget). The
+// conditions of stage 1 are about each mutant by itself, so those that meet them can be reused even if
+// others do not. The latter become Pending. prev may be nil.
+func reuseSome(mutants []instrument.Mutant, prev *cache.Package, excluded map[int]string, fp string, timeout time.Duration, noInfection bool) []MutantResult {
 	results := make([]MutantResult, len(mutants))
 	for i, m := range mutants {
+		results[i] = MutantResult{Mutant: m, Status: Pending, PendingReason: OutOfTime}
 		if reason, ok := excluded[m.Site]; ok {
 			results[i] = MutantResult{Mutant: m, Status: CompileError, Reason: reason}
 			continue
 		}
+		if prev == nil {
+			continue
+		}
 		e, ok := prev.Mutants[m.Key]
 		if !ok || e.Fingerprint != fp || e.ScopeHash != m.ScopeHash || !e.WithinLimit(timeout) || !e.ReusableIn(noInfection) {
-			return nil, false
+			continue
 		}
 		st, ok := statusFromString(e.Status)
 		if !ok {
-			return nil, false
+			continue
 		}
 		results[i] = MutantResult{
 			Mutant: m, Status: st, Tests: e.Tests, AllTests: e.AllTests, KilledBy: e.KilledBy,
@@ -50,7 +66,7 @@ func reuseAll(mutants []instrument.Mutant, prev *cache.Package, excluded map[int
 			retried: e.Retried,
 		}
 	}
-	return results, true
+	return results
 }
 
 // runEnv holds what is shared across packages within Run.
@@ -63,7 +79,8 @@ type runEnv struct {
 	patterns []string // patterns used for loading (Config.Patterns; ./... if empty)
 	// stops counts the launches with a mutant active, of all test sources, that were stopped at their
 	// limit, so that they may have left something behind (evaluator.decide).
-	stops atomic.Int64
+	stops  atomic.Int64
+	budget budget // Config.TimeBudget
 }
 
 // pkgRun evaluates one package that differs from last time (stage 2).
@@ -100,6 +117,13 @@ type pkgRun struct {
 // that are still Pending after all test sources are Survived (including those for which there was
 // nothing to run, because they are equivalent or no test infects them). builder cannot be used
 // concurrently, so builds happen only between test sources.
+//
+// If the time is up (Config.TimeBudget), no other test source is started. If the coverage of one is
+// missing then, nothing can be said about any mutant, and the error is errOutOfTime. Otherwise, the
+// mutants that have not been run with all test sources that cover them are Pending in the results
+// (MutantResult.outOfTime), unless a test has detected them. The others have the same verdicts as
+// without a budget: once the coverage is known, those that no test covers or that are equivalent need no
+// time, nor do those whose previous results can be reused.
 //
 // All tests are run with no mutant active only for the package's own test source (s is this
 // package) and for other test sources that have units that run all tests together (those with a
@@ -151,6 +175,11 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	var sources []*testSource // test sources whose coverage could be measured (in the order of pr.sources)
 	measure := func(ss []*testSource) error {
 		for _, s := range ss {
+			if s.cov == nil && s.covErr == nil && e.budget.spent() {
+				// Do not cancel the build made ahead. It may be about to restore excluded sites.
+				quiet()
+				return errOutOfTime
+			}
 			if err := e.measure(ctx, s, quiet); err != nil {
 				if s.covErr == nil || s == own {
 					return err
@@ -229,26 +258,39 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		if len(batch) == 0 {
 			continue
 		}
-		if s.bin == "" {
-			if s == own && earlyErr != nil {
-				return nil, nil, earlyErr
+		err := errOutOfTime
+		if !e.budget.spent() {
+			if s.bin == "" {
+				if s == own && earlyErr != nil {
+					return nil, nil, earlyErr
+				}
+				bin := s.binPath(e.tmp, "")
+				if err := e.b.build(ctx, s.path, bin); err != nil {
+					return nil, nil, err
+				}
+				s.bin, s.mapDrops = bin, e.b.mapDrops
 			}
-			bin := s.binPath(e.tmp, "")
-			if err := e.b.build(ctx, s.path, bin); err != nil {
-				return nil, nil, err
-			}
-			s.bin, s.mapDrops = bin, e.b.mapDrops
+			err = pr.runSource(ctx, s, results, batch)
 		}
-		if err := pr.runSource(ctx, s, results, batch); err != nil {
+		switch {
+		case errors.Is(err, errOutOfTime):
+			for _, i := range pending {
+				// There is nothing to run for an equivalent mutant.
+				if r := &results[i]; r.unit(s) != nil && !r.Equivalent {
+					r.outOfTime()
+				}
+			}
+		case err != nil:
 			return nil, nil, err
 		}
-		// Besides the detected mutants, this drops those that became NoCoverage (dropTogether).
-		pending = slices.DeleteFunc(pending, func(i int) bool { return e.excluded(&results[i]) || results[i].Status != Pending })
+		// Besides the detected mutants, this drops those that became NoCoverage (dropTogether), and those for
+		// which there was no time.
+		pending = slices.DeleteFunc(pending, func(i int) bool { return e.excluded(&results[i]) || !results[i].undecided() })
 	}
 	// All test sources are finished, so the mutants that are still undecided survived. This is the
 	// only place where a mutant that was evaluated becomes Survived.
 	for _, i := range toRun {
-		if r := &results[i]; !e.excluded(r) && r.Status == Pending {
+		if r := &results[i]; !e.excluded(r) && r.undecided() {
 			r.Status = Survived
 		}
 	}
@@ -258,7 +300,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	// mutant in the recordings (slow tests were not run; fast tests were run and passed;
 	// fastTestLimit).
 	for _, i := range toRun {
-		if r := &results[i]; !e.excluded(r) && r.Status != NoCoverage {
+		if r := &results[i]; !e.excluded(r) && r.Status != NoCoverage && r.Status != Pending {
 			r.noInfection = e.cfg.NoInfection
 			if r.Status != Killed { // for Killed, set by runMutants
 				r.together = together(r.units)
@@ -305,6 +347,9 @@ func (pr *pkgRun) reuse(results []MutantResult) (toRun []int) {
 	return toRun
 }
 
+// undecided reports whether r is Pending because its evaluation goes on, and not because the time is up.
+func (r *MutantResult) undecided() bool { return r.Status == Pending && r.PendingReason != OutOfTime }
+
 // excluded reports whether the build excluded the mutation site of r. Its mutants are not run (they
 // become CompileError at the end; excludeSites).
 func (e *runEnv) excluded(r *MutantResult) bool {
@@ -317,11 +362,18 @@ func (e *runEnv) excluded(r *MutantResult) bool {
 // or become NoCoverage if their only tests turn out not to be usable. It removes elements from batch
 // in place, so batch must not share its array with a slice that the caller still uses. results stays
 // aligned: nothing is added to or removed from it.
+//
+// If the time is up (Config.TimeBudget) before the first mutant can be run, the error is errOutOfTime, and
+// no mutant in batch has been evaluated. After that, the mutants not started are Pending as OutOfTime
+// (runMutants).
 func (pr *pkgRun) runSource(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
 	e, own := pr.env, s.path == pr.p.PkgPath
 	batch = slices.DeleteFunc(batch, func(i int) bool { return e.excluded(&results[i]) })
 	// Baseline run. The package's own test source runs all its tests, and a failure stops the
 	// run. For another test source, see below.
+	if e.budget.spent() {
+		return errOutOfTime
+	}
 	if own {
 		if err := e.baseline(ctx, s); err != nil {
 			return err
@@ -388,6 +440,9 @@ func (pr *pkgRun) runSource(ctx context.Context, s *testSource, results []Mutant
 		return len(u.pick) == 0
 	})
 	pr.warnings = appendNew(pr.warnings, aloneWarnings(s, results, batch, e.cfg.NoInfection)...)
+	if e.budget.limited() {
+		sortByCost(s, results, batch, own)
+	}
 	// Limits are decided for each launch from the tests it runs (runMutants; testLimit and
 	// togetherLimit).
 	n, err := e.runMutants(ctx, s, results, batch, own)

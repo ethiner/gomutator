@@ -240,6 +240,9 @@ func (s *testSource) candidates(results []MutantResult, batch []int, want func(t
 // reaches its limit is not, because that would take too long.) A run that fails with nothing else
 // running is not made again: without it, the test is not left out for any mutant, which is safe,
 // while one pass after a failure is weak evidence that the test does not infect a mutant.
+//
+// If the time is up (Config.TimeBudget), it starts no other run, and the error is errOutOfTime. The
+// recordings made until then are dropped, because the tests of a mutant can only be decided with all.
 func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
 	tests := s.candidates(results, batch, func(t string) bool { return s.rec[t] == nil })
 	if len(tests) == 0 {
@@ -254,6 +257,9 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 	type job struct{ i, pass int }
 	wave := func(jobs []job) error {
 		one := func(n int) error {
+			if e.budget.spent() {
+				return errOutOfTime
+			}
 			j := jobs[n]
 			t, rec := tests[j.i], &recs[j.i]
 			file := filepath.Join(work, fmt.Sprintf("%d.%d.txt", len(s.rec)+j.i, j.pass))
@@ -359,7 +365,7 @@ func (s *testSource) recordedHits(t string, m instrument.Mutant) int64 {
 // (recordTimeout), and exceeding it counts as a failure. A test that fails is checked again with
 // nothing else running, and only that result counts: a test that fails alone is evaluated in a
 // different way, so a wrong result here can change verdicts. Cancellation and failure to launch are
-// errors.
+// errors, and so is errOutOfTime, as in record.
 func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
 	tests := s.candidates(results, batch, func(t string) bool {
 		_, done := s.alone[t]
@@ -371,6 +377,9 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 	ok := make([]bool, len(tests))
 	took := make([]time.Duration, len(tests))
 	one := func(j int) error {
+		if e.budget.spent() {
+			return errOutOfTime
+		}
 		t := tests[j]
 		tctx, cancel := context.WithTimeout(ctx, cmp.Or(e.cfg.aloneTimeout, recordTimeout(s.cov.Durations[t])))
 		defer cancel()

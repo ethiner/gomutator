@@ -54,6 +54,11 @@ type evaluation struct {
 	// odd is what the launch of the next test of u.pick did instead of passing, if that does not
 	// settle the verdict by itself (decide). It is Survived if there was no such launch.
 	odd Status
+	// oddTook is how long that launch took.
+	oddTook time.Duration
+	// started is false while the mutant waits for its turn. If the time is up by then, it is never
+	// evaluated (Config.TimeBudget).
+	started bool
 	// counted means that the mutant was recorded as finished (Progress.mutantDone).
 	counted bool
 }
@@ -118,6 +123,12 @@ func (l *launch) loops() bool {
 // whether it exceeded the limit of hits in hitLimit (Entry.Limit, DefaultLimit, and HitLimit in the
 // cache). The tests that passed alone with nothing else running are added to quiet.
 //
+// With Config.TimeBudget, mutants are started in the order of toRun as long as there is time. All that are
+// started are evaluated to the end. Those of a round may still need launches with nothing else running after
+// it, which take much longer than the round itself if there are many. So this time is set aside, and once
+// there is no more than that left, the round ends without starting others. If there is time left after these
+// launches, the next round goes on. The mutants not started in the end become Pending as OutOfTime.
+//
 // The size of the batch and each finished mutant are recorded in Config.Progress (only for display).
 func (env *runEnv) runMutants(ctx context.Context, s *testSource, results []MutantResult, toRun []int, own bool) (int, error) {
 	parallel, pg := env.cfg.Parallel, env.cfg.Progress
@@ -143,11 +154,41 @@ func (env *runEnv) runMutants(ctx context.Context, s *testSource, results []Muta
 			finished(e)
 		}
 	}
-	for todo := all; len(todo) > 0; {
+	// allTogether runs all tests together for the mutants that have survived all others.
+	allTogether := func() error {
+		for _, e := range all {
+			if !e.started || !e.done() || e.r.Status.detected() || !e.u.together || e.u.ranAll {
+				continue
+			}
+			e.u.ranAll = true
+			if err := v.decide(ctx, e, "", Survived); err != nil {
+				return err
+			}
+			finished(e)
+		}
+		return nil
+	}
+	for {
+		todo := slices.DeleteFunc(slices.Clone(all), func(e *evaluation) bool {
+			if e.started {
+				return e.done()
+			}
+			return env.budget.spent()
+		})
+		if len(todo) == 0 {
+			break
+		}
 		quiet := isQuiet(parallel, len(todo))
+		var owed atomic.Int64 // time that the mutants of this round still need after it (evaluator.owes)
 		err := forEach(parallel, len(todo), func(j int) error {
-			err := v.advance(ctx, todo[j], quiet)
-			settled(todo[j])
+			e := todo[j]
+			if !e.started && !env.budget.allows(time.Duration(owed.Load())) {
+				return nil
+			}
+			e.started = true
+			err := v.advance(ctx, e, quiet)
+			owed.Add(int64(v.owes(e)))
+			settled(e)
 			return err
 		})
 		if err != nil {
@@ -169,17 +210,23 @@ func (env *runEnv) runMutants(ctx context.Context, s *testSource, results []Muta
 				settled(e)
 			}
 		}
-		todo = slices.DeleteFunc(slices.Clone(todo), (*evaluation).done)
+		if env.budget.limited() {
+			// Do this before other mutants are started, so that they do not use up the time for it.
+			if err := allTogether(); err != nil {
+				return 0, err
+			}
+		}
 	}
 	if err := v.recheck(ctx, all, cmp.Or(env.cfg.recheckFloor, recheckFloor)+time.Since(start)/recheckShare); err != nil {
 		return 0, err
 	}
+	if err := allTogether(); err != nil {
+		return 0, err
+	}
 	for _, e := range all {
-		if !e.r.Status.detected() && e.u.together {
-			e.u.ranAll = true
-			if err := v.decide(ctx, e, "", Survived); err != nil {
-				return 0, err
-			}
+		if !e.started {
+			e.r.outOfTime()
+			continue
 		}
 		if !e.r.Status.detected() {
 			for i, p := range e.passes {
@@ -207,11 +254,23 @@ func (v *evaluator) advance(ctx context.Context, e *evaluation, quiet bool) erro
 		case l.loops():
 			e.settle(v.s, l)
 		default:
-			e.odd = l.status
+			e.odd, e.oddTook = l.status, l.took
 			return nil
 		}
 	}
 	return nil
+}
+
+// owes returns about how long the launches take that e needs with nothing else running after advance
+// (decide): the one that confirms what the last one did, or the one of all tests together.
+func (v *evaluator) owes(e *evaluation) time.Duration {
+	switch {
+	case e.odd != Survived:
+		return e.oddTook
+	case e.done() && !e.r.Status.detected() && e.u.together:
+		return v.s.took
+	}
+	return 0
 }
 
 // decide runs test for e (or all tests together if test is empty), with nothing else running, until
