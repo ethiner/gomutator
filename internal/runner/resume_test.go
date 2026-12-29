@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/instrument"
@@ -30,12 +29,12 @@ type stoppingFake struct {
 // runMutant returns Killed once the run is canceled, as if the test binary that was killed had
 // failed by itself. The real one returns the error of the context instead, so this is the worst case:
 // nothing but the context says that the verdict is wrong.
-func (f *stoppingFake) runMutant(ctx context.Context, bin, dir string, m instrument.Mutant, args []string, timeout time.Duration) (launchResult, error) {
-	if f.stopped = f.stopped || f.stop(f.binPkg(bin), m); f.stopped {
+func (f *stoppingFake) runMutant(ctx context.Context, run mutantRun) (launchResult, error) {
+	if f.stopped = f.stopped || f.stop(f.binPkg(run.bin), run.mutant); f.stopped {
 		f.cancel()
 		return launchResult{status: Killed, failed: "TestInterrupted"}, nil
 	}
-	return f.fakeToolchain.runMutant(ctx, bin, dir, m, args, timeout)
+	return f.fakeToolchain.runMutant(ctx, run)
 }
 
 // interrupt runs cfg with a context that is canceled at the first launch for which stop returns

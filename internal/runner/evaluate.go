@@ -312,13 +312,15 @@ func (v *evaluator) recheck(ctx context.Context, all []*evaluation, budget time.
 // all tests together if test is empty.
 func (v *evaluator) launch(ctx context.Context, e *evaluation, test string) (launch, error) {
 	v.launches.Add(1)
-	args, def := []string{"-test.failfast"}, togetherLimit(v.s)
+	run := mutantRun{bin: v.s.bin, pkgDir: v.s.dir, mutant: e.r.Mutant, args: []string{"-test.failfast"}}
+	def := togetherLimit(v.s)
 	if test != "" {
-		args, def = []string{"-test.run=" + coverage.RunPattern([]string{test})}, testLimit(v.s, test, v.own)
+		run.args, def = []string{"-test.run=" + coverage.RunPattern([]string{test})}, testLimit(v.s, test, v.own)
 	}
-	l := launch{test: test, limit: cmp.Or(v.env.cfg.Timeout, def), def: def}
+	run.timeout = cmp.Or(v.env.cfg.Timeout, def)
+	l := launch{test: test, limit: run.timeout, def: def}
 	var err error
-	l.launchResult, err = v.env.tc.runMutant(ctx, v.s.bin, v.s.dir, e.r.Mutant, args, l.limit)
+	l.launchResult, err = v.env.tc.runMutant(ctx, run)
 	if l.status == Timeout {
 		v.env.stops.Add(1)
 	}

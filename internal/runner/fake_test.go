@@ -801,7 +801,8 @@ func (t *fakeTest) verdict(src string, m instrument.Mutant) fakeVerdict {
 	return fakeFail
 }
 
-func (f *fakeToolchain) runMutant(_ context.Context, bin, _ string, m instrument.Mutant, args []string, timeout time.Duration) (res launchResult, err error) {
+func (f *fakeToolchain) runMutant(_ context.Context, launch mutantRun) (res launchResult, err error) {
+	bin, m, args, timeout := launch.bin, launch.mutant, launch.args, launch.timeout
 	crowded := f.overlaps()
 	f.mu.Lock()
 	defer f.mu.Unlock()

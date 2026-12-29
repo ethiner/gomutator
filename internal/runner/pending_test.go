@@ -56,13 +56,13 @@ func (pendingTools) baseline(context.Context, string, string, []string) (time.Du
 	return time.Millisecond, nil
 }
 
-func (p pendingTools) runMutant(_ context.Context, bin, _ string, m instrument.Mutant, _ []string, timeout time.Duration) (launchResult, error) {
-	st, ok := p.verdicts[bin][m.Key]
+func (p pendingTools) runMutant(_ context.Context, run mutantRun) (launchResult, error) {
+	st, ok := p.verdicts[run.bin][run.mutant.Key]
 	switch {
 	case !ok:
 		return launchResult{status: Survived}, nil
 	case st == Timeout:
-		return launchResult{status: Timeout, took: timeout, cpu: timeout}, nil
+		return launchResult{status: Timeout, took: run.timeout, cpu: run.timeout}, nil
 	}
 	return launchResult{status: st}, nil
 }

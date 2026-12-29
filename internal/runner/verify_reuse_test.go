@@ -1395,9 +1395,9 @@ func (tc *vToolchain) baseline(ctx context.Context, bin, pkgDir string, args []s
 	return took, err
 }
 
-func (tc *vToolchain) runMutant(ctx context.Context, bin, dir string, m instrument.Mutant, args []string, timeout time.Duration) (launchResult, error) {
-	defer tc.enter(&vLaunch{dir: dir, id: m.ID, test: selectedTest(strings.Join(args, " "))})()
-	return tc.realToolchain.runMutant(ctx, bin, dir, m, args, timeout)
+func (tc *vToolchain) runMutant(ctx context.Context, run mutantRun) (launchResult, error) {
+	defer tc.enter(&vLaunch{dir: run.pkgDir, id: run.mutant.ID, test: selectedTest(strings.Join(run.args, " "))})()
+	return tc.realToolchain.runMutant(ctx, run)
 }
 
 // ledger returns the ledger of one run, in the order in which the launches started: the lines of logs,

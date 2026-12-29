@@ -222,9 +222,9 @@ func (t progressToolchain) baseline(ctx context.Context, bin, pkgDir string, arg
 	return t.tc.baseline(ctx, bin, pkgDir, args)
 }
 
-func (t progressToolchain) runMutant(ctx context.Context, bin, pkgDir string, m instrument.Mutant, args []string, timeout time.Duration) (launchResult, error) {
+func (t progressToolchain) runMutant(ctx context.Context, run mutantRun) (launchResult, error) {
 	t.p.launched()
-	return t.tc.runMutant(ctx, bin, pkgDir, m, args, timeout)
+	return t.tc.runMutant(ctx, run)
 }
 
 func (t progressToolchain) record(ctx context.Context, bin, pkgDir, test, file, order string, timeout time.Duration) (infections, time.Duration, error) {

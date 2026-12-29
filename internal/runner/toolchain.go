@@ -38,9 +38,9 @@ type toolchain interface {
 	// empty, it runs all tests; otherwise args (-test.run) is passed to the test binary. The error
 	// for a test failure wraps errBaselineFailed.
 	baseline(ctx context.Context, bin, pkgDir string, args []string) (time.Duration, error)
-	// runMutant runs the test binary once with the arguments args and only the mutant m active. If
-	// it takes longer than the limit timeout, it is killed, and the status is Timeout.
-	runMutant(ctx context.Context, bin, pkgDir string, m instrument.Mutant, args []string, timeout time.Duration) (launchResult, error)
+	// runMutant runs a test binary once with a mutant active, as described by run. If it takes longer
+	// than the time limit, it is killed, and the status is Timeout.
+	runMutant(ctx context.Context, run mutantRun) (launchResult, error)
 	// record runs only the test test once in the record mode with the switch binary bin and returns
 	// the mutants whose value differed from the original (the mutants it infected). file is the
 	// path of the file to which the recording is written (a different one for each call). It
@@ -52,6 +52,14 @@ type toolchain interface {
 	// times of passing runs are used as a lower bound for the limit of the launches for evaluation;
 	// testLimit).
 	record(ctx context.Context, bin, pkgDir, test, file, order string, timeout time.Duration) (infections, time.Duration, error)
+}
+
+// mutantRun describes one launch of a test binary with a mutant active (toolchain.runMutant).
+type mutantRun struct {
+	bin, pkgDir string            // the test binary, and the directory to run it in
+	mutant      instrument.Mutant // the active mutant
+	args        []string          // arguments of the test binary
+	timeout     time.Duration     // time limit
 }
 
 // infections holds the mutants whose value differed from the original (the mutants that were
@@ -122,6 +130,6 @@ func (realToolchain) record(ctx context.Context, bin, pkgDir, test, file, order 
 	return recordTest(ctx, bin, pkgDir, test, file, order, timeout)
 }
 
-func (realToolchain) runMutant(ctx context.Context, bin, pkgDir string, m instrument.Mutant, args []string, timeout time.Duration) (launchResult, error) {
-	return execTest(ctx, bin, pkgDir, args, environ(m.ID), timeout)
+func (realToolchain) runMutant(ctx context.Context, run mutantRun) (launchResult, error) {
+	return execTest(ctx, run.bin, run.pkgDir, run.args, environ(run.mutant.ID), run.timeout)
 }
