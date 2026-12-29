@@ -82,11 +82,21 @@ Subcommands:
   help                          print this help
 
 Flags for run:
-  --cache-dir <dir>    directory where the results are kept for later runs (default: the environment variable
-                       %s if it is set, or else .gomutator in the current directory). A relative path
-                       is relative to the current directory. The directory is created if needed, with a .gitignore that
-                       ignores everything in it, so use one that holds nothing else. Checkouts of the same module can
-                       share it, but different modules, and runs at the same time, replace each other's results
+  --cache-dir <dir>    directory where the results are kept for later runs. A relative path is relative to the current
+                       directory. The directory is created if needed, with a .gitignore that ignores everything in it, so
+                       use one that holds nothing else. If it cannot be written to, the run stops with exit code 1.
+                       Any number of checkouts, modules, and runs at the same time can share a directory. A run prints a
+                       warning if another one is using it, because both slow each other down.
+                       The default is the first of these that applies:
+                       - the environment variable %s, in the same way as the flag
+                       - in a CI job, .gomutator in the current directory. That is if one of these is set, but not if only
+                         CI is, because tools on a developer's machine set it too:
+                         %s
+                       - in a Git repository, gomutator in the directory that its worktrees share, usually .git/gomutator
+                         of the main one. So a new worktree starts with the results of the others. If it cannot be written
+                         to, as in some sandboxes, a run prints a notice, saves to .gomutator in the current
+                         directory, and only reads the results in the shared directory
+                       - .gomutator in the current directory
   --no-cache           ignore the previous results and redo everything. This run's results are still saved,
                        but only at the end. Without this flag, they are saved after each package, so that running the
                        same command again after an interruption continues where it stopped
@@ -199,7 +209,7 @@ Exit codes:
   1  usage, configuration, or tool error
   2  a quality gate failed (--min-score, --fail-on-survived); the results are written first
   4  the tests of a target package fail with no mutant active; fix them first
-`, cache.EnvDir, runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()), wrapList(mutators.DefaultSkipCalls, 23, 72), defaultSkillDir)
+`, cache.EnvDir, strings.Join(ciVars, ", "), runner.MaxDefaultParallel, runner.DefaultParallel(runtime.NumCPU()), wrapList(mutators.DefaultSkipCalls, 23, 72), defaultSkillDir)
 }
 
 // wrapList joins items with commas and wraps them so that no line exceeds width characters. Each
@@ -449,14 +459,26 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		fmt.Fprintln(stderr, err)
 		return exitError
 	}
-	cacheDir, err := resolveCacheDir(dir, opts)
+	loc, err := resolveCacheDir(dir, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "gomutator: %v\n", err)
 		return exitError
 	}
+	if msg := loc.notice(); msg != "" {
+		fmt.Fprintln(stderr, msg)
+	}
 	if _, err := cache.LimitsFromEnv(); err != nil && !opts.dryRun {
 		for _, msg := range strings.Split(err.Error(), "\n") {
 			fmt.Fprintf(stderr, "warning: %s; the default is used\n", msg)
+		}
+	}
+	if !opts.dryRun {
+		// Now and not with the results, so that the user can decide to wait for the other run.
+		others, done := cache.OpenSegments(loc.path, "", "").Announce()
+		defer done()
+		if others {
+			fmt.Fprintf(stderr, "warning: another gomutator run is using the same cache directory (%s). They do not overwrite each other's results, "+
+				"but the load of both can slow the tests down and make more of them run again\n", loc.path)
 		}
 	}
 	// Progress goes to stderr so that it does not pollute the results on stdout. A dry run finishes
@@ -469,7 +491,8 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 	}
 	rep, err := runMutation(ctx, runner.Config{
 		Dir: dir, Patterns: opts.patterns,
-		CacheDir:       cacheDir,
+		CacheDir:       loc.path,
+		CacheSeedDir:   loc.seed,
 		NoReuse:        opts.noCache,
 		CrossPackage:   opts.cross,
 		CrossUncovered: opts.uncovered,
@@ -516,34 +539,22 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 }
 
 // resolveCacheDir returns the directory for the previous results (locateCache) for a run in dir, the
-// current directory. A directory that the user chose is created and checked here, so that a mistake is
-// reported before the tests run and not when the results are saved. A dry run does not use the directory,
-// so nothing is checked.
-func resolveCacheDir(dir string, opts runOptions) (string, error) {
-	l, err := locateCache(dir, opts.cacheDir)
-	if err != nil {
-		return "", err
+// current directory. It is created and checked here, unless it is the default outside of a Git repository or in
+// CI. If the user chose one that cannot be used, that is reported before the tests run and not when the results are
+// saved. A dry run does not use the directory, so nothing is checked.
+func resolveCacheDir(dir string, opts runOptions) (cacheLocation, error) {
+	writable := cache.MakeWritable
+	if opts.dryRun {
+		writable = nil
 	}
-	if l.source != "" && !opts.dryRun {
-		if err := makeWritableDir(l.path); err != nil {
-			return "", l.unusable(err)
-		}
+	l, err := locateCache(dir, opts.cacheDir, writable)
+	if err != nil || l.chosen == "" || writable == nil {
+		return l, err
 	}
-	return l.path, nil
-}
-
-// makeWritableDir creates the directory path if it does not exist, and checks that files can be
-// created in it by creating one, because permission bits do not tell (ACLs, read-only file systems).
-func makeWritableDir(path string) error {
-	if err := os.MkdirAll(path, 0o755); err != nil {
-		return err
+	if err := writable(l.path); err != nil {
+		return cacheLocation{}, l.unusable(err)
 	}
-	f, err := os.CreateTemp(path, "check.*.tmp")
-	if err != nil {
-		return err
-	}
-	f.Close()
-	return os.Remove(f.Name())
+	return l, nil
 }
 
 // belowMinScore returns a one-line message if the score is below minScore. It returns an empty

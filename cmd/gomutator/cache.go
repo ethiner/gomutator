@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,18 +18,24 @@ import (
 func cacheUsage(w io.Writer) {
 	fmt.Fprintf(w, `Usage: gomutator cache <subcommand> [--cache-dir <dir>]
 
-Looks after the results that gomutator run keeps for later runs.
+Looks after the results that gomutator run keeps for later runs. The default directory in a Git repository is
+shared by all of its worktrees, so prune and clean are about the results of all of them.
 
 Subcommands:
-  dir      print the path of the cache directory
-  info     print what the cache directory holds, and the limits
+  dir      print the path of the cache directory, which a run in the current directory writes to
+  info     print the cache directory and why it is that one, what it holds, and the limits
   prune    apply the limits now, and combine files. A run does this by itself: it combines files as it saves, and
            applies the limits at its end, once a day and for no longer than about 2 seconds
   clean    remove all results that this version can read. Other files in the cache directory are kept
 
+None of them creates the cache directory. To find out whether a run could write to the shared directory of a
+repository, they create an empty file in it and remove it at once (if it does not exist, an empty directory in
+.git). If a run could not, they are about .gomutator in the current directory, like the run. The shared directory is
+then only read: info prints it as the seed directory, and prune and clean do not change it.
+
 Flags:
   --cache-dir <dir>    the cache directory (default: as for gomutator run, the environment variable
-                       %s if it is set, or else .gomutator in the current directory)
+                       %s if it is set, or else the first that applies of those in gomutator help)
 
 Environment variables (gomutator run uses the default instead of an invalid value; prune stops):
   %s  remove results that were not used for this long, such as 30d or 12h (default: %s; 0 keeps them)
@@ -83,11 +90,11 @@ func cacheCmd(args []string, stdout, stderr io.Writer) int {
 		cacheUsage(stdout)
 		return exitOK
 	}
-	var do func(w io.Writer, dir string) error
+	var do func(w io.Writer, loc cacheLocation) error
 	switch name {
 	case "dir":
-		do = func(w io.Writer, dir string) error {
-			_, err := fmt.Fprintln(w, dir)
+		do = func(w io.Writer, loc cacheLocation) error {
+			_, err := fmt.Fprintln(w, loc.path)
 			return err
 		}
 	case "info":
@@ -106,8 +113,8 @@ func cacheCmd(args []string, stdout, stderr io.Writer) int {
 	wd, err := os.Getwd()
 	if err == nil {
 		var loc cacheLocation
-		if loc, err = locateCache(wd, flag); err == nil {
-			err = do(stdout, loc.path)
+		if loc, err = locateCache(wd, flag, cache.CheckWritable); err == nil {
+			err = do(stdout, loc)
 		}
 	}
 	if err != nil {
@@ -120,29 +127,66 @@ func cacheCmd(args []string, stdout, stderr io.Writer) int {
 // cacheLocation is the directory for the previous results.
 type cacheLocation struct {
 	path string // absolute
-	// source is the flag or the environment variable with which the user chose the directory, and chosen
-	// its value. Both are empty for the default.
+	// source says why it is this one. chosen is the value of the flag or the environment variable source with
+	// which the user chose it, and empty for a default.
 	source, chosen string
+	// shared is the directory for all worktrees, but only if path is another one because it cannot be written to.
+	// unwritable says why not.
+	shared     string
+	unwritable error
+	// seed is shared if it can at least be read, for the results of the other worktrees (cache.OpenSegments).
+	seed string
 }
 
-// unusable returns err with the information which setting is to blame, if there is one.
+// unusable returns err with the information which setting is to blame.
 func (l cacheLocation) unusable(err error) error {
-	if l.source == "" {
-		return err
-	}
 	return fmt.Errorf("%s: cannot use %q as the cache directory: %w", l.source, l.chosen, err)
 }
 
-// locateCache decides where the previous results are, for all subcommands: in flag, the value of
-// --cache-dir, or else in the environment variable cache.EnvDir, or else in .gomutator in dir, which is the
-// current directory. It does not look at the directory.
-func locateCache(dir, flag string) (cacheLocation, error) {
+// notice returns a line for the user if the shared directory cannot be written to, or else an empty string.
+func (l cacheLocation) notice() string {
+	if l.unwritable == nil {
+		return ""
+	}
+	// The path in the error is that of a temporary file.
+	reason := l.unwritable
+	if pathErr := (*fs.PathError)(nil); errors.As(reason, &pathErr) {
+		reason = pathErr.Err
+	}
+	use := ""
+	if l.seed != "" {
+		use = ", and the shared ones are only read"
+	}
+	return fmt.Sprintf("notice: cannot write to the shared cache %s (%v), so the results are saved in %s%s", l.shared, reason, l.path, use)
+}
+
+// sharedName is the name of the cache directory in the directory that the worktrees of a repository share.
+const sharedName = "gomutator"
+
+// ciVars are the environment variables that tell that this is a CI job: those of GitHub Actions, GitLab CI,
+// CircleCI, Buildkite, and Azure Pipelines. CI is not one of them, because tools that run commands on a developer's
+// machine set it too.
+var ciVars = []string{"GITHUB_ACTIONS", "GITLAB_CI", "CIRCLECI", "BUILDKITE", "TF_BUILD"}
+
+// locateCache decides where the previous results are, for all subcommands. dir is the current directory. In this
+// order, that is
+//
+//  1. flag, the value of --cache-dir
+//  2. the environment variable cache.EnvDir
+//  3. in a CI job (ciVars), .gomutator in dir: there is only one worktree, and caches are kept by path
+//  4. in a Git repository, gomutator in the directory that all worktrees share (gitCommonDir)
+//  5. .gomutator in dir
+//
+// It calls writable for the shared directory, which returns an error if files cannot be created in it. Then the
+// fifth is used instead, and the shared one is only read. This can happen in a sandbox or a container that only
+// allows changes to the worktree. If writable is nil, it is not checked. It does not look at any other directory.
+func locateCache(dir, flag string, writable func(dir string) error) (cacheLocation, error) {
 	l := cacheLocation{source: "--cache-dir", chosen: flag}
 	if l.chosen == "" {
 		l.source, l.chosen = cache.EnvDir, os.Getenv(cache.EnvDir)
 	}
 	if l.chosen == "" {
-		return cacheLocation{path: filepath.Join(dir, ".gomutator")}, nil
+		return defaultCache(dir, writable), nil
 	}
 	// Not filepath.Join(dir, l.chosen): on Windows, \x and C:x are not absolute, but they are not
 	// relative to dir either.
@@ -154,24 +198,53 @@ func locateCache(dir, flag string) (cacheLocation, error) {
 	return l, nil
 }
 
-// openCache returns the store in dir for the subcommands, which are about all environments. exists is false if
-// there is no such directory.
-func openCache(dir string) (s *cache.SegmentStore, exists bool, err error) {
-	fi, err := os.Stat(dir)
+// defaultCache is locateCache for a directory that the user did not choose.
+func defaultCache(dir string, writable func(dir string) error) cacheLocation {
+	l := cacheLocation{path: filepath.Join(dir, ".gomutator")}
+	for _, name := range ciVars {
+		if os.Getenv(name) != "" {
+			l.source = fmt.Sprintf("CI (%s is set)", name)
+			return l
+		}
+	}
+	common, ok := gitCommonDir(dir)
+	if !ok {
+		l.source = "local (not in a Git repository)"
+		return l
+	}
+	shared := filepath.Join(common, sharedName)
+	if writable != nil {
+		l.unwritable = writable(shared)
+	}
+	if l.unwritable == nil {
+		return cacheLocation{path: shared, source: "git common dir (shared by all worktrees)"}
+	}
+	l.source, l.shared = "local fallback (the git common dir cannot be written to)", shared
+	if _, err := os.ReadDir(shared); err == nil {
+		l.seed = shared
+	}
+	return l
+}
+
+// openCache returns the store in loc for the subcommands, which are about all environments. exists is false if
+// there is no such directory. The store knows about the seed, because Prune has to remember what it removed for
+// as long as the seed has older results.
+func openCache(loc cacheLocation) (s *cache.SegmentStore, exists bool, err error) {
+	fi, err := os.Stat(loc.path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return cache.OpenSegments(dir, "", ""), false, nil
+		return cache.OpenSegments(loc.path, loc.seed, ""), false, nil
 	case err == nil && !fi.IsDir():
-		err = fmt.Errorf("%s is not a directory", dir)
+		err = fmt.Errorf("%s is not a directory", loc.path)
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	return cache.OpenSegments(dir, "", ""), true, nil
+	return cache.OpenSegments(loc.path, loc.seed, ""), true, nil
 }
 
-func cacheInfo(w io.Writer, dir string) error {
-	s, exists, err := openCache(dir)
+func cacheInfo(w io.Writer, loc cacheLocation) error {
+	s, exists, err := openCache(loc)
 	if err != nil {
 		return err
 	}
@@ -186,7 +259,11 @@ func cacheInfo(w io.Writer, dir string) error {
 	row := func(name, format string, args ...any) {
 		fmt.Fprintf(w, "%-16s%s\n", name+":", fmt.Sprintf(format, args...))
 	}
-	row("directory", "%s%s", dir, note)
+	row("directory", "%s%s", loc.path, note)
+	row("source", "%s", loc.source)
+	if loc.seed != "" {
+		row("seed directory", "%s (only read, and not included below)", loc.seed)
+	}
 	row("format", "v%d", cache.FormatVersion)
 	row("environments", "%d (Go version and settings, go.mod, version of gomutator)", st.Envs)
 	row("packages", "%d", st.Packages)
@@ -205,22 +282,27 @@ func cacheInfo(w io.Writer, dir string) error {
 	return nil
 }
 
-func cachePrune(w io.Writer, dir string) error {
+func cachePrune(w io.Writer, loc cacheLocation) error {
 	// With the default instead of an invalid value, it could remove more than the user wants.
 	limits, err := cache.LimitsFromEnv()
 	if err != nil {
 		return fmt.Errorf("nothing was removed: %w", err)
 	}
-	s, exists, err := openCache(dir)
+	if common, ok := gitCommonDir("."); ok && loc.seed == "" {
+		// Runs that cannot write to the shared directory may use this one together with it, also if the user
+		// chose it with a flag now. Prune only looks at the seed to find out what it has to remember.
+		loc.seed = filepath.Join(common, sharedName)
+	}
+	s, exists, err := openCache(loc)
 	if err != nil {
 		return err
 	}
 	if !exists {
-		fmt.Fprintf(w, "nothing to prune: %s does not exist\n", dir)
+		fmt.Fprintf(w, "nothing to prune: %s does not exist\n", loc.path)
 		return nil
 	}
 	st, err := s.Prune()
-	fmt.Fprintf(w, "pruned %s\n", dir)
+	fmt.Fprintf(w, "pruned %s\n", loc.path)
 	fmt.Fprintf(w, "  segment files combined: %d into %d\n", st.Merged, st.Compacted)
 	fmt.Fprintf(w, "  package states removed: %d not used within the limit (%s), %d for the size limit (%s)\n",
 		st.Expired, formatTTL(limits.TTL), st.Evicted, formatMax(limits.MaxBytes))
@@ -232,17 +314,20 @@ func cachePrune(w io.Writer, dir string) error {
 	return nil
 }
 
-func cacheClean(w io.Writer, dir string) error {
-	s, exists, err := openCache(dir)
+func cacheClean(w io.Writer, loc cacheLocation) error {
+	s, exists, err := openCache(loc)
 	if err != nil {
 		return err
 	}
+	if loc.seed != "" {
+		defer fmt.Fprintf(w, "only the local directory is cleaned: %s is only read, and runs still use its results\n", loc.seed)
+	}
 	if !exists {
-		fmt.Fprintf(w, "nothing to clean: %s does not exist\n", dir)
+		fmt.Fprintf(w, "nothing to clean: %s does not exist\n", loc.path)
 		return nil
 	}
 	st, err := s.Clean()
-	fmt.Fprintf(w, "cleaned %s\n  package states removed: %d\n  freed: %s\n", dir, st.Removed, formatBytes(st.Freed))
+	fmt.Fprintf(w, "cleaned %s\n  package states removed: %d\n  freed: %s\n", loc.path, st.Removed, formatBytes(st.Freed))
 	if err != nil {
 		return fmt.Errorf("could not remove everything: %w", err)
 	}

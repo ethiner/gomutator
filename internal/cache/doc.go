@@ -71,7 +71,12 @@
 // loaded packages depend on the patterns). go.mod, go.sum, and go.work are included by contents
 // (with CRLF read as LF) and not by path, so the results can be reused in another checkout of the
 // same module (EnvKey). The choice of mutators is not included (the caller
-// merges the results of a partial run into the previous entries). The CLI saves to .gomutator/ in
-// the current directory, or to the directory given by --cache-dir or EnvDir (with a .gitignore
-// inside).
+// merges the results of a partial run into the previous entries).
+//
+// The CLI saves to the directory given by --cache-dir or EnvDir, or else to gomutator/ in the
+// directory that all worktrees of a Git repository share, or else to .gomutator/ in the current
+// directory (with a .gitignore inside). If the shared one cannot be written to, the last one is used
+// too, with the shared one as its seed. Runs that use a directory at the same time do not get in
+// each other's way, but the CLI tells the user about it (SegmentStore.Announce), because they slow
+// each other down.
 package cache

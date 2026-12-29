@@ -84,7 +84,11 @@ metrics.Inc("clamp")
 
 ## Notes
 
-- **Cache:** results are kept in `.gomutator/` (it ignores itself in Git) and reused while the code and the tests stay the same. After an interruption, run the same command again to continue. `--no-cache` starts over. `--cache-dir <dir>` or the environment variable `GOMUTATOR_CACHE_DIR` moves them, for example to share them between worktrees; use a separate directory for each module. `gomutator cache info` shows what it holds (`cache dir` only its path), `gomutator cache prune` removes old results now, and `gomutator cache clean` removes all of them. Old results are also removed automatically: those not used for `GOMUTATOR_CACHE_TTL` (default `30d`), and beyond a total size of `GOMUTATOR_CACHE_MAX` (default `1GiB`).
+- **Cache:** results are kept and reused while the code and the tests stay the same. After an interruption, run the same command again to continue. `--no-cache` starts over.
+- **Cache directory:** all worktrees of a repository share `<git-common-dir>/gomutator/` (usually `.git/gomutator/` of the main one) without any setup, so a new worktree starts with the results of the others. Outside of Git, and in CI jobs (`GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE`, or `TF_BUILD` is set; `CI` alone does not count), it is `.gomutator/` in the current directory. `--cache-dir <dir>`, or else the environment variable `GOMUTATOR_CACHE_DIR`, chooses another one.
+- **`notice: cannot write to the shared cache`:** nothing to fix. In a sandbox where `.git` is read-only, results are saved to `.gomutator/` in the current directory, and the shared ones are still read.
+- **`warning: another gomutator run is using the same cache directory`:** the results are safe, but both runs are slower and more tests have to run again. Wait for the other run if you can.
+- **Managing the cache:** `gomutator cache info` shows what it holds (`cache dir` only its path), `gomutator cache prune` removes old results now, and `gomutator cache clean` removes all of them, also those of the other worktrees. Old results are also removed automatically: those not used for `GOMUTATOR_CACHE_TTL` (default `30d`), and beyond a total size of `GOMUTATOR_CACHE_MAX` (default `1GiB`).
 - **Flaky tests or too many timeouts:** lower the load with `--parallel 1`, or raise the limit with `--timeout 2m`.
 - **Windows:** in PowerShell 5.1, use `--output gaps.json` instead of `>`, which writes UTF-16.
 - **Build tags:** there is no flag for them. Set `GOFLAGS=-tags=integration`.

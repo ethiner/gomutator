@@ -32,9 +32,16 @@ func noRun(t *testing.T) mutationRunner {
 	}
 }
 
-// The tests must not use the cache of the user.
+// The tests must not use the cache of the user, and what they find must not depend on where they run: in a CI
+// job, in a Git hook, or with a temporary directory that is in a repository.
 func TestMain(m *testing.M) {
-	os.Unsetenv(cache.EnvDir)
+	for _, name := range append([]string{cache.EnvDir, envGitDir, envGitCommonDir}, ciVars...) {
+		os.Unsetenv(name)
+	}
+	os.Setenv(envGitCeiling, os.TempDir())
+	if dir := os.Getenv(announceEnv); dir != "" {
+		announceAndWait(dir)
+	}
 	os.Exit(m.Run())
 }
 
@@ -782,8 +789,8 @@ func TestParseRunArgsCacheDir(t *testing.T) {
 }
 
 // TestRunCacheDir checks which directory is passed to runner.Config: --cache-dir, or else
-// GOMUTATOR_CACHE_DIR, or else .gomutator. A directory that the user chose is created before the run
-// and left empty, except by a dry run.
+// GOMUTATOR_CACHE_DIR, or else .gomutator. Except by a dry run, it is created before the run, and has only a
+// .gitignore after one that saves nothing.
 func TestRunCacheDir(t *testing.T) {
 	abs, absEnv := filepath.Join(t.TempDir(), "abs"), filepath.Join(t.TempDir(), "abs")
 	for _, tt := range []struct {
@@ -814,17 +821,24 @@ func TestRunCacheDir(t *testing.T) {
 				if !filepath.IsAbs(want) {
 					want = filepath.Join(dir, want)
 				}
-				wantCreated := !dryRun && tt.name != "default"
 				called := false
+				expectFiles := func(when string, files ...string) {
+					t.Helper()
+					var got []string
+					entries, err := os.ReadDir(want)
+					for _, e := range entries {
+						got = append(got, e.Name())
+					}
+					if (err == nil) != !dryRun || !dryRun && !slices.Equal(got, files) {
+						t.Errorf("%s: the directory has %q, %v; want %q", when, got, err, files)
+					}
+				}
 				fake := func(_ context.Context, cfg runner.Config) (*runner.Report, error) {
 					called = true
 					if cfg.CacheDir != want || cfg.NoReuse != slices.Contains(tt.args, "--no-cache") {
 						t.Errorf("CacheDir = %q, NoReuse = %v; want %q", cfg.CacheDir, cfg.NoReuse, want)
 					}
-					entries, err := os.ReadDir(want)
-					if created := err == nil; created != wantCreated || len(entries) != 0 {
-						t.Errorf("before the run: created = %v with %d entries, want %v and empty", created, len(entries), wantCreated)
-					}
+					expectFiles("before the run", ".gitignore", fmt.Sprintf("v%d", cache.FormatVersion))
 					return &runner.Report{DryRun: cfg.DryRun}, nil
 				}
 				args := append([]string{"run", "--no-progress"}, tt.args...)
@@ -832,9 +846,10 @@ func TestRunCacheDir(t *testing.T) {
 					args = append(args, "--dry-run")
 				}
 				var stdout, stderr bytes.Buffer
-				if code := run(args, &stdout, &stderr, fake); code != exitOK || !called {
+				if code := run(args, &stdout, &stderr, fake); code != exitOK || !called || stderr.Len() != 0 {
 					t.Errorf("exit code = %d, called = %v\nstderr:\n%s", code, called, stderr.String())
 				}
+				expectFiles("after the run", ".gitignore")
 			})
 		}
 	}

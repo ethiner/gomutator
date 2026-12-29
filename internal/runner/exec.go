@@ -202,7 +202,8 @@ var ownVars = []string{instrument.EnvActive, instrument.EnvRecord, instrument.En
 // tests do not write unrelated IDs to the outer record file and do not inherit the outer order.
 // GOMUTATOR_CACHE_DIR is removed for a similar reason: a gomutator launched by the tests would save its
 // own results to the cache of this run. GOMUTATOR_CACHE_TTL and GOMUTATOR_CACHE_MAX, which are about that
-// cache, are removed with it.
+// cache, are removed with it. In a Git repository, it can still find the same directory by itself. That
+// does no harm, because processes can share one.
 // Windows does not distinguish case in the names of environment variables, so neither does the
 // comparison.
 func environ(id int) []string {

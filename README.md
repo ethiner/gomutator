@@ -8,7 +8,8 @@ Fast, diff-driven mutation testing for Go. `gomutator` injects small code mutati
 
 - **Diff-driven (`--since`)** — Evaluate only mutants overlapping your `git diff` (including uncommitted changes and untracked files) for fast local and PR feedback.
 - **Single build + infection filtering** — Embeds all mutants into one test binary (`go test -overlay`), measures per-test coverage, and runs only covering tests that change the value at the mutation site (weak mutation) plus fast tests (`< 0.5s`).
-- **Incremental caching** — Stores results in `.gomutator/` using position-independent mutant IDs and per-function AST hashes, reusing untouched functions and unchanged packages instantly. Results are saved after each package, so an interrupted run resumes where it stopped.
+- **Incremental caching** — Stores results using position-independent mutant IDs and per-function AST hashes, reusing untouched functions and unchanged packages instantly. Results are saved after each package, so an interrupted run resumes where it stopped.
+- **Shared by all worktrees** — The worktrees of a Git repository use the same cache without any setup, so a new worktree starts with the results of the others, also with several runs at the same time.
 - **Static equivalent-mutant pruning** — Detects provably equivalent comparisons (such as `len(s) > 0` → `len(s) != 0` or `s > ""` → `s != ""`) and skips running them.
 - **Zero external runtime dependencies** — Single Go binary built on the standard `go` toolchain (requires `git` only for `--since` and relative paths in `--format github`).
 
@@ -157,7 +158,7 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | `--skip-calls <patterns>` | `default` | Comma-separated call patterns (`pkg` or `pkg.Name` / `pkg.Type.Method`, wildcards allowed in names) that `STMT` skips as `Ignored` (repeatable). Use `default,…` to extend or `none` to disable |
 | `--parallel <n>` | `min(CPUs, 6)` | Concurrent test binary launches for coverage and evaluation (packages run one at a time) |
 | `--timeout <duration>` | auto | Per-launch test timeout (e.g. `30s`, `2m`). Default: `3 × max(coverage_time, switch_time) + 5s` per test, or `3 × T + 5s` for full-package runs |
-| `--cache-dir <dir>` | `.gomutator` | Directory of the cached results, relative to the current directory. Overrides the environment variable `GOMUTATOR_CACHE_DIR`. See [Caching](#caching-equivalent-mutants--build-tags) |
+| `--cache-dir <dir>` | shared by the worktrees | Directory of the cached results, relative to the current directory. Overrides the environment variable `GOMUTATOR_CACHE_DIR`. The default is `.git/gomutator` of the main worktree, or `.gomutator` in CI and outside of Git. See [Cache Directory](#cache-directory--worktrees) |
 | `--no-cache` | `false` | Ignore cached results and re-evaluate everything (still saves new results, but only at the end of the run) |
 | `--no-infection` | `false` | Disable infection filtering and run every covering test individually |
 | `--dry-run` | `false` | List target mutants (`Pending`) and counts without building, testing, or touching the cache (not with `--format github`) |
@@ -306,8 +307,8 @@ Switching modes re-verifies affected cached entries. Downstream test packages th
 
 ### Caching, Equivalent Mutants & Build Tags
 
-- **Incremental cache (`.gomutator/`):** Uses position-independent mutant IDs and per-function AST hashes, so moving functions or editing unrelated code preserves cached verdicts. Automatically invalidates on changes to imported packages, local `replace` targets, `go.work` modules, `go:embed` files, non-Go files (`.c`, `.s`, `.h`, `.syso`), `testdata` (following symlinks/junctions), external module versions, Go version, `GOFLAGS`, or the `gomutator` binary/version. Use `go build -trimpath` for reproducible dev binary hashes across directories. If `GOFLAGS` contains `-modfile` or `-overlay`, nothing is reused or saved (with a warning), because changes to the files they point to cannot be tracked.
-- **Cache directory:** `--cache-dir <dir>`, or else the environment variable `GOMUTATOR_CACHE_DIR`, replaces `.gomutator/`, for example to share the results between worktrees of a repository. It is created if needed; if it cannot be written to, the run stops with exit code `1` before any test. Use a directory that holds nothing else, because `gomutator` puts a `.gitignore` in it that ignores everything, and a separate one for each module: different modules, and runs at the same time, replace each other's results.
+- **Incremental cache:** Uses position-independent mutant IDs and per-function AST hashes, so moving functions or editing unrelated code preserves cached verdicts. Automatically invalidates on changes to imported packages, local `replace` targets, `go.work` modules, `go:embed` files, non-Go files (`.c`, `.s`, `.h`, `.syso`), `testdata` (following symlinks/junctions), external module versions, Go version, `GOFLAGS`, or the `gomutator` binary/version. Use `go build -trimpath` for reproducible dev binary hashes across directories. If `GOFLAGS` contains `-modfile` or `-overlay`, nothing is reused or saved (with a warning), because changes to the files they point to cannot be tracked.
+- **Cache directory:** By default, all worktrees of a repository share one. See [Cache Directory & Worktrees](#cache-directory--worktrees).
 - **Cache size:** The cache looks after itself. Saving combines files and keeps the results for the 32 states of a package (versions of its code and tests, such as those of several branches) that were saved last. At the end of a run, once a day, results that were not used for 30 days are removed, and then those not used for the longest time while the files take up more than 1 GiB. Within a package, the oldest results always go first, because an old one must not outlive a newer one that contradicts it. So results that are not used stay for as long as older ones of the package are. Two environment variables change these limits; `0` turns a limit off, and with an invalid value, a run prints a warning and uses the default:
 
   | Variable | Default | Examples |
@@ -315,15 +316,15 @@ Switching modes re-verifies affected cached entries. Downstream test packages th
   | `GOMUTATOR_CACHE_TTL` | `30d` | `7d`, `12h`. Uses are recorded only every 3 days, so a shorter limit can also remove results that are in use |
   | `GOMUTATOR_CACHE_MAX` | `1GiB` | `500MB` (powers of 1000), `2GiB` or `2G` (powers of 1024), `1073741824` |
 
-- **Managing the cache:** These commands use the same directory as `gomutator run`, so they take `--cache-dir` and `GOMUTATOR_CACHE_DIR` too. None of them creates it.
+- **Managing the cache:** These commands use the same [directory](#cache-directory--worktrees) as `gomutator run`, so they take `--cache-dir` and `GOMUTATOR_CACHE_DIR` too. By default, they are about the results of all worktrees. None of them creates the directory.
 
   | Command | Description |
   |---|---|
-  | `gomutator cache dir` | Print the path of the cache directory |
-  | `gomutator cache info` | Print the number of packages, states, and files, the size, when the results were last used, and the limits |
+  | `gomutator cache dir` | Print the path of the cache directory that a run writes to, and nothing else |
+  | `gomutator cache info` | Print the directory, why it is that one, and the seed directory if there is one. Then the number of packages, states, and files, the size, when the results were last used, and the limits |
   | `gomutator cache prune` | Apply the limits and combine files now, and print what was removed. With an invalid limit, it exits with code `1` and removes nothing |
   | `gomutator cache clean` | Remove all results. Only files that `gomutator` has saved in the current format are removed, so other files in the directory are safe |
-- **Resuming interrupted runs:** Results are saved each time a package is finished. If a run is interrupted (Ctrl-C, a CI timeout) or fails in a later package, run the same command again: finished packages are reused, and evaluation continues with the package that was in progress, which starts over. In CI, this needs `.gomutator/` to be kept between runs. With `--no-cache`, results are saved only when the whole run succeeds.
+- **Resuming interrupted runs:** Results are saved each time a package is finished. If a run is interrupted (Ctrl-C, a CI timeout) or fails in a later package, run the same command again: finished packages are reused, and evaluation continues with the package that was in progress, which starts over. In CI, this needs the cache directory (`.gomutator/`) to be kept between runs. With `--no-cache`, results are saved only when the whole run succeeds.
 - **Equivalent mutants:** `gomutator` statically identifies comparisons that cannot change behavior—specifically `len`/`cap` compared with `0` (e.g. `len(s) > 0` ↔ `len(s) != 0`, `len(s) <= 0` ↔ `len(s) == 0`, and reversed operand order) and strings compared with `""`. They are **not run** (even with `--no-infection`), reported as `Survived` with `equivalent, not run`, and still counted in the score unless ignored with `//gomutator:ignore`. Methods such as `b.Len() > 0` are still executed.
 - **Build tags:** Pass build tags via `GOFLAGS` (there is no `-tags` flag):
   ```bash
@@ -333,6 +334,24 @@ Switching modes re-verifies affected cached entries. Downstream test packages th
   $env:GOFLAGS = '-tags=integration'; gomutator run ./...; Remove-Item Env:GOFLAGS
   ```
   `GOFLAGS` is part of the cache key, and the results for each value are kept side by side, so alternating tags reuses them. Packages whose test files are all excluded by build tags are reported as `NoCoverage` with a warning.
+
+### Cache Directory & Worktrees
+
+The results are kept in the first of these that applies:
+
+| | Directory | When |
+|---|---|---|
+| 1 | `--cache-dir <dir>` | The flag is given |
+| 2 | `GOMUTATOR_CACHE_DIR` | The environment variable is set |
+| 3 | `.gomutator/` in the current directory | In a CI job: `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE`, or `TF_BUILD` is set. `CI` alone does not count, because tools and sandboxes on a developer's machine often set it |
+| 4 | `<git-common-dir>/gomutator/` | In a Git repository. This is usually `.git/gomutator/` of the main worktree (see `git rev-parse --git-common-dir`). `gomutator` finds it without running `git` |
+| 5 | `.gomutator/` in the current directory | Otherwise |
+
+- **Sharing between worktrees:** With the default (4), a run in one worktree uses the results of all others. A package with the same code, tests, and dependencies as in any of them is reused as a whole, without building or testing. After a change, the results of the functions and tests that are still the same are reused, whichever branch they are from. The results are saved side by side, so switching between branches or worktrees loses nothing, and different modules in a repository can share the directory too.
+- **Runs at the same time:** Any number of runs can use the same directory. They do not wait for each other or overwrite each other's results. A run prints a warning when it starts if another one is using the directory, because the load of both can slow the tests down and make more of them run again.
+- **Read-only repositories:** Some sandboxes and containers only allow changes to the worktree and not to `.git` of the main one. If a run cannot write to `<git-common-dir>/gomutator/`, it prints one line about it, saves its results to `.gomutator/` in the current directory, and still reads those in the shared directory (the seed). `gomutator cache prune` and `clean` then change only `.gomutator/`. To find out whether they can write, the commands create an empty file and remove it at once.
+- **Choosing a directory (1 and 2):** It is created if needed. If it cannot be written to, the run stops with exit code `1` before any test. Use a directory that holds nothing else, because `gomutator` puts a `.gitignore` in it that ignores everything.
+- **Upgrading:** Earlier versions used `.gomutator/` in the current directory also in a Git repository. It is not used any more there and can be deleted.
 
 ### Parallelism, Isolation & Caveats
 
@@ -351,7 +370,7 @@ Every test runs alone (`-test.run=^TestX$`) in its own process with a fresh temp
 For each target package, `gomutator` runs a six-stage pipeline:
 
 1. **Instrument** — Loads and type-checks target packages, generates mutant-switched copies and a small runtime helper in a temporary directory, and feeds them to `go` via `-overlay`. Original files are never modified.
-2. **Reuse** — If the package hash (code, tests, dependencies, `testdata`, `GOFLAGS`, toolchain) is unchanged, reuses cached verdicts from `.gomutator/` and skips building/testing.
+2. **Reuse** — If the package hash (code, tests, dependencies, `testdata`, `GOFLAGS`, toolchain) is unchanged, reuses cached verdicts and skips building/testing.
 3. **Measure coverage** — Builds an unmutated coverage binary and runs each test individually to map mutants to covering tests, then reuses per-mutant cached results for unchanged functions/tests.
 4. **Build switch binary** — Compiles one test binary embedding all mutants for the package. If compilation fails, offending sites are pinpointed (by error position or bisection), marked `CompileError`, and excluded.
 5. **Record infection** — Runs each covering test with no mutant active in record mode (twice in natural map order, plus ascending/descending map order if the test hits a wrapped map range) to find which mutants actually change runtime values. If map-range wrapping breaks a test (e.g. allocation counting or stack inspection), wrappers are automatically removed with a warning.
