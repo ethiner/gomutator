@@ -11,7 +11,7 @@ import (
 // leaves behind what it said about doubts (condense).
 
 // EntriesOf returns what prev says about the mutant key, the newest first: at most one result for each package
-// hash, and the doubts that such a result has replaced but not settled (FPCandidate.Doubts).
+// hash, and the other doubts with that hash that are not settled (FPCandidate.Doubts).
 func EntriesOf(prev []FPCandidate, key string) []CandidateEntry {
 	var out []CandidateEntry
 	for _, c := range prev {
@@ -101,7 +101,7 @@ func history(segs []loadedSegment) map[string][]CandidateEntry {
 }
 
 // condense returns what has to be known about all, the history of a mutant with one package hash, besides
-// newest, the one that replaces the others: for each test, the newest doubt and the newest entry that can settle
+// newest, the entry in it that mergeEntries prefers to the others: for each test, the newest doubt and the newest entry that can settle
 // one, if newest does not say the same. They are in the form of a Survived, sorted by age, which has only the
 // tests that it is about: in Unchecked for a doubt, and in Tests otherwise.
 //
@@ -109,7 +109,9 @@ func history(segs []loadedSegment) map[string][]CandidateEntry {
 // the entry that settled it. The versions of the tests are not, because the package hash covers them.
 //
 // The own directory of the store counts for more than the seed: its doubts can only be settled there, and what
-// settles a doubt there does so in both. So of the seed, only what is newer is added.
+// settles a doubt there does so in both. So of the seed, only what is newer is added. It can also be newer than
+// newest, if that is an Unchecked entry that holds the seed back (heldBack). Then newest has not replaced it, and
+// what settles newest, with another package hash, need not settle a doubt in it.
 func condense(all []CandidateEntry, newest CandidateEntry) []CandidateEntry {
 	type note struct {
 		scope, test   string
@@ -130,13 +132,16 @@ func condense(all []CandidateEntry, newest CandidateEntry) []CandidateEntry {
 		return added
 	}
 	var out []CandidateEntry
-	all = slices.SortedFunc(slices.Values(all), func(a, b CandidateEntry) int { return b.Compare(a) })
-	for i, e := range slices.Insert(all, 0, newest) {
+	for _, e := range slices.SortedFunc(slices.Values(all), func(a, b CandidateEntry) int { return b.Compare(a) }) {
+		age := e.Compare(newest)
+		if age == 0 {
+			e = newest
+		}
 		doubts, settled := add(e, e.Unchecked, false), add(e, e.verified(), true)
-		if i > 0 && len(doubts)+len(settled) > 0 {
+		if age != 0 && len(doubts)+len(settled) > 0 {
 			out = append(out, CandidateEntry{
 				Entry: Entry{ScopeHash: e.ScopeHash, Status: "Survived", Tests: settled, Unchecked: doubts},
-				At:    e.At, Writer: e.Writer, Seed: e.Seed, Replaced: true,
+				At:    e.At, Writer: e.Writer, Seed: e.Seed, Replaced: age < 0,
 			})
 		}
 	}
@@ -144,7 +149,7 @@ func condense(all []CandidateEntry, newest CandidateEntry) []CandidateEntry {
 }
 
 // hiddenDoubts returns the doubts in all, the history of a mutant with one package hash, that newest has
-// replaced, unless it says the same or any entry with the hash settles them.
+// replaced or holds back (condense), unless any entry with the hash settles them.
 func hiddenDoubts(all []CandidateEntry, newest CandidateEntry) []CandidateEntry {
 	var out []CandidateEntry
 	for _, d := range condense(all, newest) {

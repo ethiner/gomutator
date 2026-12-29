@@ -231,6 +231,8 @@ func TestChooseEntryHiddenDoubts(t *testing.T) {
 		{"newer in the seed", []saved{entry("bb", Survived, doubt), entry("bb", Timeout, short), inSeed(entry("aa", Survived))}, "", "TestA"},
 		{"newer in the seed with the same hash", []saved{entry("bb", Survived, doubt), entry("bb", Timeout, short), inSeed(entry("bb", Survived))}, "", "TestA"},
 		{"about a test not used, newer in the seed", []saved{entry("bb", Survived, func(e *cache.Entry) { e.Unchecked = []string{"TestC"} }), entry("bb", Timeout, short), inSeed(entry("bb", Survived))}, "bb", "TestC"},
+		{"newer in the seed, held back by an older one that is settled", []saved{entry("bb", Survived, doubt), entry("dd", Survived), inSeed(entry("bb", Survived, doubt))}, "", "TestA"},
+		{"newer in the seed about a test not used, held back", []saved{entry("bb", Survived, doubt), entry("dd", Survived), inSeed(entry("bb", Survived, func(e *cache.Entry) { e.Unchecked = []string{"TestC"} }))}, "", "TestC"},
 		{"older than the result", []saved{entry("bb", Survived, doubt), entry("bb", Timeout, short), entry("aa", Survived)}, "aa", ""},
 		{"settled with another hash", []saved{entry("aa", Survived), entry("bb", Survived, doubt), entry("bb", Timeout, short), entry("dd", Survived)}, "dd", ""},
 		{"settled, newer in the seed", []saved{entry("aa", Survived, doubt), entry("aa", Survived), inSeed(entry("aa", Survived))}, "aa", ""},

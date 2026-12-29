@@ -81,6 +81,9 @@ func TestHiddenDoubts(t *testing.T) {
 		{"in the seed, settled in the store's own, then Timeout", []saved{seed(doubt), own(clean), own(timeout)}, nil},
 		{"newer in the seed and settled there", []saved{own(doubt), seed(doubt), seed(clean), own(timeout)}, []string{"1 own [T1]"}},
 		{"newer in the seed", []saved{own(doubt), seed(doubt), own(timeout)}, []string{"2 seed [T1]", "1 own [T1]"}},
+		{"newer in the seed, which is held back", []saved{own(doubt), seed(doubt)}, []string{"2 seed [T1]"}},
+		{"newer in the seed about another test, which is held back", []saved{own(doubt), seed(survived(fpB, "T2"))}, []string{"2 seed [T2]"}},
+		{"newer in the seed and settled there, which is held back", []saved{own(doubt), seed(doubt), seed(clean)}, nil},
 		{"older in the seed", []saved{seed(doubt), own(doubt), own(timeout)}, []string{"2 own [T1]"}},
 	} {
 		dirs := map[bool]string{false: t.TempDir(), true: t.TempDir()}
@@ -96,6 +99,88 @@ func TestHiddenDoubts(t *testing.T) {
 			compactNow(t, c.open(dirs[false], "", "8"), fpB)
 			compactNow(t, c.open(dirs[true], "", "7"), fpB)
 		}
+	}
+}
+
+// TestHeldBackDoubts checks that a doubt in the seed counts that is newer than the entry in the store's own
+// directory that holds it back, because of a doubt of its own with the same package hash. A result with another
+// hash that settles the latter does not settle the former.
+func TestHeldBackDoubts(t *testing.T) {
+	for _, test := range []string{"T1", "T2"} {
+		dir, seed := t.TempDir(), t.TempDir()
+		putEntry(t, dir, 1, fpB, true, survived(fpB, "T1"))
+		putEntry(t, dir, 2, fpA, true, survived(fpA))
+		putEntry(t, seed, 3, fpB, true, survived(fpB, test))
+		s := (&testClock{testStart.Add(time.Hour)}).open(dir, seed, "9")
+		if got := s.Current("p", fpA).Mutants["m"].Unchecked; !slices.Equal(got, []string{test}) {
+			t.Errorf("%s: Current has doubts about %q", test, got)
+		}
+		entries := EntriesOf(s.Candidates("p", "cc"), "m")
+		if len(entries) != 3 {
+			t.Fatalf("%s: Candidates: %+v", test, entries)
+		}
+		if d := entries[0]; !d.Seed || d.Replaced || !slices.Equal(d.Unchecked, []string{test}) {
+			t.Errorf("%s: the newest one is %+v", test, d)
+		}
+		if got := entries[1].Doubtful(entries); !slices.Equal(got, []string{test}) {
+			t.Errorf("%s: the result with the other hash has doubts about %q", test, got)
+		}
+	}
+}
+
+// TestDoubtsComplete compares the doubts that Candidates returns with all entries that were saved, which are
+// random: each doubt that no entry with its package hash settles is there, or one that is at least as hard to
+// settle, and there are no others.
+func TestDoubtsComplete(t *testing.T) {
+	r := rand.New(rand.NewPCG(9, 10))
+	open, newer := 0, 0
+	for round := range 150 {
+		dirs := map[bool]string{false: t.TempDir(), true: t.TempDir()}
+		all := map[string][]CandidateEntry{}
+		for i := range 2 + r.IntN(6) {
+			fp, seed := []string{fpA, fpB}[r.IntN(2)], r.IntN(2) == 0
+			e := []Entry{survived(fp, "T1"), survived(fp, "T2"), survived(fp, "T1", "T2"), survived(fp), killed(fp, "T1"), timedOut(fp)}[r.IntN(6)]
+			putEntry(t, dirs[seed], i+1, fp, false, e)
+			all[fp] = append(all[fp], CandidateEntry{Entry: e, At: testStart.Add(time.Duration(i+1) * time.Second).UnixNano(), Writer: fmt.Sprintf("%08x", i+1), Seed: seed})
+		}
+		settled := func(fp string, d CandidateEntry, test string) bool {
+			return slices.ContainsFunc(all[fp], func(e CandidateEntry) bool { return e.Settles(d, test) })
+		}
+		c := &testClock{testStart.Add(time.Hour)}
+		for _, step := range []string{"separate", "combined"} {
+			for _, v := range c.open(dirs[false], dirs[true], "9").Candidates("p", "cc") {
+				found := EntriesOf([]FPCandidate{v}, "m")
+				for _, d := range all[v.FP] {
+					for _, test := range d.Unchecked {
+						if settled(v.FP, d, test) {
+							continue
+						}
+						open++
+						if !slices.ContainsFunc(found, func(f CandidateEntry) bool {
+							return slices.Contains(f.Unchecked, test) && f.Compare(d) >= 0 && (d.Seed || !f.Seed)
+						}) {
+							t.Fatalf("round %d (%s): the doubt about %s in %+v is not in %+v", round, step, test, d, found)
+						}
+					}
+				}
+				for _, f := range v.Doubts["m"] {
+					age := f.Compare(v.Mutants["m"])
+					if age > 0 {
+						newer++
+					}
+					if age == 0 || f.Replaced != (age < 0) || slices.ContainsFunc(f.Unchecked, func(test string) bool { return settled(v.FP, f, test) }) {
+						t.Fatalf("round %d (%s): %+v is returned besides %+v", round, step, f, v.Mutants["m"])
+					}
+				}
+			}
+			for _, dir := range dirs {
+				compactNow(t, c.open(dir, "", "8"), fpA)
+				compactNow(t, c.open(dir, "", "7"), fpB)
+			}
+		}
+	}
+	if open < 100 || newer < 10 {
+		t.Errorf("only %d open doubts, and %d that were held back", open, newer)
 	}
 }
 

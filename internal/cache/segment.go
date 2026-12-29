@@ -149,9 +149,9 @@ type FPCandidate struct {
 	FP      string
 	At      int64 // time of the newest segment
 	Mutants map[string]CandidateEntry
-	// Doubts holds, by the keys of Mutants, the doubts of older entries that the one in Mutants has replaced,
-	// but that no entry with the package hash settles (hiddenDoubts). They are Survived with nothing but
-	// ScopeHash and Unchecked, and only speak against other entries (EntriesOf).
+	// Doubts holds, by the keys of Mutants, the doubts of other entries that the one in Mutants has replaced,
+	// or of the seed that it holds back, but that no entry with the package hash settles (hiddenDoubts). They
+	// are Survived with nothing but ScopeHash and Unchecked, and only speak against other entries (EntriesOf).
 	Doubts map[string][]CandidateEntry
 }
 
@@ -211,20 +211,19 @@ func (s *SegmentStore) Current(pkgPath, fp string) *Package {
 			same = append(same, l)
 		}
 	}
-	p := mergePackage(same, fp)
-	if p == nil {
+	if len(same) == 0 {
 		return nil
 	}
+	p := &Package{Mutants: map[string]Entry{}, Warnings: newestOf(same).seg.Warnings}
 	views := candidates(segs)
 	for key, e := range mergeEntries(same) {
-		switch {
-		case !cleanSurvived(e.Entry):
-		case g.covers(e.At, e.Seed):
-			delete(p.Mutants, key)
-		default:
+		if cleanSurvived(e.Entry) {
+			if g.covers(e.At, e.Seed) {
+				continue
+			}
 			e.Unchecked = e.Doubtful(EntriesOf(views, key))
-			p.Mutants[key] = e.Entry
 		}
+		p.Mutants[key] = e.Entry
 	}
 	return p
 }

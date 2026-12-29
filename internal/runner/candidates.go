@@ -7,7 +7,7 @@ import (
 )
 
 // entriesOf returns the previous results of the mutant key, at most one for each package hash, and the doubts
-// that these have replaced but not settled, the newest first (cache.EntriesOf).
+// besides them that are not settled, the newest first (cache.EntriesOf).
 func entriesOf(prev []cache.FPCandidate, key string) []cache.CandidateEntry {
 	return cache.EntriesOf(prev, key)
 }

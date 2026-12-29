@@ -47,6 +47,15 @@ func TestStage2Gap(t *testing.T) {
 			putEntry(t, d.seed, newest-1, fpA, true, survived(fpA))
 			other(t, d.seed, newest, false)
 		}, want: []int{11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}},
+		{name: "in the seed, held back by an older one that is settled", fp: "cc", setup: func(t *testing.T, d dirs) {
+			putEntry(t, d.own, 1, fpB, true, survived(fpB, "T1"))
+			putEntry(t, d.own, 2, fpA, true, survived(fpA))
+			putEntry(t, d.seed, 3, fpB, true, survived(fpB, "T1"))
+			for i := range maxPart {
+				other(t, d.own, newest-i, false)
+			}
+			other(t, d.own, 4, false) // one too many
+		}, want: []int{29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40}},
 		{name: "too large", fp: "cc", maxBytes: 2000, setup: func(t *testing.T, d dirs) {
 			putEntry(t, d.own, 1, fpA, true, survived(fpA))
 			seg := segment{Mutants: map[string]storedEntry{"m": {Entry: survived(fpB, "T1")}}}
@@ -161,6 +170,7 @@ func TestCurrentDoubts(t *testing.T) {
 		{name: "older, with the result in the seed", entries: []saved{doubt, inSeed(clean)}, want: []string{"T1"}},
 		{name: "settled only in the seed", entries: []saved{doubt, inSeed(clean), inSeed(saved{false, "dd", survived("dd")})}, want: []string{"T1"}},
 		{name: "older and settled, with the result in the seed", entries: []saved{doubt, {false, "dd", survived("dd")}, inSeed(clean)}},
+		{name: "newer in the seed, held back by an older one that is settled", entries: []saved{doubt, clean, inSeed(doubt)}, want: []string{"T1"}},
 		{name: "both in the seed", entries: []saved{inSeed(doubt), inSeed(clean)}},
 		{name: "replaced with the current hash, with the result in the seed", entries: []saved{{false, fpA, survived(fpA, "T1")}, {false, fpA, timedOut(fpA)}, inSeed(clean)}, want: []string{"T1"}},
 		{name: "newer, not read", entries: []saved{clean, doubt}, maxBytes: 10, want: []string{gone}},
