@@ -13,13 +13,15 @@ import (
 // Names of the mutators.
 const (
 	AORName  = "AOR"  // replace arithmetic operators
+	LORName  = "LOR"  // replace logical operators
+	NotName  = "NOT"  // delete a !
 	CondName = "COND" // make the condition of an if true or false
 	StmtName = "STMT" // delete a statement
 	ZeroName = "ZERO" // make a return value the zero value
 )
 
 // All holds the names of all supported mutators.
-var All = []string{RORName, AORName, CondName, StmtName, ZeroName}
+var All = []string{RORName, AORName, LORName, NotName, CondName, StmtName, ZeroName}
 
 // Select checks the mutator names given by the user and returns them in the order of All without
 // duplicates. The names are not case-sensitive. It returns an error if there are none or if a name

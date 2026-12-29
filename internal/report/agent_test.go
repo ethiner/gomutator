@@ -165,6 +165,8 @@ func TestIgnoreTarget(t *testing.T) {
 	for _, tt := range []struct{ mutator, original, replacement, want string }{
 		{"ROR", "<", "<=", "ROR:<→<="},
 		{"AOR", "+=", "-=", "AOR:+=→-="},
+		{"LOR", "&&", "||", "LOR:&&→||"},
+		{"NOT", "!", "deleted", "NOT"},
 		{"COND", "condition", "true", "COND:true"},
 		{"STMT", "statement", "deleted", "STMT"},
 		{"ZERO", "x", "0", "ZERO"},

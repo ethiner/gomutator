@@ -22,7 +22,7 @@ The two in `Clamp` are equivalent mutants, which no test can detect. They are ke
 
 ## Expected results for other mutations
 
-Besides the replacements of comparison operators (ROR, 20 mutants), there are the following 14, for a total of 34. There are no statements that statement deletion (STMT) applies to, no conditions of `for`, and no assignment operators (such as `+=`).
+Besides the replacements of comparison operators (ROR, 20 mutants), there are the following 14, for a total of 34. There are no statements that statement deletion (STMT) applies to, no conditions of `for`, no assignment operators (such as `+=`), and no logical operators (LOR) or `!` (NOT).
 
 | Place | Mutation | Expected | Reason |
 |---|---|---|---|

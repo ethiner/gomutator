@@ -199,7 +199,7 @@ func gapHint(r *runner.MutantResult) string {
 // syntax allows (internal/instrument), so that its neighbors are not ignored along with it.
 func ignoreTarget(r *runner.MutantResult) string {
 	switch r.Mutator {
-	case mutators.RORName, mutators.AORName:
+	case mutators.RORName, mutators.AORName, mutators.LORName:
 		return r.Mutator + ":" + r.Original + "→" + r.Replacement
 	case mutators.CondName:
 		return r.Mutator + ":" + r.Replacement

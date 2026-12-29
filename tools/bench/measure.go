@@ -130,7 +130,7 @@ func readVerdicts(b []byte) (map[string]string, error) {
 			// another revision. The others contain only operators.
 			mutation := m.Description
 			switch m.MutatorName {
-			case "STMT", "ZERO": // There is only one kind of replacement.
+			case "NOT", "STMT", "ZERO": // There is only one kind of replacement.
 				mutation = m.MutatorName
 			case "COND":
 				mutation = "COND: " + m.Replacement

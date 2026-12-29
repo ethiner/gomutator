@@ -11,7 +11,12 @@
 //     that are not ordered keep the original comparison and become ((a == b) != _gomutator_on(id)),
 //     so that the types of the operands and the order of evaluation do not change. Where the result
 //     of a comparison of ordered types is used as a named bool type, it becomes (_gomutator_cmp(…)
-//     == true) to turn the result back into an untyped bool
+//     == (0 == 0)) to turn the result back into an untyped bool (the names true and false can be
+//     redeclared)
+//   - Logical operators: the operator stays, so that the right operand is still evaluated only if the
+//     left one does not decide the result, and the operands and the result are wrapped in helpers
+//     that invert them if the mutant is active: !(!a && !b) is a || b
+//   - !: the operand is wrapped in a helper that inverts it if the mutant is active
 //   - Assignment operators (x += y): a call to a helper that takes the address of the left-hand
 //     side (which is evaluated only once)
 //   - Statements (statement deletion): wrapped as if _gomutator_on(id) {} else { original statement

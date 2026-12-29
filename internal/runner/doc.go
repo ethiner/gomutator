@@ -69,9 +69,9 @@
 //   - The build fails with the mutant embedded: CompileError (not run, and not part of the score)
 //
 // If the switch build fails, the offending mutation site (Site; a comparison, arithmetic, a
-// condition, a statement, or a return) is identified from the position of the error and excluded,
-// and the build is tried again. If the position does not identify it, it is searched for by
-// bisection (build.go).
+// logical expression, a !, a condition, a statement, or a return) is identified from the position of
+// the error and excluded, and the build is tried again. If the position does not identify it, it is
+// searched for by bisection (build.go).
 //
 // The timeout limit is decided for each launch of a test binary from the tests it runs. For a
 // launch with a single test, it is 3 times the longer of the time of the test in the coverage

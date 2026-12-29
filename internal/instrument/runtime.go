@@ -20,6 +20,17 @@ import (
 //   - _gomutator_cond(id, c): returns true if id is active, false if id+1 is active, and c
 //     otherwise (COND). It is generic over ~bool so that it also works for conditions of a named
 //     bool type.
+//   - _gomutator_flip(id, v): returns !v if id is active, and v otherwise. It wraps the operands of
+//     logical operators and records nothing.
+//   - _gomutator_logic(id, same, v): the same for the result v of a logical expression (LOR). same
+//     is the result for which the replacement gives the same: true for a && b, which is only true if
+//     both operands are, and false for a || b. For any other result, the mutant is infected. That
+//     includes the results that a decided alone, for which only the mutant evaluates b.
+//   - _gomutator_not(id, v): the same as _gomutator_flip, but the mutant is infected whenever this is
+//     reached. It wraps the operand of ! (NOT), where the result always differs, and the left operand
+//     a of a logical operator if evaluating b can have side effects, panic, or not return
+//     (mutators.Skippable). Only one of the original and the mutant evaluates b, so they differ even
+//     if the results are the same.
 //   - _gomutator_on(id): reports whether id is active. Statement deletion (STMT) wraps the
 //     statement as if _gomutator_on(id) {} else { original statement }. Swapping == and != on types
 //     that are not ordered (ROR) uses the form ((a == b) != _gomutator_on(id)), which inverts the
@@ -167,6 +178,27 @@ func %[19]s[B ~bool](id int, c B) B {
 	return c
 }
 
+func %[24]s[B ~bool](id int, v B) B {
+	if %[2]s == id {
+		return !v
+	}
+	return v
+}
+
+func %[25]s[B ~bool](id int, same, v B) B {
+	if _gomutator_recOn && v != same {
+		_gomutator_infect(id)
+	}
+	return %[24]s(id, v)
+}
+
+func %[26]s[B ~bool](id int, v B) B {
+	if _gomutator_recOn {
+		_gomutator_infect(id)
+	}
+	return %[24]s(id, v)
+}
+
 func %[20]s(id int) bool {
 	if _gomutator_recOn {
 		_gomutator_infect(id)
@@ -195,7 +227,8 @@ func %[23]s[T %[12]s](id, op int, p *T, v T) {
 `, pkgName, identActive, identOrdered, identCmp, identTable, EnvActive,
 		len(mutators.Comparisons), len(mutators.Comparisons)-1, table.String(), cases.String(),
 		identInt, identFloat, identAOR, aor.String(), identIArith, arithCases(true), identFArith, arithCases(false),
-		identCond, identOn, identZero, identIAssign, identFAssign)
+		identCond, identOn, identZero, identIAssign, identFAssign,
+		identFlip, identLogic, identNot)
 	// _gomutator_iop returns two values: the result and whether it panicked.
 	iopCases := strings.ReplaceAll(arithCases(true), " b\n", " b, false\n")
 	src = fmt.Appendf(src, recordSource, EnvRecord, first, n, cases.String(), identTable, len(mutators.Comparisons)-1,

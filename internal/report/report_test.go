@@ -680,7 +680,7 @@ func TestTextDryRun(t *testing.T) {
 	for _, want := range []string{
 		"Pending      a.go:1:2 STMT statement → deleted\n",
 		"Pending      b/b.go:3:2 STMT statement → deleted\n",
-		"dry-run: mutants to evaluate: 3 (ROR 1, AOR 0, COND 0, STMT 2, ZERO 0). Nothing was built or tested\n",
+		"dry-run: mutants to evaluate: 3 (ROR 1, AOR 0, LOR 0, NOT 0, COND 0, STMT 2, ZERO 0). Nothing was built or tested\n",
 		"  example.com/a: 2\n  example.com/b: 1\n",
 	} {
 		if !strings.Contains(out, want) {
@@ -773,7 +773,7 @@ func TestTextIgnored(t *testing.T) {
 	rep.DryRun = true
 	rep.Results[0].Status, rep.Results[0].Tests = runner.Pending, nil
 	Text(&buf, "dir", rep)
-	if want := "dry-run: mutants to evaluate: 1 (ROR 0, AOR 0, COND 0, STMT 1, ZERO 0); also ignored: 1 (directives 1). Nothing was built or tested\n"; !strings.Contains(buf.String(), want) {
+	if want := "dry-run: mutants to evaluate: 1 (ROR 0, AOR 0, LOR 0, NOT 0, COND 0, STMT 1, ZERO 0); also ignored: 1 (directives 1). Nothing was built or tested\n"; !strings.Contains(buf.String(), want) {
 		t.Errorf("output does not contain %q:\n%s", want, buf.String())
 	}
 }

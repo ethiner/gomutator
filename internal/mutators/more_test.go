@@ -17,7 +17,8 @@ func check(t *testing.T, src string) (*ast.File, *types.Info) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{}}
 	if _, err := (&types.Config{Importer: importer.Default()}).Check("p", fset, []*ast.File{f}, info); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +174,7 @@ func g() {
 }
 
 func TestAll(t *testing.T) {
-	if want := []string{"ROR", "AOR", "COND", "STMT", "ZERO"}; !slices.Equal(All, want) {
+	if want := []string{"ROR", "AOR", "LOR", "NOT", "COND", "STMT", "ZERO"}; !slices.Equal(All, want) {
 		t.Errorf("All = %q, want %q", All, want)
 	}
 	for _, op := range Arith {

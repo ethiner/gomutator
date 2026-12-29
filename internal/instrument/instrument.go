@@ -53,11 +53,22 @@ const (
 	identZero    = "_gomutator_zero"
 	identIAssign = "_gomutator_iassign"
 	identFAssign = "_gomutator_fassign"
+	identFlip    = "_gomutator_flip"
+	identLogic   = "_gomutator_logic"
+	identNot     = "_gomutator_not"
 	identSeq     = "_gomutator_seq"
+)
+
+// srcTrue and srcFalse are the constants true and false in the embedded code. The names true and
+// false are not keywords, so the target code can declare something else with them.
+const (
+	srcTrue  = "(0 == 0)"
+	srcFalse = "(0 != 0)"
 )
 
 var runtimeIdents = []string{identActive, identOrdered, identCmp, identTable, identInt, identFloat,
 	identAOR, identIArith, identFArith, identCond, identOn, identZero, identIAssign, identFAssign,
+	identFlip, identLogic, identNot,
 	// Identifiers of the record mode (RuntimeSource), and import aliases
 	"_gomutator_recPath", "_gomutator_recOn", "_gomutator_recSeen", "_gomutator_recMu", "_gomutator_recFile",
 	"_gomutator_infect", "_gomutator_recFail", "_gomutator_recDone", "_gomutator_cmpop", "_gomutator_recCmp", "_gomutator_iop",
@@ -87,9 +98,9 @@ type Mutant struct {
 	// return). It is used in reports.
 	End token.Position
 	// StartLine and EndLine are the range of lines occupied by the mutation site (used by --since
-	// to check for overlap): the whole binary expression for comparisons and arithmetic, the
-	// assignment statement for assignment operators, the condition for COND, the statement for
-	// STMT, and the return statement for ZERO.
+	// to check for overlap): the whole expression for comparisons, arithmetic, logical operators,
+	// and !, the assignment statement for assignment operators, the condition for COND, the
+	// statement for STMT, and the return statement for ZERO.
 	StartLine, EndLine int
 	Mutator            string
 	Original           string
@@ -113,16 +124,16 @@ type Package struct {
 	Info      *types.Info
 }
 
-// Site is one place where mutants are embedded (a comparison, an arithmetic expression, the
-// condition of an if, a statement, or a return). Whether it compiles does not depend on the
-// replacement, so this is the unit in which mutants are excluded.
+// Site is one place where mutants are embedded (a comparison, an arithmetic or logical
+// expression, a !, the condition of an if, a statement, or a return). Whether it compiles does not
+// depend on the replacement, so this is the unit in which mutants are excluded.
 type Site struct {
 	ID      int // ID of the first mutant of this site
 	PkgPath string
 	File    string // absolute path of the original file
 	Mutants []Mutant
 
-	wraps []wrap // ranges to wrap; more than one if a return has several results
+	wraps []wrap // ranges to wrap; more than one for a logical operator and a return with several results
 	// skipCall is the callee of a call statement (STMT) that Options.SkipCall leaves out
 	// (mutators.CallName; empty if it is not left out).
 	skipCall string
@@ -138,16 +149,19 @@ type wrap struct {
 	opOff, opEnd int
 	// rank is the order, from the outside, among wraps of the same range (smaller is further out).
 	// It is needed because a return value and a comparison can wrap the same range, as in return a
-	// < b.
+	// < b, and so can the left operand of an operator and the expression that it consists of, as in
+	// a && b && c.
 	rank int
 }
 
 // Order, from the outside, when wrapping the same range.
 const (
-	rankStmt  = iota // statement deletion
-	rankOuter        // return results and conditions of if
-	rankArith        // arithmetic
-	rankCmp          // comparison
+	rankStmt    = iota // statement deletion
+	rankOuter          // return results and conditions of if
+	rankOperand        // operands of logical operators and of !
+	rankLogic          // logical expressions
+	rankArith          // arithmetic
+	rankCmp            // comparison
 )
 
 // rankRange is the order for wrapping the expression of a map range (it never has the same range as
@@ -719,6 +733,9 @@ func planScope(p *Package, tf *token.File, src []byte, sc identity.Scope, nextID
 			pl.zero(n)
 		case *ast.BinaryExpr:
 			pl.binary(n)
+			pl.logic(n)
+		case *ast.UnaryExpr:
+			pl.not(n)
 		}
 		return true
 	})
@@ -763,8 +780,8 @@ func opEndPos(pos token.Pos, op token.Token) token.Pos { return pos + token.Pos(
 // binary examines comparisons (ROR) and arithmetic expressions (AOR). A comparison of ordered types
 // is wrapped as _gomutator_cmp(id, op, a , b), and any other == or != becomes ((a == b) !=
 // _gomutator_on(id)). Where the result of a comparison of ordered types is used as a named bool
-// type, it becomes (_gomutator_cmp(id, op, a , b) == true) to turn the result back into an untyped
-// bool.
+// type, it becomes (_gomutator_cmp(id, op, a , b) == (0 == 0)) to turn the result back into an
+// untyped bool (srcTrue).
 func (pl *planner) binary(e *ast.BinaryExpr) {
 	start, end := pl.off(e.X.Pos()), pl.off(e.Y.End())
 	opOff := pl.off(e.OpPos)
@@ -792,7 +809,7 @@ func (pl *planner) binary(e *ast.BinaryExpr) {
 				// the helper, which returns bool, with true to turn it back into an untyped bool
 				// (the result of a comparison is an untyped bool).
 				w.open = "(" + w.open
-				w.close = ") == true)"
+				w.close = ") == " + srcTrue + ")"
 			}
 			s := pl.add(e, e.OpPos, opEndPos(e.OpPos, e.Op), e.X.Pos(), e.Y.End(), mutators.RORName, pairs, []wrap{w})
 			if kind == mutators.ROROrdered {
@@ -840,6 +857,66 @@ func (pl *planner) assign(s *ast.AssignStmt) {
 		start: pl.off(s.Pos()), end: pl.off(s.End()), hasOp: true, opOff: opOff, opEnd: opOff + len(s.Tok.String()), rank: rankArith,
 		open: fmt.Sprintf("%s(%d, %d, &", helper, id, mutators.ArithIndex(op)), close: ")",
 	}})
+}
+
+// logic examines the logical operators that can be replaced (LOR). It turns a && b into
+//
+//	_gomutator_logic(id, (0 == 0), _gomutator_flip(id, a) && _gomutator_flip(id, b))
+//
+// and a || b into the same with (0 != 0), which is false, and ||. The operator stays in the source,
+// so b is evaluated only if a does not decide the result. If the mutant is active, both operands and
+// the result are inverted. That is the replacement by De Morgan's laws, also in which operands are
+// evaluated: !(!a && !b) is a || b, and it skips b if a is true.
+//
+// So for any a, only one of the original and the mutant evaluates b. If that can make a difference
+// apart from the result (it is not mutators.Skippable), a is wrapped in _gomutator_not instead of
+// _gomutator_flip. It does the same, but the mutant is infected as soon as a has been evaluated,
+// before b can panic or end the test.
+func (pl *planner) logic(e *ast.BinaryExpr) {
+	if !pl.opts.use(mutators.LORName) {
+		return
+	}
+	m, ok := mutators.LOR(e, pl.p.Info)
+	if !ok {
+		return
+	}
+	id := *pl.nextID
+	same := srcFalse
+	if e.Op == token.LAND {
+		same = srcTrue
+	}
+	left := identFlip
+	if !mutators.Skippable(e.Y, pl.p.Info) {
+		left = identNot
+	}
+	pl.add(e, e.OpPos, opEndPos(e.OpPos, e.Op), e.X.Pos(), e.Y.End(), mutators.LORName, [][2]string{{m.Original.String(), m.Replacement.String()}}, []wrap{
+		pl.boolWrap(e, rankLogic, fmt.Sprintf("%s(%d, %s, ", identLogic, id, same)),
+		pl.boolWrap(e.X, rankOperand, fmt.Sprintf("%s(%d, ", left, id)),
+		pl.boolWrap(e.Y, rankOperand, fmt.Sprintf("%s(%d, ", identFlip, id)),
+	})
+}
+
+// not examines the places where a ! can be deleted (NOT). It turns !x into !_gomutator_not(id, x),
+// which inverts x if the mutant is active.
+func (pl *planner) not(e *ast.UnaryExpr) {
+	if !pl.opts.use(mutators.NotName) || !mutators.NotTarget(e, pl.p.Info) {
+		return
+	}
+	pl.add(e, e.OpPos, opEndPos(e.OpPos, e.Op), e.Pos(), e.End(), mutators.NotName, [][2]string{{e.Op.String(), "deleted"}}, []wrap{
+		pl.boolWrap(e.X, rankOperand, fmt.Sprintf("%s(%d, ", identNot, *pl.nextID)),
+	})
+}
+
+// boolWrap returns the wrap of the boolean expression e in the call that starts with open, of a
+// helper that returns the type of its argument. If e is an untyped bool, the result, which is a
+// bool, is compared with true to turn it back into one, because e may be used as a named bool type
+// (mutators.UntypedBool).
+func (pl *planner) boolWrap(e ast.Expr, rank int, open string) wrap {
+	w := wrap{start: pl.off(e.Pos()), end: pl.off(e.End()), rank: rank, open: open, close: ")"}
+	if mutators.UntypedBool(e, pl.p.Info) {
+		w.open, w.close = "("+open, ") == "+srcTrue+")"
+	}
+	return w
 }
 
 // cond examines the places where the condition of an if or for can be made true and false (COND).

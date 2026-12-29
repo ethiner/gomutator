@@ -23,14 +23,14 @@ import (
 // A target is one of: the name of a mutator (such as ROR); "name:replacement", which selects a
 // single replacement (such as ROR:<= or COND:true); "name:original→replacement", which selects the
 // original and the replacement (such as AOR:-→+; -> can be written instead of →); or
-// "name:original→*", which selects all replacements of an original (such as ROR:==→*; only for ROR,
-// because * in AOR is the replacement by multiplication). The replacement is what appears to the
+// "name:original→*", which selects all replacements of an original (such as ROR:==→*; not for AOR,
+// because * there is the replacement by multiplication). The replacement is what appears to the
 // right of → on the result line (AOR:- ignores + → -, not - → +). Replacements can be selected for
 // ROR (< <= > >= == !=) and COND (true false), which create several mutants at one site, and for
-// AOR (+ - * / += -= *= /=), which can have several sites on one line. This is because usually only
-// one of the replacements is an equivalent mutation, and the others should not be ignored along
-// with it. The original can be selected for ROR and AOR (both / and % become * in AOR, so selecting
-// only % is written AOR:%→*).
+// AOR (+ - * / += -= *= /=) and LOR (&& ||), which can have several sites on one line. This is
+// because usually only one of the replacements is an equivalent mutation, and the others should not
+// be ignored along with it. The original can be selected for ROR, AOR, and LOR (both / and % become
+// * in AOR, so selecting only % is written AOR:%→*).
 //
 // Where an ignore directive is placed decides its range.
 //   - At the end of a line (code comes before it on the same line): that line, and STMT mutants
@@ -58,6 +58,7 @@ const (
 var replacements = map[string][]string{
 	mutators.RORName:  {"<", "<=", ">", ">=", "==", "!="},
 	mutators.AORName:  {"+", "-", "*", "/", "+=", "-=", "*=", "/="},
+	mutators.LORName:  {"&&", "||"},
 	mutators.CondName: {"true", "false"},
 }
 
@@ -94,6 +95,10 @@ var pairs = func() map[string][][2]string {
 	for _, o := range mutators.Arith {
 		r, _ := mutators.AORReplacement(o)
 		out[mutators.AORName] = append(out[mutators.AORName], [2]string{o.String() + "=", r.String() + "="})
+	}
+	for _, o := range mutators.Logical {
+		r, _ := mutators.LORReplacement(o)
+		out[mutators.LORName] = append(out[mutators.LORName], [2]string{o.String(), r.String()})
 	}
 	return out
 }()
@@ -361,7 +366,7 @@ func parseTarget(item string) (target, string) {
 	return t, ""
 }
 
-// ambiguousTargets reports the ROR and AOR targets selected only by replacement (such as AOR:-)
+// ambiguousTargets reports the ROR, AOR, and LOR targets selected only by replacement (such as AOR:-)
 // whose range still contains, without ignoring it, a mutant whose original is that replacement (- →
 // +) (a replacement is what is to the right of → in the results, so AOR:- ignores + → - and not - →
 // +, and it is easy to write it meaning to ignore the original -). It returns the directives it
@@ -374,7 +379,7 @@ func parseTarget(item string) (target, string) {
 //   - Cases where the remaining mutants are ignored by other directives ("not ignored" would be
 //     untrue).
 //
-// The suggestion for selecting by original is AOR:-→+ for AOR, which has one replacement per
+// The suggestion for selecting by original is AOR:-→+ for AOR and LOR, which have one replacement per
 // original, and ROR:==→* (all of that original) for ROR, which has five. If something matched by
 // replacement, the notice also shows how to write the directive (with the original) so that the
 // notice goes away when the replacement was indeed what was meant.

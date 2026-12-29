@@ -136,9 +136,13 @@ All operators are enabled by default; select a subset with `--mutators` (e.g. `-
 |---|---|---|
 | `ROR` | Replaces comparison operators (`<`, `<=`, `>`, `>=`, `==`, `!=`) on ordered types; swaps `==` and `!=` on unordered types (pointers, interfaces, structs, etc.) | `age >= 18` → `age > 18` |
 | `AOR` | Replaces numeric arithmetic (`+`, `-`, `*`, `/`, `%`) and addressable compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`) operators (`+ ↔ -`, `* → /`, `/ → *`, `% → *`) | `total - disc` → `total + disc` |
+| `LOR` | Swaps the logical operators `&&` and `\|\|`. The right operand is still evaluated only if the left one does not decide the result, with and without the mutation | `p != nil && p.ok` → `p != nil \|\| p.ok` |
+| `NOT` | Deletes a `!` | `!found` → `found` |
 | `COND` | Forces `if` and `for` conditions to `true` or `false` | `if x < lo` → `if true` |
 | `STMT` | Deletes call statements (except `panic`), non-`:=` assignments, and `++`/`--` statements | `metrics.Inc("k")` → *(removed)* |
 | `ZERO` | Replaces non-zero `return` expressions with their type's zero value | `return lo` → `return 0` |
+
+The operands of an operator stay what they are: replacing the first `&&` of `a && b && c` gives `(a || b) && c`.
 
 ## CLI Options
 
@@ -148,7 +152,7 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 |---|---|---|
 | `--since <ref>` | *(none)* | Evaluate only mutants overlapping changes from `git merge-base <ref> HEAD` to the working tree (including uncommitted changes and untracked files) |
 | `--only <keys>` | *(none)* | Evaluate only the mutants with these keys: the `id` fields of `--format json` or `agent`, comma-separated (repeatable). A key that no mutant has is an error. See [Re-checking Single Mutants](#re-checking-single-mutants---only) |
-| `--mutators <list>` | all | Comma-separated mutators to run (`ROR,AOR,COND,STMT,ZERO`), case-insensitive |
+| `--mutators <list>` | all | Comma-separated mutators to run (`ROR,AOR,LOR,NOT,COND,STMT,ZERO`), case-insensitive |
 | `--format <fmt>` | `text` | Output format: `text`, `json` ([mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements) schema v2), `github` (GitHub Actions annotations), or `agent` (compact JSON for coding agents; see [Coding Agents](#coding-agents---format-agent--init-skill)) |
 | `--output <path>` | stdout | Write results to a file in UTF-8 (avoids PowerShell 5.1 UTF-16 redirection) |
 | `--min-score <n>` | `0` | Exit with code `2` if score (`0`–`100`) is below `<n>`. Does not fail when `0` or when no scorable mutants exist |
@@ -270,7 +274,7 @@ func mustConfig() Config { ... }
 ```
 
 - **Syntax:** `//gomutator:ignore <target,…|all> <reason>` (no space after `//`; reason is required) or `//gomutator:file-ignore <target,…|all> <reason>` anywhere in a file.
-- **Fine-grained targeting:** Narrow by replacement (`ROR:<=`, `COND:true`, `AOR:-`) or `original→replacement` (`AOR:%→*`, `AOR:-→+`, `ROR:==→*`; `->` works too). The single-operator form matches the right-hand side of `→`; if a directive like `AOR:-` sits on a scope containing an unignored `- → +` mutant, `gomutator` prints a warning so you can disambiguate with `AOR:+→-` or `AOR:-→+`.
+- **Fine-grained targeting:** Narrow by replacement (`ROR:<=`, `COND:true`, `AOR:-`, `LOR:&&`) or `original→replacement` (`AOR:%→*`, `AOR:-→+`, `LOR:&&→||`, `ROR:==→*`; `->` works too). The single-operator form matches the right-hand side of `→`; if a directive like `AOR:-` sits on a scope containing an unignored `- → +` mutant, `gomutator` prints a warning so you can disambiguate with `AOR:+→-` or `AOR:-→+`.
 - **Scope rules:**
   - *End of line:* Mutants on that line, plus `STMT` mutants of statements starting or ending on that line.
   - *Own line:* The following line (after any consecutive comments) and the full statement starting there—stopping before the body of `if`/`for`/`switch`/`select`/`case` and excluding function-literal bodies.
@@ -418,7 +422,7 @@ Commit changes before benchmarking (both revisions are built from Git commits). 
 |---|---|
 | `action.yml` | GitHub Action |
 | `cmd/gomutator` | CLI argument parsing, progress display, exit handling, and `init-skill` |
-| `internal/mutators` | Pure AST/type-checked mutation generators (`ROR`, `AOR`, `COND`, `STMT`, `ZERO`) and `--skip-calls` matching |
+| `internal/mutators` | Pure AST/type-checked mutation generators (`ROR`, `AOR`, `LOR`, `NOT`, `COND`, `STMT`, `ZERO`) and `--skip-calls` matching |
 | `internal/instrument` | Mutant-switching source rewriting, `-overlay` generation, inline directives, and static equivalence detection |
 | `internal/identity` | Position-independent `MutantKey` and per-function AST `ScopeHash` |
 | `internal/coverage` | Per-test coverage measurement |

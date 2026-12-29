@@ -132,6 +132,7 @@ func TestReadVerdicts(t *testing.T) {
 		"a/a.go:7:5 COND: true": "Killed",
 		"a/a.go:8:5 ZERO":       "NoCoverage",
 		"a/a.go:9:5 STMT":       "Survived",
+		"a/a.go:10:5 NOT":       "Killed",
 		"a/a.go:9:5 STMT (2)":   "Timeout",
 	}
 	// The words that a revision uses must not matter.
@@ -143,6 +144,7 @@ func TestReadVerdicts(t *testing.T) {
 			mutant("8", "ZERO", "return", words[3], "NoCoverage"),
 			mutant("9", "STMT", words[1], words[2], "Survived"),
 			mutant("9", "STMT", words[1], words[2], "Timeout"),
+			mutant("10", "NOT", "!", words[2], "Killed"),
 		}, ",") + `]}}}`))
 		if err != nil {
 			t.Fatal(err)

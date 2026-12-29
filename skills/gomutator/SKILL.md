@@ -34,7 +34,7 @@ A run over a whole module can take many minutes. Prefer `--since` or a few packa
 | `--cross-package` | Also run them for mutants that survive their own package's tests (slower) |
 | `--min-score <n>` | Exit with 2 if the score (0 to 100) is below `<n>` |
 | `--fail-on-survived` | Exit with 2 if any mutant is undetected |
-| `--mutators <list>` | Only some of `ROR` (comparisons), `AOR` (arithmetic), `COND` (conditions), `STMT` (deleted statements), `ZERO` (zero return values) |
+| `--mutators <list>` | Only some of `ROR` (comparisons), `AOR` (arithmetic), `LOR` (`&&` and `\|\|`), `NOT` (deleted `!`), `COND` (conditions), `STMT` (deleted statements), `ZERO` (zero return values) |
 | `--exclude-files <globs>` | Leave files out, for example `'*_gen.go,internal/legacy/'` |
 
 `gomutator help` describes all flags.
@@ -78,7 +78,7 @@ metrics.Inc("clamp")
 ```
 
 - Form: `//gomutator:ignore <target,...|all> <reason>`, without a space after `//`.
-- A target is a mutator (`STMT`), one replacement (`COND:true`), or an original and its replacement (`ROR:<→<=`, `AOR:-→+`). Use the narrowest one, so that other mutants stay active. The `hint` of a gap has it ready to copy.
+- A target is a mutator (`STMT`), one replacement (`COND:true`), or an original and its replacement (`ROR:<→<=`, `AOR:-→+`, `LOR:&&→||`). Use the narrowest one, so that other mutants stay active. The `hint` of a gap has it ready to copy.
 - At the end of a line it covers that line, on a line of its own the next statement, and in the doc comment of a function the whole function. `//gomutator:file-ignore` covers the file.
 - Mutants of kind `equivalent` still lower the score until they are ignored.
 

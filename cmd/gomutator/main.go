@@ -131,8 +131,9 @@ Flags for run:
                        an error if none is left
   --mutators <name,…>  comma-separated mutators to use (default: all), case-insensitive
                        ROR (comparison operators; for pointers, interfaces and the like, == and != are only swapped),
-                       AOR (arithmetic and assignment operators), COND (conditions of if and for),
-                       STMT (statement deletion), ZERO (zero return values).
+                       AOR (arithmetic and assignment operators), LOR (logical operators: && and || are swapped),
+                       NOT (deletion of !), COND (conditions of if and for), STMT (statement deletion),
+                       ZERO (zero return values).
                        Some ROR mutants give the same result as the original in every run, such as
                        len(s) > 0 → len(s) != 0. They are not run and are reported as Survived (equivalent, not run)
   --format <format>    output format (default: text)
@@ -195,7 +196,7 @@ Source directives that ignore mutants (ignored mutants are not evaluated; they a
                        and the bodies of function literals are excluded.
                        Separate mutators with commas, as in ROR,STMT. A single replacement (the right-hand side of → in
                        the results) can be selected, as in ROR:<= or COND:true, and the original too, as in AOR:-→+
-                       (ROR and AOR; ROR:==→* selects every replacement of ==)
+                       (ROR, AOR and LOR; ROR:==→* selects every replacement of ==)
   //gomutator:file-ignore <mutator,…|all> <reason>
                        ignores the mutants of the whole file
 

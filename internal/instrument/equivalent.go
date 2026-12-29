@@ -12,6 +12,10 @@ import (
 // This file finds the mutants of comparisons (ROR) that give the same result as the original in
 // every run of the program (Mutant.Equivalent), because the operands can never be in a relation for
 // which the two operators differ. No test can detect such a mutant, so the runner does not run it.
+//
+// There is no such case for the other mutators. In particular, a constant operand does not make the
+// mutant of a logical operator (LOR) equivalent: true && x is x, but true || x is true. Deleting a !
+// (NOT) always changes the value, also in !!x.
 
 // Relations between the two operands of a comparison of an ordered type, as bits: less, equal,
 // greater, and unordered (one of them is a NaN).

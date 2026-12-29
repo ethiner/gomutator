@@ -143,7 +143,7 @@ func runNamedBool(t *testing.T, cfg Config) (*Report, map[string]MutantResult) {
 }
 
 // TestRunNamedBoolDefault checks that comparisons whose result is used as a named bool type (a < b
-// in F and a == b in K) are also wrapped in (_gomutator_cmp(...) == true) and evaluated with 5
+// in F and a == b in K) are also wrapped in (_gomutator_cmp(...) == (0 == 0)) and evaluated with 5
 // mutants each, with no CompileError and a single build (before that, the 10 mutants of these 2
 // sites were CompileError).
 func TestRunNamedBoolDefault(t *testing.T) {

@@ -10,6 +10,8 @@
 //   - ROR: replaces comparison operators (< <= > >= == !=). == and != on types that are not ordered
 //     are only swapped
 //   - AOR: replaces arithmetic operators (+ - * / %) and assignment operators (+= -= *= /= %=)
+//   - LOR: swaps the logical operators && and ||
+//   - NOT: deletes a ! (!x becomes x)
 //   - COND: makes the condition of an if or for true or false
 //   - STMT: deletes a statement
 //   - ZERO: makes the result of a return the zero value

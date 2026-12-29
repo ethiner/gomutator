@@ -31,7 +31,7 @@ inputs:
     description: 'Also use the tests of other packages: "uncovered" or "all". Empty is off.'
     default: ''
   mutators:
-    description: Comma-separated mutators (ROR,AOR,COND,STMT,ZERO). Empty is all.
+    description: Comma-separated mutators (ROR,AOR,LOR,NOT,COND,STMT,ZERO). Empty is all.
     default: ''
   exclude-files:
     description: Comma-separated glob patterns of files to leave out.

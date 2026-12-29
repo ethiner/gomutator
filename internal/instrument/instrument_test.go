@@ -26,7 +26,8 @@ func checkPkg(t *testing.T, dir, src string) *Package {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{}}
 	tp, err := (&types.Config{Importer: importer.ForCompiler(fset, "source", nil)}).Check("example.com/p", fset, []*ast.File{f}, info)
 	if err != nil {
 		t.Fatal(err)
@@ -310,7 +311,7 @@ func TestNewOldGoVersion(t *testing.T) {
 }
 
 // TestNamedBoolResult checks that a comparison of an ordered type whose result is used as a named
-// bool type keeps its 5 mutants and is wrapped as (_gomutator_cmp(…) == true), which turns the
+// bool type keeps its 5 mutants and is wrapped as (_gomutator_cmp(…) == (0 == 0)), which turns the
 // result back into an untyped bool. A comparison whose result is a bool (G) is still wrapped in
 // _gomutator_cmp alone.
 func TestNamedBoolResult(t *testing.T) {
@@ -345,10 +346,10 @@ func J(a, b float64) bool { return bool(MyBool(a >= b)) }
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"return (_gomutator_cmp(0, 0, a , b) == true) }",
+		"return (_gomutator_cmp(0, 0, a , b) == (0 == 0)) }",
 		"return _gomutator_cmp(5, 2, a , b) }",
-		"return (_gomutator_cmp(10, 4, a , b) == true) }",
-		"return bool(MyBool((_gomutator_cmp(15, 3, a , b) == true))) }",
+		"return (_gomutator_cmp(10, 4, a , b) == (0 == 0)) }",
+		"return bool(MyBool((_gomutator_cmp(15, 3, a , b) == (0 == 0)))) }",
 	} {
 		if !strings.Contains(string(got), want) {
 			t.Errorf("the transformed source does not contain %q:\n%s", want, got)
