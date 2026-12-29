@@ -926,7 +926,9 @@ func TestSegmentHelperProcess(t *testing.T) {
 			}
 			s.Reused("p", fp)
 		}
-		if p := s.Previous("p", fpA); p == nil || p.Mutants["contended"].Fingerprint != fpA {
+		// The others may have saved more in the meantime than stage 2 reads. Then nothing older is there.
+		p := s.Previous("p", fpA)
+		if p == nil || p.Mutants["contended"].Fingerprint != fpA && (p.Mutants["contended"].Status != "" || s.gaps["p"] == gap{}) {
 			t.Errorf("%s: Previous is %+v", key, p)
 		}
 	}
