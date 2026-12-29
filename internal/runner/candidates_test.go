@@ -454,6 +454,104 @@ func TestRunCandidatesDoubts(t *testing.T) {
 	}
 }
 
+// TestRunStage1Doubts checks that a run whose package hash has results for all mutants does not simply reuse them
+// if there is a doubt about one of them in results with another hash: it evaluates that mutant only, and the next
+// run reuses everything again without building anything. If the results are from the seed, this also goes for an
+// older doubt in the store's own directory. If a run with a third hash has settled the doubt, nothing is run.
+func TestRunStage1Doubts(t *testing.T) {
+	parallelRun(t)
+	const name = "F >→>="
+	for _, tt := range []struct {
+		name            string
+		seeded, settled bool
+	}{{name: "own directory"}, {name: "seed", seeded: true}, {name: "settled", settled: true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newFakeEnv(t, candModule, candWorld())
+			c.f.test(candPkg, "TestF").weak = true
+			c.f.test(candPkg, "TestG").weak = true
+			version := 0
+			edit := func(to int) {
+				c.edit("a.go", fmt.Sprintf("return %d }", version), fmt.Sprintf("return %d }", to))
+				version = to
+			}
+			// run makes a run that saves a doubt about TestF with the mutant whose key is doubt, if not empty.
+			var calls *spyStore
+			run := func(cfg Config, doubt string) (*Report, map[string]MutantResult) {
+				t.Helper()
+				calls = spy(&cfg)
+				wrap := cfg.wrapStore
+				cfg.wrapStore = func(st cache.Store) cache.Store {
+					st = wrap(st)
+					calls.before = func(updates []cache.Update) {
+						for _, u := range updates {
+							if e, ok := u.Entries[doubt]; ok {
+								e.Unchecked = []string{"TestF"}
+								u.Entries[doubt] = e
+							}
+						}
+					}
+					return st
+				}
+				c.f.takeRuns()
+				return c.runConfig(cfg)
+			}
+			all := func(step string, rep *Report, got map[string]MutantResult) {
+				t.Helper()
+				expectReused(t, step, got, 5, 5)
+				if rep.Builds != 0 || rep.TestRuns != 0 {
+					t.Errorf("%s: %d builds and %d launches, want none", step, rep.Builds, rep.TestRuns)
+				}
+				calls.expectCalls(t, step, "current cand", "reused cand", "save")
+			}
+			cfg := c.config()
+			first := cfg
+			if tt.seeded {
+				first.CacheDir = t.TempDir()
+			}
+			_, got := run(first, "")
+			key := byName(got)[name].Key
+			if r := byName(got)[name]; r.Status != Survived {
+				t.Fatalf("first run: %s: %s, want Survived", name, r.Status)
+			}
+			rep, got := run(first, "")
+			all("no change", rep, got)
+
+			edit(1)
+			run(cfg, key)
+			if tt.seeded {
+				// Make the first run once more, so that it is the newest.
+				edit(0)
+				first.NoReuse = true
+				run(first, "")
+				cfg.CacheSeedDir = first.CacheDir
+			}
+			if tt.settled {
+				edit(2)
+				run(cfg, "")
+			}
+			edit(0)
+			rep, got = run(cfg, "")
+			if tt.settled {
+				all("doubt settled by another state", rep, got)
+				return
+			}
+			expectReused(t, "doubt", got, 4, 5)
+			if r := byName(got)[name]; r.Reused || r.Status != Survived {
+				t.Errorf("doubt: %s: %s, reused %v", name, r.Status, r.Reused)
+			}
+			if runs := c.f.takeRuns(); len(runs) == 0 || slices.ContainsFunc(runs, func(r string) bool { return !strings.HasSuffix(r, ">→>=") }) {
+				t.Errorf("doubt: mutants run %q, want only %s", runs, name)
+			}
+			calls.expectCalls(t, "doubt", "current cand", "candidates cand", "save cand:10", "save")
+			rep, got = run(cfg, "")
+			all("doubt settled", rep, got)
+			edit(1)
+			_, got = run(cfg, "")
+			expectReused(t, "state with the doubt", got, 5, 5)
+		})
+	}
+}
+
 // doubtStore notes the open doubts (openDoubts) about each mutant that a run finds in the store. With
 // addDoubt, it saves a doubt about TestF for every mutant that survived it.
 type doubtStore struct {

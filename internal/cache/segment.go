@@ -61,7 +61,7 @@ type SegmentStore struct {
 	now               func() time.Time
 	writer            string // 8 hexadecimal digits
 	last              int64  // time of the last segment written
-	maxBytes          int64  // see chooseStage2
+	maxBytes          int64  // see chooseStage1 and chooseStage2
 	maxFileBytes      int64  // see decode
 	limits            Limits
 	compactAt         int           // see compactThreshold
@@ -81,8 +81,8 @@ const (
 	// can be more of those with only a few mutants each (--only), because they are small.
 	maxWhole = 4
 	maxPart  = 12
-	// maxSegmentBytes limits the uncompressed size of the segments of other package hashes that a
-	// stage 2 lookup reads.
+	// maxSegmentBytes limits the uncompressed size of the segments of other package hashes that a lookup
+	// reads.
 	maxSegmentBytes = 32 << 20
 	// maxSingleSegmentBytes limits the uncompressed size of any one segment. It is far more than a
 	// package needs, and only keeps a broken file from using up the memory.
@@ -195,15 +195,38 @@ func newWriter() string {
 	return hex.EncodeToString(id[:])
 }
 
-// Current implements Store. It merges all segments with the package hash fp.
+// Current implements Store. It merges all segments with the package hash fp. Then it looks for doubts about
+// what survived, also in those with other hashes that can have any (chooseStage1), and adds them to Unchecked.
+// The caller does not learn about anything else in the latter, so they do not count as seen.
 func (s *SegmentStore) Current(pkgPath, fp string) *Package {
-	segs, _, _, _ := s.load(pkgPath, func(files []segmentFile, read readFunc) []loadedSegment {
-		return chooseFP(files, fp, read)
+	var g gap
+	segs, _, _, _ := s.load(pkgPath, func(files []segmentFile, read readFunc) (out []loadedSegment) {
+		out, g = chooseStage1(files, fp, s.maxBytes, read)
+		return out
 	})
+	var same []loadedSegment
 	for _, l := range segs {
-		s.seen[l.file.path] = true
+		if l.file.fp == fp {
+			s.seen[l.file.path] = true
+			same = append(same, l)
+		}
 	}
-	return mergePackage(segs, fp)
+	p := mergePackage(same, fp)
+	if p == nil {
+		return nil
+	}
+	views := candidates(segs)
+	for key, e := range mergeEntries(same) {
+		switch {
+		case !cleanSurvived(e.Entry):
+		case g.covers(e.At, e.Seed):
+			delete(p.Mutants, key)
+		default:
+			e.Unchecked = e.Doubtful(EntriesOf(views, key))
+			p.Mutants[key] = e.Entry
+		}
+	}
+	return p
 }
 
 // Previous returns the same previous results as Candidates, but merged into one entry for each mutant, for
@@ -594,6 +617,41 @@ func chooseFP(files []segmentFile, fp string, read readFunc) []loadedSegment {
 		}
 	}
 	return out
+}
+
+// chooseStage1 reads all segments with the package hash fp, and those of all other hashes that can have a doubt
+// about a Survived in them: one that is newer, or for a Survived of the seed, any in the store's own directory. If
+// the results are those of the last run, there are none. Of each of these hashes, it reads all segments, because
+// what one of them says depends on the others (mergeEntries).
+//
+// In contrast to stage 2, only their total size is limited, to maxBytes. Reading them is all that stage 1 does, and
+// it saves everything else. It returns the gap that the others leave, which only matters for what survived.
+func chooseStage1(files []segmentFile, fp string, maxBytes int64, read readFunc) (out []loadedSegment, g gap) {
+	out = chooseFP(files, fp, read)
+	oldest, seeded := int64(math.MaxInt64), false
+	for _, e := range mergeEntries(out) {
+		if cleanSurvived(e.Entry) {
+			oldest, seeded = min(oldest, e.At), seeded || e.Seed
+		}
+	}
+	matter := map[string]bool{}
+	for _, f := range files {
+		if f.fp != fp && (f.at >= oldest || seeded && !f.seed) {
+			matter[f.fp] = true
+		}
+	}
+	files = slices.DeleteFunc(slices.Clone(files), func(f segmentFile) bool { return !matter[f.fp] })
+	for i, f := range files {
+		l, err := read(f, maxBytes)
+		if errors.Is(err, errTooLarge) {
+			return out, gapOf(files[i:])
+		}
+		if err == nil {
+			out = append(out, l)
+			maxBytes -= l.size
+		}
+	}
+	return out, gap{}
 }
 
 // chooseStage2 reads segments from the newest on, until the next one is one too many: those of other package

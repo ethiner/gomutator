@@ -124,3 +124,114 @@ func TestStage2Gap(t *testing.T) {
 		})
 	}
 }
+
+// TestCurrentDoubts checks which doubts of other package hashes Current adds to a Survived with the hash fpA, and
+// that it leaves out the Survived if it cannot read all that may have one. The mutant n, which nobody doubts, is
+// always the same, and so is what a run finds after segments were combined.
+func TestCurrentDoubts(t *testing.T) {
+	type saved struct {
+		seed bool
+		fp   string
+		e    Entry
+	}
+	changed, rewritten := survived(fpB, "T1"), survived("dd")
+	changed.ScopeHash = "changed"
+	rewritten.TestHashes = map[string]string{"T1": "new"}
+	clean := saved{false, fpA, survived(fpA)}
+	doubt := saved{false, fpB, survived(fpB, "T1")}
+	inSeed := func(s saved) saved { s.seed = true; return s }
+	const gone = "gone"
+	for _, tt := range []struct {
+		name     string
+		entries  []saved // the oldest first
+		maxBytes int64
+		want     []string // doubts, or gone if there is no entry
+	}{
+		{name: "none", entries: []saved{clean}},
+		{name: "newer", entries: []saved{clean, doubt}, want: []string{"T1"}},
+		{name: "older", entries: []saved{doubt, clean}},
+		{name: "newer and replaced", entries: []saved{clean, doubt, {false, fpB, timedOut(fpB)}}, want: []string{"T1"}},
+		{name: "about a test not used", entries: []saved{clean, {false, fpB, survived(fpB, "T3")}}},
+		{name: "about other code", entries: []saved{clean, {false, fpB, changed}}},
+		{name: "settled with the same hash", entries: []saved{clean, doubt, {false, fpB, survived(fpB)}}},
+		{name: "settled with a third hash", entries: []saved{clean, doubt, {false, "dd", survived("dd")}}},
+		{name: "settled for another version of the test", entries: []saved{clean, doubt, {false, "dd", rewritten}}, want: []string{"T1"}},
+		{name: "settled by the current hash", entries: []saved{clean, doubt, clean}},
+		{name: "in the seed", entries: []saved{clean, inSeed(doubt)}, want: []string{"T1"}},
+		{name: "older, with the result in the seed", entries: []saved{doubt, inSeed(clean)}, want: []string{"T1"}},
+		{name: "settled only in the seed", entries: []saved{doubt, inSeed(clean), inSeed(saved{false, "dd", survived("dd")})}, want: []string{"T1"}},
+		{name: "older and settled, with the result in the seed", entries: []saved{doubt, {false, "dd", survived("dd")}, inSeed(clean)}},
+		{name: "both in the seed", entries: []saved{inSeed(doubt), inSeed(clean)}},
+		{name: "replaced with the current hash, with the result in the seed", entries: []saved{{false, fpA, survived(fpA, "T1")}, {false, fpA, timedOut(fpA)}, inSeed(clean)}, want: []string{"T1"}},
+		{name: "newer, not read", entries: []saved{clean, doubt}, maxBytes: 10, want: []string{gone}},
+		{name: "older, with the result in the seed, not read", entries: []saved{doubt, inSeed(clean)}, maxBytes: 10, want: []string{gone}},
+		{name: "older, not needed", entries: []saved{doubt, clean}, maxBytes: 10},
+	} {
+		dirs := map[bool]string{false: t.TempDir(), true: t.TempDir()}
+		for i, x := range tt.entries {
+			seg := segment{Mutants: map[string]storedEntry{"m": {Entry: x.e}, "n": {Entry: killed(x.fp, "T2")}}}
+			put(t, dirs[x.seed], testStart.Add(time.Duration(i+1)*time.Second), fmt.Sprintf("%08x", i), x.fp, true, seg)
+		}
+		c := &testClock{testStart.Add(time.Hour)}
+		for _, step := range []string{"separate", "combined"} {
+			s := c.open(dirs[false], dirs[true], "9")
+			if tt.maxBytes > 0 {
+				s.maxBytes = tt.maxBytes
+			}
+			p := s.Current("p", fpA)
+			got := []string{gone}
+			if e, ok := p.Mutants["m"]; ok {
+				got = e.Unchecked
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("%s (%s): doubts about %q, want %q", tt.name, step, got, tt.want)
+			}
+			if e := p.Mutants["n"]; e.Status != "Killed" || e.Fingerprint != fpA {
+				t.Errorf("%s (%s): the other mutant: %+v", tt.name, step, e)
+			}
+			for _, fp := range []string{fpA, fpB, "dd"} {
+				compactNow(t, c.open(dirs[false], "", "8"), fp)
+				compactNow(t, c.open(dirs[true], "", "7"), fp)
+			}
+		}
+	}
+}
+
+// TestCurrentReads checks that Current only reads segments with other package hashes if they can have a doubt
+// that matters, so that a run without any change stays fast.
+func TestCurrentReads(t *testing.T) {
+	dir, seed := t.TempDir(), t.TempDir()
+	at := 0
+	add := func(dir, fp string, e Entry) {
+		at++
+		putEntry(t, dir, at, fp, true, e)
+	}
+	s := (&testClock{testStart.Add(time.Hour)}).open(dir, seed, "9")
+	expect := func(step string, want ...string) {
+		t.Helper()
+		var got []string
+		s.load("p", func(files []segmentFile, read readFunc) []loadedSegment {
+			got = nil
+			out, _ := chooseStage1(files, fpA, s.maxBytes, func(f segmentFile, limit int64) (loadedSegment, error) {
+				got = append(got, f.fp)
+				return read(f, limit)
+			})
+			return out
+		})
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: read %q, want %q", step, got, want)
+		}
+	}
+	add(dir, fpB, survived(fpB, "T1"))
+	add(seed, "cc", survived("cc", "T1"))
+	add(dir, fpA, survived(fpA))
+	expect("the last run", fpA)
+	add(dir, "dd", survived("dd"))
+	expect("a newer one", fpA, "dd")
+	add(dir, fpA, killed(fpA, "T1"))
+	add(dir, "dd", survived("dd"))
+	expect("Killed", fpA, fpA)
+	add(seed, fpA, survived(fpA))
+	expect("Survived in the seed", fpA, fpA, fpA, fpB, "dd", "dd")
+}

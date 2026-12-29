@@ -644,7 +644,7 @@ func TestSegmentSeedUnchecked(t *testing.T) {
 		t.Errorf("Candidates: %+v", got)
 	}
 	c.save(t, seed, "1", one(fpB, survived(fpB)))
-	expect("other hash in the seed", fpB, survived(fpB), doubt)
+	expect("other hash in the seed", fpB, survived(fpB, "T1"), doubt)
 	expect("newest of any hash", "cc", Entry{}, doubt)
 	other := survived(fpB)
 	other.ScopeHash = "changed"

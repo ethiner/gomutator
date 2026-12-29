@@ -469,7 +469,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		// Stage 1: if all mutants to evaluate already have a verdict with the same package hash as
 		// this time, reuse everything without running anything. This also works after evaluating
 		// only some of them with --since or --only. It is skipped if mutants are selected by their
-		// covering tests, which are only known once the coverage has been measured.
+		// covering tests, which are only known once the coverage has been measured. If there is a doubt
+		// about a verdict, stage 2 evaluates that mutant and reuses the others.
 		if reuse && sel.covered == nil {
 			if prev := saved.store.Current(p.PkgPath, fp); prev != nil {
 				if results, ok := reuseAll(mutants, prev, b.excluded, fp, cfg.Timeout, cfg.NoInfection); ok {

@@ -20,7 +20,9 @@
 //     declarations (cgo Go files, go:embed files, and non-Go sources such as .c, .s, .h, and
 //     .syso) are included by name and contents. External modules are included by the version that
 //     go selected. With --cross-package, a marker for it and the code and tests of the other test
-//     sources that link the package are included too.
+//     sources that link the package are included too. The only thing that results with another hash can
+//     do is to speak against a Survived: if one of them has a newer doubt (Entry.Unchecked) that is not
+//     settled, the package goes to stage 2, which only evaluates the mutants that the doubt is about.
 //  2. Otherwise, the coverage is measured again, and Entry.Reusable decides for each mutant and each of
 //     its entries. There can be one for each package hash (Store.Candidates), for example of several
 //     branches. If more than one can be used, the caller uses the newest, unless they contradict each
