@@ -81,7 +81,8 @@ const (
 // the file contents.
 //
 // The statuses of runner are all statuses of the format, so they are written as they are. Viewers
-// leave Pending, like CompileError and Ignored, out of the score.
+// leave Pending, like CompileError and Ignored, out of the score. The statusReason says why a mutant is
+// Pending if it is not because of a dry run.
 //
 // The id of a mutant is its MutantKey, which identifies the same mutant across runs and which --only
 // accepts. The id of a test is "package path.test name", and the keys of testFiles are package paths
@@ -135,6 +136,10 @@ func JSON(w io.Writer, dir string, rep *runner.Report, version string) error {
 		switch {
 		case r.Status == runner.Ignored && r.SkippedCall != "":
 			m.StatusReason = fmt.Sprintf("statement that only calls %s, skipped by --skip-calls (STMT was not evaluated)", r.SkippedCall)
+		case r.Status == runner.Pending && r.PendingReason == runner.SampledOut:
+			m.StatusReason = sampledOutReason
+		case r.Status == runner.Pending && r.PendingReason == runner.OutOfTime:
+			m.StatusReason = outOfTimeReason
 		case r.Undetectable():
 			m.StatusReason = undetectableReason
 		case r.Uninfected:
@@ -196,6 +201,13 @@ const narrowedReason = "Of the covering tests, only the fast ones and those that
 // hitLimitReason is the statusReason of a Timeout that was stopped before its time limit
 // (runner.MutantResult.HitLimit).
 const hitLimitReason = "Stopped before the time limit, because it looked like an endless loop (hit limit): the test evaluated the mutation site more than 100 times as often as without the mutation, and more than 10000 times, and it ran for at least 3 times the time of the test and 1/16 of the time limit. If the loop would end, use a longer --timeout or --no-infection."
+
+// sampledOutReason and outOfTimeReason are the statusReason of a Pending mutant with these reasons
+// (runner.PendingReason).
+const (
+	sampledOutReason = "Not evaluated: left out by --mutants-per-line, because the line has other mutants that were preferred."
+	outOfTimeReason  = "Not evaluated: the time of --time-budget was up."
+)
 
 // relPathInside makes name relative to dir and uses / as the separator. If it is outside dir, the
 // absolute path is kept.

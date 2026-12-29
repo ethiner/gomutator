@@ -1048,3 +1048,74 @@ func TestRunSilenceFlags(t *testing.T) {
 		}
 	}
 }
+
+// TestParseRunArgsLimits checks the values of --time-budget and --mutants-per-line.
+func TestParseRunArgsLimits(t *testing.T) {
+	for _, tt := range []struct {
+		args    []string
+		budget  time.Duration
+		perLine int
+	}{
+		{nil, 0, 0},
+		{[]string{"--time-budget", "5m", "--mutants-per-line", "2"}, 5 * time.Minute, 2},
+		{[]string{"--time-budget=1m30s", "--mutants-per-line=1"}, 90 * time.Second, 1},
+		{[]string{"--time-budget", "0", "--mutants-per-line", "0"}, 0, 0},
+	} {
+		if o, err := parseRunArgs(tt.args); err != nil || o.budget != tt.budget || o.perLine != tt.perLine {
+			t.Errorf("%q: %s and %d, %v; want %s and %d", tt.args, o.budget, o.perLine, err, tt.budget, tt.perLine)
+		}
+	}
+	for flag, tt := range map[string]struct {
+		values []string
+		want   string
+	}{
+		"--time-budget":      {[]string{"-1s", "-5m", "30", "soon", "--since"}, "--time-budget must be a duration with a unit, such as 30s or 5m, or 0 for no limit: "},
+		"--mutants-per-line": {[]string{"-1", "1.5", "two", "--since"}, "--mutants-per-line must be an integer of 1 or more, or 0 for no limit: "},
+	} {
+		for _, v := range tt.values {
+			for _, args := range [][]string{{"run", flag, v}, {"run", flag + "=" + v}} {
+				var stdout, stderr bytes.Buffer
+				if code := run(args, &stdout, &stderr, noRun(t)); code != exitError || stderr.String() != fmt.Sprintf("%s%q\n", tt.want, v) {
+					t.Errorf("%q: exit code %d, stderr %q; want %q", args, code, stderr.String(), tt.want)
+				}
+			}
+		}
+		for args, want := range map[string]string{flag: flag + " requires a value", flag + "=": "invalid value for " + flag} {
+			if _, err := parseRunArgs([]string{args}); err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("%s: err = %v, want %q", args, err, want)
+			}
+		}
+	}
+}
+
+// TestRunLimits checks with real runs that the flags reach the runner, that a run whose time is up at once
+// succeeds with a warning on stderr whatever the gates, and what a dry run lists.
+func TestRunLimits(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for name, src := range map[string]string{
+		"go.mod":    "module example.com/lim\n\ngo 1.22\n",
+		"a.go":      "package lim\n\nfunc F(n int) bool { return n > 1 }\n",
+		"a_test.go": "package lim\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { F(1) }\n",
+	} {
+		if err := os.WriteFile(name, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	args := []string{"run", "--no-progress", "--cache-dir", "cache", "--mutants-per-line", "2"}
+	if code := run(append(args, "--time-budget", "1ns", "--fail-on-survived", "--min-score", "100"), &stdout, &stderr, runner.Run); code != exitOK {
+		t.Fatalf("exit code %d, want 0\nstderr:\n%s", code, stderr.String())
+	}
+	if want := "warning: the time budget of 1ns (--time-budget) was reached, so 2 of 2 mutants were not evaluated."; !strings.HasPrefix(stderr.String(), want) || strings.Count(stderr.String(), "\n") != 1 {
+		t.Errorf("stderr = %q, want only %q", stderr.String(), want)
+	}
+	if want := "Score: 0.0% of 0 (excluding CompileError and Pending)"; !strings.Contains(stdout.String(), want) {
+		t.Errorf("stdout does not contain %q:\n%s", want, stdout.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(append(args, "--dry-run"), &stdout, &stderr, runner.Run); code != exitOK || !strings.Contains(stdout.String(), "mutants to evaluate: 2 (ROR 2,") ||
+		!strings.Contains(stdout.String(), "Left out by --mutants-per-line 2: 4 (") {
+		t.Errorf("dry run: exit code %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+}

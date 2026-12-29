@@ -51,6 +51,10 @@ type agentSummary struct {
 	CompileError int      `json:"compileError"`
 	Ignored      int      `json:"ignored"`
 	Pending      int      `json:"pending"`
+	// These say why mutants are Pending if it is not because of a dry run (runner.PendingReason). They are
+	// part of Pending.
+	PendingTimeBudget     int `json:"pendingTimeBudget,omitempty"`
+	PendingMutantsPerLine int `json:"pendingMutantsPerLine,omitempty"`
 }
 
 type agentGap struct {
@@ -120,6 +124,9 @@ func Agent(w io.Writer, dir string, rep *runner.Report, version string) error {
 			CompileError: rep.Count(runner.CompileError),
 			Ignored:      rep.Count(runner.Ignored),
 			Pending:      rep.Count(runner.Pending),
+
+			PendingTimeBudget:     rep.CountPending(runner.OutOfTime),
+			PendingMutantsPerLine: rep.CountPending(runner.SampledOut),
 		},
 		Gaps: []agentGap{},
 	}

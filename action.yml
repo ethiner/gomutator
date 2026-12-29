@@ -42,6 +42,12 @@ inputs:
   timeout:
     description: Time limit of one test binary launch, such as 30s or 2m.
     default: ''
+  time-budget:
+    description: How long the run may take, such as 5m. Mutants not evaluated by then are Pending. Empty is no limit.
+    default: ''
+  mutants-per-line:
+    description: Maximum number of mutants to evaluate for each line. Empty is no limit.
+    default: ''
   args:
     description: >-
       Extra flags, appended after everything else. The value is split at spaces and newlines.
@@ -179,6 +185,8 @@ runs:
         EXCLUDE_FILES: ${{ inputs.exclude-files }}
         PARALLEL: ${{ inputs.parallel }}
         TIMEOUT: ${{ inputs.timeout }}
+        TIME_BUDGET: ${{ inputs.time-budget }}
+        MUTANTS_PER_LINE: ${{ inputs.mutants-per-line }}
         ARGS: ${{ inputs.args }}
         # The directory that the cache steps restore and save, relative to the working directory. It
         # is not passed as --cache-dir, because the versions without that flag would reject it.
@@ -197,6 +205,8 @@ runs:
         if [ -n "$EXCLUDE_FILES" ]; then cmd+=("--exclude-files=$EXCLUDE_FILES"); fi
         if [ -n "$PARALLEL" ]; then cmd+=("--parallel=$PARALLEL"); fi
         if [ -n "$TIMEOUT" ]; then cmd+=("--timeout=$TIMEOUT"); fi
+        if [ -n "$TIME_BUDGET" ]; then cmd+=("--time-budget=$TIME_BUDGET"); fi
+        if [ -n "$MUTANTS_PER_LINE" ]; then cmd+=("--mutants-per-line=$MUTANTS_PER_LINE"); fi
         # Split these two into words, without expanding wildcards.
         set -f
         cmd+=($PACKAGES $ARGS)

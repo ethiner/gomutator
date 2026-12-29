@@ -42,6 +42,10 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 			tests = fmt.Sprintf(" (--skip-calls: %s)", r.SkippedCall)
 		case r.Status == runner.Ignored:
 			tests = fmt.Sprintf(" (directive: %s)", r.Reason)
+		case r.Status == runner.Pending && r.PendingReason == runner.SampledOut:
+			tests = " (left out by --mutants-per-line)"
+		case r.Status == runner.Pending && r.PendingReason == runner.OutOfTime:
+			tests = " (--time-budget reached)"
 		}
 		if r.Reused {
 			tests += " [reused]"
@@ -81,14 +85,34 @@ func verdictNote(r *runner.MutantResult) string {
 }
 
 // silencedLines writes the lines with the number of items left out by the user's settings
-// (--skip-calls and --exclude-files). They come at the end of text and github so that the user
-// notices what is left out.
+// (--time-budget, --mutants-per-line, --skip-calls, and --exclude-files). They come at the end of text and
+// github so that the user notices what is left out.
 func silencedLines(w io.Writer, rep *runner.Report) {
-	for _, line := range []string{skippedCallsLine(rep), excludedFilesLine(rep)} {
+	for _, line := range []string{outOfTimeLine(rep), sampledOutLine(rep), skippedCallsLine(rep), excludedFilesLine(rep)} {
 		if line != "" {
 			fmt.Fprintln(w, line)
 		}
 	}
+}
+
+// outOfTimeLine returns one line with the number of mutants that were not evaluated because the time of
+// --time-budget was up, or an empty string if there are none.
+func outOfTimeLine(rep *runner.Report) string {
+	n := rep.CountPending(runner.OutOfTime)
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Not evaluated because the --time-budget of %s was reached: %d (Pending, not part of the score)", rep.TimeBudget, n)
+}
+
+// sampledOutLine returns one line with the number of mutants left out by --mutants-per-line, or an empty
+// string if there are none.
+func sampledOutLine(rep *runner.Report) string {
+	n := rep.CountPending(runner.SampledOut)
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Left out by --mutants-per-line %d: %d (Pending, not evaluated and not part of the score)", rep.MutantsPerLine, n)
 }
 
 // excludedFilesLine returns one line with the number of files and mutants excluded by
@@ -124,12 +148,17 @@ func skippedCalls(rep *runner.Report) int {
 	return n
 }
 
-// dryRunLine returns one line with the number of mutants to evaluate in a dry run (Pending),
-// counted per mutator.
+// toEvaluate reports whether r, a result of a dry run, is a mutant that a real run would evaluate.
+func toEvaluate(r *runner.MutantResult) bool {
+	return r.Status == runner.Pending && r.PendingReason == runner.NotEvaluated
+}
+
+// dryRunLine returns one line with the number of mutants to evaluate in a dry run (toEvaluate), counted
+// per mutator.
 func dryRunLine(rep *runner.Report) string {
 	counts := map[string]int{}
 	for _, r := range rep.Results {
-		if r.Status == runner.Pending {
+		if toEvaluate(&r) {
 			counts[r.Mutator]++
 		}
 	}
@@ -149,7 +178,7 @@ func dryRunLine(rep *runner.Report) string {
 		ignored = fmt.Sprintf("; also ignored: %d (%s)", n, strings.Join(parts, ", "))
 	}
 	return fmt.Sprintf("dry-run: mutants to evaluate: %d (%s)%s. Nothing was built or tested",
-		rep.Count(runner.Pending), strings.Join(parts, ", "), ignored)
+		rep.CountPending(runner.NotEvaluated), strings.Join(parts, ", "), ignored)
 }
 
 // dryRunPackages lists the number of mutants to evaluate in a dry run, one package per line in path
@@ -157,7 +186,7 @@ func dryRunLine(rep *runner.Report) string {
 func dryRunPackages(rep *runner.Report) string {
 	counts := map[string]int{}
 	for _, r := range rep.Results {
-		if r.Status == runner.Pending {
+		if toEvaluate(&r) {
 			counts[r.PkgPath]++
 		}
 	}

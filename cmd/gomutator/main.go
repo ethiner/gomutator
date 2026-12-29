@@ -131,6 +131,22 @@ Flags for run:
                        packages has the key.
                        With --since, a mutant must also overlap the changes: one that does not gives a warning, and it is
                        an error if none is left
+  --time-budget <duration>
+                       how long the run may take (30s, 5m, ...), builds and coverage measurement included (default: 0, no
+                       limit). When the time is up, no other package or mutant is started. What has been started is
+                       finished, so the run takes somewhat longer. Results that need no build are still reused. The other
+                       mutants are Pending: they do not count toward the score, neither --min-score nor
+                       --fail-on-survived looks at them, and a warning on stderr says how many there are.
+                       The packages with the fewest mutants are evaluated first, and in each package the mutants with the
+                       fastest tests. The verdicts are saved, so running the same command again goes on with the others
+                       (not with --no-cache). It has to be enough to build a package and to run its tests a few times, or
+                       no run gets to its mutants. It has no effect with --dry-run
+  --mutants-per-line <n>
+                       evaluate at most n mutants for each line of a file (default: 0, no limit). The same ones are chosen
+                       in every run: first by mutator, in the order ROR, COND, AOR, LOR, NOT, ZERO, STMT, then by key.
+                       Those that no test can detect (equivalent) come last. The others are Pending: they are not
+                       evaluated and do not count toward the score, and their previous results are kept. Mutants
+                       ignored by a directive or --skip-calls do not count toward n. It has no effect with --only
   --mutators <name,…>  comma-separated mutators to use (default: all), case-insensitive
                        ROR (comparison operators; for pointers, interfaces and the like, == and != are only swapped),
                        AOR (arithmetic and assignment operators), LOR (logical operators: && and || are swapped),
@@ -172,7 +188,8 @@ Flags for run:
                        nothing else running, and only a failure that happens again counts as Killed
   --dry-run            only list the mutants to evaluate and their counts per mutator and per package
                        (builds and tests nothing, and does not read or write previous results). Filters such as --since
-                       and --only still apply. --format github is not available (the json status is Pending; agent only
+                       and --only still apply, and mutants that --mutants-per-line leaves out are marked and not counted
+                       as mutants to evaluate. --format github is not available (the json status is Pending; agent only
                        counts the mutants, because none is known to be undetected)
   --no-progress        do not print progress to stderr. By default, if stderr is a terminal, one line is rewritten every
                        second; otherwise (CI logs and so on, or when the CI environment variable is set or TERM=dumb),
@@ -258,6 +275,8 @@ type runOptions struct {
 	output    string        // empty means stdout
 	minScore  float64       // 0 to 100; exit with code 2 if the score is below this (never with 0)
 	timeout   time.Duration // limit for one launch of a test binary; 0 means it is decided per launch from the times of the tests it runs
+	budget    time.Duration // --time-budget; 0 means no limit
+	perLine   int           // --mutants-per-line; 0 means no limit
 	parallel  int           // number of test binaries to run at once; 0 means runner.DefaultParallel
 	dryRun    bool          // only list the mutants without evaluating them
 	noProg    bool          // --no-progress (print no progress)
@@ -416,6 +435,25 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, fmt.Errorf("--timeout must be a positive duration with a unit, such as 30s or 2m: %q", value)
 			}
 			o.timeout = d
+		case "time-budget":
+			// Let a negative value through, so that the message says what is allowed.
+			if err := takeValue("5m"); err != nil && value == "" {
+				return o, err
+			}
+			d, err := time.ParseDuration(value)
+			if err != nil || d < 0 {
+				return o, fmt.Errorf("--time-budget must be a duration with a unit, such as 30s or 5m, or 0 for no limit: %q", value)
+			}
+			o.budget = d
+		case "mutants-per-line":
+			if err := takeValue("2"); err != nil && value == "" {
+				return o, err
+			}
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 0 {
+				return o, fmt.Errorf("--mutants-per-line must be an integer of 1 or more, or 0 for no limit: %q", value)
+			}
+			o.perLine = n
 		case "parallel":
 			if err := takeValue("4"); err != nil {
 				return o, err
@@ -510,6 +548,8 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		Only:           opts.only,
 		Mutators:       opts.mutators,
 		Timeout:        opts.timeout,
+		TimeBudget:     opts.budget,
+		MutantsPerLine: opts.perLine,
 		Parallel:       opts.parallel,
 		DryRun:         opts.dryRun,
 		ExcludeFiles:   opts.excludeFiles,

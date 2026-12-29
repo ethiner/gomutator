@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethiner/gomutator/internal/instrument"
 	"github.com/ethiner/gomutator/internal/runner"
@@ -998,5 +999,73 @@ func TestPending(t *testing.T) {
 	if out, agent := agentOutput(t, dir, rep); agent.Summary.Pending != 1 || agent.Summary.Total != 5 || len(agent.Gaps) != 2 ||
 		agent.Summary.Score == nil || *agent.Summary.Score < 33 || *agent.Summary.Score > 34 {
 		t.Errorf("agent: want 1 Pending of 5, gaps only for Survived and NoCoverage, and a score of 33.3:\n%s", out)
+	}
+}
+
+// TestPendingReasons checks that each format says why mutants are Pending: because of --mutants-per-line,
+// or because the time of --time-budget was up. A dry run does not count the former as mutants to evaluate.
+func TestPendingReasons(t *testing.T) {
+	dir := t.TempDir()
+	results := wideResults(t, dir)
+	for i, why := range []runner.PendingReason{runner.OutOfTime, runner.SampledOut, runner.SampledOut} {
+		p := runner.MutantResult{Mutant: results[0].Mutant, Status: runner.Pending, PendingReason: why}
+		p.Key = fmt.Sprint("p", i)
+		results = append(results, p)
+	}
+	rep := &runner.Report{Results: results, Total: 7, TimeBudget: 90 * time.Second, MutantsPerLine: 2}
+	const (
+		late = "\nNot evaluated because the --time-budget of 1m30s was reached: 1 (Pending, not part of the score)\n"
+		left = "\nLeft out by --mutants-per-line 2: 2 (Pending, not evaluated and not part of the score)\n"
+	)
+	var text, gh, js bytes.Buffer
+	Text(&text, dir, rep)
+	if err := GitHub(&gh, dir, "", rep); err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{text.String(), gh.String()} {
+		if !strings.Contains(out, late) || !strings.Contains(out, left) || !strings.Contains(out, "Pending 3). Score: 33.3%") {
+			t.Errorf("want 3 Pending and the lines %q and %q:\n%s", late, left, out)
+		}
+	}
+	if out := text.String(); strings.Count(out, " (--time-budget reached)\n") != 1 || strings.Count(out, " (left out by --mutants-per-line)\n") != 2 {
+		t.Errorf("text does not say why each mutant is Pending:\n%s", out)
+	}
+	if n := strings.Count(gh.String(), "::warning"); n != 2 {
+		t.Errorf("github: %d annotations, want only those for Survived and NoCoverage", n)
+	}
+
+	if err := JSON(&js, dir, rep, "test"); err != nil {
+		t.Fatal(err)
+	}
+	checkSchema(t, js.Bytes())
+	var got mteReport
+	if err := json.Unmarshal(js.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	reasons := map[string]int{}
+	for _, m := range got.Files["a.go"].Mutants {
+		if m.Status == "Pending" {
+			reasons[m.StatusReason]++
+		}
+	}
+	if len(reasons) != 2 || reasons[outOfTimeReason] != 1 || reasons[sampledOutReason] != 2 {
+		t.Errorf("json: reasons of the Pending mutants = %v", reasons)
+	}
+
+	if out, agent := agentOutput(t, dir, rep); agent.Summary.Pending != 3 || agent.Summary.PendingTimeBudget != 1 || agent.Summary.PendingMutantsPerLine != 2 || len(agent.Gaps) != 2 {
+		t.Errorf("agent: want 3 Pending, 1 and 2 of them by reason, and 2 gaps:\n%s", out)
+	}
+
+	// In a dry run, only the last one would be evaluated.
+	rep.DryRun, rep.Results = true, results[5:]
+	rep.Results[1].PendingReason = runner.NotEvaluated
+	text.Reset()
+	Text(&text, dir, rep)
+	for _, want := range []string{
+		"dry-run: mutants to evaluate: 1 (", ": 1\n", "\nLeft out by --mutants-per-line 2: 1 (",
+	} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("dry run: the output does not contain %q:\n%s", want, text.String())
+		}
 	}
 }
