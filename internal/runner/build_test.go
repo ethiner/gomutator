@@ -3,10 +3,14 @@ package runner
 import (
 	"context"
 	"errors"
+	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ethiner/gomutator/internal/instrument"
 )
 
 func TestBisect(t *testing.T) {
@@ -226,5 +230,81 @@ func TestRunSymlinkedDir(t *testing.T) {
 	}
 	if k, s := rep.Count(Killed), rep.Count(Survived); k != 16 || s != 4 {
 		t.Errorf("Killed %d, Survived %d, want 16 and 4 as without the link", k, s)
+	}
+}
+
+// failingBuild is a fakeToolchain whose switch build number n (from 1) does something else first, which can
+// make it fail.
+type failingBuild struct {
+	*fakeToolchain
+	n      int
+	before func() error
+}
+
+func (f *failingBuild) buildSwitch(ctx context.Context, dir, pkgPath, overlay, out string) (string, error) {
+	if f.n--; f.n == 0 {
+		if err := f.before(); err != nil {
+			return "", err
+		}
+	}
+	return f.fakeToolchain.buildSwitch(ctx, dir, pkgPath, overlay, out)
+}
+
+// TestBuildRollback checks that a build that fails after excluding mutation sites leaves nothing of that
+// behind, however it fails: neither the excluded sites, nor an overlay without them. With such an overlay,
+// the next build would succeed without excluding them again, and their mutants, which are not in the binary,
+// would be Survived.
+func TestBuildRollback(t *testing.T) {
+	const pkg = "example.com/nb"
+	canceled := errors.New("canceled")
+	for name, tt := range map[string]struct {
+		n      int // the build at which it goes wrong; the first one finds the sites
+		before func(f *fakeToolchain, tmp string) error
+		want   string // the error
+	}{
+		"not the mutants": {2, func(f *fakeToolchain, _ string) error { f.brokenRuntime = true; return nil }, "only the runtime file"},
+		"canceled":        {2, func(*fakeToolchain, string) error { return canceled }, "canceled"},
+		// The sites have been excluded, but the overlay without them cannot be written.
+		"overlay": {1, func(_ *fakeToolchain, tmp string) error {
+			return os.WriteFile(filepath.Join(tmp, "src", "2"), nil, 0o644)
+		}, "2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, tmp := t.TempDir(), t.TempDir()
+			writeModule(t, dir, namedBoolModule)
+			f := newFake(namedBoolWorld())
+			pkgs, err := f.load(dir, []string{"./..."})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in, err := instrument.New(pkgs, instrument.Options{Mutators: rorOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, last := in.Sites[0].ID, in.Sites[len(in.Sites)-1].ID
+			f.badSites = map[int]string{first: "does not compile", last: "does not compile"}
+			b := &builder{dir: dir, tmp: tmp, in: in, excluded: map[int]string{first: "excluded by an earlier build"}}
+			b.tc = &failingBuild{fakeToolchain: f, n: tt.n, before: func() error { return tt.before(f, tmp) }}
+			if err := b.regenerate(); err != nil {
+				t.Fatal(err)
+			}
+			before, overlay := maps.Clone(b.excluded), b.overlay
+			err = b.build(context.Background(), pkg, filepath.Join(tmp, "bin"))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want one with %q", err, tt.want)
+			}
+			if !maps.Equal(b.excluded, before) || b.overlay != overlay {
+				t.Errorf("after the failure: excluded %v with %s, want %v with %s", b.excluded, b.overlay, before, overlay)
+			}
+
+			// The next build finds the site again.
+			f.brokenRuntime = false
+			if err := b.build(context.Background(), pkg, filepath.Join(tmp, "bin")); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[int]string{first: before[first], last: "does not compile"}; !maps.Equal(b.excluded, want) {
+				t.Errorf("after the next build: excluded %v, want %v", b.excluded, want)
+			}
+		})
 	}
 }

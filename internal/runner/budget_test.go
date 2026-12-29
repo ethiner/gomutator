@@ -461,6 +461,67 @@ func TestRunBudgetExcluded(t *testing.T) {
 	sameStatus(t, "next run", want, got)
 }
 
+// TestRunBudgetCompileError checks that a switch build that excludes a mutation site and then fails for a
+// reason other than mutants is an error also if the time is up by the time it is noticed, just as without
+// a budget (TestRunCompileErrorAfterExclude). Nothing is saved, least of all the site as CompileError, so
+// once the package can be built, its mutants get the same verdicts as if nothing had happened.
+func TestRunBudgetCompileError(t *testing.T) {
+	parallelRun(t)
+	const p = "example.com/bc/p"
+	module := map[string]string{
+		"go.mod":      "module example.com/bc\n\ngo 1.22\n",
+		"p/p.go":      "package p\n\nfunc F(n int) bool { return n > 1 }\n\nfunc G(n int) bool { return n < 2 }\n",
+		"p/p_test.go": "package p\n\nimport \"testing\"\n\nfunc TestF(t *testing.T) { F(1) }\n",
+		"q/q_test.go": "package q\n\nimport (\n\t\"testing\"\n\n\t\"example.com/bc/p\"\n)\n\nfunc TestG(t *testing.T) { p.G(1) }\n",
+	}
+	for name, cross := range map[string]bool{
+		"mutants to run":      false, // all coverage is known, and there is no time to run the mutants
+		"coverage is missing": true,  // there is no time to measure the coverage of q
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newFakeEnv(t, module, map[string][]*fakeTest{
+				p:                  {{name: "TestF", covers: []string{"F"}}},
+				"example.com/bc/q": {{name: "TestG", covers: []string{p + ".G"}}},
+			})
+			c.f.list = memoList(realToolchain{}.listDeps) // the output names the directory of c
+			cfg := c.config("./...")
+			cfg.CrossPackage = cross
+			clean := cfg
+			clean.CacheDir = ""
+			_, want := c.runConfig(clean)
+			c.f.badSites = map[int]string{}
+			for _, r := range want {
+				if r.Scope == "func F" {
+					c.f.badSites[r.Site] = "does not compile"
+				}
+			}
+			if len(c.f.badSites) != 1 {
+				t.Fatalf("got %d sites that break the build, want 1", len(c.f.badSites))
+			}
+			c.f.brokenRuntime = true
+			limited := cfg
+			limited.TimeBudget = 10 * time.Minute
+			clock := useClock(&limited, c.f)
+			clock.expire = func(call string) bool { return call == "cover "+p }
+			if _, err := Run(context.Background(), limited); err == nil || !strings.Contains(err.Error(), "only the runtime file") {
+				t.Errorf("err = %v, want the error for a failure not caused by a mutation site", err)
+			}
+			if slices.Contains(clock.calls, "cover example.com/bc/q") {
+				t.Errorf("the coverage of q was measured after the time was up: %q", clock.calls)
+			}
+			expectPackages(t, c.saved())
+
+			c.f.badSites, c.f.brokenRuntime = nil, false
+			rep, got := c.runConfig(cfg)
+			sameStatus(t, "once it can be built", want, got)
+			if rep.Reused != 0 || rep.Count(CompileError) != 0 {
+				t.Errorf("once it can be built: %d reused, %d CompileError, want none", rep.Reused, rep.Count(CompileError))
+			}
+		})
+	}
+}
+
 // TestBudget checks the limits of budget.
 func TestBudget(t *testing.T) {
 	elapsed := time.Duration(0)

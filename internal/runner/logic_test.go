@@ -1312,6 +1312,33 @@ func TestRunCompileErrorNothingToRun(t *testing.T) {
 	}
 }
 
+// TestRunCompileErrorDiscarded checks that nothing remains of a failed build that is not an error because
+// there are no mutants to run (TestRunCompileErrorNothingToRun), if it excluded mutation sites before it
+// failed: their mutants are not CompileError, neither in the report nor in the cache. Otherwise, later runs
+// would go on reusing that verdict.
+func TestRunCompileErrorDiscarded(t *testing.T) {
+	parallelRun(t)
+	c := badNamedBool(t)
+	c.cacheDir = filepath.Join(t.TempDir(), ".gomutator")
+	c.f.test("example.com/nb", "TestAll").covers = nil
+	c.f.brokenRuntime = true
+	for _, step := range []string{"first run", "second run"} {
+		rep, _ := c.run()
+		if n := rep.Count(NoCoverage); n == 0 || n != len(rep.Results) {
+			t.Errorf("%s: NoCoverage = %d (of %d), want all NoCoverage", step, n, len(rep.Results))
+		}
+		entries := c.saved()["example.com/nb"].Mutants
+		if len(entries) != len(rep.Results) {
+			t.Errorf("%s: %d entries were saved for %d mutants", step, len(entries), len(rep.Results))
+		}
+		for _, e := range entries {
+			if e.Status != NoCoverage.String() {
+				t.Errorf("%s: saved as %s (%s), want NoCoverage", step, e.Status, e.Reason)
+			}
+		}
+	}
+}
+
 // TestRunCompileErrorAfterExclude checks that, if the build made ahead of time excludes mutation
 // sites and then fails for a reason other than mutants, Run stops with an error even if the mutants
 // of those sites are the only ones to run (as without building ahead of time, the mutants to run

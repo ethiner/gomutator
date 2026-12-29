@@ -123,7 +123,8 @@ type pkgRun struct {
 // mutants that have not been run with all test sources that cover them are Pending in the results
 // (MutantResult.outOfTime), unless a test has detected them. The others have the same verdicts as
 // without a budget: once the coverage is known, those that no test covers or that are equivalent need no
-// time, nor do those whose previous results can be reused.
+// time, nor do those whose previous results can be reused. If the switch binary of the package itself could
+// not be built, that is an error as it is without a budget, whether there is time left or not.
 //
 // All tests are run with no mutant active only for the package's own test source (s is this
 // package) and for other test sources that have units that run all tests together (those with a
@@ -147,7 +148,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		return pr.sel.pickCovered(results), nil, nil
 	}
 	// Decide the mutants to run by the sites that were excluded before this build, just as without
-	// building ahead (so that if this build fails after excluding sites, it is an error).
+	// building ahead. The build changes excluded while the coverage is measured.
 	excludedBeforeBuild := maps.Clone(e.b.excluded)
 	var own *testSource
 	if s := pr.sources[0]; s.path == p.PkgPath {
@@ -165,20 +166,25 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		// so wait for it to finish before returning.
 		defer early.stop()
 	}
+	// waitEarly waits for the build made ahead, if there is one, and returns its error.
+	waitEarly := func() error {
+		if early == nil {
+			return nil
+		}
+		_, err := early.wait()
+		return err
+	}
 	// quiet waits for the build made ahead, so that it does not disturb tests that are run again
 	// because they failed.
-	quiet := func() {
-		if early != nil {
-			_, _ = early.wait()
-		}
-	}
+	quiet := func() { _ = waitEarly() }
 	var sources []*testSource // test sources whose coverage could be measured (in the order of pr.sources)
 	measure := func(ss []*testSource) error {
 		for _, s := range ss {
 			if s.cov == nil && s.covErr == nil && e.budget.spent() {
-				// Do not cancel the build made ahead. It may be about to restore excluded sites.
-				quiet()
-				return errOutOfTime
+				// Do not cancel the build made ahead: what has been started is finished. If it fails, the
+				// budget must not hide that. Without the coverage, it is not known whether there are
+				// mutants to run, so assume that there are.
+				return cmp.Or(waitEarly(), errOutOfTime)
 			}
 			if err := e.measure(ctx, s, quiet); err != nil {
 				if s.covErr == nil || s == own {
@@ -221,7 +227,7 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		}
 	}
 	if early != nil {
-		if _, earlyErr = early.wait(); earlyErr == nil {
+		if earlyErr = waitEarly(); earlyErr == nil {
 			own.bin, own.mapDrops = own.binPath(e.tmp, ""), e.b.mapDrops
 		}
 	}
@@ -258,12 +264,12 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 		if len(batch) == 0 {
 			continue
 		}
+		if s == own && earlyErr != nil {
+			return nil, nil, earlyErr // also if the time is up
+		}
 		err := errOutOfTime
 		if !e.budget.spent() {
 			if s.bin == "" {
-				if s == own && earlyErr != nil {
-					return nil, nil, earlyErr
-				}
 				bin := s.binPath(e.tmp, "")
 				if err := e.b.build(ctx, s.path, bin); err != nil {
 					return nil, nil, err

@@ -238,8 +238,8 @@ func (s *snapshotSaver) commit(updates []cache.Update) {
 // could not be saved, it tries once more. If that fails too, it adds this to err, because there will be
 // no report with a warning.
 //
-// It does not apply the sites excluded since the last save, because the build that was going on may
-// have excluded sites that it would have restored later (builder). A run with Config.NoReuse has not
+// It does not apply the sites excluded since the last save. They belong to the package that is not
+// complete, and the next run finds them again when it builds it. A run with Config.NoReuse has not
 // tried to save anything yet, so nothing is saved for it here either.
 func (s *snapshotSaver) interrupted(err error) error {
 	if s.saveErr != nil {

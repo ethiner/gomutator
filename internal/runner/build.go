@@ -33,6 +33,9 @@ const reasonBisect = "found by bisection to be a mutation site that breaks the b
 // again (they are not mutants, so they cannot be excluded as sites). In that case, the mutation
 // sites that this call excluded based on error positions are restored (so that sites containing the
 // position of an error caused by a wrapper are not left as CompileError).
+//
+// The same goes for any call that ends with an error: it does not show that the sites it excluded are the
+// cause, and the caller may go on without the binary.
 type builder struct {
 	dir      string // directory in which to run the go command
 	tmp      string
@@ -101,9 +104,23 @@ func (b *builder) tryBuild(ctx context.Context, pkgPath, overlay, bin string) (o
 }
 
 // build builds the switch test binary of package pkgPath into bin. If the build fails, it excludes
-// the offending mutation sites and tries again until it succeeds.
-func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
+// the offending mutation sites and tries again until it succeeds. If it returns an error, no mutation
+// site is excluded that was not before.
+func (b *builder) build(ctx context.Context, pkgPath, bin string) (err error) {
 	var added []int // mutation sites excluded by this call
+	// The overlay has to go back together with excluded. If it lacked sites that are not excluded, the next
+	// build would succeed, and their mutants would be Survived without being in the binary. The files of an
+	// overlay never change, so there is nothing to write that could fail (as after a cancellation).
+	out, overlay := b.out, b.overlay
+	defer func() {
+		if err == nil {
+			return
+		}
+		for _, id := range added {
+			delete(b.excluded, id)
+		}
+		b.out, b.overlay = out, overlay
+	}()
 	for {
 		ok, output, err := b.tryBuild(ctx, pkgPath, b.overlay, bin)
 		if err != nil {
@@ -142,19 +159,21 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) error {
 		if err != nil {
 			return err
 		}
-		if !ok && b.in.DropMapRanges("") != nil {
-			b.mapDrops++
-			for _, id := range added {
-				delete(b.excluded, id)
-			}
-			added = nil
-			b.mapWarnings = append(b.mapWarnings, mapRangeBuildWarning(pkgPath))
-			if err := b.regenerate(); err != nil {
-				return err
-			}
-			continue
-		}
 		if !ok {
+			if restore := b.in.DropMapRanges(""); restore != nil {
+				for _, id := range added {
+					delete(b.excluded, id)
+				}
+				added = nil
+				if err := b.regenerate(); err != nil {
+					restore() // the overlay still has the wrappers
+					return err
+				}
+				out, overlay = b.out, b.overlay
+				b.mapDrops++
+				b.mapWarnings = append(b.mapWarnings, mapRangeBuildWarning(pkgPath))
+				continue
+			}
 			return fmt.Errorf("%s: the build fails even with no mutants embedded and only the runtime file (%s) added. "+
 				"Check that no identifier in the test files starts with %s and that go in go.mod is 1.18 or later\n%s",
 				pkgPath, instrument.RuntimeFileName, "_gomutator_", output)
