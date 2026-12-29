@@ -393,37 +393,36 @@ func TestSegmentStage2Limits(t *testing.T) {
 	}
 	s := c.open(dir, "", "2")
 	p := s.Previous("p", fpA)
-	if len(p.Mutants) != 2+maxPart || p.Mutants["old"].Fingerprint != hash(1) || p.Mutants["both"].Fingerprint != hash(21) {
+	if len(p.Mutants) != 1+maxPart || p.Mutants["both"].Fingerprint != hash(21) {
 		t.Errorf("one whole update and 20 newer partial ones: %+v", p.Mutants)
 	}
-	if got := s.Candidates("p", fpA); len(got) != 1+maxPart || got[0].FP != hash(21) || got[maxPart].FP != hash(1) {
+	if got := s.Candidates("p", fpA); len(got) != maxPart || got[0].FP != hash(21) || got[maxPart-1].FP != hash(10) {
 		t.Errorf("candidates: %+v", got)
 	}
-	// The current hash is always included, and preferred.
-	p = s.Previous("p", hash(0))
-	if len(p.Mutants) != 3+maxPart || p.Mutants["oldest part"].Fingerprint != hash(0) {
-		t.Errorf("Previous with an old hash: %+v", p.Mutants)
+	// The current hash does not count, and is preferred, but not if it is older than what is left out.
+	if p = s.Previous("p", hash(10)); len(p.Mutants) != 2+maxPart || p.Mutants["both"].Fingerprint != hash(10) {
+		t.Errorf("Previous with the oldest hash that is read: %+v", p.Mutants)
 	}
-	if got := s.Previous("p", hash(1)).Mutants["both"].Fingerprint; got != hash(1) {
-		t.Errorf("the entry with the current hash is not preferred to that of %s", got)
+	if p = s.Previous("p", hash(1)); len(p.Mutants) != 1+maxPart || p.Mutants["both"].Fingerprint != hash(21) {
+		t.Errorf("Previous with an old hash: %+v", p.Mutants)
 	}
 
 	for i := 22; i < 28; i++ {
 		save(i, true, fmt.Sprint("whole", i))
 	}
 	p = s.Previous("p", fpA)
-	if len(p.Mutants) != maxWhole+maxPart+1 || p.Mutants["whole24"].Status == "" || p.Mutants["whole23"].Status != "" {
+	if len(p.Mutants) != maxWhole || p.Mutants["whole24"].Status == "" || p.Mutants["whole23"].Status != "" {
 		t.Errorf("more whole updates: %+v", p.Mutants)
 	}
-	// Too little room for anything but what is always read.
+	// Too little room for anything but what does not count.
 	s.maxBytes = 10
-	expectEntries(t, "size limit", s.Previous("p", hash(2)), map[string]Entry{
-		"whole27": killed(hash(27), "T1"), "part2": killed(hash(2), "T1"), "both": killed(hash(2), "T1"),
+	expectEntries(t, "size limit", s.Previous("p", hash(26)), map[string]Entry{
+		"whole27": killed(hash(27), "T1"), "whole26": killed(hash(26), "T1"),
 	})
 }
 
 // TestSegmentStage2Baseline checks that stage 2 reads the newest usable segment of a whole package, even if
-// newer ones are broken and there is no room for it.
+// newer ones are broken and there is no room for it, unless a newer one that has no room is left out.
 func TestSegmentStage2Baseline(t *testing.T) {
 	dir := t.TempDir()
 	c := &testClock{testStart}
@@ -451,10 +450,18 @@ func TestSegmentStage2Baseline(t *testing.T) {
 	damage(2)
 	damage(4)
 	baseline, part := killed(hash(1), "T1"), killed(hash(3), "T1")
-	s.maxBytes = 10
-	expectEntries(t, "no room", s.Previous("p", fpA), map[string]Entry{"baseline": baseline})
-	expectEntries(t, "broken segment with the current hash", s.Previous("p", hash(4)), map[string]Entry{"baseline": baseline})
-	// The baseline uses up some of the room, and the rest is enough for the other two.
+	var size int64
+	for _, l := range readUsable(t, s) {
+		if l.file.fp == hash(3) {
+			size = l.size
+		}
+	}
+	s.maxBytes = size
+	expectEntries(t, "room for the newer one", s.Previous("p", fpA), map[string]Entry{"baseline": baseline, "part": part})
+	expectEntries(t, "broken segment with the current hash", s.Previous("p", hash(4)), map[string]Entry{"baseline": baseline, "part": part})
+	s.maxBytes = size - 1
+	expectEntries(t, "no room for the newer one", s.Previous("p", fpA), nil)
+	expectEntries(t, "newer one with the current hash", s.Previous("p", hash(3)), map[string]Entry{"baseline": baseline, "part": part})
 	s.maxBytes = 10_000
 	expectEntries(t, "enough room", s.Previous("p", fpA), map[string]Entry{"baseline": baseline, "part": part, "older": killed(hash(0), "T1")})
 	damage(0)

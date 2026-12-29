@@ -126,7 +126,7 @@ func TestHiddenDoubtsCut(t *testing.T) {
 		}
 		// Combining what is left writes nothing about older ones.
 		compactNow(t, s, fpB)
-		for _, l := range readAll(t, s) {
+		for _, l := range readUsable(t, s) {
 			for _, e := range l.seg.Doubts["m"] {
 				if e.At <= testStart.Add(3*time.Second).UnixNano() {
 					t.Errorf("combined %v: %+v is left", combined, e)
@@ -136,7 +136,8 @@ func TestHiddenDoubtsCut(t *testing.T) {
 	}
 }
 
-func readAll(t *testing.T, s *SegmentStore) []loadedSegment {
+// readUsable returns the segments of the package p that s can read, the newest first.
+func readUsable(t *testing.T, s *SegmentStore) []loadedSegment {
 	t.Helper()
 	var out []loadedSegment
 	for _, f := range listed(t, s) {
@@ -144,12 +145,10 @@ func readAll(t *testing.T, s *SegmentStore) []loadedSegment {
 		if err != nil {
 			t.Fatal(err)
 		}
-		l, err := s.decode(file, f, "p", -1)
-		file.Close()
-		if err != nil {
-			t.Fatal(err)
+		if l, err := s.decode(file, f, "p", -1); err == nil {
+			out = append(out, l)
 		}
-		out = append(out, l)
+		file.Close()
 	}
 	return out
 }
@@ -167,7 +166,7 @@ func TestDoubtsBounded(t *testing.T) {
 		if i%7 == 6 {
 			compactNow(t, s, fpB)
 			// A doubt and what settles it, for each of the two tests.
-			if all := readAll(t, s); len(all) != 1 || len(all[0].seg.Doubts["m"]) > 4 {
+			if all := readUsable(t, s); len(all) != 1 || len(all[0].seg.Doubts["m"]) > 4 {
 				t.Fatalf("after %d entries: %+v", i+1, all[0].seg.Doubts["m"])
 			}
 		}

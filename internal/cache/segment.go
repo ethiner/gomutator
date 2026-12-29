@@ -70,13 +70,15 @@ type SegmentStore struct {
 	// seen holds the paths of the segments that the caller knows about: what the lookups returned takes
 	// them into account, or this store wrote them. Save looks for Unchecked entries in all others.
 	seen map[string]bool
+	// gaps holds, by package path, what the last stage 2 lookup left out of the segments in seen.
+	gaps map[string]gap
 }
 
 var _ Store = (*SegmentStore)(nil)
 
 const (
-	// maxWhole and maxPart limit the segments that a stage 2 lookup reads. They are separate so that
-	// many updates of a few mutants each (--only) cannot crowd out the results of the whole package.
+	// maxWhole and maxPart limit the segments of other package hashes that a stage 2 lookup reads. There
+	// can be more of those with only a few mutants each (--only), because they are small.
 	maxWhole = 4
 	maxPart  = 12
 	// maxSegmentBytes limits the uncompressed size of the segments of other package hashes that a
@@ -182,6 +184,7 @@ func OpenSegments(dir, seedDir, env string) *SegmentStore {
 		dailyLimit:   dailyLimit,
 		loadLimit:    loadLimit,
 		seen:         map[string]bool{},
+		gaps:         map[string]gap{},
 	}
 }
 
@@ -210,27 +213,59 @@ func (s *SegmentStore) Previous(pkgPath, fp string) *Package {
 	return mergePackage(s.loadStage2(pkgPath, fp), fp)
 }
 
-// Candidates implements Store. It reads the segments with the package hash fp and the newest of the others
-// (chooseStage2). The package hash with the newest segment comes first. Within one hash, the entries are
-// merged as in Current. The rule about Unchecked entries and the seed (SegmentStore) is not applied across
-// hashes, which is up to the caller.
+// Candidates implements Store. It reads the newest segments (chooseStage2) and leaves out all results that
+// something in the others could speak against (gap). The package hash with the newest segment comes first.
+// Within one hash, the entries are merged as in Current, and doubts that were replaced are added
+// (FPCandidate.Doubts). What entries with different hashes say about each other, such as a doubt about a newer
+// result of the seed (SegmentStore), is up to the caller.
 func (s *SegmentStore) Candidates(pkgPath, fp string) []FPCandidate {
 	return candidates(s.loadStage2(pkgPath, fp))
 }
 
-// loadStage2 reads the segments for stage 2. The caller then knows about all segments that exist: those
-// that were left out are too old to matter.
+// loadStage2 reads the segments for stage 2, without what is in the gap. The caller then knows about all
+// segments that exist, except for the doubts in the gap. Save looks for these (unseenDoubts), so that they are
+// not lost, but not the lookup, for which the limits are meant: most runs do not get there, or have nothing to
+// save that a doubt matters for.
 func (s *SegmentStore) loadStage2(pkgPath, fp string) []loadedSegment {
-	segs, files, _, complete := s.load(pkgPath, func(files []segmentFile, read readFunc) []loadedSegment {
-		return chooseStage2(files, fp, s.maxBytes, read)
+	var g gap
+	segs, files, _, complete := s.load(pkgPath, func(files []segmentFile, read readFunc) (out []loadedSegment) {
+		out, g = chooseStage2(files, fp, s.maxBytes, read)
+		return out
 	})
+	if !complete {
+		return nil
+	}
 	for _, f := range files {
-		if complete {
-			s.seen[f.path] = true
-		}
+		s.seen[f.path] = true
+	}
+	s.gaps[pkgPath] = g
+	segs = slices.DeleteFunc(segs, func(l loadedSegment) bool { return g.covers(l.file.at, l.file.seed) })
+	for _, l := range segs {
+		l.seg.drop(g.at)
 	}
 	return segs
 }
+
+// gap says which entries a lookup has to leave out because it did not read all segments, for the sake of its
+// limits. It is the same as with a cutFile: if an entry is left, all newer ones have to be there too, because
+// one of them could speak against it. In addition, a doubt in the store's own directory speaks against entries
+// of the seed that are newer (SegmentStore), so none of the latter is left if any segment of the former is
+// missing. The zero value means that nothing was left out.
+type gap struct {
+	at   int64 // all entries up to this time
+	seed bool  // all entries of the seed
+}
+
+// gapOf returns the gap if skipped, the newest first, are not read.
+func gapOf(skipped []segmentFile) gap {
+	if len(skipped) == 0 {
+		return gap{}
+	}
+	return gap{skipped[0].at, slices.ContainsFunc(skipped, func(f segmentFile) bool { return !f.seed })}
+}
+
+// covers reports whether an entry of the time at, from the seed or not, is in the gap.
+func (g gap) covers(at int64, seed bool) bool { return at <= g.at || g.seed && seed }
 
 // Reused implements Store. It leaves a mark that the results are still in use, unless a segment or an
 // earlier mark from the last few days (useDays) shows it already. The mark is only a hint, so errors are
@@ -264,6 +299,8 @@ func (s *SegmentStore) Reused(pkgPath, fp string) {
 // Unchecked of the new entry, except for those in Update.QuietTests. If nothing of the package was looked
 // up, as with --no-cache, those are all segments. If it cannot find out, there is a doubt about all tests, so
 // that the entry is not used. Two runs that save at the very same moment can still miss each other.
+//
+// The same goes for doubts that a lookup did not return because of its limits (gap), unless they are settled.
 //
 // After each update, Save combines the segments with its package hash if there are many (compact), and removes
 // the package hashes of the package that were saved the longest time ago if there are more than maxHashes.
@@ -339,15 +376,23 @@ type mutantScope struct{ key, scope string }
 // seen, if u has entries for which they matter. newest is the time of the newest segment, or that up to which
 // entries were removed if there is none. The segments stay unseen, because the caller does not learn about
 // them. complete is false if some of them could not be read (load).
+//
+// It also returns the doubts in the gap of the last lookup, but only those that nothing in the segments of that
+// time settles (Entry.unsettled). Of these doubts, the caller would not have heard without the limits either.
+// If they were added, they would come back with each new package hash for as long as there are so many segments.
+// For segments that the caller has not seen at all, it does not matter whether a doubt is settled, because the
+// caller did not know about that result either. If there is a gap, all segments are read, without a limit. That
+// is no more than after a run that looked up nothing, and there are never many (tidy).
 func (s *SegmentStore) unseenDoubts(u Update) (doubts map[mutantScope][]string, newest int64, complete bool) {
 	needed := false
 	for _, e := range u.Entries {
 		needed = needed || cleanSurvived(e)
 	}
+	g := s.gaps[u.PkgPath]
 	segs, files, newest, complete := s.load(u.PkgPath, func(files []segmentFile, read readFunc) []loadedSegment {
 		var out []loadedSegment
 		for _, f := range files {
-			if needed && !s.seen[f.path] {
+			if needed && (!s.seen[f.path] || g != gap{}) {
 				if l, err := read(f, -1); err == nil {
 					out = append(out, l)
 				}
@@ -358,11 +403,30 @@ func (s *SegmentStore) unseenDoubts(u Update) (doubts map[mutantScope][]string, 
 	if len(files) > 0 {
 		newest = files[0].at
 	}
+	var seen, unseen []loadedSegment
+	for _, l := range segs {
+		if s.seen[l.file.path] {
+			seen = append(seen, l)
+		} else {
+			unseen = append(unseen, l)
+		}
+	}
 	doubts = map[mutantScope][]string{}
-	for key, entries := range history(segs) {
+	for key, entries := range history(unseen) {
 		for _, e := range entries {
 			ms := mutantScope{key, e.ScopeHash}
 			doubts[ms] = append(doubts[ms], e.Unchecked...)
+		}
+	}
+	views := candidates(seen)
+	for key, e := range u.Entries {
+		if entries := EntriesOf(views, key); cleanSurvived(e) {
+			for _, d := range entries {
+				if g.covers(d.At, d.Seed) {
+					ms := mutantScope{key, e.ScopeHash}
+					doubts[ms] = append(doubts[ms], e.unsettled(d, entries)...)
+				}
+			}
 		}
 	}
 	return doubts, newest, complete
@@ -509,8 +573,8 @@ func candidates(segs []loadedSegment) []FPCandidate {
 }
 
 // readFunc reads the segment f of the package that is being loaded. If the uncompressed size is larger than
-// limit, or than what is allowed for any segment, it returns errTooLarge. A negative limit means that only
-// the latter applies.
+// limit, it returns errTooLarge, unless limit is negative. If it is larger than what is allowed for any segment,
+// nobody can use the segment, which is errInvalid like anything else that is wrong with it.
 type readFunc func(f segmentFile, limit int64) (loadedSegment, error)
 
 var (
@@ -532,53 +596,41 @@ func chooseFP(files []segmentFile, fp string, read readFunc) []loadedSegment {
 	return out
 }
 
-// chooseStage2 reads all segments with the package hash fp, the newest maxWhole segments of whole packages,
-// and the newest maxPart others. Those that cannot be used do not count. The segments of other hashes must
-// not be larger than maxBytes in total. The newest usable one of a whole package is read first and does not
-// have to fit, because without it, most mutants would have no previous result.
-func chooseStage2(files []segmentFile, fp string, maxBytes int64, read readFunc) []loadedSegment {
-	same := map[string]loadedSegment{}
-	out := chooseFP(files, fp, read)
-	for _, l := range out {
-		same[l.file.path] = l
-	}
+// chooseStage2 reads segments from the newest on, until the next one is one too many: those of other package
+// hashes than fp are limited to maxWhole of whole packages and maxPart others, and to maxBytes in total. The
+// newest one of a whole package does not count for the size, because without it, most mutants would have no
+// previous result. Those that cannot be used do not count at all.
+//
+// It returns the gap that the others leave. To go on with older ones that would fit would be of no use, because
+// all of their entries are in the gap. That is also why those with the hash fp are not read regardless of age.
+func chooseStage2(files []segmentFile, fp string, maxBytes int64, read readFunc) (out []loadedSegment, g gap) {
 	left := map[bool]int{true: maxWhole, false: maxPart}
-	// add reads f if there is room for it. It returns false if the size limit has been reached.
-	add := func(f segmentFile, limit int64) bool {
-		if _, ok := same[f.path]; ok {
-			left[f.whole]--
-			return true
+	for i, f := range files {
+		limited := f.fp != fp
+		if limited && left[f.whole] == 0 {
+			return out, gapOf(files[i:])
 		}
-		if f.fp == fp {
-			return true // could not be used
+		sized := limited && !(f.whole && left[true] == maxWhole)
+		limit := int64(-1)
+		if sized {
+			limit = maxBytes
 		}
 		l, err := read(f, limit)
-		if err == nil {
-			left[f.whole]--
-			maxBytes = max(maxBytes-l.size, 0)
-			out = append(out, l)
+		if errors.Is(err, errTooLarge) {
+			return out, gapOf(files[i:])
 		}
-		return !errors.Is(err, errTooLarge)
-	}
-	tried := 0 // the segments of whole packages in files[:tried] have been tried
-	for i, f := range files {
-		if left[true] < maxWhole {
-			break
-		}
-		if f.whole {
-			add(f, -1)
-			tried = i + 1
-		}
-	}
-	for i, f := range files {
-		if f.whole && i < tried || left[f.whole] <= 0 {
+		if err != nil {
 			continue
 		}
-		if !add(f, maxBytes) {
-			break
+		out = append(out, l)
+		if limited {
+			left[f.whole]--
+		}
+		if sized {
+			maxBytes -= l.size
 		}
 	}
-	return out
+	return out, gap{}
 }
 
 // load lists the segments of the package pkgPath, the newest first, and lets choose read some of them. It
@@ -721,15 +773,16 @@ func (s *SegmentStore) decode(r io.Reader, f segmentFile, pkgPath string, limit 
 		return loadedSegment{}, err
 	}
 	defer zr.Close()
-	if limit < 0 || limit > s.maxFileBytes {
-		limit = s.maxFileBytes
+	tooLarge := errTooLarge
+	if limit < 0 || limit >= s.maxFileBytes {
+		limit, tooLarge = s.maxFileBytes, errInvalid
 	}
 	b, err := io.ReadAll(io.LimitReader(zr, limit+1))
 	if err != nil {
 		return loadedSegment{}, err
 	}
 	if int64(len(b)) > limit {
-		return loadedSegment{}, errTooLarge
+		return loadedSegment{}, tooLarge
 	}
 	var seg segment
 	if err := json.Unmarshal(b, &seg); err != nil {
