@@ -49,6 +49,9 @@ gomutator run --since main --format agent ./...
 # Re-check one surviving mutant after adding a test (the key is its "id" in --format json or agent)
 gomutator run --only 4f0c1d6e2b7a98354f0c1d6e2b7a9835 ./...
 
+# Get as many results as possible in 5 minutes, with at most 2 mutants for each line
+gomutator run --time-budget 5m --mutants-per-line 2 ./...
+
 # CI gate with GitHub Actions inline annotations
 gomutator run --since origin/main --min-score 80 --format github ./...
 ```
@@ -81,7 +84,7 @@ Builds: 1 (for coverage: 1), runs with a mutant active: 64, mutants reused from 
 | `NoCoverage` | No test covers the mutation site | Undetected |
 | `CompileError` | Code failed to build with the mutant embedded; the site is automatically excluded | Excluded |
 | `Ignored` | Excluded by a source directive (`//gomutator:ignore`) or `--skip-calls` | Excluded |
-| `Pending` | Listed by `--dry-run` without evaluation | Excluded |
+| `Pending` | Not evaluated: listed by `--dry-run`, or left out because of [`--time-budget` or `--mutants-per-line`](#limiting-the-time---time-budget----mutants-per-line) | Excluded |
 
 ## GitHub Actions
 
@@ -124,6 +127,8 @@ Set up Go before the action. Without `min-score` or `fail-on-survived`, survivin
 | `exclude-files` | *(none)* | Comma-separated glob patterns |
 | `parallel` | auto | Number of test binaries to run at once |
 | `timeout` | auto | Time limit of one test binary launch |
+| `time-budget` | *(none)* | How long the run may take ([Limiting the Time](#limiting-the-time---time-budget----mutants-per-line)). The next run goes on with the other mutants, if `cache` is on |
+| `mutants-per-line` | *(none)* | Maximum number of mutants to evaluate for each line |
 | `args` | *(none)* | Extra [flags](#cli-options), appended last and split at spaces and newlines; quotes are not interpreted |
 | `version` | see description | Version for `go install`, or `local` to build from the source of the action. If omitted, the `v*` tag after `uses: ethiner/gomutator@`, or else `latest` (also when pinned to a commit SHA, so set it then) |
 | `cache` | `true` | Keep `.gomutator/` in `working-directory` between runs with `actions/cache`. It is saved also when a gate fails, but not when the run is canceled. The action sets `GOMUTATOR_CACHE_DIR` itself, so a value set in the workflow has no effect |
@@ -164,10 +169,12 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | `--skip-calls <patterns>` | `default` | Comma-separated call patterns (`pkg` or `pkg.Name` / `pkg.Type.Method`, wildcards allowed in names) that `STMT` skips as `Ignored` (repeatable). Use `default,…` to extend or `none` to disable |
 | `--parallel <n>` | `min(CPUs, 6)` | Concurrent test binary launches for coverage and evaluation (packages run one at a time) |
 | `--timeout <duration>` | auto | Per-launch test timeout (e.g. `30s`, `2m`). Default: `3 × max(coverage_time, switch_time) + 5s` per test, or `3 × T + 5s` for full-package runs. Loops that seem [endless](#how-it-works) are stopped earlier (`hit limit`); they get at least 1/16 of the timeout |
+| `--time-budget <duration>` | `0` (no limit) | How long the whole run may take (e.g. `30s`, `5m`), builds included. Mutants not evaluated by then are `Pending`. See [Limiting the Time](#limiting-the-time---time-budget----mutants-per-line) |
+| `--mutants-per-line <n>` | `0` (no limit) | Evaluate at most `<n>` mutants for each line, the most productive ones first. The others are `Pending`. No effect with `--only` |
 | `--cache-dir <dir>` | shared by the worktrees | Directory of the cached results, relative to the current directory. Overrides the environment variable `GOMUTATOR_CACHE_DIR`. The default is `.git/gomutator` of the main worktree, or `.gomutator` in CI and outside of Git. See [Cache Directory](#cache-directory--worktrees) |
 | `--no-cache` | `false` | Ignore cached results and re-evaluate everything (still saves new results, but only at the end of the run) |
 | `--no-infection` | `false` | Disable infection filtering and run every covering test individually. Also never stops a loop before the time limit |
-| `--dry-run` | `false` | List target mutants (`Pending`) and counts without building, testing, or touching the cache (not with `--format github`) |
+| `--dry-run` | `false` | List target mutants (`Pending`) and counts without building, testing, or touching the cache. Those that `--mutants-per-line` leaves out are marked (not with `--format github`) |
 | `--no-progress` | `false` | Suppress progress output on stderr |
 
 ## Exit Codes
@@ -179,7 +186,7 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | `2` | A quality gate failed (`--min-score` or `--fail-on-survived`). The results are written first, and each failing gate prints one line on `stderr` |
 | `4` | The tests of a target package fail with no mutant active. Fix the tests first |
 
-- **Quality gates:** `--fail-on-survived` fails on the mutants that lower the score: `Survived` (including equivalent mutants that are [not run](#caching-equivalent-mutants--build-tags); ignore them with a directive) and `NoCoverage`. `Timeout` counts as detected, and `CompileError` and `Ignored` are excluded, so none of them fails it. Both gates look only at the mutants evaluated in this run (as narrowed by `--since`, `--only`, `--mutators`, and `--exclude-files`), include reused results, and never fail with `--dry-run`. Both can be set together.
+- **Quality gates:** `--fail-on-survived` fails on the mutants that lower the score: `Survived` (including equivalent mutants that are [not run](#caching-equivalent-mutants--build-tags); ignore them with a directive) and `NoCoverage`. `Timeout` counts as detected, and `CompileError`, `Ignored`, and `Pending` are excluded, so none of them fails it. So a run that evaluates nothing because of `--time-budget` passes, with a warning on `stderr`. Both gates look only at the mutants evaluated in this run (as narrowed by `--since`, `--only`, `--mutators`, and `--exclude-files`), include reused results, and never fail with `--dry-run`. Both can be set together.
 - **Code `4`:** Tests run only when there is a mutant to evaluate with them, so a run that reuses every result or selects no mutants does not notice failing tests. With `--cross-package`, failing tests of *another* package only produce a warning.
 - A crash of `gomutator` itself (a Go panic) exits with `2`, as for any Go program; it prints a stack trace. `go run` reports every failure as `1`, so use an installed or built binary in scripts that look at the code.
 
@@ -205,6 +212,29 @@ gomutator run --only <id> --fail-on-survived ./...       # exits 0 once the muta
 - **Keys that match nothing:** A key that no mutant in the given packages has (or whose mutant is left out by `--mutators` or `--exclude-files`) is an error (exit code `1`), so a stale key cannot pass a gate unnoticed. A mutant ignored by a directive or `--skip-calls` can be selected, but stays `Ignored`.
 - **With `--since`:** A mutant must match both. A selected mutant outside the changes is left out with a warning; if none is left, that is an error.
 - **With `--dry-run`:** Lists the selected mutants without evaluating them.
+
+### Limiting the Time (`--time-budget` & `--mutants-per-line`)
+
+```bash
+gomutator run --time-budget 5m ./...        # stop after 5 minutes; run it again to go on
+gomutator run --mutants-per-line 1 ./...    # a quick look at the whole module
+```
+
+**`--time-budget <duration>`** limits the time of the whole run, from loading the packages to the last mutant.
+
+- **When the time is up:** No other package or mutant is started. What has been started is finished (a build, a coverage measurement, the mutants being evaluated), so that every verdict is the same as without a budget. The run therefore takes somewhat longer than the budget.
+- **The other mutants** are `Pending`. They are not part of the score, the quality gates do not look at them, and a warning on `stderr` says how many there are.
+- **Going on:** The verdicts are saved, so running the same command again reuses them and spends its time on the other mutants (not with `--no-cache`). Results that can be reused without a build are used even after the time is up.
+- **Order:** The packages with the fewest mutants come first, and in each package the mutants with the fastest tests.
+- **How long:** The budget has to be longer than it takes to build a package, to measure its coverage, and to run its tests a few times in record mode. Otherwise, no run gets to its mutants, and repeating it does not help.
+
+**`--mutants-per-line <n>`** evaluates at most `n` of the mutants of each line, because those of the same line often show the same gap.
+
+- **Which ones:** The line of a mutant is the one on which the changed expression or statement starts. Mutants are preferred by operator, in the order `ROR`, `COND`, `AOR`, `LOR`, `NOT`, `ZERO`, `STMT`, and then by `id`. [Equivalent mutants](#caching-equivalent-mutants--build-tags) come last. The choice is the same in every run, so the cached results can be reused. Ignored mutants do not count.
+- **The others** are `Pending` and not part of the score, also if there are cached results for them. These are kept, so with a higher limit or none, only the mutants without a result are evaluated.
+- **With `--only`:** It has no effect, so every mutant that you name is evaluated.
+
+`text` and `github` print the number of mutants for each reason at the end. In `json`, it is the `statusReason` of the mutant, and `agent` has the counts `pendingTimeBudget` and `pendingMutantsPerLine` in `summary`.
 
 ### Coding Agents (`--format agent` & `init-skill`)
 
@@ -253,7 +283,7 @@ Files that are up to date are left alone. If an installed skill differs and `--f
 
 - `file` is relative to the working directory, and `col` counts bytes, as in the messages of the `go` command.
 - `coveringTests` lists at most 20 names (`coveringTestsOmitted` has the number of the others), and the `source` of a function longer than 60 lines is cut down to the part around the mutant.
-- `summary.score` is `null` if there is no mutant to score. With `--dry-run`, `gaps` is empty and the mutants are only counted as `pending`.
+- `summary.score` is `null` if there is no mutant to score. With `--dry-run`, `gaps` is empty and the mutants are only counted as `pending`. This count includes the mutants not evaluated because of `--time-budget` or `--mutants-per-line`; if there are any, `pendingTimeBudget` and `pendingMutantsPerLine` say how many.
 
 ### Ignoring Mutants & Controlling Scope
 

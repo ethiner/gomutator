@@ -34,6 +34,8 @@ A run over a whole module can take many minutes. Prefer `--since` or a few packa
 | `--cross-package` | Also run them for mutants that survive their own package's tests (slower) |
 | `--min-score <n>` | Exit with 2 if the score (0 to 100) is below `<n>` |
 | `--fail-on-survived` | Exit with 2 if any mutant is undetected |
+| `--time-budget <duration>` | Start nothing new after this time (such as `5m`). Run the same command again to go on with the mutants that are left |
+| `--mutants-per-line <n>` | Evaluate at most `<n>` mutants for each line, for a quick look at a lot of code |
 | `--mutators <list>` | Only some of `ROR` (comparisons), `AOR` (arithmetic), `LOR` (`&&` and `\|\|`), `NOT` (deleted `!`), `COND` (conditions), `STMT` (deleted statements), `ZERO` (zero return values) |
 | `--exclude-files <globs>` | Leave files out, for example `'*_gen.go,internal/legacy/'` |
 
@@ -44,6 +46,7 @@ A run over a whole module can take many minutes. Prefer `--since` or a few packa
 With `--format agent`, stdout is one JSON object. Progress and warnings go to stderr.
 
 - `summary`: the counts and the `score`, the percentage of detected mutants (`null` if there are none to score).
+- `summary.pending`: mutants that were not evaluated, so it is not known whether they are gaps. `pendingTimeBudget` of them had no time left (`--time-budget`), and `pendingMutantsPerLine` were left out by `--mutants-per-line`. The score and the exit code do not take them into account.
 - `gaps`: the undetected mutants. Each has an `id`, its position, `original` and `replacement`, `gapKind`, a `hint`, `coveringTests`, and the source of the `enclosingFunction`.
 
 | `gapKind` | Meaning |
@@ -85,6 +88,7 @@ metrics.Inc("clamp")
 ## Notes
 
 - **Cache:** results are kept and reused while the code and the tests stay the same. After an interruption, run the same command again to continue. `--no-cache` starts over.
+- **`warning: the time budget of ... was reached`:** the verdicts so far are saved. Run the same command again to evaluate the other mutants. If the warning says that the run did not get as far as running a mutant, use a longer budget.
 - **Cache directory:** all worktrees of a repository share `<git-common-dir>/gomutator/` (usually `.git/gomutator/` of the main one) without any setup, so a new worktree starts with the results of the others. Outside of Git, and in CI jobs (`GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE`, or `TF_BUILD` is set; `CI` alone does not count), it is `.gomutator/` in the current directory. `--cache-dir <dir>`, or else the environment variable `GOMUTATOR_CACHE_DIR`, chooses another one.
 - **`notice: cannot write to the shared cache`:** nothing to fix. In a sandbox where `.git` is read-only, results are saved to `.gomutator/` in the current directory, and the shared ones are still read.
 - **`warning: another gomutator run is using the same cache directory`:** the results are safe, but both runs are slower and more tests have to run again. Wait for the other run if you can.
