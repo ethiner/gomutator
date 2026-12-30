@@ -131,7 +131,8 @@ Flags for run:
                        A change inside of a Test, Fuzz or Example function counts for that test, and any other one
                        (helpers, TestMain, variables, imports, testdata and embedded files of the tests, packages that
                        only tests import, and added, deleted or renamed files or tests) for all tests of the package.
-                       A mutant that no test covers any more is not evaluated because of that. If a mutant is not
+                       Mutants that a changed test does not reach any more, or whose tests are gone, are only found if
+                       the cache has a result from before the change (so not with --no-cache). If a mutant is not
                        detected any more that a changed test detected in an earlier run, a warning on stderr says so.
                        It takes the coverage of the packages with changed tests in every run, so it cannot be used with
                        --dry-run. Error without --since

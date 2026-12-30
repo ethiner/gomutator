@@ -27,7 +27,7 @@ A run over a whole module can take many minutes. Prefer `--since` or a few packa
 | Flag | Use |
 |---|---|
 | `--since <ref>` | Only mutants on lines changed since the common ancestor with `<ref>`, including uncommitted and untracked files |
-| `--include-test-changes` | With `--since`, also the mutants covered by a changed test, to see whether a change to the tests makes them weaker. Not with `--dry-run` |
+| `--include-test-changes` | With `--since`, also the mutants covered by a changed test, to see whether a change to the tests makes them weaker. Mutants that the test no longer reaches are only found if the cache has a result from before the change. Not with `--dry-run` |
 | `--only <id,...>` | Only these mutants. An id that matches nothing is an error |
 | `--format agent` | Compact JSON with the gaps. Others: `text` (default), `json` (HTML viewer), `github` (annotations) |
 | `--output <path>` | Write the results to a file |
