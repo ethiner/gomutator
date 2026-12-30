@@ -105,7 +105,7 @@ func TestRunRejectsJobs(t *testing.T) {
 	}
 	// Listing the checks needs neither Java nor TLC.
 	var out strings.Builder
-	if ok, err := run(options{dir: modelDir, jobs: 1, list: true}, &out); !ok || err != nil || !strings.Contains(out.String(), "finding-4: ReuseSound violated after 9 steps") {
+	if ok, err := run(options{dir: modelDir, jobs: 1, list: true}, &out); !ok || err != nil || !strings.Contains(out.String(), "break/HeldBack: ReuseSound violated after 9 steps") {
 		t.Errorf("-jobs 1 -list: %v, %v, %q", ok, err, out.String())
 	}
 }

@@ -17,33 +17,33 @@ results. TLC checks two properties in every order of the steps of a few processe
 `formal/cache/README.md` has the details: the bounds, what is not covered, and the findings so far. Read it
 before you change the model.
 
-## Known findings
+## Findings
 
-At the sync commit, the code breaks the properties in four ways. Each one has a check that expects the
-violation, and a `Fix` switch in the model that says what could be changed, with a check that passes:
+At the sync commit, there are no known violations: every check expects either no error or the violation of a
+`break/...` check, which takes a guard out on purpose. The four findings that the model has made so far are
+fixed, and each one is a `Break` switch now, so that the model notices if it comes back:
 
-| Check | Violates | What happens | `Fix` |
+| Check | Violates | What the code did | Guard |
 | --- | --- | --- | --- |
-| `finding-1` | `ReuseSound` | `hiddenDoubts` drops a doubt that a result with the same package hash settles, also for other versions of the test | `KeepSettledDoubts` |
-| `finding-2` | `SaveSound` | a doubt that the run saw in stage 1 is not taken over if the stage 2 lookup gives up | `ForgetSeen` |
-| `finding-3` | `ReuseSound` | a gap that drops the seed keeps entries that a newer entry of the seed speaks against | `GapSeedTime` |
-| `finding-4` | `ReuseSound` | an entry of the seed that `heldBack` hides is not seen when it says the opposite of the result that is reused | `DropHeldBack` |
+| `break/SettledForAll` | `ReuseSound` | a doubt that a result with the same package hash settles was dropped for all versions of the test | `hiddenDoubts` keeps it, with the version (`CandidateEntry.Settled`) |
+| `break/KeepSeen` | `SaveSound` | a doubt that the run saw in stage 1 was not taken over if the stage 2 lookup gave up | `forget`, called by `loadStage2` |
+| `break/GapSeedTime` | `ReuseSound` | a gap that drops the seed kept entries that a newer entry of the seed speaks against | `readStage2` extends the gap up to the newest segment of the seed |
+| `break/HeldBack` | `ReuseSound` | an entry of the seed was not returned if the newest one of the store's own directory with its package hash was a doubt, also when it said the opposite of the result that was reused | `mergeEntries` returns it, and `Doubtful` rejects a Survived that the doubt is about |
 
-Besides the `break/...` checks, which take a guard out on purpose, these four are the only violations that
-the command expects. `formal/cache/README.md` tells each one as a counterexample in the words of the code.
+`formal/cache/README.md` tells each one as a counterexample in the words of the code.
 
 ## Does a change touch the verified code?
 
-The model describes the code at commit `ba502b3498000a5594b4159ec2227ff9e95e1cf8` (the sync commit, also
+The model describes the code at commit `43b03a503ec99b6657f57d9d82f46a4f5ae78950` (the sync commit, also
 `sync` in `formal/cache/checks.json`). These are the files and functions that it covers:
 
 | File | Functions | In the model |
 | --- | --- | --- |
 | `internal/cache/segment.go` | `Current`, `chooseStage1`, `chooseFP` | `Stage1`, `LookUpStage1` |
-| | `Candidates`, `loadStage2`, `chooseStage2`, `gapOf`, `gap.covers` | `Stage2`, `LookUpStage2`, `GapOf`, `Covers` |
-| | `load` (lists again; `complete`) | lookups as one step, `LookUpStage2Fails` |
+| | `Candidates`, `loadStage2`, `readStage2`, `chooseStage2`, `gapOf`, `gap.covers` | `Stage2`, `LookUpStage2`, `GapOf`, `Covers` |
+| | `load` (lists again; `complete`), `forget` | lookups as one step, `LookUpStage2Fails` |
 | | `Save`, `save`, `unseenDoubts`, `carriedOver`, `cleanSurvived` | `ListToSave`, `WriteSegment`, `CarryOver`, `SaveTime` |
-| | `CandidateEntry.Compare`, `heldBack`, `mergeEntries`, `candidates`, `loadedSegment.entry`, `segment.drop`, `list`, `newestFirst` | `Newer`, `HeldBack`, `Merge`, `EntriesOf`, `Lift`, `Listed`, `Before` |
+| | `CandidateEntry.Compare`, `mergeEntries`, `candidates`, `loadedSegment.entry`, `segment.drop`, `list`, `newestFirst` | `Newer`, `Merge`, `EntriesOf`, `Lift`, `Listed`, `Before` |
 | | `maxWhole`, `maxPart`, `maxSegmentBytes` | `MaxOther`, `MaxStage1` |
 | `internal/cache/doubt.go` | `EntriesOf`, `supersedes`, `verified`, `Settles`, `unsettled`, `Doubtful`, `history`, `condense`, `hiddenDoubts` | `EntriesOf`, `Supersedes`, `Verified`, `Settles`, `Unsettled`, `Doubtful`, `History`, `Condense`, `HiddenDoubts` |
 | `internal/cache/compact.go` | `compact`, `combine` | `CompactRead`, `CompactWrite`, `CompactDelete` |
@@ -56,7 +56,7 @@ The model describes the code at commit `ba502b3498000a5594b4159ec2227ff9e95e1cf8
 
 The command below says which of these files differ from the sync commit. To see how:
 
-    git diff ba502b3498000a5594b4159ec2227ff9e95e1cf8 -- internal/cache internal/runner
+    git diff 43b03a503ec99b6657f57d9d82f46a4f5ae78950 -- internal/cache internal/runner
 
 A change touches the verified code if it changes what one of these functions returns, the order of their
 steps, or what a run knows when it calls them. Renames, comments, messages and tests do not.
@@ -154,10 +154,12 @@ When covered code changes on purpose:
 
 ## When a finding is fixed
 
-The model has the fix as a `Fix` switch, which may differ from what the code does now. Compare them, make the
+The model may have the fix as a `Fix` switch, which may differ from what the code does now. Compare them, make the
 fixed behavior what the model does without a switch, and remove the `Fix` switch and the `finding-N` check.
 Turn the old behavior into a `Break` switch with a `break/...` check where that shows a guard, so that the
-model keeps noticing it. Then go on as in "Bring the model up to date".
+model keeps noticing it, and move the finding in the table above and in `formal/cache/README.md` to those that
+are fixed. The checks of other findings can have this `Fix` switch on: remove it there too. Then go on as in
+"Bring the model up to date".
 
 ## What a pass does not say
 

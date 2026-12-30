@@ -46,7 +46,7 @@ CONSTANTS
     StoppedClock,   \* TRUE: the clock stands still.  FALSE: every Save reads a later time
     LoadMayFail,    \* TRUE: the stage 2 lookup can give up (SegmentStore.load returns complete = false)
     Break,          \* the guards of the code that are taken out, to see the properties fail (README.md)
-    Fix             \* the changes to the code that are tried out (README.md)
+    Fix             \* the changes to the code that are tried out (README.md); there are none now
 
 VARIABLES
     files,      \* the segments in both directories
@@ -68,8 +68,9 @@ Larger(a, b) == IF a >= b THEN a ELSE b
 
 -----------------------------------------------------------------------------
 (* Entries.  A stored entry is [st, at, wr] (storedEntry).  A candidate    *)
-(* entry also says where it comes from: [st, at, wr, seed, fp, repl]       *)
-(* (CandidateEntry; repl is Replaced).                                     *)
+(* entry also says where it comes from: [st, at, wr, seed, fp, repl, setl] *)
+(* (CandidateEntry; repl is Replaced, and setl says that the doubt is in   *)
+(* Settled and not in Unchecked, for the version of the test in fp).       *)
 
 \* CandidateEntry.Compare
 Newer(a, b) ==
@@ -83,7 +84,8 @@ Newest(S) == CHOOSE x \in S : \A y \in S : ~Newer(y, x)
 
 \* loadedSegment.entry, after segment.drop(c)
 Lift(f, part, c) ==
-    { [st |-> e.st, at |-> e.at, wr |-> e.wr, seed |-> f.dir = "seed", fp |-> f.fp, repl |-> FALSE] :
+    { [st |-> e.st, at |-> e.at, wr |-> e.wr, seed |-> f.dir = "seed", fp |-> f.fp, repl |-> FALSE,
+        setl |-> FALSE] :
         e \in {x \in part : x.at > c} }
 
 EntriesIn(segs, c) == UNION { Lift(f, f.ents, c) : f \in segs }
@@ -91,10 +93,10 @@ EntriesIn(segs, c) == UNION { Lift(f, f.ents, c) : f \in segs }
 \* history
 History(segs, c) == UNION { Lift(f, f.ents \cup f.notes, c) : f \in segs }
 
-\* heldBack: the newest entry that is not from the seed is Unchecked
+\* Only with Break: the entries of the seed are not returned if the newest entry that is not from it is Unchecked.
 HeldBack(segs, c) ==
     LET own == {e \in EntriesIn(segs, c) : ~e.seed}
-    IN  "DropHeldBack" \notin Fix /\ own # {} /\ Newest(own).st = "U"
+    IN  "HeldBack" \in Break /\ own # {} /\ Newest(own).st = "U"
 
 \* mergeEntries, as a set with one entry or none
 Merge(segs, c) ==
@@ -110,7 +112,9 @@ Verified(e) == e.st \in {"S", "K"}
 Settles(e, d) == Supersedes(e, d) /\ Verified(e)
 
 \* condense: besides newest, the newest doubt and the newest entry that can settle one, of the store's
-\* own directory, and those of the seed that are newer still
+\* own directory, and those of the seed that are newer still.  The code also keeps which version of the test
+\* (Entry.TestHashes) the latter had.  Here, that is TestVer of the package hash.  Only an entry of the store's
+\* own directory replaces another one there.
 Kind(e) == IF e.st = "U" THEN "doubt" ELSE IF Verified(e) THEN "settled" ELSE "none"
 
 Condense(all, newest) ==
@@ -118,16 +122,18 @@ Condense(all, newest) ==
                     /\ ~(Kind(e) = "doubt" /\ "CondenseDoubts" \in Break)
                     /\ ~\E x \in all : Kind(x) = Kind(e) /\ Newer(x, e) /\ (e.seed \/ ~x.seed)
     IN  { [st |-> IF Kind(e) = "doubt" THEN "U" ELSE "S", at |-> e.at, wr |-> e.wr, seed |-> e.seed,
-           fp |-> e.fp, repl |-> Newer(newest, e)] :
+           fp |-> e.fp, repl |-> e.seed \/ \E x \in all : ~x.seed /\ Newer(x, e), setl |-> FALSE] :
             e \in {x \in all : ~SamePlace(x, newest) /\ added(x)} }
 
-\* hiddenDoubts
+\* hiddenDoubts: a doubt that an entry with the package hash settles is still there for results with another
+\* version of the test
 HiddenDoubts(all, newest) ==
     IF "HiddenDoubts" \in Break THEN {}
-    ELSE {d \in Condense(all, newest) : d.st = "U" /\ ("KeepSettledDoubts" \in Fix \/ ~\E n \in all : Settles(n, d))}
+    ELSE LET doubts == { [d EXCEPT !.setl = \E n \in all : Settles(n, d)] : d \in {x \in Condense(all, newest) : x.st = "U"} }
+         IN  {d \in doubts : ~d.setl \/ "SettledForAll" \notin Break}
 
 \* The zero value of a CandidateEntry, for a package hash without an entry of the mutant.
-NoEntry(p) == [st |-> "none", at |-> 0, wr |-> 0, seed |-> FALSE, fp |-> p, repl |-> FALSE]
+NoEntry(p) == [st |-> "none", at |-> 0, wr |-> 0, seed |-> FALSE, fp |-> p, repl |-> FALSE, setl |-> FALSE]
 
 \* candidates and EntriesOf: for each package hash, the merged entry and the doubts besides it
 EntriesOf(segs, c) ==
@@ -137,12 +143,14 @@ EntriesOf(segs, c) ==
             p \in {f.fp : f \in segs} }
 
 \* Entry.unsettled for a result with the version v of the test, and CandidateEntry.Doubtful
-Unsettled(d, v, entries) == ~\E n \in entries : TestVer[n.fp] = v /\ Settles(n, d)
+Unsettled(d, v, entries) ==
+    /\ ~(d.setl /\ TestVer[d.fp] = v)
+    /\ ~\E n \in entries : TestVer[n.fp] = v /\ Settles(n, d)
 Doubtful(e, entries) ==
     \E d \in entries : d.st = "U" /\ ~Supersedes(e, d) /\ Unsettled(d, TestVer[e.fp], entries)
 
 \* openDoubts (internal/runner)
-OpenDoubts(entries) == \E d \in entries : d.st = "U" /\ ~\E e \in entries : Settles(e, d)
+OpenDoubts(entries) == \E d \in entries : d.st = "U" /\ ~d.setl /\ ~\E e \in entries : Settles(e, d)
 
 \* chooseEntry (internal/runner) for a run with the version v of the test, as a set with one entry or none
 ChooseEntry(entries, v) ==
@@ -182,7 +190,7 @@ NoGap == [at |-> 0, seed |-> FALSE]
 \* gapOf
 GapOf(skipped) ==
     IF skipped = {} THEN NoGap
-    ELSE [at |-> Max({f.at : f \in skipped}), seed |-> \E f \in skipped : f.dir = "own"]
+    ELSE [at |-> Max({f.at : f \in skipped}), seed |-> "GapSeed" \notin Break /\ \E f \in skipped : f.dir = "own"]
 
 \* gap.covers
 Covers(g, at, seed) == at <= g.at \/ (g.seed /\ seed)
@@ -208,15 +216,15 @@ Stage1(p) ==
                                /\ ~Doubtful(e, entries)
     IN  [same |-> same, use |-> IF usable THEN m ELSE {}]
 
-\* chooseStage2 and loadStage2: the newest segments, until the next one of another package hash is one
-\* too many, without what is in the gap
+\* chooseStage2 and readStage2: the newest segments, until the next one of another package hash is one
+\* too many, without what is in the gap.  If that has the entries of the seed, it reaches up to the newest of them.
 Stage2(p) ==
     LET limited(f) == f.fp # p
         tooMany == {f \in Listed : limited(f) /\ Cardinality({g \in Listed : limited(g) /\ Before(g, f)}) >= MaxOther}
         read    == {f \in Listed : \A s \in tooMany : Before(f, s)}
         left    == GapOf(Listed \ read)
         gap     == IF "Stage2Gap" \in Break THEN NoGap
-                   ELSE IF left.seed /\ "GapSeedTime" \in Fix
+                   ELSE IF left.seed /\ "GapSeedTime" \notin Break
                    THEN [left EXCEPT !.at = Max({left.at} \cup {f.at : f \in Seed \cap Listed})]
                    ELSE left
         segs    == {f \in read : ~Covers(gap, f.at, f.dir = "seed")}
@@ -362,13 +370,13 @@ LookUpStage2(r, p, o) ==
     /\ UNCHANGED <<files, cut, now, comp, budget, ideal, forgot>>
 
 \* The stage 2 lookup gives up because a segment stays in use by another program (SegmentStore.load returns
-\* complete = false): there are no previous results, and the run does not get to know the segments.
+\* complete = false): there are no previous results, and the store forgets which segments the run has seen (forget).
 LookUpStage2Fails(r, o) ==
     /\ LoadMayFail
     /\ run[r].pc = "stage2"
     /\ o \in Outcomes
     /\ run' = [run EXCEPT ![r].pc = "list", ![r].res = Evaluated(o),
-                          ![r].seen = IF "ForgetSeen" \in Fix THEN {} ELSE @]
+                          ![r].seen = IF "KeepSeen" \in Break THEN @ ELSE {}]
     /\ UNCHANGED <<files, cut, now, comp, budget, ideal, forgot>>
 
 \* A run that looks nothing up evaluates the mutant and finds o.

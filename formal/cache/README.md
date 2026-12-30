@@ -6,7 +6,7 @@ that several processes share: `internal/cache.SegmentStore`, and `chooseEntry` a
 combines segments, the removal of old results and a second, read-only directory (the seed) can take their
 steps, and checks two properties in every state that can be reached.
 
-The model describes the code at commit `ba502b3498000a5594b4159ec2227ff9e95e1cf8` (`sync` in `checks.json`).
+The model describes the code at commit `43b03a503ec99b6657f57d9d82f46a4f5ae78950` (`sync` in `checks.json`).
 
 ## Run it
 
@@ -22,10 +22,10 @@ file that is already there. Nothing is written to the repository.
     go run ./tools/modelcheck -list           # what each check has to find
 
 `checks.json` lists the checks. Each one is a configuration (`*.cfg`, the bounds), optionally with guards of
-the code taken out (`Break`) or changes to the code tried out (`Fix`), and what TLC has to find: no error, or
-one invariant violated by a counterexample of a given length. The command fails if any check finds something
-else, so it notices a model that has started to fail, a model that no longer fails where it has to, and a
-finding that is gone. `go test ./tools/modelcheck` checks, without Java, that `checks.json` fits the files
+the code taken out (`Break`) or changes to the code tried out (`Fix`; the model has none now), and what TLC
+has to find: no error, or one invariant violated by a counterexample of a given length. The command fails if any
+check finds something else, so it notices a model that has started to fail, a model that no longer fails where it
+has to, and a finding that is gone. `go test ./tools/modelcheck` checks, without Java, that `checks.json` fits the files
 around it.
 
 The results below are from TLC 2.19 (tla2tools 1.7.4, rev 5a47802) with Java 17.0.3.1 on Windows 11.
@@ -67,16 +67,17 @@ moment can miss each other.
 | --- | --- |
 | `Newer` | `CandidateEntry.Compare` (`internal/cache/segment.go`) |
 | `Lift`, `EntriesIn` | `loadedSegment.entry`, `segment.drop` (`segment.go`) |
-| `HeldBack`, `Merge` | `heldBack`, `mergeEntries` (`segment.go`) |
+| `Merge` | `mergeEntries` (`segment.go`); `HeldBack` in it is only for the `Break` switch |
 | `EntriesOf` | `candidates` (`segment.go`), `EntriesOf` (`internal/cache/doubt.go`) |
 | `History`, `Condense`, `HiddenDoubts` | `history`, `condense`, `hiddenDoubts` (`doubt.go`) |
+| `repl`, `setl` | `CandidateEntry.Replaced`, and a test in `CandidateEntry.Settled` and not in `Unchecked` (`segment.go`). The version of the test that the code keeps there is `TestVer` of the package hash |
 | `Supersedes`, `Verified`, `Settles`, `Unsettled`, `Doubtful` | `CandidateEntry.supersedes`, `Entry.verified`, `CandidateEntry.Settles`, `Entry.unsettled`, `CandidateEntry.Doubtful` (`doubt.go`) |
 | `ChooseEntry`, `OpenDoubts` | `chooseEntry`, `openDoubts` (`internal/runner/candidates.go`) |
 | `Listed`, `Before` | `SegmentStore.list`, `newestFirst` (`segment.go`) |
 | `GapOf`, `Covers` | `gapOf`, `gap.covers` (`segment.go`) |
 | `Stage1`, `LookUpStage1` | `chooseStage1`, `SegmentStore.Current` (`segment.go`), `reuseAll` (`internal/runner/pkgrun.go`), called from `Run` (`internal/runner/runner.go`) |
-| `Stage2`, `LookUpStage2` | `chooseStage2`, `SegmentStore.loadStage2`, `SegmentStore.Candidates` (`segment.go`), then `chooseEntry` and `markUnchecked(openDoubts(...))` (`pkgrun.go`, `internal/runner/contention.go`) |
-| `LookUpStage2Fails` | `SegmentStore.load` returns `complete = false`, so `loadStage2` returns nothing (`segment.go`) |
+| `Stage2`, `LookUpStage2` | `chooseStage2`, `SegmentStore.readStage2`, `SegmentStore.loadStage2`, `SegmentStore.Candidates` (`segment.go`), then `chooseEntry` and `markUnchecked(openDoubts(...))` (`pkgrun.go`, `internal/runner/contention.go`) |
+| `LookUpStage2Fails` | `SegmentStore.load` returns `complete = false`, so `loadStage2` returns nothing and forgets what the run has seen of the package (`forget`, `segment.go`) |
 | `Evaluated`: `"Sq"`, `"Sp"`, `"U"` | a pass with nothing else running (`Update.QuietTests`), a plain pass, and a pass that stays Unchecked (`evaluator.recheck`, `internal/runner/evaluate.go`; `internal/runner/snapshot.go`) |
 | `EvaluateWithoutCache` | a run with `Config.NoReuse` (`--no-cache`), which saves but looks nothing up |
 | `EvaluateOthers` | a run that evaluates other mutants of the package only (`--only`, `--since`, `--mutants-per-line`, `--include-test-changes`, or a `--time-budget` that is spent before the mutant): its segment has no entry of the mutant |
@@ -110,19 +111,19 @@ Each action is one step that other processes cannot get into. The model is only 
 | `sequence.cfg` | 4 | 1 | 2 | runs that save other mutants only | 190,059 (123,799) |
 | `tidy.cfg` | 3 | 1 | 2 | combining once, removing once | 783,233 (265,007) |
 | `compact.cfg` | 3, in any order | 2 | 2 | combining once, no Timeout | 581,611 (267,685) |
-| `seed.cfg` | 3 | 1 | 2 | one segment in the seed, a clock that goes on | finding 4; 237,749 (153,869) with its fix |
-| `seed-cut.cfg` | 2 | 1 | 2 | one segment in the seed, removing once, a clock that goes on | 116,107 (51,059) |
-| `gap.cfg` | 3 | 1 | 3 | lookups that read one segment of other hashes, one segment in the seed | 903,556 (570,511) |
+| `seed.cfg` | 3 | 1 | 2 | one segment in the seed, a clock that goes on | 237,749 (153,869) |
+| `seed-cut.cfg` | 2 | 1 | 2 | one segment in the seed, removing once, a clock that goes on | 116,063 (51,059) |
+| `gap.cfg` | 3 | 1 | 3 | lookups that read one segment of other hashes, one segment in the seed | 903,436 (570,637) |
 | `chart.cfg` | 2 | 1 | 1 | small enough to draw | 33 (27) |
-| `rewritten.cfg` | 4 | 1 | 2, one with another version of the test | | finding 1; 69,239 (51,281) with its fix |
-| `gives-up.cfg` | 3 | 1 | 2 | a stage 2 lookup that can give up | finding 2; 6,969 (4,629) with its fix |
-| `gap-seed.cfg` | 3 | 1 | 3 | as `gap.cfg`, with a clock that goes on, no Timeout | finding 3; 516,286 (333,517) with its fix and that of finding 4 |
+| `rewritten.cfg` | 4 | 1 | 2, one with another version of the test | | 69,255 (51,293) |
+| `gives-up.cfg` | 3 | 1 | 2 | a stage 2 lookup that can give up | 6,969 (4,629) |
+| `gap-seed.cfg` | 3 | 1 | 3 | as `gap.cfg`, with a clock that goes on, no Timeout | 516,286 (333,517) |
 | `deep-writers.cfg` (`-deep`) | 4, in any order | 2 | 2 | the clock stands still | 26,333,721 (14,946,449) |
 | `cut.cfg` (`-deep`) | 3, in any order | 2 | 2 | removing once | 3,062,719 (1,326,595) |
 | `deep-compact.cfg` (`-deep`) | 3, in any order | 2 | 2 | combining once | 1,067,167 (487,111) |
 | `deep-tidy.cfg` (`-deep`) | 4 | 1 | 2 | combining twice, removing once | 50,646,327 (15,121,945) |
-| `deep-seed.cfg` (`-deep`) | 3 | 2 | 2 | one segment in the seed, combining once, a clock that goes on, with the fix of finding 4 | 23,477,867 (10,370,429) |
-| `deep-fixed.cfg` (`-deep`) | 3 | 1 | 3, one with another version of the test | everything above at once, with the four fixes | 87,344,810 (27,598,672) |
+| `deep-seed.cfg` (`-deep`) | 3 | 2 | 2 | one segment in the seed, combining once, a clock that goes on | 23,477,867 (10,370,429) |
+| `deep-all.cfg` (`-deep`) | 3 | 1 | 3, one with another version of the test | everything above at once | 87,324,720 (27,592,704) |
 
 In all of them, segments are combined when there are 2 with the same package hash (`compactThreshold` is 5).
 Every configuration has runs that look the package up in both stages and runs that look nothing up
@@ -147,111 +148,114 @@ and `checks.json` records the invariant that is violated then and the length of 
 | `Stage1Others` | `chooseStage1` reads the segments with the hash of the run only | `writers.cfg` | `ReuseSound` | 7 |
 | `PastNewest` | `save` takes the time of the clock, and not one past the newest segment | `writers.cfg` | `ReuseSound` | 7 |
 | `HiddenDoubts` | `candidates` does not add the doubts that a newer entry with the same hash replaced | `sequence.cfg` | `ReuseSound` | 10 |
-| `Doubtful` | `chooseEntry` does not ask `Doubtful` | `rewritten.cfg` with the fix of finding 1 | `ReuseSound` | 11 |
+| `Doubtful` | `chooseEntry` does not ask `Doubtful` | `rewritten.cfg` | `ReuseSound` | 11 |
 | `CondenseDoubts` | `combine` does not keep the doubts of the entries that were replaced | `tidy.cfg` | `SaveSound` | 12 |
 | `CompactOrder` | `compact` deletes the old segments before it creates the new one | `tidy.cfg` | `ReuseSound` | 9 |
 | `CutByHash` | results are removed one package hash at a time, whatever their age, and not from the oldest on | `tidy.cfg` | `ReuseSound` | 10 |
-| `SeedRule` | a newer entry of the seed supersedes an entry of the store's own directory | `seed.cfg` with the fix of finding 4 | `ReuseSound` | 5 |
+| `SeedRule` | a newer entry of the seed supersedes an entry of the store's own directory | `seed.cfg` | `ReuseSound` | 5 |
 | `CutDoneSeed` | `cutIsDone` does not look at the seed | `seed-cut.cfg` | `ReuseSound` | 8 |
 | `Stage1Gap` | `Current` uses a Survived that is in the gap of `chooseStage1` | `gap.cfg` | `ReuseSound` | 8 |
 | `Stage2Gap` | `loadStage2` does not leave out what is in the gap | `gap.cfg` | `ReuseSound` | 6 |
 | `CarryGap` | `unseenDoubts` does not return the doubts in the gap of the last lookup | `gap.cfg` | `SaveSound` | 8 |
+| `GapSeed` | a gap does not leave out the entries of the seed that are newer than what was skipped of the store's own directory (`gap.seed`) | `gap-seed.cfg` | `ReuseSound` | 6 |
+| `SettledForAll` | `hiddenDoubts` drops a doubt that an entry with its package hash settles, whatever the version of the test (fixed finding 1) | `rewritten.cfg` | `ReuseSound` | 10 |
+| `KeepSeen` | a stage 2 lookup that gives up does not forget which segments the run has seen (fixed finding 2) | `gives-up.cfg` | `SaveSound` | 7 |
+| `GapSeedTime` | a gap that leaves out the seed does not reach up to the newest segment of the seed (fixed finding 3) | `gap-seed.cfg` | `ReuseSound` | 9 |
+| `HeldBack` | `mergeEntries` does not return an entry of the seed if the newest entry of the store's own directory with its package hash is a doubt (fixed finding 4) | `seed.cfg` | `ReuseSound` | 9 |
 
 `Doubtful` needs two versions of the test to fail: with one version, the other conditions of `chooseEntry`
-already keep the run from an entry that `Doubtful` would reject. Only `rewritten.cfg` has two versions, and it
-fails because of finding 1 unless the fix of that is on. In the same way, `seed.cfg` fails because of finding 4
-unless the fix of that is on.
+already keep the run from an entry that `Doubtful` would reject. Only `rewritten.cfg` and `deep-all.cfg` have two.
 
 Two guards are in the model, but taking them out does not make it fail, so the model would not notice if
 the code lost them:
 
-- The conditions of `chooseEntry` that the newest entry is not a doubt and that the valid entries do not
-  disagree. With one mutant and one test, `Doubtful` covers the first. The second is what `ReuseSound` asks of
-  stage 2, but the property only looks at the newest result of each package hash, and `chooseEntry` is
-  stricter.
-- `gap.seed`, the part of a gap that leaves out all entries of the seed. It cannot be taken out alone at this
-  commit: see finding 3.
+- The condition of `chooseEntry` that the newest entry, and the newest one of the store's own directory, is not a
+  doubt. With one mutant and one test, `Doubtful` covers it. The same goes for what it needs of
+  `CandidateEntry.Replaced`: that an entry of the seed does not replace one of the store's own directory.
+- The condition of `chooseEntry` that the valid entries do not disagree. It is what `ReuseSound` asks of stage 2,
+  but the property only looks at the newest result of each package hash, and `chooseEntry` is stricter.
 
-## Findings at `ba502b3`
+## Findings
 
-These are violations of the properties by the code as it is, and not by a `Break`. Each one was replayed
-against the code with a test of `internal/cache` that fails. The checks `finding-1` to `finding-4` expect the
-violation, so that the command says when one is gone, and `finding-N/fixed` shows that the model holds with
-the `Fix` switch, which says what could be changed.
+There are no known violations of the properties by the code at the sync commit. These four were found at
+`ba502b3` and are fixed. Each one was replayed against the code, and is a test of `internal/cache` now. The
+`Break` switch brings the old behavior back, so that the command says if the model does not notice it any more.
 
-### 1. A doubt that is settled within its package hash is dropped for all versions of the test
+### 1. A doubt that is settled within its package hash was dropped for all versions of the test
 
-`hiddenDoubts` (`doubt.go`) drops a doubt that any entry with the same package hash settles. But whether a
+`hiddenDoubts` (`doubt.go`) dropped a doubt that any entry with the same package hash settles. But whether a
 doubt is settled depends on the version of the test (`Entry.unsettled`): a result for another version of the
-test does not settle it for this one. So an older Survived with another package hash is reused, in stage 1
+test does not settle it for this one. So an older Survived with another package hash was reused, in stage 1
 (`Current`) and in stage 2 (`Candidates`), although the doubt speaks against it. If the result that settles
-the doubt has a third package hash, the same Survived is, correctly, not reused.
+the doubt has a third package hash, the same Survived was, correctly, not reused.
 
-Counterexample (`rewritten.cfg`, 10 steps): a run saves Survived for hash a. The test is rewritten (hash b). A
-run saves Survived with the test Unchecked for b, and another one Killed for b. The package goes back to a: the
-next run reuses the first Survived in stage 1.
+Counterexample (`break/SettledForAll`, 10 steps): a run saves Survived for hash a. The test is rewritten (hash
+b). A run saves Survived with the test Unchecked for b, and another one Killed for b. The package goes back to a:
+the next run reuses the first Survived in stage 1.
 
-`Fix = {"KeepSettledDoubts"}`: `hiddenDoubts` returns the doubts whether they are settled or not, and leaves
-that question to `Doubtful` and `unseenDoubts`, which ask it for a version of the test.
+The fix: `hiddenDoubts` returns such a doubt too, but in `CandidateEntry.Settled` instead of `Unchecked`, with the
+version of the test for which it is settled. `Entry.unsettled` compares that with the version of the result. To
+return the doubt like any other would be sound as well, but it would come back for the same version of the test
+once a Timeout replaces the entry that settled it. The version survives combining, because `condense` keeps the
+`TestHashes` of what settles a doubt. In a combined segment without them, the doubt counts for all versions.
+`openDoubts`, which does not ask for the version, takes the doubt as settled as before. `TestSettledForVersion`
+and `TestDoubtsComplete` check this.
 
-### 2. A run does not take over a doubt that it saw in stage 1 if the stage 2 lookup gives up
+### 2. A run did not take over a doubt that it saw in stage 1 if the stage 2 lookup gave up
 
 `Current` marks the segments with the package hash of the run as seen. If the entry there is a doubt, the run
 goes on to stage 2. If that lookup gives up because a segment stays in use by another program
 (`SegmentStore.load` returns `complete = false`), `loadStage2` returns nothing, so the run does not hear
-about the doubt (`openDoubts`) and does not check a pass again. `unseenDoubts` then skips the segment because
-it is seen, and `Save` writes a Survived with nothing Unchecked over the doubt.
+about the doubt (`openDoubts`) and does not check a pass again. `unseenDoubts` then skipped the segment because
+it was seen, and `Save` wrote a Survived with nothing Unchecked over the doubt.
 
-Counterexample (`gives-up.cfg`, 7 steps): a run saves Survived with the test Unchecked for hash a. The next run
+Counterexample (`break/KeepSeen`, 7 steps): a run saves Survived with the test Unchecked for hash a. The next run
 with hash a looks it up in stage 1, cannot use it, gets nothing in stage 2, evaluates the mutant, sees the
 test pass, and saves Survived.
 
-`Fix = {"ForgetSeen"}`: a lookup that gives up forgets what the run has seen, so that `Save` reads all
-segments, as it does after a run that looked nothing up.
+With `--include-test-changes`, it was worse, because `addEarlier` (`internal/runner/selection.go`) looks a package
+up for stage 2 before stage 1, only to select mutants. So the segments with all package hashes were seen.
 
-### 3. A gap that drops the seed keeps entries that a newer entry of the seed speaks against
+The fix: a stage 2 lookup that gives up forgets all segments of the package that the run has seen, and the gap of
+an earlier lookup (`forget`), so that `Save` reads all segments, as it does after a run that looked nothing up.
+In addition, `addEarlier` uses `SegmentStore.Peek`, which finds the same but does not count as a lookup.
+`TestSaveAfterFailedLookup` and `TestPeek` check this.
 
-When the limits of stage 2 skip a segment of the store's own directory, `loadStage2` leaves out all entries of
+### 3. A gap that drops the seed kept entries that a newer entry of the seed speaks against
+
+When the limits of stage 2 skip a segment of the store's own directory, the lookup leaves out all entries of
 the seed (`gap.seed`), because a doubt in the skipped segment could speak against them. But an entry of the
-store's own directory that is newer than the gap stays, also if an entry of the seed is newer still and speaks
-against it: a doubt, or a Killed against a Survived. The run reuses the entry. For a doubt, `Save` takes it
-over afterwards (`unseenDoubts`), so the store is right again, but the report of that run is not.
+store's own directory that is newer than the gap stayed, also if an entry of the seed was newer still and spoke
+against it: a doubt, or a Killed against a Survived. The run reused the entry. For a doubt, `Save` took it
+over afterwards (`unseenDoubts`), so the store was right again, but the report of that run was not.
 
-Counterexample (`gap-seed.cfg`, 9 steps): two runs save Killed for hash a. The seed gets a newer Survived for
+Counterexample (`break/GapSeedTime`, 9 steps): two runs save Killed for hash a. The seed gets a newer Survived for
 hash b. A run with hash b reads one segment of hash a in stage 2, skips the other, drops the seed, and reuses
 the Killed.
 
-`Fix = {"GapSeedTime"}`: a gap that drops the seed reaches up to the newest segment of the seed, so that
-nothing older than what was dropped is left.
+The fix: a gap that drops the seed reaches up to the newest segment of the seed (`readStage2`), so that nothing
+older than what was dropped is left. `TestStage2GapSeed` checks this.
 
-The check `finding-3` has the fix of finding 4 on, so that this is the only way in which `gap-seed.cfg` can
-fail, and `finding-3/fixed` has both fixes.
+### 4. An entry of the seed that was held back was not seen when it said the opposite
 
-### 4. An entry of the seed that is held back is not seen when it says the opposite
+An entry of the seed was not returned while the newest entry with its package hash in the store's own directory
+was a doubt (`heldBack`, which `mergeEntries` applied to the segments of one package hash). The reason was that
+the run of the seed did not know about the doubt, so its Survived says nothing about it. But `heldBack` hid a
+Killed of the seed too, and it went on hiding the entry after a result with another package hash had settled
+the doubt. So `chooseEntry` could not see that the entry of the seed is newer than a result with another package
+hash and says the opposite, and reused that result.
 
-An entry of the seed is not used while the newest entry with its package hash in the store's own directory is
-a doubt (`heldBack`, which `mergeEntries` applies to the segments of one package hash). The reason is that the
-run of the seed did not know about the doubt, so its Survived says nothing about it. But `heldBack` hides a
-Killed of the seed too, and it goes on hiding the entry after a result with another package hash has settled
-the doubt. A stage 2 lookup (`Candidates`) then does not return the entry of the seed. So `chooseEntry` cannot
-see that it is newer than a result with another package hash and says the opposite, and reuses that result
-where it would otherwise evaluate the mutant.
+Counterexample (`break/HeldBack`, 9 steps): a run saves Survived with the test Unchecked for hash a, and another
+one Killed for hash b, which settles the doubt. A run with hash a cannot use the doubt in stage 1. The seed gets a
+newer Survived for hash a. In stage 2, the run does not get it, and reuses the Killed. The code did the same the
+other way round: with a doubt for hash b and a later Survived for hash a in the store's own directory, a newer
+Killed for hash b in the seed was not returned.
 
-Counterexample (`seed.cfg`, 9 steps): a run saves Survived with the test Unchecked for hash a, and another one
-Killed for hash b, which settles the doubt. A run with hash a cannot use the doubt in stage 1. The seed gets a
-newer Survived for hash a. In stage 2, the run does not get it, and reuses the Killed.
-
-The code does the same the other way round: with a doubt for hash b and a later Survived for hash a in the
-store's own directory, a newer Killed for hash b in the seed is not returned to a run with a third package
-hash, which reuses the Survived. Without the doubt, the lookup returns both results, and `chooseEntry`
-evaluates the mutant because they disagree.
-
-`Fix = {"DropHeldBack"}`: `mergeEntries` does not hold entries of the seed back. The doubt is not lost by
-that: it is still one of the entries (`hiddenDoubts`), an entry of the seed does not supersede it
-(`CandidateEntry.supersedes`), and so `Doubtful` rejects a Survived of the seed that it speaks against. The
-check `break/SeedRule` shows that the model fails without that rule. Another way would be to go on keeping the
-entries of the seed from being reused, but to return them for the comparison in `chooseEntry`. The model only
-says that the properties hold with the first one.
+The fix: `mergeEntries` does not hold entries of the seed back. The doubt is not lost by that: it is still one of
+the entries (`hiddenDoubts`), an entry of the seed neither supersedes nor replaces it (`CandidateEntry.supersedes`,
+`CandidateEntry.Replaced`), and so `Doubtful` rejects a Survived of the seed that it speaks against. The check
+`break/SeedRule` shows that the model fails without that rule. `TestSeedOpposite` and `TestSegmentSeedUnchecked`
+check both.
 
 ## What is not covered
 
@@ -262,9 +266,10 @@ says that the properties hold with the first one.
   `TestWithinLimit`, `TestChooseEntry` and `TestVerifyReuse` cover the rules themselves.
 - A listing of the directory is one moment. A listing that shows a file twice or not at all while other
   processes create and delete files is not in the model.
-- A run looks a package up once in each stage, and saves once. The earlier lookup of a run that selects mutants
-  by the tests that changed (`selection`, `--include-test-changes`), and a run that saves several updates of a
-  package (with what `compact` does about `seen`), are not in the model.
+- A run looks a package up once in each stage, and saves once. A run that saves several updates of a package (with
+  what `compact` does about `seen`) is not in the model. Nor is the earlier lookup of a run that selects mutants by
+  the tests that changed (`selection`, `--include-test-changes`). It uses `SegmentStore.Peek`, which leaves `seen`
+  and `gaps` as they are, so it makes no difference to the two lookups in the model.
 - One process combines segments at a time, and it reads all of them. Two processes that combine the same
   segments, and one that cannot read some of them, are not in the model.
 - The seed only gets new segments. Its own combining and removing are not in the model.
@@ -288,10 +293,9 @@ These are not violations of the properties, but they came up while the model was
 
 - A Save whose time is not past a cutFile that was created after it listed the directory writes a segment
   that never counts. Nothing wrong is reused, but the results of that run are lost without a message.
-- `heldBack` works on the segments of one package hash (`mergeEntries`). So a doubt in the store's own
-  directory does not hold back a newer entry of the seed with another package hash. `Doubtful` still rejects a
-  Survived there. A Killed is used, which is what `CandidateEntry.supersedes` says about the seed. What
-  `heldBack` does hide is finding 4.
+- A newer Killed of the seed is used although there is a doubt in the store's own directory, in stage 1 if it has
+  the package hash of the run. The doubt is about a pass, and the verdict of Killed does not rest on one. In stage
+  2, `chooseEntry` is stricter: it evaluates the mutant if the newest entry of the store's own directory is a doubt.
 - After results are removed (a cutFile), a Survived of the seed that a doubt in the store's own directory spoke
   against is used again, if the doubt was removed. This is what the comment of `Clean` says.
 
