@@ -253,7 +253,13 @@ func (s *SegmentStore) Candidates(pkgPath, fp string) []FPCandidate {
 	return candidates(s.loadStage2(pkgPath, fp))
 }
 
-// loadStage2 reads the segments for stage 2, without what is in the gap. The caller then knows about all
+// Peek implements Store. It leaves seen and gaps as they are.
+func (s *SegmentStore) Peek(pkgPath, fp string) []FPCandidate {
+	segs, _, _, _ := s.readStage2(pkgPath, fp)
+	return candidates(segs)
+}
+
+// loadStage2 does the same as readStage2 for a caller that uses the results. The caller then knows about all
 // segments that exist, except for the doubts in the gap. Save looks for these (unseenDoubts), so that they are
 // not lost, but not the lookup, for which the limits are meant: most runs do not get there, or have nothing to
 // save that a doubt matters for.
@@ -262,14 +268,27 @@ func (s *SegmentStore) Candidates(pkgPath, fp string) []FPCandidate {
 // earlier lookup has seen, such as Current: those are only for a run that also hears about them here. So the
 // store forgets them, and Save looks for the doubts in all segments, as if nothing had been looked up.
 func (s *SegmentStore) loadStage2(pkgPath, fp string) []loadedSegment {
-	var g gap
-	segs, files, _, complete := s.load(pkgPath, func(files []segmentFile, read readFunc) (out []loadedSegment) {
+	segs, files, g, complete := s.readStage2(pkgPath, fp)
+	if !complete {
+		s.forget(pkgPath)
+		return nil
+	}
+	for _, f := range files {
+		s.seen[f.path] = true
+	}
+	s.gaps[pkgPath] = g
+	return segs
+}
+
+// readStage2 reads the segments for stage 2, without what is in the gap g. files are all that exist. If complete
+// is false, the lookup gave up, and there are no segments (load).
+func (s *SegmentStore) readStage2(pkgPath, fp string) (segs []loadedSegment, files []segmentFile, g gap, complete bool) {
+	segs, files, _, complete = s.load(pkgPath, func(files []segmentFile, read readFunc) (out []loadedSegment) {
 		out, g = chooseStage2(files, fp, s.maxBytes, read)
 		return out
 	})
 	if !complete {
-		s.forget(pkgPath)
-		return nil
+		return nil, nil, gap{}, false
 	}
 	if g.seed {
 		// An older entry must not be left without those of the seed that are left out.
@@ -277,15 +296,11 @@ func (s *SegmentStore) loadStage2(pkgPath, fp string) []loadedSegment {
 			g.at = max(g.at, files[i].at)
 		}
 	}
-	for _, f := range files {
-		s.seen[f.path] = true
-	}
-	s.gaps[pkgPath] = g
 	segs = slices.DeleteFunc(segs, func(l loadedSegment) bool { return g.covers(l.file.at, l.file.seed) })
 	for _, l := range segs {
 		l.seg.drop(g.at)
 	}
-	return segs
+	return segs, files, g, true
 }
 
 // forget makes the store treat the package pkgPath as if nothing of it had been looked up or saved. The files are
@@ -304,7 +319,7 @@ func (s *SegmentStore) forget(pkgPath string) {
 // one of them could speak against it. In addition, a doubt in the store's own directory speaks against entries
 // of the seed that are newer (SegmentStore), so none of the latter is left if any segment of the former is
 // missing. As these can speak against others too, stage 2 then leaves out all entries up to the newest segment of
-// the seed (loadStage2). The zero value means that nothing was left out.
+// the seed (readStage2). The zero value means that nothing was left out.
 type gap struct {
 	at   int64 // all entries up to this time
 	seed bool  // all entries of the seed

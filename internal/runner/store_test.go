@@ -47,6 +47,11 @@ func (s *spyStore) Candidates(pkgPath, fp string) []cache.FPCandidate {
 	return s.Store.Candidates(pkgPath, fp)
 }
 
+func (s *spyStore) Peek(pkgPath, fp string) []cache.FPCandidate {
+	s.record("peek", pkgPath)
+	return s.Store.Peek(pkgPath, fp)
+}
+
 func (s *spyStore) Reused(pkgPath, fp string) {
 	s.record("reused", pkgPath)
 	s.Store.Reused(pkgPath, fp)

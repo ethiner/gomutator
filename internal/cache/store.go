@@ -23,6 +23,10 @@ type Store interface {
 	// them (EntriesOf), and must not change the result.
 	// If any results are left out, so are all older ones that they could speak against. There may be none.
 	Candidates(pkgPath, fp string) []FPCandidate
+	// Peek returns the same as Candidates, for a caller that only wants to know how mutants were evaluated
+	// before, and does not decide with it which results to use. It does not count as a lookup: Save still
+	// looks for the doubts that Candidates would have told the caller about.
+	Peek(pkgPath, fp string) []FPCandidate
 	// Reused says that the results of the package pkgPath with the hash fp were used in stage 1. They
 	// are in the store already, so there is nothing to save.
 	Reused(pkgPath, fp string)

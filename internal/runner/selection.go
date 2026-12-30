@@ -168,7 +168,7 @@ func (s *selection) addEarlier(mutants []instrument.Mutant, sources *sourceSet, 
 		}
 	}
 	for pkg, mutants := range byPkg {
-		prev := saved.store.Candidates(pkg, saved.fps[pkg])
+		prev := saved.store.Peek(pkg, saved.fps[pkg]) // the run looks the package up later, if it gets to it
 		if len(prev) == 0 {
 			continue
 		}

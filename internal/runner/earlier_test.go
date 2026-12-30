@@ -412,3 +412,17 @@ func TestRunIncludeTestChangesReachLostReal(t *testing.T) {
 		expectWeakened(t, tt.name, rep, "example.com/cm", weaker)
 	}
 }
+
+// TestRunIncludeTestChangesLookups checks that looking for what the changed tests covered before does not count as
+// looking up the results to reuse. If the latter fails, Save has to know that the run has seen no doubts.
+func TestRunIncludeTestChangesLookups(t *testing.T) {
+	parallelRun(t)
+	c, cfg := newIncludeEnv(t, reachModule, reachWorld())
+	c.runConfig(withoutSince(cfg))
+	dropF(c)
+	s := spy(&cfg)
+	_, got := c.runConfig(cfg)
+	if want := []string{"peek cm", "current cm", "candidates cm", fmt.Sprintf("save cm:%d", len(got)), "save"}; !slices.Equal(s.calls, want) {
+		t.Errorf("calls %q, want %q", s.calls, want)
+	}
+}

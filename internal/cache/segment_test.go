@@ -953,3 +953,31 @@ func TestSegmentHelperProcess(t *testing.T) {
 		}
 	}
 }
+
+// TestPeek checks that Peek finds the same as Candidates, but that Save goes on as if nothing had been looked up.
+func TestPeek(t *testing.T) {
+	for _, limited := range []bool{false, true} {
+		dir, seed := t.TempDir(), t.TempDir()
+		c := &testClock{testStart}
+		c.save(t, dir, "1", one(fpA, survived(fpA, "T1")))
+		c.save(t, seed, "1", one(fpB, survived(fpB, "T2")))
+		c.save(t, dir, "1", one("cc", killed("cc", "T1")))
+		open := func() *SegmentStore {
+			s := c.open(dir, seed, "2")
+			if limited {
+				s.maxBytes = 1
+			}
+			return s
+		}
+		s := open()
+		got, want := s.Peek("p", "dd"), open().Candidates("p", "dd")
+		if len(want) == 0 != limited || !reflect.DeepEqual(got, want) {
+			t.Errorf("limited %v: Peek finds %+v, Candidates %+v", limited, got, want)
+		}
+		if len(s.seen) != 0 || len(s.gaps) != 0 {
+			t.Errorf("limited %v: seen %v, gaps %v", limited, s.seen, s.gaps)
+		}
+		mustSave(t, s, one("dd", survived("dd")))
+		expectEntries(t, fmt.Sprint("limited ", limited), open().Current("p", "dd"), map[string]Entry{"m": survived("dd", "T1", "T2")})
+	}
+}
