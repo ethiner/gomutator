@@ -308,7 +308,7 @@ func TestHashes(dir string, files []string, extra string) (tests map[string]stri
 		}
 		support = append(support, "package "+f.Name.Name)
 		for _, d := range f.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok && isTestFunc(fd) {
+			if fd, ok := d.(*ast.FuncDecl); ok && IsTestFunc(fd) {
 				h := identity.HashNode(fd)
 				if strings.HasPrefix(fd.Name.Name, "Example") {
 					// The expected output is in the // Output: comment, so include the source text
@@ -346,11 +346,11 @@ func TestHashes(dir string, files []string, extra string) (tests map[string]stri
 	return tests, identity.Hash(allParts...), nil
 }
 
-// isTestFunc reports whether fd is a top-level test that go test runs. It checks the parameters as
+// IsTestFunc reports whether fd is a top-level test that go test runs. It checks the parameters as
 // well as the name prefix. TestMain (which takes *testing.M), helpers whose names start with Fuzz,
 // and the like are not tests; they belong to the shared part included in the hash of the other
 // tests.
-func isTestFunc(fd *ast.FuncDecl) bool {
+func IsTestFunc(fd *ast.FuncDecl) bool {
 	if fd.Recv != nil || fd.Type.TypeParams != nil {
 		return false
 	}

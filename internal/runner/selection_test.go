@@ -2,10 +2,12 @@ package runner
 
 import (
 	"maps"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/ethiner/gomutator/internal/diff"
 	"github.com/ethiner/gomutator/internal/instrument"
 )
 
@@ -106,6 +108,51 @@ func TestPkgRunCovered(t *testing.T) {
 		}
 		if mask == 0 && env.rep.TestRuns != 0 {
 			t.Errorf("no mutant kept: %d launches, want none", env.rep.TestRuns)
+		}
+	}
+}
+
+// TestAddTestChanges checks which mutants the selection keeps once their tests are known, also if these are
+// not known because the mutant is not run.
+func TestAddTestChanges(t *testing.T) {
+	dir := t.TempDir()
+	writeModule(t, dir, map[string]string{"a_test.go": "package p\n\nfunc helper() {}\n"})
+	commitAll(t, dir)
+	changes := func() *diff.Changes {
+		c, err := diff.Changed(t.Context(), dir, "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	pkgs := []*instrument.Package{{PkgPath: "example.com/p"}, {PkgPath: "example.com/q"}}
+	p := &testSource{path: "example.com/p", dir: dir}
+	sources := &sourceSet{byPath: map[string]*testSource{p.path: p}, sorted: []*testSource{p}}
+
+	s := selection{changes: changes()}
+	if err := s.addTestChanges(t.Context(), pkgs, sources, depSums{}); err != nil || s.late(p.path) || s.covered != nil {
+		t.Errorf("no change: err %v, %+v; want the selection to stay as it is", err, s)
+	}
+
+	editFile(t, dir, "a_test.go", "helper()", "helper2()")
+	s = selection{changes: changes()}
+	if err := s.addTestChanges(t.Context(), pkgs, sources, depSums{}); err != nil || !s.late("example.com/p") || s.late("example.com/q") {
+		t.Fatalf("err %v, affected %v; want only p", err, s.affected)
+	}
+	m := instrument.Mutant{PkgPath: p.path, File: filepath.Join(dir, "a.go"), StartLine: 1, EndLine: 1}
+	for name, tt := range map[string]struct {
+		r    MutantResult
+		want bool
+	}{
+		"covered":         {MutantResult{Mutant: m, Status: Pending, Tests: []string{"TestA"}}, true},
+		"not covered":     {MutantResult{Mutant: m, Status: NoCoverage}, false},
+		"does not build":  {MutantResult{Mutant: m, Status: CompileError}, true},
+		"out of time":     {MutantResult{Mutant: m, Status: Pending, PendingReason: OutOfTime}, true},
+		"reused":          {MutantResult{Mutant: m, Status: Killed, Tests: []string{"TestA"}, Reused: true}, true},
+		"other package's": {MutantResult{Mutant: m, Status: Killed, Tests: []string{"example.com/r.TestA"}}, false},
+	} {
+		if got := s.covered(&tt.r); got != tt.want {
+			t.Errorf("%s: %v, want %v", name, got, tt.want)
 		}
 	}
 }

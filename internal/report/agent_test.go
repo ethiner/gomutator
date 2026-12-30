@@ -112,6 +112,7 @@ func TestAgentEmpty(t *testing.T) {
 		want []string
 	}{
 		{"nothing selected", &runner.Report{Since: "main", Total: 3}, []string{`"score": null`, `"total": 0`, `"since": "main"`}},
+		{"changed tests", &runner.Report{Since: "main", IncludeTestChanges: true}, []string{`"since": "main"`, `"includeTestChanges": true`}},
 		{"dry run", &runner.Report{DryRun: true, Results: []runner.MutantResult{{Status: runner.Pending}}}, []string{`"score": null`, `"total": 1`, `"pending": 1`}},
 		{"all killed", &runner.Report{Results: []runner.MutantResult{{Status: runner.Killed}}}, []string{`"score": 100`}},
 	} {

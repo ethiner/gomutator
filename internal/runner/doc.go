@@ -96,13 +96,26 @@
 //
 // Config.Since and Config.Only (--since and --only of the CLI) narrow the mutants to evaluate, and so
 // does Config.MutantsPerLine (--mutants-per-line), which limits their number for each line. The
-// selection has three steps: one that looks at each mutant (Since and Only), one that looks at all
-// mutants left (MutantsPerLine; sample.go), and one that looks at the tests that cover each mutant, once
-// the coverage has been measured, which no setting uses yet (selection; selection.go). The entries of
-// the mutants left out stay in the cache as they are: when the results of a package are saved, they make
-// its other entries obsolete only if they stand for all its mutants (mutantCounts and
-// snapshotSaver.update; snapshot.go). So do those of mutants without a verdict (Pending and Ignored),
-// which are never saved.
+// selection has three steps: one that looks at each mutant (Since and Only), one that looks at the tests
+// that cover each mutant (Config.IncludeTestChanges), and one that looks at all mutants left
+// (MutantsPerLine; sample.go) (selection; selection.go).
+//
+// With Config.IncludeTestChanges (--include-test-changes), a mutant that does not overlap the changes of
+// Since is selected too if a test that changed since the base covers it: one that is among the tests that its
+// verdict depends on (MutantResult.Tests), of its own package or, with Config.CrossPackage, of another one.
+// testchanges.go finds the changed tests. The coverage is only measured after the previous results have been
+// looked up, so stage 1 is skipped for each package that is evaluated with changed tests. All of its
+// mutants are candidates until the coverage is known, and then only the selected ones are evaluated or
+// reused in stage 2, reported, and saved. If the time is up before that, those of which it is not known
+// are Pending. Nothing about the reuse is special: a verdict that depends on the old version of a test does
+// not meet the conditions of stage 2. A mutant that lost its last covering test is not selected, but if a
+// changed test had detected it in an earlier run, weakenedWarning names it, like those that survive now
+// (pkgRun.weaker).
+//
+// The entries of the mutants left out stay in the cache as they are: when the results of a package are saved,
+// they make its other entries obsolete only if they stand for all its mutants (mutantCounts and
+// snapshotSaver.update; snapshot.go). So do those of mutants without a verdict (Pending and Ignored), which
+// are never saved.
 //
 // Config.TimeBudget (--time-budget) limits the time of the whole run. Once it is up, the run does not start
 // another package, test source, or mutant, but it finishes what it has started and kills nothing (budget.go).

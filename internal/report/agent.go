@@ -36,8 +36,9 @@ type agentTool struct {
 
 // agentScope holds the values of the flags that narrowed the mutants of the run.
 type agentScope struct {
-	Since string   `json:"since,omitempty"`
-	Only  []string `json:"only,omitempty"`
+	Since              string   `json:"since,omitempty"`
+	IncludeTestChanges bool     `json:"includeTestChanges,omitempty"`
+	Only               []string `json:"only,omitempty"`
 }
 
 type agentSummary struct {
@@ -114,7 +115,7 @@ func Agent(w io.Writer, dir string, rep *runner.Report, version string) error {
 	out := agentReport{
 		SchemaVersion: agentSchemaVersion,
 		Tool:          agentTool{Name: "gomutator", Version: version},
-		Scope:         agentScope{Since: rep.Since, Only: rep.Only},
+		Scope:         agentScope{Since: rep.Since, IncludeTestChanges: rep.IncludeTestChanges, Only: rep.Only},
 		Summary: agentSummary{
 			Total:        len(rep.Results),
 			Killed:       rep.Count(runner.Killed),

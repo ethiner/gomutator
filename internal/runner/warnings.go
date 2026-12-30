@@ -182,6 +182,27 @@ func aloneWarnings(s *testSource, results []MutantResult, batch []int, noInf boo
 	return out
 }
 
+// maxWeakened is the maximum number of mutants that weakenedWarning names.
+const maxWeakened = 5
+
+// weakenedWarning is the warning for when the mutants weakened of the package pkgPath are not detected any
+// more, although tests that changed since the ref since detected them in an earlier run (pkgRun.weaker). It
+// says what is known and not that the change to the tests is the reason, because code that the function of
+// the mutant calls may have changed too. It is not kept in the cache, because it is about the difference
+// between two runs.
+func weakenedWarning(pkgPath, since string, weakened []MutantResult) string {
+	var names []string
+	for _, r := range weakened[:min(len(weakened), maxWeakened)] {
+		names = append(names, fmt.Sprintf("%s:%d:%d %s %s → %s (now %s)",
+			filepath.Base(r.Pos.Filename), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, r.Status))
+	}
+	if n := len(weakened) - len(names); n > 0 {
+		names = append(names, fmt.Sprintf("and %d more", n))
+	}
+	return fmt.Sprintf("%s: the tests changed since %s may have become weaker. Mutants that they detected in an earlier run, with the same code in the mutated functions, but not any more: %d: %s",
+		pkgPath, since, len(weakened), strings.Join(names, ", "))
+}
+
 // appendNew appends only the warnings that are not in ws yet.
 func appendNew(ws []string, add ...string) []string {
 	for _, w := range add {

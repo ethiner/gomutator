@@ -172,6 +172,10 @@ type Config struct {
 	// If Since is not empty, only the mutants that overlap the changes from the common ancestor of
 	// that ref and HEAD to the working tree are evaluated and reported (internal/diff).
 	Since string
+	// IncludeTestChanges also evaluates and reports the mutants covered by a test that changed since the
+	// base of Since, even if they do not overlap changes themselves (testchanges.go). It is an error
+	// without Since, and with DryRun, which does not measure the coverage.
+	IncludeTestChanges bool
 	// If Only is not empty, only the mutants with these keys (instrument.Mutant.Key, the id in the
 	// JSON and agent reports) are evaluated and reported. As with Since, their results are merged
 	// into the previous entries. A key that no mutant of the target packages has is an error. With
@@ -270,6 +274,8 @@ type Report struct {
 	Total int
 	Since string
 	Only  []string
+	// IncludeTestChanges is the value of this setting.
+	IncludeTestChanges bool
 	// TimeBudget and MutantsPerLine are the values of these settings.
 	TimeBudget     time.Duration
 	MutantsPerLine int
@@ -359,6 +365,13 @@ func DefaultParallel(numCPU int) int {
 // saved, the run goes on, and a warning in the report says so.
 func Run(ctx context.Context, cfg Config) (*Report, error) {
 	budget := newBudget(cfg)
+	switch {
+	case !cfg.IncludeTestChanges:
+	case cfg.Since == "":
+		return nil, errors.New("--include-test-changes requires --since")
+	case cfg.DryRun:
+		return nil, errors.New("--include-test-changes cannot be used with --dry-run, because finding the mutants that the changed tests cover takes a coverage measurement")
+	}
 	patterns := cfg.Patterns
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
@@ -439,8 +452,6 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if cfg.DryRun {
 		return dryRun(cfg, in, sel, notices), nil
 	}
-	// The mutants to evaluate, and those that are only reported.
-	selected, sampledOut := sel.choose(in.Mutants)
 	ignored := sel.pick(ignoredMutants(in.Ignored))
 	tmp, err := os.MkdirTemp("", "gomutator-")
 	if err != nil {
@@ -477,6 +488,20 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 	}
 	sources := sourcesFor(pkgs, deps, cfg.CrossPackage)
+	if cfg.IncludeTestChanges {
+		if err := sel.addTestChanges(ctx, pkgs, sources, deps); err != nil {
+			return nil, err
+		}
+		// Some of the candidates may turn out not to be covered by the changed tests. That is checked at the
+		// end.
+		warnings, err := checkOnly(cfg, slices.Concat(sel.candidates(in.Mutants), ignored))
+		if err != nil {
+			return nil, err
+		}
+		rep.warn(warnings...)
+	}
+	// The mutants to evaluate, and those that are only reported.
+	selected, sampledOut := sel.choose(in.Mutants)
 	// Packages whose test files are all excluded by build constraints. Print the warning every time
 	// so that a missing tag is noticed (it is not kept in the cache). Only for packages that have
 	// mutants to evaluate.
@@ -516,11 +541,11 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		// Stage 1: if all mutants to evaluate already have a verdict with the same package hash as
 		// this time, reuse everything without running anything. This also works after evaluating
 		// only some of them with --since or --only. It is skipped if mutants are selected by their
-		// covering tests, which are only known once the coverage has been measured. If there is a doubt
-		// about a verdict, stage 2 evaluates that mutant and reuses the others.
+		// covering tests (late), which are only known once the coverage has been measured. If there is a
+		// doubt about a verdict, stage 2 evaluates that mutant and reuses the others.
 		var current *cache.Package
-		if reuse && sel.covered == nil {
-			if current = saved.store.Current(p.PkgPath, fp); current != nil {
+		if reuse {
+			if current = saved.store.Current(p.PkgPath, fp); current != nil && !sel.late(p.PkgPath) {
 				if results, ok := reuseAll(mutants, current, b.excluded, fp, cfg.Timeout, cfg.NoInfection); ok {
 					saver.reused(p.PkgPath, results, current)
 					rep.warn(current.Warnings...)
@@ -528,9 +553,12 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				}
 			}
 		}
-		// If there is no time left for stage 2, use what stage 1 has.
+		// If there is no time left for stage 2, use what stage 1 has. An entry that stage 1 can use also
+		// says which tests cover the mutant. If it takes the coverage to tell whether one of the others is
+		// selected, it counts as if it were, so that nothing is left out without a word.
 		outOfTime := func() {
-			results := reuseSome(mutants, current, b.excluded, fp, cfg.Timeout, cfg.NoInfection)
+			results, others := sel.pickCovered(p.PkgPath, reuseSome(mutants, current, b.excluded, fp, cfg.Timeout, cfg.NoInfection))
+			sampledOut = append(sampledOut, others...)
 			if !slices.ContainsFunc(results, func(r MutantResult) bool { return r.Reused }) {
 				saver.unevaluated(p.PkgPath, results)
 				return
@@ -563,6 +591,10 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 		saver.evaluated(p.PkgPath, results, warnings, pr.dropped)
 		rep.warn(warnings...)
+		sampledOut = append(sampledOut, pr.sampledOut...)
+		if len(pr.weakened) > 0 && !pr.dropped {
+			rep.warn(weakenedWarning(p.PkgPath, cfg.Since, pr.weakened))
+		}
 		// With --cross-package too, the verdicts of a package are complete here: run has evaluated its
 		// mutants with all test sources. Packages reused in stage 1 have nothing new to save.
 		if !cfg.NoReuse {
@@ -581,12 +613,23 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	saver.save()
 	if n := rep.CountPending(OutOfTime); n > 0 {
-		rep.warn(budgetWarning(cfg.TimeBudget, n, len(selected), rep.TestRuns > 0, saved.store != nil && !cfg.NoReuse && saver.saveErr == nil))
+		rep.warn(budgetWarning(cfg.TimeBudget, n, len(rep.Results), rep.TestRuns > 0, saved.store != nil && !cfg.NoReuse && saver.saveErr == nil))
 	}
 	// Mutants ignored by directives, statements left out by --skip-calls, and mutants left out by
 	// --mutants-per-line. They are not evaluated and not kept in the cache (they are added after saving).
 	rep.Results = append(rep.Results, ignoredResults(ignored, in.Ignored)...)
 	rep.Results = append(rep.Results, pendingResults(sampledOut, SampledOut)...)
+	if cfg.IncludeTestChanges {
+		reported := make([]instrument.Mutant, len(rep.Results))
+		for i, r := range rep.Results {
+			reported[i] = r.Mutant
+		}
+		warnings, err := checkOnly(cfg, reported)
+		if err != nil {
+			return nil, err
+		}
+		rep.warn(warnings...)
+	}
 	if cfg.NoInfection {
 		// A run that does not select by infection does not record, so do not show the Uninfected
 		// mark of the recordings even on reused verdicts (Survived decided only by fast tests, or
@@ -638,7 +681,7 @@ var diffChanged = diff.Changed
 // newReport returns the report of a run of cfg without any results.
 func newReport(cfg Config, in *instrument.Instrumenter) *Report {
 	return &Report{Total: len(in.Mutants) + len(in.Ignored), Since: cfg.Since, Only: cfg.Only, DryRun: cfg.DryRun,
-		TimeBudget: cfg.TimeBudget, MutantsPerLine: cfg.MutantsPerLine}
+		IncludeTestChanges: cfg.IncludeTestChanges, TimeBudget: cfg.TimeBudget, MutantsPerLine: cfg.MutantsPerLine}
 }
 
 // pendingResults returns mutants as Pending, with the reason why.

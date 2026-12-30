@@ -113,6 +113,9 @@ func TestSelectedLine(t *testing.T) {
 		{runner.Report{Only: keys, Results: results[:1], DryRun: true}, "--only: of 20 mutants, 1 match the given keys"},
 		{runner.Report{Since: "main", Results: results}, "--since main: of 20 mutants, 2 overlap the changes and 1 were evaluated (1 Ignored were not)"},
 		{runner.Report{Since: "main", Only: keys, Results: results[:1]}, "--since main --only: of 20 mutants, evaluated the 1 that overlap the changes and match the given keys"},
+		{runner.Report{Since: "main", IncludeTestChanges: true, Results: results[:1]}, "--since main --include-test-changes: of 20 mutants, evaluated the 1 that overlap the changes or are covered by a changed test"},
+		{runner.Report{Since: "main", IncludeTestChanges: true}, "--since main --include-test-changes: none of the 20 mutants overlap the changes or are covered by a changed test"},
+		{runner.Report{Since: "main", IncludeTestChanges: true, Only: keys, Results: results}, "--since main --include-test-changes --only: of 20 mutants, 2 match the given keys and overlap the changes or are covered by a changed test and 1 were evaluated (1 Ignored were not)"},
 	} {
 		tt.rep.Total = 20
 		var text, github bytes.Buffer

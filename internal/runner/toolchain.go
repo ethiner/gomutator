@@ -106,7 +106,7 @@ func (realToolchain) goEnv(ctx context.Context, dir string) (map[string]string, 
 
 func (realToolchain) listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error) {
 	args := append([]string{"list", "-deps", "-test",
-		"-json=ImportPath,Dir,Standard,Module,Match,GoFiles,TestGoFiles,XTestGoFiles,CgoFiles,CFiles,CXXFiles,MFiles,HFiles,FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,Deps"}, patterns...)
+		"-json=ImportPath,Dir,Standard,Module,Match,GoFiles,TestGoFiles,XTestGoFiles,CgoFiles,CFiles,CXXFiles,MFiles,HFiles,FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,TestEmbedPatterns,XTestEmbedPatterns,Deps"}, patterns...)
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
 	var stderr bytes.Buffer

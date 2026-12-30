@@ -235,13 +235,21 @@ func narrowed(rep *runner.Report) bool { return rep.Since != "" || len(rep.Only)
 // the mutants that they leave (to follow a number of mutants). It leaves out the keys of --only,
 // which would make the line long and mean nothing to a reader.
 func narrowing(rep *runner.Report) (flags, what string) {
+	const keys = "match the given keys"
+	if rep.Since == "" {
+		return "--only", keys
+	}
+	flags, what = "--since "+rep.Since, "overlap the changes"
+	if rep.IncludeTestChanges {
+		flags, what = flags+" --include-test-changes", what+" or are covered by a changed test"
+	}
 	switch {
 	case len(rep.Only) == 0:
-		return "--since " + rep.Since, "overlap the changes"
-	case rep.Since == "":
-		return "--only", "match the given keys"
+		return flags, what
+	case rep.IncludeTestChanges:
+		return flags + " --only", keys + " and " + what
 	}
-	return "--since " + rep.Since + " --only", "overlap the changes and match the given keys"
+	return flags + " --only", what + " and " + keys
 }
 
 // noneLine returns the line for when --since leaves no mutants to evaluate.

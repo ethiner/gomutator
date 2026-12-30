@@ -42,7 +42,9 @@ type listedPkg struct {
 	EmbedFiles      []string
 	TestEmbedFiles  []string
 	XTestEmbedFiles []string
-	Deps            []string
+	// Patterns of the go:embed directives in test files
+	TestEmbedPatterns, XTestEmbedPatterns []string
+	Deps                                  []string
 }
 
 // depHashes returns, as hashes per package, what cannot be tracked through the AST of the sources
@@ -59,6 +61,7 @@ type listedPkg struct {
 //     that are not reached by following imports.
 //   - testBins: the dependencies of the test binaries of local packages ("X.test" in go list). With
 //     --cross-package, they determine which packages a test source links (sourcesFor).
+//   - testOnly: the local packages imported only by tests, as included in tests (findTestChanges).
 //
 // Local means the main module and the modules that replace points to a directory (isLocal). The
 // files of the standard library and of external modules are not read (external modules are tracked
@@ -100,7 +103,7 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		}
 	}
 
-	code, tests, testBins := map[string]string{}, map[string]string{}, map[string][]string{}
+	code, tests, testBins, testDepsOnly := map[string]string{}, map[string]string{}, map[string][]string{}, map[string][]string{}
 	for path, p := range byPath {
 		if strings.Contains(path, " ") || strings.HasSuffix(path, ".test") || !isLocal(p) {
 			continue // test variants, main packages of tests, the standard library, and so on
@@ -137,7 +140,8 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		}
 		sort.Strings(testOnly)
 		parts := append([]string{allEmbed}, modulesOf(plain, testDeps)...)
-		for _, d := range slices.Compact(testOnly) {
+		testDepsOnly[path] = slices.Compact(testOnly)
+		for _, d := range testDepsOnly[path] {
 			h, err := local[d].hashSource()
 			if err != nil {
 				return depSums{}, err
@@ -152,13 +156,14 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		}
 		tests[path] = identity.Hash(parts...)
 	}
-	return depSums{code, tests, local, testBins}, nil
+	return depSums{code, tests, local, testBins, testDepsOnly}, nil
 }
 
 type depSums struct {
 	code, tests map[string]string
 	local       map[string]*listedPkg
 	testBins    map[string][]string
+	testOnly    map[string][]string
 }
 
 // modulesOf returns the paths, versions, and replacements of the modules of the packages deps
