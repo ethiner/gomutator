@@ -639,13 +639,33 @@ func TestSegmentSeedUnchecked(t *testing.T) {
 	doubt := survived(fpA, "T1")
 	c.save(t, dir, "1", one(fpA, doubt))
 	c.save(t, seed, "1", one(fpA, survived(fpA)))
-	expect("newer in the seed", fpA, doubt, doubt)
-	if got := s.Candidates("p", fpA)[0].Mutants["m"]; got.Seed || len(got.Unchecked) == 0 {
-		t.Errorf("Candidates: %+v", got)
+	// The lookups return the newer result of the seed, but always with the doubt.
+	expectDoubt := func(step, fp string) {
+		t.Helper()
+		entries := EntriesOf(s.Candidates("p", "cc"), "m")
+		i := slices.IndexFunc(entries, func(e CandidateEntry) bool { return e.Fingerprint == fp && e.Seed && len(e.Unchecked) == 0 })
+		if i < 0 {
+			t.Fatalf("%s: Candidates does not return the result of the seed: %+v", step, entries)
+		}
+		if got := entries[i].Doubtful(entries); !slices.Equal(got, []string{"T1"}) {
+			t.Errorf("%s: Candidates has doubts about %q", step, got)
+		}
+		if !slices.ContainsFunc(entries, func(e CandidateEntry) bool {
+			return !e.Seed && !e.Replaced && slices.Equal(e.Unchecked, []string{"T1"})
+		}) {
+			t.Errorf("%s: Candidates does not return the doubt as the newest entry of the store's own directory: %+v", step, entries)
+		}
 	}
+	expect("newer in the seed", fpA, doubt, doubt)
+	expectDoubt("newer in the seed", fpA)
 	c.save(t, seed, "1", one(fpB, survived(fpB)))
-	expect("other hash in the seed", fpB, survived(fpB, "T1"), doubt)
-	expect("newest of any hash", "cc", Entry{}, doubt)
+	expect("other hash in the seed", fpB, survived(fpB, "T1"), survived(fpB, "T1"))
+	expectDoubt("other hash in the seed", fpB)
+	expect("newest of any hash", "cc", Entry{}, survived(fpB, "T1"))
+	c.save(t, seed, "1", one(fpA, killed(fpA, "T1")))
+	expect("newer Killed in the seed", fpA, killed(fpA, "T1"), killed(fpA, "T1"))
+	c.save(t, seed, "1", one(fpA, survived(fpA)))
+	expect("newer in the seed again", fpA, doubt, doubt)
 	other := survived(fpB)
 	other.ScopeHash = "changed"
 	c.save(t, seed, "1", one(fpB, other))

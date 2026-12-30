@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"maps"
 	"slices"
 )
 
@@ -9,9 +10,13 @@ import (
 // lasts until a newer run settles it. That another entry with the same package hash has replaced the one with
 // the doubt does not settle it: that run may have timed out, or not have used the test. So what is replaced
 // leaves behind what it said about doubts (condense).
+//
+// A result settles a doubt only for the version of the test that its run had. All results with one package hash
+// have the same version, but there can be older ones of another version with another package hash. So a doubt that
+// was settled within its package hash is still there for them (CandidateEntry.Settled).
 
 // EntriesOf returns what prev says about the mutant key, the newest first: at most one result for each package
-// hash, and the other doubts with that hash that are not settled (FPCandidate.Doubts).
+// hash, and the other doubts with that hash (FPCandidate.Doubts).
 func EntriesOf(prev []FPCandidate, key string) []CandidateEntry {
 	var out []CandidateEntry
 	for _, c := range prev {
@@ -51,14 +56,17 @@ func (e CandidateEntry) Settles(d CandidateEntry, t string) bool {
 }
 
 // unsettled returns those of the doubts of d that matter for e, a result with the same tests or some of them:
-// none of entries settles them for the code and the version of the test that e is about. What a run found out
-// about another version says nothing about this one.
+// none of entries settles them for the code and the version of the test that e is about, nor has one that was
+// replaced (CandidateEntry.Settled). What a run found out about another version says nothing about this one.
 func (e Entry) unsettled(d CandidateEntry, entries []CandidateEntry) []string {
 	if d.ScopeHash != e.ScopeHash {
 		return nil
 	}
 	var out []string
-	for _, t := range d.Unchecked {
+	for _, t := range slices.AppendSeq(slices.Clone(d.Unchecked), maps.Keys(d.Settled)) {
+		if version, ok := d.Settled[t]; ok && version == e.TestHashes[t] {
+			continue
+		}
 		if !slices.ContainsFunc(entries, func(n CandidateEntry) bool {
 			return n.ScopeHash == e.ScopeHash && n.TestHashes[t] == e.TestHashes[t] && n.Settles(d, t)
 		}) {
@@ -101,17 +109,18 @@ func history(segs []loadedSegment) map[string][]CandidateEntry {
 }
 
 // condense returns what has to be known about all, the history of a mutant with one package hash, besides
-// newest, the entry in it that mergeEntries prefers to the others: for each test, the newest doubt and the newest entry that can settle
-// one, if newest does not say the same. They are in the form of a Survived, sorted by age, which has only the
-// tests that it is about: in Unchecked for a doubt, and in Tests otherwise.
+// newest, the newest entry in it: for each test, the newest doubt and the newest entry that can settle one, if
+// newest does not say the same. They are in the form of a Survived, sorted by age, which has only the tests that
+// it is about: in Unchecked for a doubt, and in Tests and TestHashes otherwise.
 //
 // The latter are needed as well. Otherwise, a doubt would come back that was settled before a Timeout replaced
-// the entry that settled it. The versions of the tests are not, because the package hash covers them.
+// the entry that settled it. They have the versions of their tests, because newest need not know them, and the
+// doubt still counts for others (CandidateEntry.Settled).
 //
 // The own directory of the store counts for more than the seed: its doubts can only be settled there, and what
-// settles a doubt there does so in both. So of the seed, only what is newer is added. It can also be newer than
-// newest, if that is an Unchecked entry that holds the seed back (heldBack). Then newest has not replaced it, and
-// what settles newest, with another package hash, need not settle a doubt in it.
+// settles a doubt there does so in both. So of the seed, only what is newer is added. In the same way, an entry
+// of the seed does not replace one of the store's own directory, so if the newest one there is a doubt, the caller
+// can still tell that it is the newest one.
 func condense(all []CandidateEntry, newest CandidateEntry) []CandidateEntry {
 	type note struct {
 		scope, test   string
@@ -132,33 +141,62 @@ func condense(all []CandidateEntry, newest CandidateEntry) []CandidateEntry {
 		return added
 	}
 	var out []CandidateEntry
+	own := false // whether there was a newer one of the store's own directory
 	for _, e := range slices.SortedFunc(slices.Values(all), func(a, b CandidateEntry) int { return b.Compare(a) }) {
-		age := e.Compare(newest)
-		if age == 0 {
+		isNewest := e.Compare(newest) == 0
+		if isNewest {
 			e = newest
 		}
 		doubts, settled := add(e, e.Unchecked, false), add(e, e.verified(), true)
-		if age != 0 && len(doubts)+len(settled) > 0 {
+		if !isNewest && len(doubts)+len(settled) > 0 {
+			var versions map[string]string
+			for _, t := range settled {
+				if h, ok := e.TestHashes[t]; ok {
+					if versions == nil {
+						versions = map[string]string{}
+					}
+					versions[t] = h
+				}
+			}
 			out = append(out, CandidateEntry{
-				Entry: Entry{ScopeHash: e.ScopeHash, Status: "Survived", Tests: settled, Unchecked: doubts},
-				At:    e.At, Writer: e.Writer, Seed: e.Seed, Replaced: age < 0,
+				Entry: Entry{ScopeHash: e.ScopeHash, Status: "Survived", Tests: settled, TestHashes: versions, Unchecked: doubts},
+				At:    e.At, Writer: e.Writer, Seed: e.Seed, Replaced: e.Seed || own,
 			})
 		}
+		own = own || !e.Seed
 	}
 	return out
 }
 
-// hiddenDoubts returns the doubts in all, the history of a mutant with one package hash, that newest has
-// replaced or holds back (condense), unless any entry with the hash settles them.
+// hiddenDoubts returns the doubts in all, the history of a mutant with one package hash, besides those of newest
+// (condense). Those that any entry with the hash settles are in Settled, with the version of the test in the
+// newest such entry, and the others in Unchecked.
 func hiddenDoubts(all []CandidateEntry, newest CandidateEntry) []CandidateEntry {
 	var out []CandidateEntry
 	for _, d := range condense(all, newest) {
-		d.Tests = nil
-		d.Unchecked = slices.DeleteFunc(d.Unchecked, func(t string) bool {
-			return slices.ContainsFunc(all, func(n CandidateEntry) bool { return n.ScopeHash == d.ScopeHash && n.Settles(d, t) })
-		})
+		var open []string
+		var settled map[string]string
+		for _, t := range d.Unchecked {
+			var by *CandidateEntry
+			for i, n := range all {
+				if n.ScopeHash == d.ScopeHash && n.Settles(d, t) && (by == nil || n.Compare(*by) > 0) {
+					by = &all[i]
+				}
+			}
+			if by == nil {
+				open = append(open, t)
+				continue
+			}
+			if settled == nil {
+				settled = map[string]string{}
+			}
+			settled[t] = by.TestHashes[t]
+		}
 		if len(d.Unchecked) > 0 {
-			out = append(out, d)
+			out = append(out, CandidateEntry{
+				Entry: Entry{ScopeHash: d.ScopeHash, Unchecked: open},
+				At:    d.At, Writer: d.Writer, Seed: d.Seed, Replaced: d.Replaced, Settled: settled,
+			})
 		}
 	}
 	return out

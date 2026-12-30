@@ -2,6 +2,7 @@ package cache
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -208,4 +209,57 @@ func TestSegmentLockedReplacement(t *testing.T) {
 		return chooseFP(files, fpA, read)
 	})
 	expectEntries(t, "replaced twice", mergePackage(segs, fpA), map[string]Entry{"m": killed(fpA, "T3")})
+}
+
+// TestSaveAfterFailedLookup checks that Save takes over all doubts if the last stage 2 lookup of the run gave up,
+// also those that an earlier lookup has seen: the caller had no previous results to hear about them from.
+func TestSaveAfterFailedLookup(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		doubt  string // its package hash
+		seeded bool   // whether it is in the seed
+		small  bool   // whether the first lookup leaves something out because of its limits
+		before func(s *SegmentStore)
+	}{
+		{name: "nothing before", doubt: fpA, before: func(*SegmentStore) {}},
+		{name: "stage 1", doubt: fpA, before: func(s *SegmentStore) { s.Current("p", fpA) }},
+		{name: "stage 1, in the seed", doubt: fpA, seeded: true, before: func(s *SegmentStore) { s.Current("p", fpA) }},
+		{name: "stage 2", doubt: fpB, before: func(s *SegmentStore) { s.Candidates("p", fpA) }},
+		{name: "stage 2, in the seed", doubt: fpB, seeded: true, before: func(s *SegmentStore) { s.Candidates("p", fpA) }},
+		{name: "stage 2 with a gap", doubt: fpB, small: true, before: func(s *SegmentStore) { s.Candidates("p", fpA) }},
+	} {
+		// The file that is in use can be the segment with the doubt, or the directory, so that nothing is listed.
+		for _, directory := range []bool{false, true} {
+			dirs := map[bool]string{false: t.TempDir(), true: t.TempDir()}
+			c := &testClock{testStart}
+			if tt.small {
+				c.save(t, dirs[false], "1", one("dd", killed("dd", "T2")))
+			}
+			c.save(t, dirs[tt.seeded], "1", one(tt.doubt, survived(tt.doubt, "T1")))
+			s := c.open(dirs[false], dirs[true], "2")
+			if tt.small {
+				s.maxBytes = 1
+			}
+			tt.before(s)
+			if s.gaps["p"] != (gap{}) != tt.small {
+				t.Errorf("%s: the first lookup leaves the gap %+v", tt.name, s.gaps["p"])
+			}
+			path := listed(t, s)[0].path
+			if directory {
+				path = filepath.Dir(path)
+			}
+			unlock := lock(t, path)
+			s.loadLimit = time.Millisecond
+			if got := s.Candidates("p", fpA); got != nil {
+				t.Fatalf("%s: the lookup finds %+v", tt.name, got)
+			}
+			unlock()
+			if s.gaps["p"] != (gap{}) {
+				t.Errorf("%s: the gap %+v is left", tt.name, s.gaps["p"])
+			}
+			s.loadLimit = loadLimit
+			mustSave(t, s, one(fpA, survived(fpA)))
+			expectEntries(t, fmt.Sprintf("%s, directory in use: %v", tt.name, directory), c.open(dirs[false], dirs[true], "3").Current("p", fpA), map[string]Entry{"m": survived(fpA, "T1")})
+		}
+	}
 }

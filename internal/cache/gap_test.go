@@ -46,8 +46,8 @@ func TestStage2Gap(t *testing.T) {
 			}
 			putEntry(t, d.seed, newest-1, fpA, true, survived(fpA))
 			other(t, d.seed, newest, false)
-		}, want: []int{11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}},
-		{name: "in the seed, held back by an older one that is settled", fp: "cc", setup: func(t *testing.T, d dirs) {
+		}}, // nothing, because all others are older than what is left out of the seed
+		{name: "in the seed, newer than one that is settled", fp: "cc", setup: func(t *testing.T, d dirs) {
 			putEntry(t, d.own, 1, fpB, true, survived(fpB, "T1"))
 			putEntry(t, d.own, 2, fpA, true, survived(fpA))
 			putEntry(t, d.seed, 3, fpB, true, survived(fpB, "T1"))
@@ -165,12 +165,14 @@ func TestCurrentDoubts(t *testing.T) {
 		{name: "settled with the same hash", entries: []saved{clean, doubt, {false, fpB, survived(fpB)}}},
 		{name: "settled with a third hash", entries: []saved{clean, doubt, {false, "dd", survived("dd")}}},
 		{name: "settled for another version of the test", entries: []saved{clean, doubt, {false, "dd", rewritten}}, want: []string{"T1"}},
+		{name: "settled with the same hash for another version of the test", entries: []saved{clean, doubt, {false, fpB, rewritten}}, want: []string{"T1"}},
+		{name: "settled with the same hash for another version of the test, and with a third one for this one", entries: []saved{clean, doubt, {false, fpB, rewritten}, {false, "dd", survived("dd")}}},
 		{name: "settled by the current hash", entries: []saved{clean, doubt, clean}},
 		{name: "in the seed", entries: []saved{clean, inSeed(doubt)}, want: []string{"T1"}},
 		{name: "older, with the result in the seed", entries: []saved{doubt, inSeed(clean)}, want: []string{"T1"}},
 		{name: "settled only in the seed", entries: []saved{doubt, inSeed(clean), inSeed(saved{false, "dd", survived("dd")})}, want: []string{"T1"}},
 		{name: "older and settled, with the result in the seed", entries: []saved{doubt, {false, "dd", survived("dd")}, inSeed(clean)}},
-		{name: "newer in the seed, held back by an older one that is settled", entries: []saved{doubt, clean, inSeed(doubt)}, want: []string{"T1"}},
+		{name: "newer in the seed, after one that is settled", entries: []saved{doubt, clean, inSeed(doubt)}, want: []string{"T1"}},
 		{name: "both in the seed", entries: []saved{inSeed(doubt), inSeed(clean)}},
 		{name: "replaced with the current hash, with the result in the seed", entries: []saved{{false, fpA, survived(fpA, "T1")}, {false, fpA, timedOut(fpA)}, inSeed(clean)}, want: []string{"T1"}},
 		{name: "newer, not read", entries: []saved{clean, doubt}, maxBytes: 10, want: []string{gone}},
@@ -244,4 +246,54 @@ func TestCurrentReads(t *testing.T) {
 	expect("Killed", fpA, fpA)
 	add(seed, fpA, survived(fpA))
 	expect("Survived in the seed", fpA, fpA, fpA, fpB, "dd", "dd")
+}
+
+// TestStage2GapSeed checks that a stage 2 lookup does not return an entry without a newer one of the seed that speaks
+// against it. If it leaves out a segment of the store's own directory, it leaves out all of the seed.
+func TestStage2GapSeed(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		own, seed Entry
+	}{
+		{"a doubt about Survived", survived(fpA), survived(fpB, "T1")},
+		{"Killed against Survived", survived(fpA), killed(fpB, "T1")},
+		{"Survived against Killed", killed(fpA, "T1"), survived(fpB)},
+	} {
+		for _, skipped := range []bool{false, true} {
+			dir, seed := t.TempDir(), t.TempDir()
+			for i := range maxPart - 2 {
+				fp := hash(10 + i)
+				putEntry(t, dir, 10+i, fp, false, Entry{Fingerprint: fp, ScopeHash: "other code", Status: "NoCoverage"})
+			}
+			if skipped {
+				putEntry(t, dir, 5, hash(5), false, killed(hash(5), "T2"))
+			}
+			putEntry(t, dir, 30, fpA, false, tt.own)
+			putEntry(t, seed, 40, fpB, false, tt.seed)
+			c := &testClock{testStart.Add(time.Hour)}
+			s := c.open(dir, seed, "9")
+			var got []string
+			for _, e := range EntriesOf(s.Candidates("p", "cc"), "m") {
+				if e.ScopeHash == "s" {
+					got = append(got, e.Fingerprint)
+				}
+			}
+			want := []string{fpB, fpA}
+			if skipped {
+				want = nil
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s, with a segment that is not read: %v: found %q, want %q", tt.name, skipped, got, want)
+			}
+			// The caller has not heard about the doubt, so it must not get lost.
+			mustSave(t, s, one("cc", survived("cc")))
+			var doubts []string
+			if skipped {
+				doubts = tt.seed.Unchecked
+			}
+			if got := readUsable(t, s)[0].seg.Mutants["m"].Unchecked; !slices.Equal(got, doubts) {
+				t.Errorf("%s, with a segment that is not read: %v: saved with doubts about %q, want %q", tt.name, skipped, got, doubts)
+			}
+		}
+	}
 }
