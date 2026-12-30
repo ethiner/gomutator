@@ -11,6 +11,7 @@ A diff-driven mutation testing tool for Go. Before you start working, read "How 
 - The linters are in `.golangci.yml` and the version of golangci-lint is in `.golangci-lint-version`. `tools/check` installs it if needed. To silence a finding, use `//nolint:<linter> // <reason>`.
 - Benchmark of two revisions on gin and chi: `go run ./tools/bench` (by hand, not in CI; commit first; takes more than half an hour; on Windows, run it in WSL). To try it: `go run ./tools/bench --targets sample`
 - Sample target: `cd testdata/sample && go test ./...` (a separate module)
+- Model check of the reuse of cached results (needs Java): `go run ./tools/modelcheck`. Run it when you change `internal/cache` or how `internal/runner` reuses previous results, and follow `.agents/skills/verify-cache-soundness/SKILL.md`.
 
 ## Rules
 
