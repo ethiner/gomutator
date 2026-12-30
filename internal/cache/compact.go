@@ -85,7 +85,7 @@ func (s *SegmentStore) compact(h *hashFiles, pkgPath string) (merged int, freed 
 //     that has not seen these entries has to take over all of their doubts (unseenDoubts).
 //
 // Two entries of a mutant with the same package hash have the same ScopeHash, because the package hash
-// covers the code. Otherwise, one entry could not stand for both (heldBack), so there is no result.
+// covers the code. Otherwise, one entry could not stand for both, so there is no result.
 func combine(segs []loadedSegment) (out *segment, ok bool) {
 	newest := newestOf(segs)
 	out = &segment{

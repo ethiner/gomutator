@@ -211,6 +211,8 @@ func TestChooseEntryHiddenDoubts(t *testing.T) {
 	doubt := func(e *cache.Entry) { e.Unchecked = []string{"TestA"} }
 	onlyB := func(e *cache.Entry) { e.Tests = []string{"TestB"} }
 	unstamped := func(e *cache.Entry) { e.Fingerprint = "" }
+	byA := func(e *cache.Entry) { e.KilledBy = "TestA" }
+	newA := func(e *cache.Entry) { e.TestHashes = map[string]string{"TestA": "new", "TestB": "b"} }
 	// The limit is too short for the plan, and TestB was rewritten since, so neither entry can be used now.
 	short := func(e *cache.Entry) { e.Limit, e.DefaultLimit = time.Second, 5*time.Second }
 	byOldB := func(e *cache.Entry) {
@@ -231,12 +233,19 @@ func TestChooseEntryHiddenDoubts(t *testing.T) {
 		{"newer in the seed", []saved{entry("bb", Survived, doubt), entry("bb", Timeout, short), inSeed(entry("aa", Survived))}, "", "TestA"},
 		{"newer in the seed with the same hash", []saved{entry("bb", Survived, doubt), entry("bb", Timeout, short), inSeed(entry("bb", Survived))}, "", "TestA"},
 		{"about a test not used, newer in the seed", []saved{entry("bb", Survived, func(e *cache.Entry) { e.Unchecked = []string{"TestC"} }), entry("bb", Timeout, short), inSeed(entry("bb", Survived))}, "bb", "TestC"},
-		{"newer in the seed, held back by an older one that is settled", []saved{entry("bb", Survived, doubt), entry("dd", Survived), inSeed(entry("bb", Survived, doubt))}, "", "TestA"},
-		{"newer in the seed about a test not used, held back", []saved{entry("bb", Survived, doubt), entry("dd", Survived), inSeed(entry("bb", Survived, func(e *cache.Entry) { e.Unchecked = []string{"TestC"} }))}, "", "TestC"},
+		{"newer in the seed, after one that is settled", []saved{entry("bb", Survived, doubt), entry("dd", Survived), inSeed(entry("bb", Survived, doubt))}, "", "TestA"},
+		{"newer in the seed about a test not used, after one that is settled", []saved{entry("bb", Survived, doubt), entry("dd", Survived), inSeed(entry("bb", Survived, func(e *cache.Entry) { e.Unchecked = []string{"TestC"} }))}, "", "TestC"},
 		{"older than the result", []saved{entry("bb", Survived, doubt), entry("bb", Timeout, short), entry("aa", Survived)}, "aa", ""},
 		{"settled with another hash", []saved{entry("aa", Survived), entry("bb", Survived, doubt), entry("bb", Timeout, short), entry("dd", Survived)}, "dd", ""},
 		{"settled, newer in the seed", []saved{entry("aa", Survived, doubt), entry("aa", Survived), inSeed(entry("aa", Survived))}, "aa", ""},
 		{"settled, then Timeout", []saved{entry("aa", Survived), entry("bb", Survived, doubt), entry("bb", Survived), entry("bb", Timeout, short)}, "aa", ""},
+		{"settled with the test rewritten", []saved{entry("aa", Survived), entry("bb", Survived, doubt, newA), entry("bb", Survived, newA)}, "", ""},
+		{"settled with the test rewritten, then CompileError", []saved{entry("aa", Survived), entry("bb", Survived, doubt, newA), entry("bb", Killed, byA, newA), entry("bb", CompileError)}, "", ""},
+		{"settled with another hash and the test rewritten", []saved{entry("aa", Survived), entry("bb", Survived, doubt, newA), entry("dd", Survived, newA)}, "", ""},
+		{"newer Killed in the seed", []saved{entry("bb", Survived, doubt), entry("aa", Survived), inSeed(entry("bb", Killed, byA))}, "", ""},
+		{"settled by Killed, newer Survived in the seed", []saved{entry("aa", Survived, doubt), entry("bb", Killed, byA), inSeed(entry("aa", Survived))}, "", ""},
+		{"newer in the seed with the same hash, nothing in between", []saved{entry("bb", Survived, doubt), inSeed(entry("bb", Survived))}, "", "TestA"},
+		{"newer Killed in the seed with the same hash, nothing in between", []saved{entry("bb", Survived, doubt), inSeed(entry("bb", Killed, byA))}, "", "TestA"},
 	} {
 		for _, combined := range []bool{false, true} {
 			dirs := map[bool]string{false: t.TempDir(), true: t.TempDir()}

@@ -49,9 +49,10 @@ import (
 // other, so going back to an earlier state of the code finds its results again.
 //
 // A store can also read a second directory, the seed, to which it never writes. Its segments count
-// like the others with one exception: if the newest entry of the store's own directory for a mutant and
-// a ScopeHash is Unchecked, no entry of the seed for them is used, however new it is. The seed's run did
-// not know about the doubt, so only a newer entry in the store's own directory can settle it.
+// like the others with one exception: an entry of the seed does not settle a doubt (Entry.Unchecked) in the
+// store's own directory, however new it is. The seed's run did not know about the doubt, so only a newer entry
+// in the store's own directory can settle it. Until then, no Survived of the seed is used that the doubt is
+// about (CandidateEntry.Doubtful). It is still returned, as is Killed, because it can speak against others.
 //
 // The seed is not tidied up either: its files are neither counted nor deleted.
 //
@@ -70,6 +71,7 @@ type SegmentStore struct {
 	loadLimit         time.Duration // see loadLimit
 	// seen holds the paths of the segments that the caller knows about: what the lookups returned takes
 	// them into account, or this store wrote them. Save looks for Unchecked entries in all others.
+	// If a stage 2 lookup gives up, it knows about none of the package any more (forget).
 	seen map[string]bool
 	// gaps holds, by package path, what the last stage 2 lookup left out of the segments in seen.
 	gaps map[string]gap
@@ -150,9 +152,9 @@ type FPCandidate struct {
 	FP      string
 	At      int64 // time of the newest segment
 	Mutants map[string]CandidateEntry
-	// Doubts holds, by the keys of Mutants, the doubts of other entries that the one in Mutants has replaced,
-	// or of the seed that it holds back, but that no entry with the package hash settles (hiddenDoubts). They
-	// are Survived with nothing but ScopeHash and Unchecked, and only speak against other entries (EntriesOf).
+	// Doubts holds, by the keys of Mutants, the doubts of older entries than the one in Mutants
+	// (hiddenDoubts). They have nothing but ScopeHash, Unchecked, and Settled, and no Status, so they cannot be
+	// used as results. They only speak against other entries (EntriesOf).
 	Doubts map[string][]CandidateEntry
 }
 
@@ -163,7 +165,12 @@ type CandidateEntry struct {
 	Writer string
 	Seed   bool // from the seed, and not from the store's own directory
 	// Replaced means that a newer entry with the same package hash has replaced this one (FPCandidate.Doubts).
+	// One of the seed does not replace one of the store's own directory.
 	Replaced bool
+	// Settled holds, only in FPCandidate.Doubts, the tests with a doubt that another entry with the same package
+	// hash has settled, and which version of the test that one had (Entry.TestHashes). The doubt still speaks
+	// against results for any other version. The tests are not in Unchecked.
+	Settled map[string]string
 }
 
 // OpenSegments opens the store in the directory dir for the environment env (EnvKey). seedDir is the
@@ -231,7 +238,8 @@ func (s *SegmentStore) Current(pkgPath, fp string) *Package {
 
 // Previous returns the same previous results as Candidates, but merged into one entry for each mutant, for
 // callers that want to see what the store has. An entry with the hash fp is preferred even if there is a newer
-// one. A run does not use it, because one entry is not enough to decide about reuse.
+// one. As in Current, the doubts about what survived are in Unchecked. A run does not use it, because one entry
+// is not enough to decide about reuse.
 func (s *SegmentStore) Previous(pkgPath, fp string) *Package {
 	return mergePackage(s.loadStage2(pkgPath, fp), fp)
 }
@@ -249,6 +257,10 @@ func (s *SegmentStore) Candidates(pkgPath, fp string) []FPCandidate {
 // segments that exist, except for the doubts in the gap. Save looks for these (unseenDoubts), so that they are
 // not lost, but not the lookup, for which the limits are meant: most runs do not get there, or have nothing to
 // save that a doubt matters for.
+//
+// If the lookup gives up (load), the caller learns nothing, not even about the doubts in the segments that an
+// earlier lookup has seen, such as Current: those are only for a run that also hears about them here. So the
+// store forgets them, and Save looks for the doubts in all segments, as if nothing had been looked up.
 func (s *SegmentStore) loadStage2(pkgPath, fp string) []loadedSegment {
 	var g gap
 	segs, files, _, complete := s.load(pkgPath, func(files []segmentFile, read readFunc) (out []loadedSegment) {
@@ -256,7 +268,14 @@ func (s *SegmentStore) loadStage2(pkgPath, fp string) []loadedSegment {
 		return out
 	})
 	if !complete {
+		s.forget(pkgPath)
 		return nil
+	}
+	if g.seed {
+		// An older entry must not be left without those of the seed that are left out.
+		if i := slices.IndexFunc(files, func(f segmentFile) bool { return f.seed }); i >= 0 {
+			g.at = max(g.at, files[i].at)
+		}
 	}
 	for _, f := range files {
 		s.seen[f.path] = true
@@ -269,11 +288,23 @@ func (s *SegmentStore) loadStage2(pkgPath, fp string) []loadedSegment {
 	return segs
 }
 
+// forget makes the store treat the package pkgPath as if nothing of it had been looked up or saved. The files are
+// not needed, because they may be what cannot be listed.
+func (s *SegmentStore) forget(pkgPath string) {
+	own, seed := s.packageDir(s.dir, pkgPath), s.packageDir(s.seedDir, pkgPath)
+	maps.DeleteFunc(s.seen, func(path string, _ bool) bool {
+		dir := filepath.Dir(path)
+		return dir == own || dir == seed
+	})
+	delete(s.gaps, pkgPath)
+}
+
 // gap says which entries a lookup has to leave out because it did not read all segments, for the sake of its
 // limits. It is the same as with a cutFile: if an entry is left, all newer ones have to be there too, because
 // one of them could speak against it. In addition, a doubt in the store's own directory speaks against entries
 // of the seed that are newer (SegmentStore), so none of the latter is left if any segment of the former is
-// missing. The zero value means that nothing was left out.
+// missing. As these can speak against others too, stage 2 then leaves out all entries up to the newest segment of
+// the seed (loadStage2). The zero value means that nothing was left out.
 type gap struct {
 	at   int64 // all entries up to this time
 	seed bool  // all entries of the seed
@@ -484,44 +515,17 @@ func (e CandidateEntry) Compare(other CandidateEntry) int {
 	return 1
 }
 
-// heldBack returns the entries that no entry of the seed may replace: for each mutant and ScopeHash, the
-// newest entry in segs that is not from the seed, if it is Unchecked.
-func heldBack(segs []loadedSegment) map[mutantScope]CandidateEntry {
-	held := map[mutantScope]CandidateEntry{}
-	for _, l := range segs {
-		if l.file.seed {
-			continue
-		}
-		for key, stored := range l.seg.Mutants {
-			e, ms := l.entry(stored), mutantScope{key, stored.ScopeHash}
-			if old, ok := held[ms]; !ok || e.Compare(old) > 0 {
-				held[ms] = e
-			}
-		}
-	}
-	for ms, e := range held {
-		if len(e.Unchecked) == 0 {
-			delete(held, ms)
-		}
-	}
-	return held
-}
-
 func (l loadedSegment) entry(e storedEntry) CandidateEntry {
 	return CandidateEntry{Entry: e.Entry, At: e.At, Writer: cmp.Or(e.Writer, l.file.writer), Seed: l.file.seed}
 }
 
-// mergeEntries returns the newest entry of each mutant in segs, except for those of the seed that are held
-// back. The order of segs does not matter.
+// mergeEntries returns the newest entry of each mutant in segs. If it is from the seed, there can be a doubt in the
+// store's own directory that it does not settle (hiddenDoubts). The order of segs does not matter.
 func mergeEntries(segs []loadedSegment) map[string]CandidateEntry {
-	held := heldBack(segs)
 	out := map[string]CandidateEntry{}
 	for _, l := range segs {
 		for key, stored := range l.seg.Mutants {
 			e := l.entry(stored)
-			if _, ok := held[mutantScope{key, e.ScopeHash}]; ok && e.Seed {
-				continue
-			}
 			if old, ok := out[key]; !ok || e.Compare(old) > 0 {
 				out[key] = e
 			}
@@ -530,8 +534,9 @@ func mergeEntries(segs []loadedSegment) map[string]CandidateEntry {
 	return out
 }
 
-// mergePackage merges segs, preferring the entries and warnings of segments with the package hash fp. It
-// returns nil if there are no segments. The order of segs does not matter.
+// mergePackage merges segs, preferring the entries and warnings of segments with the package hash fp, and adds
+// the doubts about what survived to Unchecked. It returns nil if there are no segments. The order of segs does not
+// matter.
 func mergePackage(segs []loadedSegment, fp string) *Package {
 	if len(segs) == 0 {
 		return nil
@@ -543,18 +548,13 @@ func mergePackage(segs []loadedSegment, fp string) *Package {
 		}
 	}
 	merged := mergeEntries(segs)
-	if len(same) > 0 && len(same) < len(segs) {
-		held := heldBack(segs)
-		for key, e := range mergeEntries(same) {
-			// The entry that holds this one back may have another package hash.
-			if h, ok := held[mutantScope{key, e.ScopeHash}]; ok && e.Seed {
-				e = h
-			}
-			merged[key] = e
-		}
-	}
+	maps.Copy(merged, mergeEntries(same))
+	views := candidates(segs)
 	p := &Package{Mutants: make(map[string]Entry, len(merged))}
 	for key, e := range merged {
+		if cleanSurvived(e.Entry) {
+			e.Unchecked = e.Doubtful(EntriesOf(views, key))
+		}
 		p.Mutants[key] = e.Entry
 	}
 	if len(same) == 0 {
