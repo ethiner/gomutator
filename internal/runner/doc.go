@@ -108,9 +108,15 @@
 // mutants are candidates until the coverage is known, and then only the selected ones are evaluated or
 // reused in stage 2, reported, and saved. If the time is up before that, those of which it is not known
 // are Pending. Nothing about the reuse is special: a verdict that depends on the old version of a test does
-// not meet the conditions of stage 2. A mutant that lost its last covering test is not selected, but if a
-// changed test had detected it in an earlier run, weakenedWarning names it, like those that survive now
-// (pkgRun.weaker).
+// not meet the conditions of stage 2.
+//
+// The coverage does not tell which mutants a changed test has covered before. If previous results with the
+// same code of the function depended on it, the mutant is selected as if it overlapped the changes
+// (selection.addEarlier), whether other tests cover it now or not. For this, tests also count that are not
+// used any more because of the changes: those of a package whose test files were deleted or excluded, and
+// with Config.CrossPackage, of one that does not link the target package any more (formerSources). Without
+// previous results, nothing is known about such mutants. weakenedWarning names those that a changed test
+// detected and that no test detects now.
 //
 // The entries of the mutants left out stay in the cache as they are: when the results of a package are saved,
 // they make its other entries obsolete only if they stand for all its mutants (mutantCounts and

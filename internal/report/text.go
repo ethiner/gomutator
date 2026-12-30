@@ -241,7 +241,7 @@ func narrowing(rep *runner.Report) (flags, what string) {
 	}
 	flags, what = "--since "+rep.Since, "overlap the changes"
 	if rep.IncludeTestChanges {
-		flags, what = flags+" --include-test-changes", what+" or are covered by a changed test"
+		flags, what = flags+" --include-test-changes", what+" or are (or were) covered by a changed test"
 	}
 	switch {
 	case len(rep.Only) == 0:

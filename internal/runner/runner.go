@@ -488,9 +488,23 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 	}
 	sources := sourcesFor(pkgs, deps, cfg.CrossPackage)
+	sources.all = !cfg.CrossUncovered
+
+	// The cache is not used if there is no directory for it.
+	var saved runCache
+	var cacheWarning string
+	if cfg.CacheDir != "" {
+		if saved, cacheWarning, err = loadCache(cfg, pkgs, sources, envJob, depJob); err != nil {
+			return nil, err
+		}
+	}
+	reuse := saved.store != nil && !cfg.NoReuse
 	if cfg.IncludeTestChanges {
 		if err := sel.addTestChanges(ctx, pkgs, sources, deps); err != nil {
 			return nil, err
+		}
+		if reuse {
+			sel.addEarlier(in.Mutants, sources, saved)
 		}
 		// Some of the candidates may turn out not to be covered by the changed tests. That is checked at the
 		// end.
@@ -506,18 +520,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	// so that a missing tag is noticed (it is not kept in the cache). Only for packages that have
 	// mutants to evaluate.
 	rep.warn(constrainedWarnings(pkgs, deps, selected)...)
-	sources.all = !cfg.CrossUncovered
-
-	// The cache is not used if there is no directory for it.
-	var saved runCache
-	if cfg.CacheDir != "" {
-		var warning string
-		if saved, warning, err = loadCache(cfg, pkgs, sources, envJob, depJob); err != nil {
-			return nil, err
-		}
-		if warning != "" {
-			rep.warn(warning)
-		}
+	if cacheWarning != "" {
+		rep.warn(cacheWarning)
 	}
 
 	byPkg := map[string][]instrument.Mutant{}
@@ -536,7 +540,12 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			continue
 		}
 		cfg.Progress.startPackage(p.PkgPath, len(mutants)) // only for display (no effect on verdicts)
-		fp, reuse := saved.fps[p.PkgPath], saved.store != nil && !cfg.NoReuse
+		fp := saved.fps[p.PkgPath]
+		warnWeakened := func(results []MutantResult) {
+			if weakened := sel.weakened(results); len(weakened) > 0 {
+				rep.warn(weakenedWarning(p.PkgPath, cfg.Since, weakened))
+			}
+		}
 
 		// Stage 1: if all mutants to evaluate already have a verdict with the same package hash as
 		// this time, reuse everything without running anything. This also works after evaluating
@@ -549,6 +558,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if results, ok := reuseAll(mutants, current, b.excluded, fp, cfg.Timeout, cfg.NoInfection); ok {
 					saver.reused(p.PkgPath, results, current)
 					rep.warn(current.Warnings...)
+					warnWeakened(results)
 					continue
 				}
 			}
@@ -559,6 +569,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		outOfTime := func() {
 			results, others := sel.pickCovered(p.PkgPath, reuseSome(mutants, current, b.excluded, fp, cfg.Timeout, cfg.NoInfection))
 			sampledOut = append(sampledOut, others...)
+			warnWeakened(results)
 			if !slices.ContainsFunc(results, func(r MutantResult) bool { return r.Reused }) {
 				saver.unevaluated(p.PkgPath, results)
 				return
@@ -592,8 +603,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		saver.evaluated(p.PkgPath, results, warnings, pr.dropped)
 		rep.warn(warnings...)
 		sampledOut = append(sampledOut, pr.sampledOut...)
-		if len(pr.weakened) > 0 && !pr.dropped {
-			rep.warn(weakenedWarning(p.PkgPath, cfg.Since, pr.weakened))
+		if !pr.dropped {
+			warnWeakened(results)
 		}
 		// With --cross-package too, the verdicts of a package are complete here: run has evaluated its
 		// mutants with all test sources. Packages reused in stage 1 have nothing new to save.

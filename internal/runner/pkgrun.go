@@ -97,9 +97,6 @@ type pkgRun struct {
 	sel        selection           // makes the final choice among mutants if it needs the coverage (pickCovered)
 	// sampledOut holds the mutants that Config.MutantsPerLine leaves out only now (pickCovered; set by run).
 	sampledOut []instrument.Mutant
-	// weakened holds the mutants that changed tests detected in an earlier run, but not any more (weaker;
-	// set by run).
-	weakened []MutantResult
 	// dropped means that a test source that failed with no mutant active was dropped from the
 	// evaluation of this package (set by run).
 	dropped bool
@@ -250,11 +247,6 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 	}
 	// From here on, mutants are identified by their index into results, no longer by that into
 	// pr.mutants.
-	for i := range results {
-		if results[i].Status == NoCoverage && pr.weaker(&results[i]) {
-			pr.weakened = append(pr.weakened, results[i])
-		}
-	}
 	results, pr.sampledOut = pr.sel.pickCovered(p.PkgPath, results)
 	toRun := pr.reuse(results)
 	if len(toRun) == 0 {
@@ -326,9 +318,6 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			r.Narrowed = slices.ContainsFunc(r.units, func(u runUnit) bool { return u.picked && !u.ranAll })
 			r.Uninfected = r.Status == Survived && !slices.ContainsFunc(r.units, func(u runUnit) bool { return !u.uninfected })
 			r.retried = retriedTests(r.units)
-			if r.Status == Survived && pr.weaker(r) {
-				pr.weakened = append(pr.weakened, *r)
-			}
 		}
 	}
 	return results, pr.warnings, nil
@@ -336,25 +325,10 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 
 // worthOthers reports whether the tests of other packages have to be known to decide whether m, which no
 // test of its own package covers, is selected, or to evaluate it. If the only reason for looking at m is
-// that tests of its own package changed, they do not.
+// that tests of its own package changed, and it is not known that one of them covered it before, they do not:
+// m is not selected.
 func (pr *pkgRun) worthOthers(m *instrument.Mutant) bool {
-	return pr.sel.tests == nil || !pr.sel.late(m.PkgPath) || pr.sel.overlaps(m) || pr.sel.testsChanged(pr.sources[1:])
-}
-
-// weaker reports whether a test that changed detected the mutant of r, whose verdict is Survived or
-// NoCoverage, in the newest earlier run with the same code of the function: with another version of the
-// test than now, or it does not exist any more.
-func (pr *pkgRun) weaker(r *MutantResult) bool {
-	if pr.sel.tests == nil {
-		return false
-	}
-	entries := entriesOf(pr.prev, r.Key)
-	i := slices.IndexFunc(entries, func(e cache.CandidateEntry) bool { return !e.Replaced && e.ScopeHash == r.ScopeHash })
-	if i < 0 || entries[i].Status != Killed.String() || entries[i].KilledBy == "" {
-		return false
-	}
-	t := entries[i].KilledBy
-	return pr.sel.tests.includes(r.PkgPath, t) && pr.testHashes[t] != entries[i].TestHashes[t]
+	return pr.sel.tests == nil || !pr.sel.late(m.PkgPath) || pr.sel.settled(m) || pr.sel.testsChanged(pr.sources[1:])
 }
 
 // reuse uses the previous results (stage 2) for those of results, whose tests have just been selected,

@@ -107,8 +107,8 @@ func TestRunIncludeTestChanges(t *testing.T) {
 	// Again: the coverage is needed for the selection, but no mutant is run.
 	rep, again := c.runConfig(cfg)
 	expectRuns(t, "again", rep, 0, 1, 0)
-	if rep.Reused != len(got) || len(rep.Warnings) != 0 {
-		t.Errorf("again: %d of %d reused, warnings %q", rep.Reused, len(got), rep.Warnings)
+	if rep.Reused != len(got) || !slices.Equal(rep.Warnings, want) {
+		t.Errorf("again: %d of %d reused, warnings %q, want %q", rep.Reused, len(got), rep.Warnings, want)
 	}
 	sameStatus(t, "again", got, again)
 
@@ -237,42 +237,43 @@ func TestRunIncludeTestChangesStage1(t *testing.T) {
 	c.expectRan("sub", got, "Adult")
 }
 
-// TestRunIncludeTestChangesNoCoverage checks that a mutant that the only test that detected it no longer
-// covers is not selected, but named in a warning, and that no warning is given for a mutant that nothing had
-// detected.
+// TestRunIncludeTestChangesNoCoverage checks that the mutants that the only test that covered them does not
+// cover any more are selected, and that a warning names those that it detected, but only as long as the test is
+// not in the same version as then, and the code of the function is.
 func TestRunIncludeTestChangesNoCoverage(t *testing.T) {
 	parallelRun(t)
 	c, cfg := newIncludeEnv(t, cacheModule, cacheWorld())
 	c.runConfig(withoutSince(cfg))
+	test := c.f.test(cmPkg, "TestIsAdult")
 	c.edit("a_test.go", "!IsAdult(20) || IsAdult(10)", "false")
-	c.f.test(cmPkg, "TestIsAdult").covers = nil
-	rep, got := c.runConfig(cfg)
-	if len(got) != 0 {
-		t.Errorf("results %q, want none", funcsOf(got))
+	test.covers = nil
+	// Six mutants, one of which TestIsAdult has missed.
+	expect := func(step string, n, warned int) {
+		t.Helper()
+		rep, got := c.runConfig(cfg)
+		if rep.Count(NoCoverage) != n || len(got) != n || n > 0 && !slices.Equal(funcsOf(got), []string{"IsAdult"}) {
+			t.Errorf("%s: %d NoCoverage of %q, want %d of IsAdult", step, rep.Count(NoCoverage), funcsOf(got), n)
+		}
+		expectWeakened(t, step, rep, cmPkg, warned)
 	}
-	if len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "but not any more: 5: ") || strings.Count(rep.Warnings[0], "(now NoCoverage)") != 5 {
-		t.Errorf("warnings %q, want one about 5 mutants of IsAdult", rep.Warnings)
-	}
+	expect("not covered", 6, 5)
+	expect("again", 6, 5)
+	// If the code of the function changed as well, that may be the reason.
+	c.edit("a.go", "return age >= 18", "return age >= 21")
+	expect("with a change to the function", 6, 0)
+	commitAll(t, c.dir)
+
 	// A test that detected the mutants in its current version did not become weaker, whatever else is the
 	// reason why it does not cover them any more.
 	c.edit("a_test.go", "false", "!IsAdult(30)")
-	c.f.test(cmPkg, "TestIsAdult").covers = []string{"IsAdult"}
-	if _, got := c.runConfig(cfg); len(got) == 0 || got[slices.Sorted(maps.Keys(got))[0]].Status == NoCoverage {
-		t.Errorf("covered again: %+v", got)
+	test.covers = []string{"IsAdult"}
+	if rep, got := c.runConfig(cfg); len(got) != 6 || rep.Count(Killed) != 5 {
+		t.Errorf("covered again: %d of %d Killed, want 5 of 6", rep.Count(Killed), len(got))
 	}
-	c.f.test(cmPkg, "TestIsAdult").covers = nil
-	if rep, _ := c.runConfig(cfg); len(rep.Warnings) != 0 {
-		t.Errorf("same test: warnings %q, want none", rep.Warnings)
-	}
+	test.covers = nil
+	expect("same test", 0, 0)
 	c.edit("a_test.go", "!IsAdult(30)", "!IsAdult(40)")
-	if rep, _ := c.runConfig(cfg); len(rep.Warnings) != 1 {
-		t.Errorf("changed again: warnings %q, want one", rep.Warnings)
-	}
-	// If the code of the function changed as well, that may be the reason.
-	c.edit("a.go", "return age >= 18", "return age >= 21")
-	if rep, _ := c.runConfig(cfg); len(rep.Warnings) != 0 {
-		t.Errorf("with a change to the function: warnings %q, want none", rep.Warnings)
-	}
+	expect("changed again", 6, 5)
 }
 
 // TestWeakenedWarning checks that a long list is cut off.
@@ -404,13 +405,13 @@ func TestRunIncludeTestChangesOnly(t *testing.T) {
 		t.Errorf("several: results %+v", rep.Results)
 	}
 	if len(rep.Warnings) != 2 || !strings.Contains(rep.Warnings[0], sub) || !strings.Contains(rep.Warnings[1], other) ||
-		!strings.Contains(rep.Warnings[1], "neither overlaps the changes of --since HEAD nor is covered by a changed test") {
+		!strings.Contains(rep.Warnings[1], "neither overlaps the changes of --since HEAD nor is (or was) covered by a changed test") {
 		t.Errorf("several: warnings %q, want one about %s and one about %s", rep.Warnings, sub, other)
 	}
 	for _, k := range []string{sub, other} {
 		cfg.Only = []string{k}
 		c.f.takeRuns()
-		if _, err := Run(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "--only: none of the selected mutants overlap the changes of --since HEAD or are covered by a changed test") {
+		if _, err := Run(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "--only: none of the selected mutants overlap the changes of --since HEAD or are (or were) covered by a changed test") {
 			t.Errorf("%s: err = %v, want an error because nothing is left", fakeRunName(all[k]), err)
 		}
 		if k == sub && len(c.f.coverBuilds) != 0 {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/diff"
+	"github.com/ethiner/gomutator/internal/instrument"
 )
 
 // This file finds the tests that the changes of Config.Since affect (Config.IncludeTestChanges).
@@ -43,8 +44,9 @@ func (c testChanges) includes(pkgPath, test string) bool {
 	return ok && (s.all || s.tests[id[i+1:]])
 }
 
-// findTestChanges returns the changes to the tests of sources.
-func findTestChanges(ctx context.Context, changes *diff.Changes, sources *sourceSet, deps depSums) (testChanges, error) {
+// findTestChanges returns the changes to the tests of sources, and to those that are not a test source of the
+// target packages pkgs any more because of the changes (formerSources).
+func findTestChanges(ctx context.Context, changes *diff.Changes, pkgs []*instrument.Package, sources *sourceSet, deps depSums) (testChanges, error) {
 	out := testChanges{}
 	for _, s := range sources.sorted {
 		c, err := changedTests(ctx, changes, s, deps)
@@ -55,7 +57,84 @@ func findTestChanges(ctx context.Context, changes *diff.Changes, sources *source
 			out[s.path] = c
 		}
 	}
-	return out, nil
+	return out, formerSources(ctx, changes, pkgs, sources, deps, out)
+}
+
+// formerSources adds to out the packages that the changes may have removed from the test sources. No test of
+// them is used now, so this only matters for the previous results (selection.addEarlier):
+//
+//   - a target package whose last test files were deleted, or have got build constraints that exclude them
+//   - with Config.CrossPackage, the same for any other package of the local modules, which may be gone
+//     altogether, and one whose tests do not link a target package any more
+//
+// The import path of a package that go list does not know follows from its directory. If there never was one
+// with this path, no previous result names its tests.
+func formerSources(ctx context.Context, changes *diff.Changes, pkgs []*instrument.Package, sources *sourceSet, deps depSums, out testChanges) error {
+	add := func(path, dir string, f diff.File) error {
+		if _, ok := sources.byPath[path]; ok || !isTestFile(f.Rel) {
+			return nil
+		}
+		// All test files that are left are excluded, or the package would be in sources or in deps.
+		c := testChange{tests: map[string]bool{}}
+		if err := c.addFile(ctx, changes, dir, f, true); err != nil || !c.all {
+			return err
+		}
+		out[path] = c
+		return nil
+	}
+	for _, p := range pkgs {
+		for _, f := range changes.Under(p.Dir) {
+			if err := add(p.PkgPath, p.Dir, f); err != nil {
+				return err
+			}
+		}
+	}
+	if !sources.cross {
+		return nil
+	}
+	roots := map[string]string{} // directories by import path
+	for path, lp := range deps.local {
+		if dir, top := lp.top(changes); dir != "" {
+			roots[top] = dir
+		}
+		if _, ok := sources.byPath[path]; ok || len(lp.Match) == 0 || len(lp.testFiles()) == 0 {
+			continue
+		}
+		c, err := changedTests(ctx, changes, &testSource{path: path, dir: lp.Dir}, deps)
+		if err != nil {
+			return err
+		}
+		if c.all || len(c.tests) > 0 {
+			out[path] = c
+		}
+	}
+	for top, root := range roots {
+		for _, f := range changes.Under(root) {
+			sub := path.Dir(f.Rel)
+			pkg := path.Join(top, sub)
+			if lp := deps.local[pkg]; lp != nil && len(lp.testFiles()) > 0 {
+				continue
+			}
+			f.Rel = path.Base(f.Rel)
+			if err := add(pkg, filepath.Join(root, filepath.FromSlash(sub)), f); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// top returns the topmost directory of the module of p, among those that contain that of p, in which
+// anything has changed, and the import path that belongs to it. dir is empty if there is none.
+func (p *listedPkg) top(changes *diff.Changes) (dir, importPath string) {
+	for d, ip := p.Dir, stripVariant(p.ImportPath); ; d, ip = filepath.Dir(d), path.Dir(ip) {
+		if len(changes.Under(d)) > 0 {
+			dir, importPath = d, ip
+		}
+		if ip == p.Module.Path || !strings.HasPrefix(ip, p.Module.Path+"/") {
+			return dir, importPath
+		}
+	}
 }
 
 // changedTests returns the changes to the tests of s. All of them count as changed if one of these did:

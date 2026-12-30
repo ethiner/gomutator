@@ -16,10 +16,11 @@ import (
 //
 //  1. candidates looks at each mutant on its own, before anything is run: it has to overlap changes
 //     (Config.Since) and its key has to be in only (Config.Only). With both, a mutant has to satisfy
-//     both. With Config.IncludeTestChanges, the mutants of a package whose tests changed (affected) do not
-//     have to overlap changes yet, because the changed tests may cover them.
+//     both. With Config.IncludeTestChanges, one that a changed test was used to evaluate before is selected
+//     like one that overlaps changes (earlier; settled), and the others of a package whose tests changed
+//     (affected) are not left out yet, because the changed tests may cover them.
 //  2. covered looks at each mutant of such a package once the tests that cover it are known (pickCovered;
-//     pkgRun.run): it has to overlap changes, or a changed test has to cover it.
+//     pkgRun.run): it has to be selected already in step 1 (settled), or a changed test has to cover it.
 //  3. sampleLines looks at all mutants that are left at once, and keeps at most perLine for each line
 //     (Config.MutantsPerLine). The others are still reported, as Pending. This is before anything is run
 //     (choose), except for the packages that go through step 2 (pickCovered): there, a mutant that is not
@@ -39,6 +40,8 @@ type selection struct {
 	// them. Both are nil without Config.IncludeTestChanges (addTestChanges).
 	tests    testChanges
 	affected map[string]bool
+	// earlier says, by key, for which mutants the previous results depended on tests that changed (addEarlier).
+	earlier map[string]earlierUse
 	// covered reports whether to keep a mutant whose tests have been selected (selectTests; Tests).
 	// Its Status is Pending, or NoCoverage or CompileError if it will not be run. If the time was up
 	// before the tests were known, it is Pending as OutOfTime (reuseSome). nil keeps all of them.
@@ -96,7 +99,7 @@ func checkOnly(cfg Config, left []instrument.Mutant) ([]string, error) {
 	}
 	one, all := "does not overlap the changes of --since "+cfg.Since, "overlap the changes of --since "+cfg.Since
 	if cfg.IncludeTestChanges {
-		one, all = "neither overlaps the changes of --since "+cfg.Since+" nor is covered by a changed test", all+" or are covered by a changed test"
+		one, all = "neither overlaps the changes of --since "+cfg.Since+" nor is (or was) covered by a changed test", all+" or are (or were) covered by a changed test"
 	}
 	if len(left) == 0 {
 		return nil, fmt.Errorf("--only: none of the selected mutants %s, so there is nothing to evaluate", all)
@@ -110,9 +113,10 @@ func checkOnly(cfg Config, left []instrument.Mutant) ([]string, error) {
 
 // addTestChanges completes s for Config.IncludeTestChanges, once the test sources of the run are known:
 // pkgs are the target packages, and deps is the output of go list. If no test has changed, s stays as it is,
-// so that the run does not need the coverage for the selection.
+// so that the run does not need the coverage for the selection. Otherwise, addEarlier has to follow if there
+// are previous results.
 func (s *selection) addTestChanges(ctx context.Context, pkgs []*instrument.Package, sources *sourceSet, deps depSums) error {
-	tests, err := findTestChanges(ctx, s.changes, sources, deps)
+	tests, err := findTestChanges(ctx, s.changes, pkgs, sources, deps)
 	if err != nil || len(tests) == 0 {
 		return err
 	}
@@ -124,7 +128,7 @@ func (s *selection) addTestChanges(ctx context.Context, pkgs []*instrument.Packa
 	}
 	s.covered = func(r *MutantResult) bool {
 		switch {
-		case s.overlaps(&r.Mutant):
+		case s.settled(&r.Mutant):
 			return true
 		case r.Status == CompileError, r.Status == Pending && r.PendingReason == OutOfTime:
 			return true // It is not known which tests cover it.
@@ -132,6 +136,83 @@ func (s *selection) addTestChanges(ctx context.Context, pkgs []*instrument.Packa
 		return slices.ContainsFunc(r.Tests, func(t string) bool { return tests.includes(r.PkgPath, t) })
 	}
 	return nil
+}
+
+// earlierUse says how the tests that changed were used to evaluate a mutant in earlier runs.
+type earlierUse struct {
+	detected bool // one of them detected it
+}
+
+// addEarlier adds the mutants whose previous results depended on a test that changed, with another version of
+// the test than now, or one that does not exist any more or is not used for them any more. The tests that
+// cover a mutant now do not tell that a changed test has stopped covering it, whether others still do or not.
+//
+// It looks at all previous results with the same code of the function, and not only at the newest one. That
+// may be from a run after the change, which has nothing to do with the test any more. If it counted alone,
+// repeating the run, going on after Config.TimeBudget, or another edit would leave out what the last run has
+// found. The price is that a mutant can be selected because of a version of the test that is older than the
+// base of Config.Since, or from another branch.
+//
+// That a test is not used because of the mode of this run is not because of a change. So without
+// Config.CrossPackage, only the tests of the package itself count, and with Config.CrossUncovered, those of
+// others do not if the result also depended on one of the package itself.
+func (s *selection) addEarlier(mutants []instrument.Mutant, sources *sourceSet, saved runCache) {
+	if s.tests == nil {
+		return
+	}
+	s.earlier = map[string]earlierUse{}
+	byPkg := map[string][]instrument.Mutant{}
+	for _, m := range mutants {
+		if _, own := s.tests[m.PkgPath]; own || sources.cross {
+			byPkg[m.PkgPath] = append(byPkg[m.PkgPath], m)
+		}
+	}
+	for pkg, mutants := range byPkg {
+		prev := saved.store.Candidates(pkg, saved.fps[pkg])
+		if len(prev) == 0 {
+			continue
+		}
+		now := testHashesFor(saved.testHashes, pkg, sources.linking(pkg))
+		for _, m := range mutants {
+			for _, e := range entriesOf(prev, m.Key) {
+				if e.Replaced || e.ScopeHash != m.ScopeHash {
+					continue
+				}
+				foreign := func(t string) bool { return strings.Contains(t, ".") } // TestID
+				others := sources.cross && (sources.all || !slices.ContainsFunc(e.Tests, func(t string) bool { return !foreign(t) }))
+				changed := func(t string) bool {
+					if t == "" || foreign(t) && !others || !s.tests.includes(pkg, t) {
+						return false
+					}
+					h, ok := now[t]
+					return !ok || h != e.TestHashes[t]
+				}
+				detected := e.Status == Killed.String() && changed(e.KilledBy)
+				if detected || slices.ContainsFunc(e.Tests, changed) {
+					s.earlier[m.Key] = earlierUse{detected: detected || s.earlier[m.Key].detected}
+				}
+			}
+		}
+	}
+}
+
+// settled reports whether m is selected no matter which tests cover it now: it overlaps the changes, or a
+// changed test was used to evaluate it before.
+func (s *selection) settled(m *instrument.Mutant) bool {
+	_, ok := s.earlier[m.Key]
+	return ok || s.overlaps(m)
+}
+
+// weakened returns those of results that no test detects, but that a changed test detected in an earlier run
+// with the same code of the function.
+func (s *selection) weakened(results []MutantResult) []MutantResult {
+	var out []MutantResult
+	for _, r := range results {
+		if (r.Status == Survived || r.Status == NoCoverage) && s.earlier[r.Key].detected {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // testsChanged reports whether tests of any of sources changed.
@@ -177,7 +258,7 @@ func (s *selection) pick(mutants []instrument.Mutant) []instrument.Mutant {
 
 // candidates returns only the mutants that step 1 of s selects.
 func (s *selection) candidates(mutants []instrument.Mutant) []instrument.Mutant {
-	return s.filter(mutants, func(m *instrument.Mutant) bool { return s.affected[m.PkgPath] || s.overlaps(m) })
+	return s.filter(mutants, func(m *instrument.Mutant) bool { return s.affected[m.PkgPath] || s.settled(m) })
 }
 
 // filter returns only those of mutants that Config.Only names and that keep accepts.

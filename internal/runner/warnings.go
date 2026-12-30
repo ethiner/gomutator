@@ -186,7 +186,7 @@ func aloneWarnings(s *testSource, results []MutantResult, batch []int, noInf boo
 const maxWeakened = 5
 
 // weakenedWarning is the warning for when the mutants weakened of the package pkgPath are not detected any
-// more, although tests that changed since the ref since detected them in an earlier run (pkgRun.weaker). It
+// more, although tests that changed since the ref since detected them in an earlier run (selection.weakened). It
 // says what is known and not that the change to the tests is the reason, because code that the function of
 // the mutant calls may have changed too. It is not kept in the cache, because it is about the difference
 // between two runs.
