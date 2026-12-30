@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -18,11 +19,61 @@ import (
 // 1.
 type Range struct{ Start, End int }
 
+// Hunk is a change of consecutive lines: Old in the base was replaced by New in the working tree. If
+// lines were only added, Old is empty (Range.Empty), and if they were only deleted, New is.
+type Hunk struct{ Old, New Range }
+
+// Empty reports whether r contains no line. It then lies between the lines End and Start.
+func (r Range) Empty() bool { return r.End < r.Start }
+
+// File is a file that differs between the base and the working tree.
+type File struct {
+	// Rel is the path relative to the directory that the file was asked for (Changes.Under), with
+	// slashes.
+	Rel string
+	// Added means that the base does not have the file, or that git does not track it. Deleted means
+	// that the working tree does not have it.
+	Added, Deleted bool
+	// Hunks holds the changed lines. There are none for an untracked file, and none if git does not
+	// compare the contents line by line (as for a binary file) or only the mode has changed.
+	Hunks []Hunk
+
+	name string // like Rel, but relative to the directory passed to Changed
+}
+
 // Changes holds the changed ranges of each file.
 type Changes struct {
 	Base  string             // commit used as the base (the common ancestor of ref and HEAD)
 	files map[string][]Range // keys are normalized absolute paths
 	whole map[string]bool    // untracked files (every line counts as changed)
+	dir   string             // directory passed to Changed
+	under map[string][]File  // Under; keys are normalized absolute paths of directories
+}
+
+// Under returns the files that changed in the directory dir (an absolute path) and in the directories below
+// it, including deleted ones. If dir is not in the directory passed to Changed, there are none.
+func (c *Changes) Under(dir string) []File { return c.under[normPath(dir)] }
+
+// add adds the file f to under for each directory that it is in.
+func (c *Changes) add(f File) {
+	for dir := path.Dir(f.name); ; dir = path.Dir(dir) {
+		f.Rel = f.name
+		if dir != "." {
+			f.Rel = f.name[len(dir)+1:]
+		}
+		key := normPath(filepath.Join(c.dir, filepath.FromSlash(dir)))
+		c.under[key] = append(c.under[key], f)
+		if dir == "." {
+			return
+		}
+	}
+}
+
+// BaseContent returns the contents of the file f, which must not be Added, in the base.
+func (c *Changes) BaseContent(ctx context.Context, f File) ([]byte, error) {
+	// A path that starts with ./ is relative to the directory in which git runs.
+	out, err := git(ctx, c.dir, "cat-file", "blob", c.Base+":./"+f.name)
+	return []byte(out), err
 }
 
 // Intersects reports whether lines start to end of the file (an absolute path) overlap a changed
@@ -68,21 +119,24 @@ func Changed(ctx context.Context, dir, ref string) (*Changes, error) {
 	if err != nil {
 		return nil, err
 	}
-	untracked, err := git(ctx, dir, "ls-files", "--others", "--exclude-standard")
+	untracked, err := git(ctx, dir, "ls-files", "-z", "--others", "--exclude-standard")
 	if err != nil {
 		return nil, err
 	}
-	c := &Changes{Base: base, files: map[string][]Range{}, whole: map[string]bool{}}
-	rel, err := ParseDiff(out)
+	c := &Changes{Base: base, files: map[string][]Range{}, whole: map[string]bool{}, dir: dir, under: map[string][]File{}}
+	files, err := parseFiles(out)
 	if err != nil {
 		return nil, err
 	}
-	for name, rs := range rel {
-		key := normPath(filepath.Join(dir, filepath.FromSlash(name)))
-		c.files[key] = append(c.files[key], rs...)
+	for _, f := range files {
+		c.add(f)
+		if rs := f.newRanges(); len(rs) > 0 {
+			c.files[normPath(filepath.Join(dir, filepath.FromSlash(f.name)))] = rs
+		}
 	}
-	for _, name := range strings.Split(untracked, "\n") {
-		if name = strings.TrimSpace(name); name != "" {
+	for _, name := range strings.Split(untracked, "\x00") {
+		if name != "" {
+			c.add(File{name: strings.TrimSuffix(name, "/"), Added: true}) // a nested repository ends with a slash
 			c.whole[normPath(filepath.Join(dir, filepath.FromSlash(name)))] = true
 		}
 	}
@@ -107,61 +161,112 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-var hunkRE = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
+var hunkRE = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
-// ParseDiff extracts the changed ranges on the new side for each file (the path after "+++ b/")
-// from the output of git diff -U0.
+// ParseDiff extracts the changed ranges on the new side for each file from the output of git diff -U0.
 //
 // A deletion-only hunk (+c,0) has no lines on the new side, so it is treated as touching the lines
 // before and after it (c and c+1). Selecting too little would leave changed code untested. Deleted
 // files are not included.
 func ParseDiff(out string) (map[string][]Range, error) {
-	files := map[string][]Range{}
-	cur := ""
-	// inHeader is true inside the header of a file (from diff --git to the first @@). An added line
-	// whose content starts with "++ " becomes a line starting with "+++ ", so paths are only read
-	// inside the header.
-	inHeader := false
+	files, err := parseFiles(out)
+	if err != nil {
+		return nil, err
+	}
+	ranges := map[string][]Range{}
+	for _, f := range files {
+		if rs := f.newRanges(); len(rs) > 0 {
+			ranges[f.name] = rs
+		}
+	}
+	return ranges, nil
+}
+
+// newRanges returns the changed ranges of f on the new side, as described for ParseDiff.
+func (f File) newRanges() []Range {
+	if f.Deleted {
+		return nil
+	}
+	var rs []Range
+	for _, h := range f.Hunks {
+		r := h.New
+		if r.Empty() {
+			r = Range{max(r.End, 1), r.Start}
+		}
+		rs = append(rs, r)
+	}
+	return rs
+}
+
+// parseFiles extracts all files from the output of git diff -U0 --no-renames, also those without hunks.
+//
+// Lines of the contents start with a space, +, -, or \, so they cannot be mistaken for any of the lines
+// that are looked at here.
+func parseFiles(out string) ([]File, error) {
+	var files []File
 	sc := bufio.NewScanner(strings.NewReader(out))
 	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
 	for sc.Scan() {
 		line := strings.TrimRight(sc.Text(), "\r")
+		if names, ok := strings.CutPrefix(line, "diff --git "); ok {
+			name, err := headerName(names)
+			if err != nil {
+				return nil, fmt.Errorf("malformed path in the diff: %s", line)
+			}
+			files = append(files, File{name: name})
+			continue
+		}
+		if len(files) == 0 {
+			continue
+		}
+		f := &files[len(files)-1]
 		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			cur, inHeader = "", true
-		case inHeader && strings.HasPrefix(line, "+++ "):
-			name := strings.TrimPrefix(line, "+++ ")
-			if strings.HasPrefix(name, `"`) {
-				u, err := strconv.Unquote(name)
-				if err != nil {
-					return nil, fmt.Errorf("malformed path in the diff: %s", line)
-				}
-				name = u
-			}
-			if name == "/dev/null" {
-				cur = ""
-				continue
-			}
-			cur = strings.TrimPrefix(name, "b/")
-		case strings.HasPrefix(line, "@@ ") && cur != "":
-			inHeader = false
+		case strings.HasPrefix(line, "new file mode "):
+			f.Added = true
+		case strings.HasPrefix(line, "deleted file mode "):
+			f.Deleted = true
+		case strings.HasPrefix(line, "@@ "):
 			m := hunkRE.FindStringSubmatch(line)
 			if m == nil {
 				return nil, fmt.Errorf("malformed hunk header in the diff: %s", line)
 			}
-			start, _ := strconv.Atoi(m[1])
-			count := 1
-			if m[2] != "" {
-				count, _ = strconv.Atoi(m[2])
-			}
-			r := Range{start, start + count - 1}
-			if count == 0 {
-				r = Range{max(start, 1), start + 1}
-			}
-			files[cur] = append(files[cur], r)
+			f.Hunks = append(f.Hunks, Hunk{Old: hunkRange(m[1], m[2]), New: hunkRange(m[3], m[4])})
 		}
 	}
 	return files, sc.Err()
+}
+
+// headerName returns the path from names, the part of a header after "diff --git ". It holds the path
+// twice, as a/path and b/path, because renames are not detected. So the space in the middle separates
+// them, even if the path contains spaces.
+func headerName(names string) (string, error) {
+	mid := len(names) / 2
+	if len(names)%2 == 0 || names[mid] != ' ' {
+		return "", strconv.ErrSyntax
+	}
+	name := names[:mid]
+	if strings.HasPrefix(name, `"`) {
+		u, err := strconv.Unquote(name)
+		if err != nil {
+			return "", err
+		}
+		name = u
+	}
+	return strings.TrimPrefix(name, "a/"), nil
+}
+
+// hunkRange returns the range of one side of a hunk header. An omitted count means 1 line. If it is 0,
+// start is the line before the change.
+func hunkRange(start, count string) Range {
+	s, _ := strconv.Atoi(start)
+	switch count {
+	case "":
+		return Range{s, s}
+	case "0":
+		return Range{s + 1, s}
+	}
+	n, _ := strconv.Atoi(count)
+	return Range{s, s + n - 1}
 }
 
 func normPath(p string) string {

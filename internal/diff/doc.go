@@ -8,4 +8,7 @@
 // for comparisons, arithmetic, logical operators, and !, the assignment statement for assignment
 // operators, the condition for COND, the statement for STMT, and the return statement for ZERO). A
 // deletion-only change is treated as touching the lines before and after it.
+//
+// For --include-test-changes, Changes.Under lists the changed files of a directory with both sides of
+// their hunks, and Changes.BaseContent reads the version of the base.
 package diff

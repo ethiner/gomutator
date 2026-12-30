@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -174,5 +175,103 @@ func TestChangedErrors(t *testing.T) {
 	}
 	if _, err := Changed(context.Background(), t.TempDir(), "HEAD"); err == nil || !strings.Contains(err.Error(), "is not inside a git repository") {
 		t.Errorf("outside a git repository: err = %v", err)
+	}
+}
+
+func TestParseFiles(t *testing.T) {
+	out := sampleDiff + `diff --git a/with space b/x.dat b/with space b/x.dat
+index 01e79c3..94ebaf9 100644
+Binary files a/with space b/x.dat and b/with space b/x.dat differ
+diff --git a/run.sh b/run.sh
+old mode 100644
+new mode 100755
+`
+	got, err := parseFiles(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []File{
+		{name: "sub/日本語.go", Hunks: []Hunk{{Range{4, 3}, Range{4, 4}}}},
+		{name: "x.go", Hunks: []Hunk{
+			{Range{2, 2}, Range{2, 2}}, {Range{4, 4}, Range{4, 3}}, {Range{6, 5}, Range{5, 6}}, {Range{9, 8}, Range{10, 10}}, {Range{9, 9}, Range{12, 12}},
+		}},
+		{name: "gone.go", Deleted: true, Hunks: []Hunk{{Range{1, 2}, Range{1, 0}}}},
+		{name: "a\tb.go", Hunks: []Hunk{{Range{1, 1}, Range{1, 1}}}},
+		{name: "new.go", Added: true, Hunks: []Hunk{{Range{1, 0}, Range{1, 3}}}},
+		{name: "with space b/x.dat"},
+		{name: "run.sh"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("parseFiles =\n%+v, want\n%+v", got, want)
+	}
+	for _, bad := range []string{"diff --git a/x b/xy\n", "diff --git \"a/x b/x\"\n", "diff --git a/x b/x\n@@ what @@\n"} {
+		if _, err := parseFiles(bad); err == nil {
+			t.Errorf("%q: no error", bad)
+		}
+	}
+}
+
+// TestUnder checks which files are found for a directory, with paths relative to it, and that the base
+// contents can be read: committed, staged, unstaged, untracked, and deleted files.
+func TestUnder(t *testing.T) {
+	dir := t.TempDir()
+	run := gitRepo(t, dir, map[string]string{
+		"mod/a.go": "1\n2\n", "mod/p/gone.go": "x\n", "mod/p/testdata/bin": "a\x00b", "mod/p/same.go": "x\n", "mod/pq/b.go": "x\n", "outside.go": "x\n",
+	})
+	write := func(name, src string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("mod/p/committed.go", "x\n")
+	run("add", "-A")
+	run("commit", "-q", "-m", "second")
+	write("mod/p/staged.go", "x\n")
+	run("add", "-A")
+	write("mod/a.go", "2\n")
+	write("mod/p/testdata/bin", "a\x00c")
+	write("mod/p/new file.go", "x\n")
+	write("mod/pq/b.go", "y\n")
+	write("outside.go", "y\n")
+	if err := os.Remove(filepath.Join(dir, "mod", "p", "gone.go")); err != nil {
+		t.Fatal(err)
+	}
+	mod := filepath.Join(dir, "mod")
+	c, err := Changed(t.Context(), mod, "HEAD~1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sub, want := range map[string][]string{
+		".":          {"a.go", "p/committed.go +", "p/gone.go -", "p/new file.go +", "p/staged.go +", "p/testdata/bin", "pq/b.go"},
+		"p":          {"committed.go +", "gone.go -", "new file.go +", "staged.go +", "testdata/bin"},
+		"p/testdata": {"bin"},
+		"..":         nil,
+		"q":          nil,
+	} {
+		var got []string
+		for _, f := range c.Under(filepath.Join(mod, filepath.FromSlash(sub))) {
+			name := f.Rel
+			if f.Added {
+				name += " +"
+			}
+			if f.Deleted {
+				name += " -"
+			}
+			got = append(got, name)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("Under(%s) = %q, want %q", sub, got, want)
+		}
+	}
+	for _, f := range c.Under(mod) {
+		want, ok := map[string]string{"a.go": "1\n2\n", "p/gone.go": "x\n", "p/testdata/bin": "a\x00b"}[f.Rel]
+		if !ok {
+			continue
+		}
+		if b, err := c.BaseContent(t.Context(), f); err != nil || string(b) != want {
+			t.Errorf("BaseContent(%s) = %q, %v; want %q", f.Rel, b, err, want)
+		}
 	}
 }
