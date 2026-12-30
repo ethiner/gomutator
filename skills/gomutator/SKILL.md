@@ -27,6 +27,7 @@ A run over a whole module can take many minutes. Prefer `--since` or a few packa
 | Flag | Use |
 |---|---|
 | `--since <ref>` | Only mutants on lines changed since the common ancestor with `<ref>`, including uncommitted and untracked files |
+| `--include-test-changes` | With `--since`, also the mutants covered by a changed test, to see whether a change to the tests makes them weaker. Not with `--dry-run` |
 | `--only <id,...>` | Only these mutants. An id that matches nothing is an error |
 | `--format agent` | Compact JSON with the gaps. Others: `text` (default), `json` (HTML viewer), `github` (annotations) |
 | `--output <path>` | Write the results to a file |
@@ -89,6 +90,7 @@ metrics.Inc("clamp")
 
 - **Cache:** results are kept and reused while the code and the tests stay the same. After an interruption, run the same command again to continue. `--no-cache` starts over.
 - **`warning: the time budget of ... was reached`:** the verdicts so far are saved. Run the same command again to evaluate the other mutants. If the warning says that the run did not get as far as running a mutant, use a longer budget.
+- **`warning: ... the tests changed since ... may have become weaker`:** with `--include-test-changes`, a changed test detected these mutants in an earlier run, but no test does now. Check whether the change dropped an assertion or an input that matters.
 - **Cache directory:** all worktrees of a repository share `<git-common-dir>/gomutator/` (usually `.git/gomutator/` of the main one) without any setup, so a new worktree starts with the results of the others. Outside of Git, and in CI jobs (`GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE`, or `TF_BUILD` is set; `CI` alone does not count), it is `.gomutator/` in the current directory. `--cache-dir <dir>`, or else the environment variable `GOMUTATOR_CACHE_DIR`, chooses another one.
 - **`notice: cannot write to the shared cache`:** nothing to fix. In a sandbox where `.git` is read-only, results are saved to `.gomutator/` in the current directory, and the shared ones are still read.
 - **`warning: another gomutator run is using the same cache directory`:** the results are safe, but both runs are slower and more tests have to run again. Wait for the other run if you can.

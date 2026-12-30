@@ -1088,6 +1088,38 @@ func TestParseRunArgsLimits(t *testing.T) {
 	}
 }
 
+// TestIncludeTestChanges checks that --include-test-changes reaches the runner, and that it is an error
+// without --since, with --dry-run, and with a value.
+func TestIncludeTestChanges(t *testing.T) {
+	t.Chdir(t.TempDir())
+	var got runner.Config
+	fake := func(_ context.Context, cfg runner.Config) (*runner.Report, error) {
+		got = cfg
+		return &runner.Report{}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"run", "--include-test-changes", "--since", "main"}, &stdout, &stderr, fake); code != exitOK || !got.IncludeTestChanges || got.Since != "main" {
+		t.Errorf("exit code %d, Config = %+v, stderr %q", code, got, stderr.String())
+	}
+	if code := run([]string{"run", "--since", "main"}, &stdout, &stderr, fake); code != exitOK || got.IncludeTestChanges {
+		t.Errorf("without the flag: exit code %d, Config = %+v", code, got)
+	}
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--include-test-changes"}, "--include-test-changes requires --since"},
+		{[]string{"--include-test-changes", "--dry-run"}, "--include-test-changes requires --since"},
+		{[]string{"--since", "main", "--dry-run", "--include-test-changes"}, "--include-test-changes cannot be used with --dry-run"},
+		{[]string{"--since", "main", "--include-test-changes=true"}, "--include-test-changes takes no value"},
+	} {
+		stderr.Reset()
+		if code := run(append([]string{"run"}, tt.args...), &stdout, &stderr, noRun(t)); code != exitError || !strings.HasPrefix(stderr.String(), tt.want) {
+			t.Errorf("%q: exit code %d, stderr %q; want %q", tt.args, code, stderr.String(), tt.want)
+		}
+	}
+}
+
 // TestRunLimits checks with real runs that the flags reach the runner, that a run whose time is up at once
 // succeeds with a warning on stderr whatever the gates, and what a dry run lists.
 func TestRunLimits(t *testing.T) {

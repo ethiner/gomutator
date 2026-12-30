@@ -125,12 +125,22 @@ Flags for run:
                        never reports "value unchanged while recording" or "hit limit"
   --since <ref>        evaluate only the mutants that overlap the changes from the common ancestor of ref and HEAD to the
                        working tree (including uncommitted changes and untracked files)
+  --include-test-changes
+                       with --since, also evaluate the mutants that are covered by a test that has changed, even if the
+                       code that they are in has not. This shows whether a change to the tests makes them weaker.
+                       A change inside of a Test, Fuzz or Example function counts for that test, and any other one
+                       (helpers, TestMain, variables, imports, testdata and embedded files of the tests, packages that
+                       only tests import, and added, deleted or renamed files or tests) for all tests of the package.
+                       A mutant that no test covers any more is not evaluated because of that. If a mutant is not
+                       detected any more that a changed test detected in an earlier run, a warning on stderr says so.
+                       It takes the coverage of the packages with changed tests in every run, so it cannot be used with
+                       --dry-run. Error without --since
   --only <key,…>       evaluate only the mutants with these keys, for example to check whether a new test kills a
                        survivor. The key of a mutant is its id in the output of --format json and --format agent.
                        Repeatable. The previous results of the other mutants are kept. Error if no mutant in the
                        packages has the key.
-                       With --since, a mutant must also overlap the changes: one that does not gives a warning, and it is
-                       an error if none is left
+                       With --since, a mutant must also be selected by it (and --include-test-changes): one that is not
+                       gives a warning, and it is an error if none is left
   --time-budget <duration>
                        how long the run may take (30s, 5m, ...), builds and coverage measurement included (default: 0, no
                        limit). When the time is up, no other package or mutant is started. What has been started is
@@ -269,6 +279,7 @@ type runOptions struct {
 	uncovered bool // --cross-package=uncovered (fast mode)
 	noInf     bool // --no-infection
 	since     string
+	testDiff  bool          // --include-test-changes
 	only      []string      // --only keys (split at commas, in the order written)
 	mutators  []string      // nil means all
 	format    string        // one of formats
@@ -370,6 +381,11 @@ func parseRunArgs(args []string) (runOptions, error) {
 				return o, err
 			}
 			o.since = value
+		case "include-test-changes":
+			if hasValue {
+				return o, fmt.Errorf("--include-test-changes takes no value: %s", a)
+			}
+			o.testDiff = true
 		case "only":
 			if err := takeValue("0123456789abcdef0123456789abcdef"); err != nil {
 				return o, err
@@ -475,6 +491,12 @@ func parseRunArgs(args []string) (runOptions, error) {
 		return o, fmt.Errorf("--skip-calls: %w", err)
 	}
 	o.skipCalls = calls
+	if o.testDiff && o.since == "" {
+		return o, errors.New("--include-test-changes requires --since (for example: --since main --include-test-changes)")
+	}
+	if o.testDiff && o.dryRun {
+		return o, errors.New("--include-test-changes cannot be used with --dry-run, because finding the mutants that the changed tests cover takes a coverage measurement")
+	}
 	if o.dryRun && o.format == "github" {
 		// Annotations are for undetected mutants, so they cannot be attached to a list that has not
 		// been evaluated.
@@ -556,6 +578,8 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		SkipCalls:      opts.skipCalls,
 		Progress:       progress,
 		ToolVersion:    version,
+
+		IncludeTestChanges: opts.testDiff,
 	})
 	// Stop before printing results, warnings, or errors (on a terminal, this clears the line).
 	printer.Stop()

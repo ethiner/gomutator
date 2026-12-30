@@ -15,6 +15,11 @@ inputs:
       Git ref for --since. If empty, pull request events use the base commit of the pull request,
       and other events run every mutant. "none" runs every mutant on pull requests too.
     default: ''
+  include-test-changes:
+    description: >-
+      "true" also evaluates the mutants covered by a test that has changed. No effect in a run that
+      evaluates every mutant anyway, because there is no ref for --since.
+    default: 'false'
   working-directory:
     description: Directory of the Go module, relative to the repository root.
     default: .
@@ -176,6 +181,7 @@ runs:
       env:
         BIN: ${{ steps.install.outputs.bin }}
         SINCE: ${{ steps.since.outputs.ref }}
+        INCLUDE_TEST_CHANGES: ${{ inputs.include-test-changes }}
         PACKAGES: ${{ inputs.packages }}
         FORMAT: ${{ inputs.format }}
         MIN_SCORE: ${{ inputs.min-score }}
@@ -194,6 +200,11 @@ runs:
       run: |
         cmd=("$BIN" run "--format=$FORMAT")
         if [ -n "$SINCE" ]; then cmd+=("--since=$SINCE"); fi
+        case $INCLUDE_TEST_CHANGES in
+          true) if [ -n "$SINCE" ]; then cmd+=(--include-test-changes); fi ;;
+          false | '') ;;
+          *) echo "::error::include-test-changes must be true or false"; exit 1 ;;
+        esac
         if [ -n "$MIN_SCORE" ]; then cmd+=("--min-score=$MIN_SCORE"); fi
         case $FAIL_ON_SURVIVED in
           true) cmd+=(--fail-on-survived) ;;

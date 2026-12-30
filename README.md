@@ -37,6 +37,9 @@ Run `gomutator` from your module root:
 # Test only mutants overlapping changes since main
 gomutator run --since main ./...
 
+# Also re-evaluate the mutants covered by the tests that changed since main
+gomutator run --since main --include-test-changes ./...
+
 # Evaluate all packages in the module
 gomutator run ./...
 
@@ -118,6 +121,7 @@ Set up Go before the action. Without `min-score` or `fail-on-survived`, survivin
 |---|---|---|
 | `packages` | `./...` | Package patterns, separated by spaces or newlines |
 | `since` | PR base | Ref for `--since`. If omitted, pull requests use their base commit (fetched if the checkout is shallow) and other events evaluate every mutant. `none` evaluates every mutant on pull requests too |
+| `include-test-changes` | `false` | `true` also evaluates the mutants covered by a [changed test](#changed-tests---include-test-changes). No effect in a run that evaluates every mutant anyway |
 | `working-directory` | `.` | Directory of the Go module, relative to the repository root |
 | `format` | `github` | `github`, `text`, `json`, or `agent` |
 | `min-score` | *(none)* | Fail with exit code `2` if the score is below this value |
@@ -158,6 +162,7 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | Flag | Default | Description |
 |---|---|---|
 | `--since <ref>` | *(none)* | Evaluate only mutants overlapping changes from `git merge-base <ref> HEAD` to the working tree (including uncommitted changes and untracked files) |
+| `--include-test-changes` | `false` | With `--since`, also evaluate the mutants covered by a test that has changed. See [Changed Tests](#changed-tests---include-test-changes). An error without `--since` or with `--dry-run` |
 | `--only <keys>` | *(none)* | Evaluate only the mutants with these keys: the `id` fields of `--format json` or `agent`, comma-separated (repeatable). A key that no mutant has is an error. See [Re-checking Single Mutants](#re-checking-single-mutants---only) |
 | `--mutators <list>` | all | Comma-separated mutators to run (`ROR,AOR,LOR,NOT,COND,STMT,ZERO`), case-insensitive |
 | `--format <fmt>` | `text` | Output format: `text`, `json` ([mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements) schema v2), `github` (GitHub Actions annotations), or `agent` (compact JSON for coding agents; see [Coding Agents](#coding-agents---format-agent--init-skill)) |
@@ -198,6 +203,22 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 - **Reports & thresholds:** Without `--min-score` or `--fail-on-survived`, `gomutator` exits `0` even when mutants survive ([Exit Codes](#exit-codes)). Combine either gate with `--format github` for PR annotations (`::warning` on `Survived`/`NoCoverage`, `::notice` for the score) or `--format json --output report.json` for HTML viewers.
 - **Progress output:** Written to `stderr` so `stdout` reports stay clean. On a TTY, a single status line updates every second; in CI/pipes (or when `CI` is set / `TERM=dumb`), lines prefixed with `gomutator progress: ` print after 30 seconds and every 30 seconds thereafter. Use `--no-progress` in scripts expecting silent `stderr`.
 
+### Changed Tests (`--include-test-changes`)
+
+A change that only touches tests selects no mutants with `--since` alone, so nothing shows whether it makes the tests weaker. With `--include-test-changes`, the mutants that a changed test covers are evaluated again too, in addition to those that overlap changed code:
+
+```bash
+gomutator run --since main --include-test-changes ./...
+```
+
+- **One test:** A change inside of a top-level `TestXxx`, `FuzzXxx`, or `ExampleXxx` function (including its doc comment and its subtests, and in `package foo_test` too) selects the mutants that this test covers. The same goes for lines that were deleted from it.
+- **All tests of the package:** Everything else that the tests share counts as a change to all of them, as it does for the [cache](#caching-equivalent-mutants--build-tags): helpers, `TestMain`, variables, imports, build constraints, files in `testdata/`, files embedded by tests, and local packages that only tests import. So do test files that were added, deleted, or renamed, and tests that were deleted or renamed. Blank lines and comments between the functions do not count.
+- **Unknown coverage:** Some positions, such as initializers of package variables, are not measured by the coverage. Any changed test of the package selects their mutants.
+- **Lost coverage:** A mutant that no test covers any more is not selected for that reason, because no changed test covers it. A run without `--since` reports it as `NoCoverage`.
+- **Weaker tests:** If the cache shows that a changed test detected a mutant in an earlier run, with the same code in the mutated function, and it now is `Survived` or `NoCoverage`, a warning on `stderr` names it. This depends on what earlier runs have saved, so no warning does not mean that nothing was lost. In particular, a mutant that now is `Survived` is named only once, because the next run compares with that new result; it stays in the report as `Survived`. It has no effect on the exit code.
+- **With `--cross-package`:** A changed test also selects the mutants that it covers in other packages, as far as it is used to evaluate them.
+- **Cost:** It takes the coverage to know which mutants to evaluate, so it is measured in every run for the packages that are evaluated with changed tests. The verdicts are reused as usual. If `--time-budget` is reached before that, all mutants of the package that may be selected are `Pending`. `--mutants-per-line` applies to the mutants that are selected in the end.
+
 ### Re-checking Single Mutants (`--only`)
 
 After adding a test for a survivor, evaluate just that mutant instead of everything the test change affects:
@@ -210,7 +231,7 @@ gomutator run --only <id> --fail-on-survived ./...       # exits 0 once the muta
 - **Keys:** `--only` takes the exact `id` of a mutant from the `json` or `agent` report. It contains no line numbers, so it stays valid when code moves or other functions change. Pass several with commas or by repeating the flag.
 - **Scope:** Only the selected mutants are evaluated, listed, scored, and checked by `--min-score` and `--fail-on-survived`. The cached results of all other mutants are kept. The selected ones are reused too if nothing relevant changed; add `--no-cache` to force them to run again.
 - **Keys that match nothing:** A key that no mutant in the given packages has (or whose mutant is left out by `--mutators` or `--exclude-files`) is an error (exit code `1`), so a stale key cannot pass a gate unnoticed. A mutant ignored by a directive or `--skip-calls` can be selected, but stays `Ignored`.
-- **With `--since`:** A mutant must match both. A selected mutant outside the changes is left out with a warning; if none is left, that is an error.
+- **With `--since`:** A mutant must match both. A selected mutant outside the changes (with `--include-test-changes`, also not covered by a changed test) is left out with a warning; if none is left, that is an error.
 - **With `--dry-run`:** Lists the selected mutants without evaluating them.
 
 ### Limiting the Time (`--time-budget` & `--mutants-per-line`)
