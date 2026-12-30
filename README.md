@@ -112,7 +112,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: stable # 1.26 or later, and not older than the go line of go.mod
-      - uses: ethiner/gomutator@v0.3.0
+      - uses: ethiner/gomutator@v0.4.0
 ```
 
 Set up Go before the action. Without `min-score` or `fail-on-survived`, surviving mutants do not fail the job. A push evaluates every mutant, which takes long on a large module until there are results to reuse.

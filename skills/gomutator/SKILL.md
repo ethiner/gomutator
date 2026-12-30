@@ -66,7 +66,7 @@ With `--format agent`, stdout is one JSON object. Progress and warnings go to st
 
 ## GitHub Actions
 
-For a gate on pull requests, add `uses: ethiner/gomutator@v0.3.0` after `actions/checkout` and `actions/setup-go`, with `min-score` or `fail-on-survived`. It selects the changes of the pull request and caches the results; its inputs are in the README of gomutator.
+For a gate on pull requests, add `uses: ethiner/gomutator@v0.4.0` after `actions/checkout` and `actions/setup-go`, with `min-score` or `fail-on-survived`. It selects the changes of the pull request and caches the results; its inputs are in the README of gomutator.
 
 ## Ignore a mutant
 
