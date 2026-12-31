@@ -17,6 +17,7 @@ Run it from the module root. The tests must pass first.
 gomutator run --since main --format agent ./...   # only what changed since main
 gomutator run --format agent ./internal/foo       # one package
 gomutator run --only <id> --format agent ./...    # one mutant, by the id of a gap
+gomutator run --format agent --max-gaps 20 ./...  # a short list, if there are many gaps
 gomutator run --dry-run ./...                     # only list the mutants; runs no tests
 ```
 
@@ -30,6 +31,8 @@ A run over a whole module can take many minutes. Prefer `--since` or a few packa
 | `--include-test-changes` | With `--since`, also the mutants covered by a changed test, to see whether a change to the tests makes them weaker. Mutants that the test no longer reaches are only found if the cache has a result from before the change. Not with `--dry-run` |
 | `--only <id,...>` | Only these mutants. An id that matches nothing is an error |
 | `--format agent` | Compact JSON with the gaps. Others: `text` (default), `json` (HTML viewer), `github` (annotations) |
+| `--max-gaps <n>` | With `--format agent`, list at most `<n>` gaps, the most useful ones first. The gaps of a function are never split, so there are more if the first function alone has more |
+| `--gap-kind <kind,...>` | With `--format agent`, list only the gaps of these kinds (see below). Default: all but `equivalent` |
 | `--output <path>` | Write the results to a file |
 | `--cross-package=uncovered` | Also run the tests of other packages, for mutants that their own package's tests do not reach |
 | `--cross-package` | Also run them for mutants that survive their own package's tests (slower) |
@@ -44,18 +47,21 @@ A run over a whole module can take many minutes. Prefer `--since` or a few packa
 
 ## Read the results
 
-With `--format agent`, stdout is one JSON object. Progress and warnings go to stderr.
+With `--format agent`, stdout is one JSON object (this describes `schemaVersion` `"2"`). Progress and warnings go to stderr.
 
 - `summary`: the counts and the `score`, the percentage of detected mutants (`null` if there are none to score).
 - `summary.pending`: mutants that were not evaluated, so it is not known whether they are gaps. `pendingTimeBudget` of them had no time left (`--time-budget`), and `pendingMutantsPerLine` were left out by `--mutants-per-line`. The score and the exit code do not take them into account.
-- `gaps`: the undetected mutants. Each has an `id`, its position, `original` and `replacement`, `gapKind`, a `hint`, `coveringTests`, and the source of the `enclosingFunction`.
+- `gaps`: the undetected mutants. Each has an `id`, its position, `original` and `replacement`, `gapKind`, a `hint`, `coveringTests`, and the `enclosingFunction`. The gaps of a function are next to each other.
+- `functions`: the source of the functions, each written once. `enclosingFunction.ref` of a gap is the key, such as `f1`. A function of more than 60 lines is cut down to the part around the gap, so it can have several entries.
+- `summary.gapsShown` and `summary.gapsTotal`: the number of gaps in the list, and what it would be without `--max-gaps`. If they differ, there are more gaps than you see.
+- `summary.equivalent`: the number of gaps of the kind `equivalent`. They are not in `gaps` unless you ask for them with `--gap-kind equivalent`.
 
 | `gapKind` | Meaning |
 |---|---|
 | `not_reached` | No test runs the code |
 | `not_infected` | Tests run the code, but no input makes the mutant differ from the original there |
 | `not_detected` | Tests run the code, but none fails |
-| `equivalent` | The mutant always behaves like the original, so no test can detect it |
+| `equivalent` | The mutant always behaves like the original, so no test can detect it. Not listed by default |
 
 | Exit code | Meaning |
 |---|---|
@@ -84,7 +90,7 @@ metrics.Inc("clamp")
 - Form: `//gomutator:ignore <target,...|all> <reason>`, without a space after `//`.
 - A target is a mutator (`STMT`), one replacement (`COND:true`), or an original and its replacement (`ROR:<→<=`, `AOR:-→+`, `LOR:&&→||`). Use the narrowest one, so that other mutants stay active. The `hint` of a gap has it ready to copy.
 - At the end of a line it covers that line, on a line of its own the next statement, and in the doc comment of a function the whole function. `//gomutator:file-ignore` covers the file.
-- Mutants of kind `equivalent` still lower the score until they are ignored.
+- Mutants of kind `equivalent` still lower the score and fail `--fail-on-survived` until they are ignored, although they are not listed by default. `--max-gaps` and `--gap-kind` have no effect on the score and the exit code.
 
 ## Notes
 

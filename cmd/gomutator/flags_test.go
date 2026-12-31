@@ -115,7 +115,11 @@ func TestFlagTables(t *testing.T) {
 		if want := fmt.Sprintf("--%s requires a value (for example: --%s %s)", f.name, f.name, f.example); err == nil || err.Error() != want {
 			t.Errorf("--%s without a value: %v, want %q", f.name, err, want)
 		}
-		if _, err := parseRunArgs([]string{"--" + f.name, strings.Trim(f.example, "'")}); err != nil {
+		args := []string{"--" + f.name, strings.Trim(f.example, "'")}
+		if f.name == "gap-kind" || f.name == "max-gaps" {
+			args = append(args, "--format", "agent") // an error without it
+		}
+		if _, err := parseRunArgs(args); err != nil {
 			t.Errorf("--%s with its example: %v", f.name, err)
 		}
 	}

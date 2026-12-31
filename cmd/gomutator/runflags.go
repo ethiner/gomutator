@@ -11,6 +11,7 @@ import (
 
 	"github.com/ethiner/gomutator/internal/cache"
 	"github.com/ethiner/gomutator/internal/mutators"
+	"github.com/ethiner/gomutator/internal/report"
 	"github.com/ethiner/gomutator/internal/runner"
 )
 
@@ -32,6 +33,8 @@ type runOptions struct {
 	format    string        // one of formats
 	output    string        // empty means stdout
 	survivors bool          // --survivors-only; list only the undetected mutants (text)
+	gapKinds  []string      // --gap-kind, some of report.GapKinds (agent); nil means report.DefaultGapKinds
+	maxGaps   int           // --max-gaps (agent); 0 means no limit
 	minScore  float64       // 0 to 100; exit with code 2 if the score is below this (never with 0)
 	timeout   time.Duration // limit for one launch of a test binary; 0 means it is decided per launch from the times of the tests it runs
 	budget    time.Duration // --time-budget; 0 means no limit
@@ -84,6 +87,17 @@ func (o *runOptions) finish() error {
 		return fmt.Errorf("--survivors-only cannot be used with --format %s (only with text; github and agent always list only the undetected mutants)", o.format)
 	case o.survivors && o.dryRun:
 		return errors.New("--survivors-only cannot be used with --dry-run, which evaluates no mutants, so none is known to be undetected")
+	}
+	for _, f := range []struct {
+		name  string
+		given bool
+	}{{"--gap-kind", o.gapKinds != nil}, {"--max-gaps", o.maxGaps != 0}} {
+		switch {
+		case f.given && o.format != "agent":
+			return fmt.Errorf("%s cannot be used with --format %s (only with agent)", f.name, o.format)
+		case f.given && o.dryRun:
+			return fmt.Errorf("%s cannot be used with --dry-run, which evaluates no mutants, so there are no gaps to list", f.name)
+		}
 	}
 	return nil
 }
@@ -298,7 +312,7 @@ A mutant that timed out last time, also by the hit limit, is redone if this run'
 text    	one mutant per line, with the score at the end
 json    	mutation-testing-elements JSON (readable by its HTML viewer)
 github  	GitHub Actions annotations (a warning for each undetected mutant)
-agent   	compact JSON for coding agents: the counts, and for each undetected mutant its kind of gap, a hint, the covering tests, and the source of the enclosing function`,
+agent   	compact JSON for coding agents: the counts, and for each undetected mutant its kind of gap, a hint, the covering tests, and the function that it is in. The source of each function is there once, in functions. See also --gap-kind and --max-gaps`,
 	},
 	{
 		name: "output", example: "report.json",
@@ -315,6 +329,42 @@ agent   	compact JSON for coding agents: the counts, and for each undetected mut
 		set:     setBool(func(o *runOptions) *bool { return &o.survivors }),
 		summary: "list only the undetected mutants (Survived and NoCoverage)",
 		details: `The lines with the counts and the score are the same as without the flag. Only for --format text, and not with --dry-run`,
+	},
+	{
+		name: "gap-kind", kind: listFlag, example: "not_detected,not_infected",
+		set: func(o *runOptions, value string) error {
+			kinds := splitList(value)
+			for _, k := range kinds {
+				if !slices.Contains(report.GapKinds, k) {
+					return fmt.Errorf("--gap-kind: unknown kind of gap: %q (choose from %s)", k, strings.Join(report.GapKinds, ", "))
+				}
+			}
+			o.gapKinds = kinds
+			return nil
+		},
+		arg:     "<kind,…>",
+		summary: "with --format agent, list only the gaps of these kinds (default: all but equivalent)",
+		details: `They are:
+not_detected  	tests run the code, but none fails
+not_infected  	tests run the code, but none changes the value there
+not_reached   	no test runs the code
+equivalent    	no test can detect the mutant. The summary has the number of these in any case
+The counts of the mutants, the score, and the quality gates are the same as without the flag. Not with --dry-run`,
+	},
+	{
+		name: "max-gaps", example: "20", dash: true,
+		set: func(o *runOptions, value string) error {
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 1 {
+				return fmt.Errorf("--max-gaps must be an integer of 1 or more: %q", value)
+			}
+			o.maxGaps = n
+			return nil
+		},
+		arg:     "<n>",
+		summary: "with --format agent, list at most n gaps (default: no limit)",
+		details: `Functions are not split: the list ends before the first one whose gaps do not all fit. Only if the first function alone has more than n gaps, all of these are listed. Functions with a gap of the kind not_detected come first, then those with not_infected, not_reached, and equivalent, each by file and line. In the summary, gapsShown is the number of gaps in the list, and gapsTotal is what it would be without the flag.
+The counts of the mutants, the score, and the quality gates are the same as without the flag. Not with --dry-run`,
 	},
 	{
 		name: "no-progress", kind: boolFlag,

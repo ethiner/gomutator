@@ -241,7 +241,7 @@ func writeReport(ctx context.Context, stdout io.Writer, dir string, opts runOpti
 			return err
 		}
 	case "agent":
-		if err := report.Agent(&buf, dir, rep, version); err != nil {
+		if err := report.Agent(&buf, dir, rep, version, report.AgentOptions{GapKinds: opts.gapKinds, MaxGaps: opts.maxGaps}); err != nil {
 			return err
 		}
 	default:

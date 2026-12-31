@@ -171,6 +171,8 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | `--format <fmt>` | `text` | Output format: `text`, `json` ([mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements) schema v2), `github` (GitHub Actions annotations), or `agent` (compact JSON for coding agents; see [Coding Agents](#coding-agents---format-agent--init-skill)) |
 | `--output <path>` | stdout | Write results to a file in UTF-8 (avoids PowerShell 5.1 UTF-16 redirection). Its directory must exist. Whether it can be written is checked before anything is run, and an existing file is replaced only when the results are complete |
 | `--survivors-only` | `false` | List only the undetected mutants (`Survived` and `NoCoverage`). The lines with the counts and the score stay the same. An error with a `--format` other than `text` (`github` and `agent` always list only these) or with `--dry-run` |
+| `--gap-kind <kinds>` | all but `equivalent` | With `--format agent`, list only the gaps of these kinds, comma-separated: `not_detected`, `not_infected`, `not_reached`, `equivalent`. No effect on the score and the quality gates. An error with another `--format` or with `--dry-run`. See [Coding Agents](#coding-agents---format-agent--init-skill) |
+| `--max-gaps <n>` | *(no limit)* | With `--format agent`, list at most `<n>` gaps (1 or more), without splitting functions; if the first function alone has more, all of its gaps are listed. No effect on the score and the quality gates. An error with another `--format` or with `--dry-run` |
 | `--min-score <n>` | `0` | Exit with code `2` if score (`0`–`100`) is below `<n>`. Does not fail when `0` or when no scorable mutants exist |
 | `--fail-on-survived` | `false` | Exit with code `2` if any evaluated mutant is undetected (`Survived` or `NoCoverage`) |
 | `--cross-package[=<mode>]` | off | Also evaluate mutants with tests from other specified packages that link them. Modes: `all` (default when set) or `uncovered` (only mutants uncovered by their own package) |
@@ -273,29 +275,51 @@ gomutator init-skill --force               # overwrite skills that differ, for e
 
 Files that are up to date are left alone. If an installed skill differs and `--force` is not given, nothing is written and the exit code is `1`.
 
-`--format agent` writes only what a coding agent needs to close the gaps. Detected mutants are just counted in `summary`, and every undetected one (`Survived` or `NoCoverage`) is an entry of `gaps`:
+`--format agent` writes only what a coding agent needs to close the gaps. Detected mutants are just counted in `summary`, and the undetected ones (`Survived` or `NoCoverage`) are the entries of `gaps`. The source of each function is written once, in `functions`, and the `ref` of a gap is its key there:
 
 ```json
 {
-  "id": "8f93572ab748d33f95e856267f352239",
-  "package": "example.com/sample",
-  "file": "sample.go",
-  "line": 19,
-  "col": 13,
-  "mutator": "ROR",
-  "original": ">=",
-  "replacement": ">",
-  "status": "Survived",
-  "gapKind": "not_infected",
-  "statusReason": "value unchanged while recording",
-  "hint": "Tests run this code, but none changed the value here. Add an input for which …",
-  "coveringTests": ["TestIsAdult"],
-  "enclosingFunction": {
-    "name": "IsAdult",
-    "startLine": 18,
-    "endLine": 20,
-    "source": "func IsAdult(age int) bool {\n\treturn age >= 18\n}"
-  }
+  "schemaVersion": "2",
+  "tool": { "name": "gomutator", "version": "…" },
+  "summary": {
+    "score": 88.23529411764706,
+    "total": 34,
+    "killed": 30,
+    "survived": 4,
+    …
+    "equivalent": 0,
+    "gapsShown": 4,
+    "gapsTotal": 4
+  },
+  "functions": {
+    "f2": {
+      "file": "sample.go",
+      "name": "IsAdult",
+      "startLine": 18,
+      "endLine": 20,
+      "source": "func IsAdult(age int) bool {\n\treturn age >= 18\n}"
+    },
+    …
+  },
+  "gaps": [
+    {
+      "id": "8f93572ab748d33f95e856267f352239",
+      "package": "example.com/sample",
+      "file": "sample.go",
+      "line": 19,
+      "col": 13,
+      "mutator": "ROR",
+      "original": ">=",
+      "replacement": ">",
+      "status": "Survived",
+      "gapKind": "not_infected",
+      "statusReason": "value unchanged while recording",
+      "hint": "Tests run this code, but none changed the value here. Add an input for which …",
+      "coveringTests": ["TestIsAdult"],
+      "enclosingFunction": { "ref": "f2", "name": "IsAdult", "startLine": 18, "endLine": 20 }
+    },
+    …
+  ]
 }
 ```
 
@@ -304,11 +328,26 @@ Files that are up to date are left alone. If an installed skill differs and `--f
 | `not_reached` | No test runs the code (`NoCoverage`) | Add a test that reaches it |
 | `not_infected` | Tests run the code, but none changed the value there | Add an input for which the original and the replacement differ |
 | `not_detected` | Tests run the code, but none fails | Strengthen an assertion |
-| `equivalent` | [No test can detect it](#caching-equivalent-mutants--build-tags) | Write no test; ignore it with a directive if it must not lower the score |
+| `equivalent` | [No test can detect it](#caching-equivalent-mutants--build-tags). Only listed with `--gap-kind equivalent` | Write no test; ignore it with a directive if it must not lower the score |
+
+Two flags choose which gaps are listed. They change neither the counts of the mutants nor the score, and `--min-score` and `--fail-on-survived` look at all mutants with or without them:
+
+```bash
+gomutator run --format agent --max-gaps 20 ./...            # the most useful gaps, about 20 of them
+gomutator run --format agent --gap-kind equivalent ./...    # what to ignore for a quality gate
+```
+
+- **`--gap-kind <kinds>`** lists only the gaps of these kinds. By default, these are all but `equivalent`. `summary.equivalent` has the number of `equivalent` gaps in any case; they are part of `survived`.
+- **`--max-gaps <n>`** lists at most `n` gaps and does not split functions: the list ends before the first function whose gaps do not all fit. There are more than `n` only if the first function alone has more, because then all of its gaps are listed. Gaps outside of functions are kept together by line.
+- **Order:** The gaps of a function are next to each other. Functions with a `not_detected` gap come first, then those with `not_infected`, `not_reached`, and `equivalent`, each by file and line. So with `--max-gaps`, the list is the beginning of the full one.
+- **Counts:** `summary.gapsTotal` is the number of gaps of the selected kinds, before `--max-gaps`, and `summary.gapsShown` is the number of entries in `gaps`. If it is smaller, run the command again after closing these gaps to see the next ones.
+
+About the fields:
 
 - `file` is relative to the working directory, and `col` counts bytes, as in the messages of the `go` command.
-- `coveringTests` lists at most 20 names (`coveringTestsOmitted` has the number of the others), and the `source` of a function longer than 60 lines is cut down to the part around the mutant.
+- `coveringTests` lists at most 20 names (`coveringTestsOmitted` has the number of the others), and the `source` of a function longer than 60 lines is cut down to the part around the mutant. Gaps in different lines of such a function can therefore refer to different entries of `functions`, with the same name and lines but another `source`. `enclosingFunction` is missing for code outside of functions.
 - `summary.score` is `null` if there is no mutant to score. With `--dry-run`, `gaps` is empty and the mutants are only counted as `pending`. This count includes the mutants not evaluated because of `--time-budget` or `--mutants-per-line`; if there are any, `pendingTimeBudget` and `pendingMutantsPerLine` say how many.
+- `schemaVersion` changes when a field is removed or its meaning changes. In version `2`, the source moved from the gaps to `functions`, and `equivalent` gaps are no longer listed by default. After an upgrade, run `gomutator init-skill --force`, so that the installed skills describe the format of the new version.
 
 ### Ignoring Mutants & Controlling Scope
 

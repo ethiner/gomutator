@@ -296,10 +296,13 @@ type agentJSON struct {
 	Summary struct {
 		Score                  *float64
 		Total, Killed, Pending int
+		Equivalent             int
+		GapsShown, GapsTotal   int
 	}
-	Gaps []struct {
+	Functions map[string]struct{ File, Name, Source string }
+	Gaps      []struct {
 		ID, File, Status, GapKind string
-		EnclosingFunction         struct{ Name string }
+		EnclosingFunction         struct{ Ref, Name string }
 	}
 }
 
@@ -406,8 +409,9 @@ func TestRunAgentLoop(t *testing.T) {
 	if len(got.Gaps) != 1 {
 		t.Fatalf("gaps = %+v, want 1 (>= → >)", got.Gaps)
 	}
-	if g := got.Gaps[0]; g.File != "a.go" || g.GapKind != "not_infected" || g.EnclosingFunction.Name != "IsAdult" {
-		t.Errorf("gap = %+v", g)
+	if g := got.Gaps[0]; g.File != "a.go" || g.GapKind != "not_infected" || g.EnclosingFunction.Name != "IsAdult" ||
+		got.Functions[g.EnclosingFunction.Ref].Source != "func IsAdult(age int) bool { return age >= 18 }" {
+		t.Errorf("gap = %+v, functions = %+v", g, got.Functions)
 	}
 	write("b_test.go", "package loop\n\nimport \"testing\"\n\nfunc TestBoundary(t *testing.T) {\n\tif !IsAdult(18) {\n\t\tt.Fatal(\"IsAdult(18)\")\n\t}\n}\n")
 	if got := gomutator(exitOK, "--only", got.Gaps[0].ID, "./..."); got.Summary.Total != 1 || got.Summary.Killed != 1 || len(got.Gaps) != 0 {
@@ -1187,5 +1191,127 @@ func TestRunSurvivorsOnly(t *testing.T) {
 	}
 	if _, err := parseRunArgs([]string{"--survivors-only=1"}); err == nil || err.Error() != "--survivors-only takes no value: --survivors-only=1" {
 		t.Errorf("with a value: err = %v", err)
+	}
+}
+
+// TestParseRunArgsGaps checks the values of --gap-kind and --max-gaps, and that they are errors without
+// --format agent and with --dry-run, in any order.
+func TestParseRunArgsGaps(t *testing.T) {
+	for _, tt := range []struct {
+		args  string
+		kinds []string
+		max   int
+	}{
+		{"", nil, 0},
+		{"--gap-kind equivalent --max-gaps 5", []string{"equivalent"}, 5},
+		{"--gap-kind=not_reached,not_infected,not_detected,equivalent --max-gaps=1", []string{"not_reached", "not_infected", "not_detected", "equivalent"}, 1},
+		{"--gap-kind equivalent --gap-kind not_reached", []string{"not_reached"}, 0},
+	} {
+		if o, err := parseRunArgs(append(strings.Fields(tt.args), "--format", "agent")); err != nil || !slices.Equal(o.gapKinds, tt.kinds) || o.maxGaps != tt.max {
+			t.Errorf("%q: %q and %d, %v; want %q and %d", tt.args, o.gapKinds, o.maxGaps, err, tt.kinds, tt.max)
+		}
+	}
+	if o, err := parseRunArgs([]string{"--format", "agent", "--gap-kind", "not_reached, equivalent"}); err != nil || !slices.Equal(o.gapKinds, []string{"not_reached", "equivalent"}) {
+		t.Errorf("with a space: %q, %v", o.gapKinds, err)
+	}
+	const unknown = "--gap-kind: unknown kind of gap: %q (choose from not_detected, not_infected, not_reached, equivalent)"
+	const notAnInteger = "--max-gaps must be an integer of 1 or more: %q"
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--gap-kind", "survived"}, fmt.Sprintf(unknown, "survived")},
+		{[]string{"--gap-kind", "Equivalent"}, fmt.Sprintf(unknown, "Equivalent")},
+		{[]string{"--gap-kind", "not_reached,"}, fmt.Sprintf(unknown, "")},
+		{[]string{"--gap-kind", ","}, fmt.Sprintf(unknown, "")},
+		{[]string{"--gap-kind="}, `invalid value for --gap-kind: ""`},
+		{[]string{"--gap-kind", "--max-gaps"}, `invalid value for --gap-kind: "--max-gaps"`},
+		{[]string{"--max-gaps", "0"}, fmt.Sprintf(notAnInteger, "0")},
+		{[]string{"--max-gaps", "-1"}, fmt.Sprintf(notAnInteger, "-1")},
+		{[]string{"--max-gaps=1.5"}, fmt.Sprintf(notAnInteger, "1.5")},
+		{[]string{"--max-gaps", "all"}, fmt.Sprintf(notAnInteger, "all")},
+		{[]string{"--max-gaps="}, `invalid value for --max-gaps: ""`},
+		{[]string{"--max-gap", "1"}, "unknown flag: --max-gap (did you mean --max-gaps?)"},
+		{[]string{"--gap-kinds", "equivalent"}, "unknown flag: --gap-kinds (did you mean --gap-kind?)"},
+	} {
+		var stdout, stderr bytes.Buffer
+		args := append([]string{"run", "--format", "agent"}, tt.args...)
+		if code := run(args, &stdout, &stderr, noRun(t)); code != exitError || stdout.Len() != 0 || stderr.String() != tt.want+"\n" {
+			t.Errorf("%q: exit code %d, stderr %q; want %q", args, code, stderr.String(), tt.want)
+		}
+	}
+	for name, value := range map[string]string{"--gap-kind": "equivalent", "--max-gaps": "5"} {
+		for _, tt := range [][2]string{
+			{"", "--format text"},
+			{"--format text", "--format text"},
+			{"--format json", "--format json"},
+			{"--format github", "--format github"},
+			{"--dry-run", "--format text"},
+			{"--format agent --dry-run", "--dry-run"},
+		} {
+			want := name + " cannot be used with " + tt[1]
+			for _, args := range [][]string{append(strings.Fields(tt[0]), name, value), append([]string{name, value}, strings.Fields(tt[0])...)} {
+				if _, err := parseRunArgs(args); err == nil || !strings.HasPrefix(err.Error(), want) {
+					t.Errorf("%q: err = %v, want %q", args, err, want)
+				}
+			}
+		}
+	}
+}
+
+// TestRunGapFlags checks that --gap-kind and --max-gaps choose the gaps in the output, but have no effect on the
+// quality gates.
+func TestRunGapFlags(t *testing.T) {
+	t.Chdir(t.TempDir())
+	equivalentOnly := false
+	fake := func(context.Context, runner.Config) (*runner.Report, error) {
+		rep := reportOf(map[runner.Status]int{runner.Killed: 5, runner.Survived: 3, runner.NoCoverage: 2})
+		if equivalentOnly {
+			rep = reportOf(map[runner.Status]int{runner.Killed: 7, runner.Survived: 3})
+		}
+		n := 0
+		for i := range rep.Results {
+			r := &rep.Results[i]
+			r.Pos = token.Position{Filename: "a.go", Line: i + 1, Column: 1} // no such file, so each is on its own
+			if r.Status == runner.Survived {
+				r.Equivalent = equivalentOnly || n == 0
+				n++
+			}
+		}
+		return rep, nil
+	}
+	gates := []string{"run", "--no-progress", "--format", "agent", "--fail-on-survived", "--min-score", "80"}
+	for _, tt := range []struct {
+		equivalentOnly           bool
+		args                     string
+		equivalent, shown, total int
+	}{
+		{false, "", 1, 4, 4},
+		{false, "--gap-kind equivalent", 1, 1, 1},
+		{false, "--gap-kind not_infected", 1, 0, 0},
+		{false, "--max-gaps 1", 1, 1, 4},
+		{false, "--max-gaps 3 --gap-kind not_detected,equivalent", 1, 3, 3},
+		{true, "", 3, 0, 0},
+		{true, "--gap-kind equivalent --max-gaps 2", 3, 2, 3},
+	} {
+		equivalentOnly = tt.equivalentOnly
+		var stdout, stderr bytes.Buffer
+		if code := run(append(slices.Clone(gates), strings.Fields(tt.args)...), &stdout, &stderr, fake); code != exitGate {
+			t.Errorf("%q: exit code %d, want %d", tt.args, code, exitGate)
+		}
+		score, undetected := "score 50.0% (mutants: 10, detected: 5) is below --min-score 80", "undetected mutants: 5 (Survived 3, NoCoverage 2)"
+		if tt.equivalentOnly {
+			score, undetected = "score 70.0% (mutants: 10, detected: 7) is below --min-score 80", "undetected mutants: 3 (Survived 3, NoCoverage 0)"
+		}
+		if !strings.Contains(stderr.String(), score) || !strings.Contains(stderr.String(), undetected) {
+			t.Errorf("%q: stderr = %q, want %q and %q", tt.args, stderr.String(), score, undetected)
+		}
+		var got agentJSON
+		if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+			t.Fatalf("invalid JSON: %v\n%s", err, stdout.String())
+		}
+		if s := got.Summary; s.Total != 10 || s.Equivalent != tt.equivalent || s.GapsShown != tt.shown || s.GapsTotal != tt.total || len(got.Gaps) != tt.shown {
+			t.Errorf("%q: %d gaps, summary = %+v; want %d of %d", tt.args, len(got.Gaps), s, tt.shown, tt.total)
+		}
 	}
 }

@@ -7,7 +7,8 @@
 //   - GitHub: GitHub Actions workflow commands that attach a warning to the source line of each
 //     undetected mutant
 //   - Agent: compact JSON for coding agents, with only the undetected mutants and what is needed to
-//     add a test for each
+//     add a test for each. AgentOptions select and limit them, and by default those that no test can
+//     detect are only counted
 //
 // For a Survived mutant that is covered by tests but whose value at the mutation site no test
 // changed in the recording (no test infected it, so the slow tests were not run;
