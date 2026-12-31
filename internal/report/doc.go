@@ -1,7 +1,8 @@
 // Package report writes a runner.Report in the forms shown to the user.
 //
 // There are four formats.
-//   - Text: one mutant per line, with the score at the end (default)
+//   - Text: one mutant per line, with the score at the end (default). TextSurvivors leaves out the
+//     lines of the mutants that are not undetected
 //   - JSON: the mutation-testing-elements format (schemaVersion 2), readable by its HTML viewer
 //   - GitHub: GitHub Actions workflow commands that attach a warning to the source line of each
 //     undetected mutant

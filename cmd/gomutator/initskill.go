@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/ethiner/gomutator/skills"
 )
@@ -22,38 +21,45 @@ type initSkillOptions struct {
 	force bool
 }
 
-// parseInitSkillArgs parses the arguments of init-skill in the same way as parseRunArgs.
+// initSkillFlags are the flags of the init-skill subcommand.
+var initSkillFlags = []flagDef[initSkillOptions]{
+	{
+		name: "dir", example: defaultSkillDir,
+		set: func(o *initSkillOptions, value string) error {
+			o.dir = value
+			return nil
+		},
+		arg:     "<dir>",
+		summary: "directory of the skills (default: " + defaultSkillDir + ")",
+	},
+	{
+		name: "force", kind: boolFlag,
+		set:     setBool(func(o *initSkillOptions) *bool { return &o.force }),
+		summary: "overwrite installed skills that differ from those of this version",
+		details: `Without it, nothing is written if there are any, and the exit code is 1`,
+	},
+}
+
+// initSkillUsage prints the help of the init-skill subcommand.
+func initSkillUsage(w io.Writer) {
+	fmt.Fprint(w, `Usage: gomutator init-skill [flags]
+
+Installs Agent Skills that teach coding agents to use gomutator. It writes gomutator/SKILL.md and
+mutation-test-loop/SKILL.md.
+
+`)
+	writeText(w, 0, negationHelp(initSkillFlags))
+	fmt.Fprint(w, "\nFlags:\n")
+	writeFlags(w, initSkillFlags, false)
+}
+
+// parseInitSkillArgs parses the arguments of init-skill. The error is errHelp if they ask for the help.
 func parseInitSkillArgs(args []string) (initSkillOptions, error) {
 	o := initSkillOptions{dir: defaultSkillDir}
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if !strings.HasPrefix(a, "-") {
-			return o, fmt.Errorf("init-skill takes no arguments other than flags: %s (choose the directory with --dir)", a)
-		}
-		name, value, hasValue := strings.Cut(strings.TrimLeft(a, "-"), "=")
-		switch name {
-		case "dir":
-			if !hasValue {
-				if i+1 >= len(args) {
-					return o, fmt.Errorf("--dir requires a value (for example: --dir %s)", defaultSkillDir)
-				}
-				i++
-				value = args[i]
-			}
-			if value == "" || strings.HasPrefix(value, "-") {
-				return o, fmt.Errorf("invalid value for --dir: %q", value)
-			}
-			o.dir = value
-		case "force":
-			if hasValue {
-				return o, fmt.Errorf("--force takes no value: %s", a)
-			}
-			o.force = true
-		default:
-			return o, fmt.Errorf("unknown flag: %s", a)
-		}
-	}
-	return o, nil
+	err := parseFlags(initSkillFlags, args, &o, func(a string) error {
+		return fmt.Errorf("init-skill takes no arguments other than flags: %s (choose the directory with --dir)", a)
+	})
+	return o, err
 }
 
 // initSkillCmd is the init-skill subcommand. It installs the embedded skills as
@@ -63,6 +69,10 @@ func parseInitSkillArgs(args []string) (initSkillOptions, error) {
 // skills never come from two versions.
 func initSkillCmd(args []string, stdout, stderr io.Writer) int {
 	opts, err := parseInitSkillArgs(args)
+	if errors.Is(err, errHelp) {
+		initSkillUsage(stdout)
+		return exitOK
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitError

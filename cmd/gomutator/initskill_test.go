@@ -153,7 +153,8 @@ func TestInitSkillErrors(t *testing.T) {
 // can be parsed, so that they do not go stale when the CLI changes.
 func TestSkillsMatchCLI(t *testing.T) {
 	var help bytes.Buffer
-	usage(&help)
+	runUsage(&help)
+	initSkillUsage(&help)
 	flags := regexp.MustCompile(`--[a-z]+(-[a-z]+)*`)
 	known := map[string]bool{}
 	for _, f := range flags.FindAllString(help.String(), -1) {

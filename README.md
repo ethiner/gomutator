@@ -4,6 +4,9 @@
 
 Fast, diff-driven mutation testing for Go. `gomutator` injects small code mutations via Go build overlays—never modifying your source files—runs your tests against each mutant, and reports surviving gaps in your test suite.
 
+> [!NOTE]
+> **`gomutator` is pre-1.0 (`0.x`).** Until `v1.0.0`, a minor release (such as `v0.4.0` to `v0.5.0`) may contain breaking changes to CLI flags, configuration, and output schemas (such as `--format agent`). Pin a version in CI and scripts, and read the release notes before you upgrade.
+
 ## Why gomutator?
 
 - **Diff-driven (`--since`)** — Evaluate only mutants overlapping your `git diff` (including uncommitted changes and untracked files) for fast local and PR feedback.
@@ -59,7 +62,7 @@ gomutator run --time-budget 5m --mutants-per-line 2 ./...
 gomutator run --since origin/main --min-score 80 --format github ./...
 ```
 
-Other subcommands: `gomutator init-skill` ([Coding Agents](#coding-agents---format-agent--init-skill)), `gomutator version`, and `gomutator help`. `version` prints the module version recorded by `go install` (such as `v0.1.1`), a value set with `-ldflags "-X main.version=..."` if there is one, or `0.0.0-dev` for a build without either. A `go build` in a Git checkout prints a version derived from the commit.
+Other subcommands: `gomutator init-skill` ([Coding Agents](#coding-agents---format-agent--init-skill)), `gomutator version`, and `gomutator help`. `help` is short; `gomutator help run` (or `gomutator run --help`) describes all flags, and `gomutator help cache` the cache. `version` prints the module version recorded by `go install` (such as `v0.1.1`), a value set with `-ldflags "-X main.version=..."` if there is one, or `0.0.0-dev` for a build without either. A `go build` in a Git checkout prints a version derived from the commit.
 
 ### Sample Output
 
@@ -157,7 +160,7 @@ The operands of an operator stay what they are: replacing the first `&&` of `a &
 
 ## CLI Options
 
-Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`).
+Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`). A mistyped flag is an error that suggests the closest one. A later `--no-<flag>` turns off `--include-test-changes`, `--fail-on-survived`, `--survivors-only`, `--dry-run`, or `--cross-package` again.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -166,7 +169,8 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | `--only <keys>` | *(none)* | Evaluate only the mutants with these keys: the `id` fields of `--format json` or `agent`, comma-separated (repeatable). A key that no mutant has is an error. See [Re-checking Single Mutants](#re-checking-single-mutants---only) |
 | `--mutators <list>` | all | Comma-separated mutators to run (`ROR,AOR,LOR,NOT,COND,STMT,ZERO`), case-insensitive |
 | `--format <fmt>` | `text` | Output format: `text`, `json` ([mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements) schema v2), `github` (GitHub Actions annotations), or `agent` (compact JSON for coding agents; see [Coding Agents](#coding-agents---format-agent--init-skill)) |
-| `--output <path>` | stdout | Write results to a file in UTF-8 (avoids PowerShell 5.1 UTF-16 redirection) |
+| `--output <path>` | stdout | Write results to a file in UTF-8 (avoids PowerShell 5.1 UTF-16 redirection). Its directory must exist. Whether it can be written is checked before anything is run, and an existing file is replaced only when the results are complete |
+| `--survivors-only` | `false` | List only the undetected mutants (`Survived` and `NoCoverage`). The lines with the counts and the score stay the same. An error with a `--format` other than `text` (`github` and `agent` always list only these) or with `--dry-run` |
 | `--min-score <n>` | `0` | Exit with code `2` if score (`0`–`100`) is below `<n>`. Does not fail when `0` or when no scorable mutants exist |
 | `--fail-on-survived` | `false` | Exit with code `2` if any evaluated mutant is undetected (`Survived` or `NoCoverage`) |
 | `--cross-package[=<mode>]` | off | Also evaluate mutants with tests from other specified packages that link them. Modes: `all` (default when set) or `uncovered` (only mutants uncovered by their own package) |
@@ -188,7 +192,7 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 |---|---|
 | `0` | Success; every quality gate passed |
 | `1` | Usage, configuration, or tool error (unknown flag, `--only` key that matches no mutant, packages that do not compile, `git` or `go` failing, canceled run, and so on) |
-| `2` | A quality gate failed (`--min-score` or `--fail-on-survived`). The results are written first, and each failing gate prints one line on `stderr` |
+| `2` | A quality gate failed (`--min-score` or `--fail-on-survived`). The results are written first, and each failing gate prints one line on `stderr`. |
 | `4` | The tests of a target package fail with no mutant active. Fix the tests first |
 
 - **Quality gates:** `--fail-on-survived` fails on the mutants that lower the score: `Survived` (including equivalent mutants that are [not run](#caching-equivalent-mutants--build-tags); ignore them with a directive) and `NoCoverage`. `Timeout` counts as detected, and `CompileError`, `Ignored`, and `Pending` are excluded, so none of them fails it. So a run that evaluates nothing because of `--time-budget` passes, with a warning on `stderr`. Both gates look only at the mutants evaluated in this run (as narrowed by `--since`, `--only`, `--mutators`, and `--exclude-files`), include reused results, and never fail with `--dry-run`. Both can be set together.
@@ -244,7 +248,7 @@ gomutator run --mutants-per-line 1 ./...    # a quick look at the whole module
 **`--time-budget <duration>`** limits the time of the whole run, from loading the packages to the last mutant.
 
 - **When the time is up:** No other package or mutant is started. What has been started is finished (a build, a coverage measurement, the mutants being evaluated), so that every verdict is the same as without a budget. The run therefore takes somewhat longer than the budget.
-- **The other mutants** are `Pending`. They are not part of the score, the quality gates do not look at them, and a warning on `stderr` says how many there are.
+- **The other mutants** are `Pending`. They are not part of the score, the quality gates do not look at them, and a warning on `stderr` says how many there are. As long as there are `Pending` mutants, `text` and `github` mark the score as provisional: `Score: 81.2% of 1760 (excluding CompileError and Pending) (provisional: 340 of 2,100 mutants are pending)`.
 - **Going on:** The verdicts are saved, so running the same command again reuses them and spends its time on the other mutants (not with `--no-cache`). Results that can be reused without a build are used even after the time is up.
 - **Order:** The packages with the fewest mutants come first, and in each package the mutants with the fastest tests.
 - **How long:** The budget has to be longer than it takes to build a package, to measure its coverage, and to run its tests a few times in record mode. Otherwise, no run gets to its mutants, and repeating it does not help.

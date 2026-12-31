@@ -16,7 +16,7 @@ import (
 
 // cacheUsage is the help of the cache subcommand.
 func cacheUsage(w io.Writer) {
-	fmt.Fprintf(w, `Usage: gomutator cache <subcommand> [--cache-dir <dir>]
+	fmt.Fprint(w, `Usage: gomutator cache <subcommand> [--cache-dir <dir>]
 
 Looks after the results that gomutator run keeps for later runs. The default directory in a Git repository is
 shared by all of its worktrees, so prune and clean are about the results of all of them.
@@ -34,64 +34,66 @@ repository, they create an empty file in it and remove it at once (if it does no
 then only read: info prints it as the seed directory, and prune and clean do not change it.
 
 Flags:
-  --cache-dir <dir>    the cache directory (default: as for gomutator run, the environment variable
-                       %s if it is set, or else the first that applies of those in gomutator help)
-
-Environment variables (gomutator run uses the default instead of an invalid value; prune stops):
-  %s  remove results that were not used for this long, such as 30d or 12h (default: %s; 0 keeps them)
-  %s  remove the results that were not used for the longest time while the files are larger than this in
-                       total, such as 500MB, 1GiB, or a number of bytes (default: %s; 0 means no limit)
-`, cache.EnvDir, cache.EnvTTL, formatTTL(cache.DefaultLimits.TTL), cache.EnvMax, formatMax(cache.DefaultLimits.MaxBytes))
+`)
+	writeFlags(w, cacheFlags, false)
+	fmt.Fprint(w, "\nEnvironment variables (gomutator run uses the default instead of an invalid value; prune stops):\n")
+	writeEntry(w, cache.EnvTTL, "remove results that were not used for this long, such as 30d or 12h (default: "+
+		formatTTL(cache.DefaultLimits.TTL)+"; 0 keeps them)")
+	writeEntry(w, cache.EnvMax, "remove the results that were not used for the longest time while the files are larger than this in total, "+
+		"such as 500MB, 1GiB, or a number of bytes (default: "+formatMax(cache.DefaultLimits.MaxBytes)+"; 0 means no limit)")
 }
 
-// parseCacheArgs parses the arguments of cache in the same way as parseRunArgs. The flag can be before or
-// after the name of the subcommand. help means that the help is wanted.
-func parseCacheArgs(args []string) (name, cacheDir string, help bool, err error) {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if !strings.HasPrefix(a, "-") {
-			if name != "" {
-				return "", "", false, fmt.Errorf("cache %s takes no arguments other than flags: %s", name, a)
-			}
-			name = a
-			continue
+// cacheDirExample is a value of --cache-dir for error messages.
+const cacheDirExample = "../gomutator-cache"
+
+// cacheOptions holds the arguments of the cache subcommand.
+type cacheOptions struct {
+	name     string // of the subcommand of cache
+	cacheDir string // --cache-dir as written; empty if omitted
+}
+
+// cacheFlags are the flags of the cache subcommand.
+var cacheFlags = []flagDef[cacheOptions]{{
+	name: "cache-dir", example: cacheDirExample,
+	set: func(o *cacheOptions, value string) error {
+		o.cacheDir = value
+		return nil
+	},
+	arg:     "<dir>",
+	summary: "the cache directory",
+	details: `The default is that of gomutator run: the environment variable ` + cache.EnvDir + ` if it is set, or else the first that applies of those in gomutator help run`,
+}}
+
+// parseCacheArgs parses the arguments of cache. The flag can be before or after the name of the subcommand. The
+// error is errHelp if they ask for the help.
+func parseCacheArgs(args []string) (cacheOptions, error) {
+	var o cacheOptions
+	err := parseFlags(cacheFlags, args, &o, func(a string) error {
+		if o.name != "" {
+			return fmt.Errorf("cache %s takes no arguments other than flags: %s", o.name, a)
 		}
-		flag, value, hasValue := strings.Cut(strings.TrimLeft(a, "-"), "=")
-		switch flag {
-		case "h", "help":
-			return "", "", true, nil
-		case "cache-dir":
-			if !hasValue {
-				if i+1 >= len(args) {
-					return "", "", false, errors.New("--cache-dir requires a value (for example: --cache-dir ../gomutator-cache)")
-				}
-				i++
-				value = args[i]
-			}
-			if value == "" || strings.HasPrefix(value, "-") {
-				return "", "", false, fmt.Errorf("invalid value for --cache-dir: %q", value)
-			}
-			cacheDir = value
-		default:
-			return "", "", false, fmt.Errorf("unknown flag: %s", a)
-		}
+		o.name = a
+		return nil
+	})
+	if err == nil && o.name == "help" {
+		err = errHelp
 	}
-	return name, cacheDir, name == "help", nil
+	return o, err
 }
 
 // cacheCmd is the cache subcommand. None of its subcommands creates the cache directory.
 func cacheCmd(args []string, stdout, stderr io.Writer) int {
-	name, flag, help, err := parseCacheArgs(args)
+	opts, err := parseCacheArgs(args)
+	if errors.Is(err, errHelp) {
+		cacheUsage(stdout)
+		return exitOK
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitError
 	}
-	if help {
-		cacheUsage(stdout)
-		return exitOK
-	}
 	var do func(w io.Writer, loc cacheLocation) error
-	switch name {
+	switch opts.name {
 	case "dir":
 		do = func(w io.Writer, loc cacheLocation) error {
 			_, err := fmt.Fprintln(w, loc.path)
@@ -104,8 +106,8 @@ func cacheCmd(args []string, stdout, stderr io.Writer) int {
 	case "clean":
 		do = cacheClean
 	default:
-		if name != "" {
-			fmt.Fprintf(stderr, "unknown subcommand: cache %s\n\n", name)
+		if opts.name != "" {
+			fmt.Fprintf(stderr, "unknown subcommand: cache %s\n\n", opts.name)
 		}
 		cacheUsage(stderr)
 		return exitError
@@ -113,7 +115,7 @@ func cacheCmd(args []string, stdout, stderr io.Writer) int {
 	wd, err := os.Getwd()
 	if err == nil {
 		var loc cacheLocation
-		if loc, err = locateCache(wd, flag, cache.CheckWritable); err == nil {
+		if loc, err = locateCache(wd, opts.cacheDir, cache.CheckWritable); err == nil {
 			err = do(stdout, loc)
 		}
 	}

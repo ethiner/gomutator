@@ -1151,3 +1151,41 @@ func TestRunLimits(t *testing.T) {
 		t.Errorf("dry run: exit code %d\n%s%s", code, stdout.String(), stderr.String())
 	}
 }
+
+// TestRunSurvivorsOnly checks which mutants are listed with --survivors-only, that the counts and the gates do not
+// depend on it, and with which flags it is an error in any order.
+func TestRunSurvivorsOnly(t *testing.T) {
+	t.Chdir(t.TempDir())
+	fake := func(context.Context, runner.Config) (*runner.Report, error) {
+		return reportOf(map[runner.Status]int{runner.Killed: 3, runner.Survived: 2, runner.NoCoverage: 1}), nil
+	}
+	for _, tt := range []struct {
+		args []string
+		want int // mutants listed
+	}{
+		{nil, 6},
+		{[]string{"--survivors-only"}, 3},
+		{[]string{"--format", "text", "--survivors-only"}, 3},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(append([]string{"run", "--no-progress", "--fail-on-survived"}, tt.args...), &stdout, &stderr, fake); code != exitGate {
+			t.Errorf("%q: exit code %d, want %d\nstderr:\n%s", tt.args, code, exitGate, stderr.String())
+		}
+		if out := stdout.String(); strings.Count(out, " → ") != tt.want || !strings.Contains(out, "Mutants: 6 (Killed 3, Survived 2, Timeout 0, NoCoverage 1, ") {
+			t.Errorf("%q: want %d mutants and the counts of all:\n%s", tt.args, tt.want, out)
+		}
+	}
+	for _, format := range []string{"json", "github", "agent"} {
+		for _, args := range [][]string{{"--survivors-only", "--format", format}, {"--format=" + format, "--survivors-only"}} {
+			if _, err := parseRunArgs(args); err == nil || !strings.HasPrefix(err.Error(), "--survivors-only cannot be used with --format "+format) {
+				t.Errorf("%q: err = %v", args, err)
+			}
+		}
+	}
+	if _, err := parseRunArgs([]string{"--survivors-only", "--dry-run"}); err == nil || !strings.HasPrefix(err.Error(), "--survivors-only cannot be used with --dry-run") {
+		t.Errorf("--dry-run: err = %v", err)
+	}
+	if _, err := parseRunArgs([]string{"--survivors-only=1"}); err == nil || err.Error() != "--survivors-only takes no value: --survivors-only=1" {
+		t.Errorf("with a value: err = %v", err)
+	}
+}

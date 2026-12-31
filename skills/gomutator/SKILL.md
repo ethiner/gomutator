@@ -40,7 +40,7 @@ A run over a whole module can take many minutes. Prefer `--since` or a few packa
 | `--mutators <list>` | Only some of `ROR` (comparisons), `AOR` (arithmetic), `LOR` (`&&` and `\|\|`), `NOT` (deleted `!`), `COND` (conditions), `STMT` (deleted statements), `ZERO` (zero return values) |
 | `--exclude-files <globs>` | Leave files out, for example `'*_gen.go,internal/legacy/'` |
 
-`gomutator help` describes all flags.
+`gomutator help run` describes all flags.
 
 ## Read the results
 

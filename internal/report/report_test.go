@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -959,12 +960,12 @@ func TestPending(t *testing.T) {
 		{"", results[:4], []string{"\nMutants: 4 (Killed 1, Survived 1, Timeout 0, NoCoverage 1, CompileError 1). Score: 33.3% of 3 (excluding CompileError)\n"}},
 		{"", results, []string{
 			"Pending      a.go:3:",
-			"\nMutants: 5 (Killed 1, Survived 1, Timeout 0, NoCoverage 1, CompileError 1, Pending 1). Score: 33.3% of 3 (excluding CompileError and Pending)\n",
+			"\nMutants: 5 (Killed 1, Survived 1, Timeout 0, NoCoverage 1, CompileError 1, Pending 1). Score: 33.3% of 3 (excluding CompileError and Pending) (provisional: 1 of 5 mutants is pending)\n",
 		}},
 		{"", append(slices.Clone(results), ignored), []string{
-			"\nMutants: 6 (Killed 1, Survived 1, Timeout 0, NoCoverage 1, CompileError 1, Ignored 1, Pending 1). Score: 33.3% of 3 (excluding CompileError, Ignored, and Pending)\n",
+			"\nMutants: 6 (Killed 1, Survived 1, Timeout 0, NoCoverage 1, CompileError 1, Ignored 1, Pending 1). Score: 33.3% of 3 (excluding CompileError, Ignored, and Pending) (provisional: 1 of 6 mutants is pending)\n",
 		}},
-		{"", []runner.MutantResult{pending}, []string{"\nMutants: 1 (Killed 0, Survived 0, Timeout 0, NoCoverage 0, CompileError 0, Pending 1). Score: 0.0% of 0 (excluding CompileError and Pending)\n"}},
+		{"", []runner.MutantResult{pending}, []string{"\nMutants: 1 (Killed 0, Survived 0, Timeout 0, NoCoverage 0, CompileError 0, Pending 1). Score: 0.0% of 0 (excluding CompileError and Pending) (provisional: 1 of 1 mutant is pending)\n"}},
 		{"main", results[:4], []string{"--since main: of 9 mutants, evaluated the 4 that overlap the changes\n"}},
 		{"main", results, []string{"--since main: of 9 mutants, 5 overlap the changes and 4 were evaluated (1 Pending were not)\n"}},
 		{"main", append(slices.Clone(results), ignored), []string{"--since main: of 9 mutants, 6 overlap the changes and 4 were evaluated (1 Ignored and 1 Pending were not)\n"}},
@@ -982,7 +983,7 @@ func TestPending(t *testing.T) {
 	if err := GitHub(&gh, dir, "", rep); err != nil {
 		t.Fatal(err)
 	}
-	if out := gh.String(); strings.Count(out, "::warning") != 2 || !strings.Contains(out, "CompileError 1, Pending 1). Score: 33.3%25 of 3") {
+	if out := gh.String(); strings.Count(out, "::warning") != 2 || !strings.Contains(out, "CompileError 1, Pending 1). Score: 33.3%25 of 3 (excluding CompileError and Pending) (provisional: 1 of 5 mutants is pending)\n") {
 		t.Errorf("github: want annotations only for Survived and NoCoverage, and the count:\n%s", out)
 	}
 
@@ -1070,5 +1071,67 @@ func TestPendingReasons(t *testing.T) {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("dry run: the output does not contain %q:\n%s", want, text.String())
 		}
+	}
+}
+
+// TestProvisionalScore checks that the line with the score says how many mutants are pending, and that this does not
+// change the score.
+func TestProvisionalScore(t *testing.T) {
+	rep := &runner.Report{}
+	add := func(st runner.Status, n int) {
+		for range n {
+			rep.Results = append(rep.Results, runner.MutantResult{Status: st, PendingReason: runner.OutOfTime})
+		}
+	}
+	add(runner.Killed, 1429)
+	add(runner.Survived, 331)
+	const score = "Score: 81.2% of 1760 (excluding CompileError"
+	if got := scoreLine(rep); !strings.HasSuffix(got, score+")") {
+		t.Errorf("none pending: %s", got)
+	}
+	add(runner.Pending, 340)
+	if got := scoreLine(rep); !strings.HasSuffix(got, score+" and Pending) (provisional: 340 of 2,100 mutants are pending)") {
+		t.Errorf("340 pending: %s", got)
+	}
+}
+
+func TestThousands(t *testing.T) {
+	for n, want := range map[int]string{0: "0", 999: "999", 1000: "1,000", 12345: "12,345", 123456: "123,456", 1234567: "1,234,567"} {
+		if got := thousands(n); got != want {
+			t.Errorf("thousands(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+// TestTextSurvivors checks that only Survived and NoCoverage are listed, and that all other lines are those of Text.
+func TestTextSurvivors(t *testing.T) {
+	rep := &runner.Report{Since: "main", Total: 20, TimeBudget: time.Second, ExcludedFiles: 1, ExcludedMutants: 2}
+	for _, st := range []runner.Status{runner.Killed, runner.Survived, runner.Timeout, runner.NoCoverage, runner.CompileError, runner.Ignored, runner.Pending} {
+		r := runner.MutantResult{Mutant: instrument.Mutant{Mutator: "ROR", Original: "<", Replacement: "<="}, Status: st}
+		if st == runner.Pending {
+			r.PendingReason = runner.OutOfTime
+		}
+		rep.Results = append(rep.Results, r)
+	}
+	split := func(write func(w io.Writer, dir string, rep *runner.Report)) (mutants, others []string) {
+		var buf bytes.Buffer
+		write(&buf, "dir", rep)
+		for _, line := range strings.Split(buf.String(), "\n") {
+			if strings.Contains(line, " ROR < → <=") {
+				status, _, _ := strings.Cut(line, " ")
+				mutants = append(mutants, status)
+			} else {
+				others = append(others, line)
+			}
+		}
+		return mutants, others
+	}
+	all, allOthers := split(Text)
+	survivors, others := split(TextSurvivors)
+	if len(all) != 7 || !slices.Equal(survivors, []string{"Survived", "NoCoverage"}) {
+		t.Errorf("Text lists %q, TextSurvivors %q", all, survivors)
+	}
+	if !slices.Equal(others, allOthers) || len(others) < 6 {
+		t.Errorf("the other lines are\n%q, want\n%q", others, allOthers)
 	}
 }

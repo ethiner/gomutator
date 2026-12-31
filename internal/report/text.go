@@ -6,6 +6,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ethiner/gomutator/internal/mutators"
@@ -13,7 +14,13 @@ import (
 )
 
 // Text writes the results as text. dir is the base for making file names relative.
-func Text(w io.Writer, dir string, rep *runner.Report) {
+func Text(w io.Writer, dir string, rep *runner.Report) { writeText(w, dir, rep, false) }
+
+// TextSurvivors is Text, but it lists only the undetected mutants (Survived and NoCoverage). The lines
+// with the counts and the score are about all mutants, as in Text.
+func TextSurvivors(w io.Writer, dir string, rep *runner.Report) { writeText(w, dir, rep, true) }
+
+func writeText(w io.Writer, dir string, rep *runner.Report, survivorsOnly bool) {
 	if narrowed(rep) {
 		if len(rep.Results) == 0 {
 			fmt.Fprintln(w, noneLine(rep))
@@ -26,6 +33,9 @@ func Text(w io.Writer, dir string, rep *runner.Report) {
 		fmt.Fprintln(w, selectedLine(rep))
 	}
 	for _, r := range rep.Results {
+		if survivorsOnly && r.Status != runner.Survived && r.Status != runner.NoCoverage {
+			continue
+		}
 		tests := ""
 		note := verdictNote(&r)
 		if note != "" {
@@ -284,7 +294,8 @@ func selectedLine(rep *runner.Report) string {
 
 // scoreLine returns the line with the number of mutants per status and the score. CompileError,
 // Ignored (ignored by directives, or left out by --skip-calls), and Pending (not evaluated) are not
-// part of the score. Ignored and Pending are omitted if there are none.
+// part of the score. Ignored and Pending are omitted if there are none. If there are Pending ones, the
+// line says that the score is provisional, because they can change it.
 func scoreLine(rep *runner.Report) string {
 	killed, survived := rep.Count(runner.Killed), rep.Count(runner.Survived)
 	timeout, noCov := rep.Count(runner.Timeout), rep.Count(runner.NoCoverage)
@@ -299,8 +310,28 @@ func scoreLine(rep *runner.Report) string {
 	case pending > 0:
 		counts, excluding = fmt.Sprintf(", Pending %d", pending), "CompileError and Pending"
 	}
-	return fmt.Sprintf("Mutants: %d (Killed %d, Survived %d, Timeout %d, NoCoverage %d, CompileError %d%s). Score: %.1f%% of %d (excluding %s)",
-		scored+compileErr+ignored+pending, killed, survived, timeout, noCov, compileErr, counts, score, scored, excluding)
+	total, provisional := scored+compileErr+ignored+pending, ""
+	if pending > 0 {
+		mutants, are := "mutants", "are"
+		if total == 1 {
+			mutants = "mutant"
+		}
+		if pending == 1 {
+			are = "is"
+		}
+		provisional = fmt.Sprintf(" (provisional: %s of %s %s %s pending)", thousands(pending), thousands(total), mutants, are)
+	}
+	return fmt.Sprintf("Mutants: %d (Killed %d, Survived %d, Timeout %d, NoCoverage %d, CompileError %d%s). Score: %.1f%% of %d (excluding %s)%s",
+		total, killed, survived, timeout, noCov, compileErr, counts, score, scored, excluding, provisional)
+}
+
+// thousands returns n, which must not be negative, with commas between groups of three digits.
+func thousands(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 // statsLine returns the line with the number of builds and runs.

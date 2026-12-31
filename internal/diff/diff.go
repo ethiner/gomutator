@@ -105,11 +105,17 @@ func Changed(ctx context.Context, dir, ref string) (*Changes, error) {
 		return nil, fmt.Errorf("%s is not inside a git repository: %w", dir, err)
 	}
 	commit, err := git(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	if silent(err) {
+		return nil, fmt.Errorf("--since: %q is not a commit in this repository (in CI, the clone may be shallow: fetch the ref, or use fetch-depth: 0)", ref)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("could not resolve --since %q to a commit: %w", ref, err)
 	}
 	commit = strings.TrimSpace(commit)
 	base, err := git(ctx, dir, "merge-base", commit, "HEAD")
+	if silent(err) {
+		return nil, fmt.Errorf("no common ancestor of %q and HEAD (in CI, the clone may be shallow: use fetch-depth: 0)", ref)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("no common ancestor of %q and HEAD: %w", ref, err)
 	}
@@ -143,6 +149,27 @@ func Changed(ctx context.Context, dir, ref string) (*Changes, error) {
 	return c, nil
 }
 
+// gitError is returned by git if git ran and failed.
+type gitError struct {
+	args   []string
+	code   int    // exit code
+	stderr string // without spaces around it
+}
+
+func (e *gitError) Error() string {
+	if e.stderr == "" {
+		return fmt.Sprintf("git %s failed (exit %d)", strings.Join(e.args, " "), e.code)
+	}
+	return fmt.Sprintf("git %s failed: %s", strings.Join(e.args, " "), e.stderr)
+}
+
+// silent reports whether err is from git and has the exit code 1 without a message. That is how rev-parse --quiet
+// says that there is no such commit, and merge-base that there is no common ancestor.
+func silent(err error) bool {
+	var failed *gitError
+	return errors.As(err, &failed) && failed.code == 1 && failed.stderr == ""
+}
+
 // git runs git in dir and returns its stdout. stderr (warnings about line endings and so on) is not
 // read.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
@@ -154,7 +181,7 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			return "", fmt.Errorf("git %s failed: %s", strings.Join(args, " "), strings.TrimSpace(stderr.String()))
+			return "", &gitError{args: args, code: exitErr.ExitCode(), stderr: strings.TrimSpace(stderr.String())}
 		}
 		return "", fmt.Errorf("could not run git: %w", err)
 	}

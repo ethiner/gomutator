@@ -2,6 +2,7 @@ package diff
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -167,11 +168,33 @@ func TestChanged(t *testing.T) {
 
 func TestChangedErrors(t *testing.T) {
 	dir := t.TempDir()
-	gitRepo(t, dir, map[string]string{"a.go": "1\n"})
+	run := gitRepo(t, dir, map[string]string{"a.go": "1\n"})
 	for _, ref := range []string{"no-such-branch", "--output=x", ""} {
 		if _, err := Changed(context.Background(), dir, ref); err == nil {
 			t.Errorf("ref %q did not return an error", ref)
 		}
+	}
+	// git prints nothing for these.
+	for _, ref := range []string{"origin/main", "0123456789abcdef0123456789abcdef01234567", "HEAD:a.go"} {
+		want := fmt.Sprintf("--since: %q is not a commit in this repository (in CI, the clone may be shallow: fetch the ref, or use fetch-depth: 0)", ref)
+		if _, err := Changed(context.Background(), dir, ref); err == nil || err.Error() != want {
+			t.Errorf("ref %q: err = %v, want %q", ref, err, want)
+		}
+	}
+	// The histories of an orphan branch and HEAD have nothing in common.
+	run("branch", "main-line")
+	run("checkout", "-q", "--orphan", "unrelated")
+	run("commit", "-q", "-m", "unrelated")
+	want := `no common ancestor of "main-line" and HEAD (in CI, the clone may be shallow: use fetch-depth: 0)`
+	if _, err := Changed(context.Background(), dir, "main-line"); err == nil || err.Error() != want {
+		t.Errorf("unrelated history: err = %v, want %q", err, want)
+	}
+	if _, err := git(context.Background(), dir, "merge-base", "main-line", "HEAD"); err == nil || err.Error() != "git merge-base main-line HEAD failed (exit 1)" {
+		t.Errorf("git without a message: err = %v", err)
+	}
+	// What git prints is still in the error.
+	if _, err := git(context.Background(), dir, "rev-parse", "--verify", "nope"); err == nil || !strings.HasPrefix(err.Error(), "git rev-parse --verify nope failed: fatal: ") {
+		t.Errorf("git: err = %v", err)
 	}
 	if _, err := Changed(context.Background(), t.TempDir(), "HEAD"); err == nil || !strings.Contains(err.Error(), "is not inside a git repository") {
 		t.Errorf("outside a git repository: err = %v", err)
