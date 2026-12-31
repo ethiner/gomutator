@@ -34,7 +34,7 @@ fixed, and each one is a `Break` switch now, so that the model notices if it com
 
 ## Does a change touch the verified code?
 
-The model describes the code at commit `43b03a503ec99b6657f57d9d82f46a4f5ae78950` (the sync commit, also
+The model describes the code at commit `943eda7d95eea593717c1ad73f879184f8f21a31` (the sync commit, also
 `sync` in `formal/cache/checks.json`). These are the files and functions that it covers:
 
 | File | Functions | In the model |
@@ -56,7 +56,7 @@ The model describes the code at commit `43b03a503ec99b6657f57d9d82f46a4f5ae78950
 
 The command below says which of these files differ from the sync commit. To see how:
 
-    git diff 43b03a503ec99b6657f57d9d82f46a4f5ae78950 -- internal/cache internal/runner
+    git diff 943eda7d95eea593717c1ad73f879184f8f21a31 -- internal/cache internal/runner
 
 A change touches the verified code if it changes what one of these functions returns, the order of their
 steps, or what a run knows when it calls them. Renames, comments, messages and tests do not.

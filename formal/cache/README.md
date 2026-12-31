@@ -6,7 +6,7 @@ that several processes share: `internal/cache.SegmentStore`, and `chooseEntry` a
 combines segments, the removal of old results and a second, read-only directory (the seed) can take their
 steps, and checks two properties in every state that can be reached.
 
-The model describes the code at commit `43b03a503ec99b6657f57d9d82f46a4f5ae78950` (`sync` in `checks.json`).
+The model describes the code at commit `943eda7d95eea593717c1ad73f879184f8f21a31` (`sync` in `checks.json`).
 
 ## Run it
 
