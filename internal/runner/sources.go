@@ -54,6 +54,9 @@ type testSource struct {
 	baselineErr     error
 	baselineWarning string
 
+	// batches says for some batches of tests, by their -test.run pattern, whether they pass with no mutant active
+	// (evaluator.passUnmutated).
+	batches   map[string]bool
 	behaviors map[string]*behavior // tests that did not do the same in every launch (behavior)
 }
 
@@ -182,8 +185,9 @@ type runUnit struct {
 	// tests of src if together is set. all means that it holds all tests of src.
 	tests []string
 	all   bool
-	// pick holds the tests to run alone, in the order in which to run them (shortest measured time
-	// first) (plan). It does not include tests that did not infect the mutant in the recordings.
+	// pick holds the tests that can be run alone, in the order in which to run them (shortest measured time
+	// first) (plan). Several of them are run in one process first (evaluator.nextBatch). It does not
+	// include tests that did not infect the mutant in the recordings.
 	// picked means that some covering tests were left out because they did not infect the mutant
 	// (the Narrowed mark). If pick is empty and together is not set, nothing is run for this test
 	// source. The limit is decided for each launch from the tests it runs (runMutants).

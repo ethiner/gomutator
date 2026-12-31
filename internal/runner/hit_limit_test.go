@@ -69,8 +69,8 @@ func (f *fakeToolchain) hitLimits() string {
 	return strings.Join(out, " ")
 }
 
-// TestRunHitLimit checks which launches get a limit of hits: only those of a single test of which both
-// natural-order recording passes passed, and only if the time limit leaves enough time before it. A
+// TestRunHitLimit checks which launches get a limit of hits: only those of a test of which both
+// natural-order recording passes passed (or of several such tests; TestRunBatchStages), and only if the time limit leaves enough time before it. A
 // launch that exceeds it is a Timeout at once, without another launch to confirm it.
 func TestRunHitLimit(t *testing.T) {
 	parallelRun(t)

@@ -133,6 +133,7 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 		CrossPackage:   opts.cross,
 		CrossUncovered: opts.uncovered,
 		NoInfection:    opts.noInf,
+		IsolateTests:   opts.isolate,
 		Since:          opts.since,
 		Only:           opts.only,
 		Mutators:       opts.mutators,

@@ -103,6 +103,8 @@ metrics.Inc("clamp")
 - **Managing the cache:** `gomutator cache info` shows what it holds (`cache dir` only its path), `gomutator cache prune` removes old results now, and `gomutator cache clean` removes all of them, also those of the other worktrees. Old results are also removed automatically: those not used for `GOMUTATOR_CACHE_TTL` (default `30d`), and beyond a total size of `GOMUTATOR_CACHE_MAX` (default `1GiB`).
 - **Flaky tests or too many timeouts:** lower the load with `--parallel 1`, or raise the limit with `--timeout 2m`.
 - **`Timeout` with `(tests: 1; hit limit)`:** the mutation seemed to make a loop endless, so the test was stopped before the time limit: it evaluated the mutation site over 100 times as often as without the mutation (and over 10,000 times), and ran for much longer. If the loop would end, just slowly, raise `--timeout` to more than 16 times the time that the loop needs (the mutant is then evaluated again), or use `--no-infection`, which never stops a test early.
+- **`warning: ... only when several tests ran together in one process`:** these mutants are `Survived`, because no test detects them alone. Usually, a test depends on what another one has left behind, such as a global variable. Write a test that detects the mutant by itself.
+- **A mutant that a test should detect is `Survived`:** the test may only pass because of what an earlier test did in the same process. `--isolate-tests` runs each one in its own process.
 - **Windows:** in PowerShell 5.1, use `--output gaps.json` instead of `>`, which writes UTF-16.
 - **Build tags:** there is no flag for them. Set `GOFLAGS=-tags=integration`.
 - **Exit codes in scripts:** use the installed binary. `go run` turns every failure into `1`.

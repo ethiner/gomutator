@@ -45,6 +45,7 @@ func TestRunInfectionKeepFast(t *testing.T) {
 			a.uninfected, b.uninfected = []string{"Pos >→>="}, []string{"Pos >→>="}
 			tc.set(a, b)
 			c := newFakeEnv(t, infModule, world)
+			c.isolate = true
 			c.cacheDir = ""
 			_, got := c.run()
 			r := byName(got)["Pos >→>="]
@@ -68,6 +69,7 @@ func TestRunInfectionKeepFastUninfected(t *testing.T) {
 	a.uninfected, b.uninfected = []string{"Pos >→>="}, []string{"Pos >→>="}
 	b.survive = []string{"Pos >→>="}
 	c := newFakeEnv(t, infModule, world)
+	c.isolate = true
 	c.cacheDir = ""
 	_, got := c.run()
 	r := byName(got)["Pos >→>="]

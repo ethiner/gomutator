@@ -255,7 +255,7 @@ func TestEnvKeyTool(t *testing.T) {
 	dir := t.TempDir()
 	env := func(tool string) string {
 		t.Helper()
-		k, err := EnvKey(map[string]string{"GOVERSION": "go1.0"}, nil, "", "test", tool)
+		k, err := EnvKey(map[string]string{"GOVERSION": "go1.0"}, nil, "", "test", tool, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -267,6 +267,21 @@ func TestEnvKeyTool(t *testing.T) {
 	}
 	if got := OpenSegments(dir, "", env(tool+"x")).Previous("p", fpA); got != nil {
 		t.Errorf("the previous results remain although the executable changed: %+v", got)
+	}
+}
+
+// TestEnvKeyIsolateTests checks that the results of runs with and without --isolate-tests are kept apart.
+func TestEnvKeyIsolateTests(t *testing.T) {
+	var keys []string
+	for _, isolate := range []bool{false, true, false} {
+		k, err := EnvKey(map[string]string{"GOVERSION": "go1.0"}, nil, "", "test", "tool", isolate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, k)
+	}
+	if keys[0] == keys[1] || keys[0] != keys[2] {
+		t.Errorf("keys without, with, and without the flag: %q; want only the second one to differ", keys)
 	}
 }
 
@@ -288,7 +303,7 @@ func TestEnvKeyCheckout(t *testing.T) {
 	env := func(goWork string, goMods ...string) string {
 		t.Helper()
 		// Like go env, GOWORK holds the path.
-		k, err := EnvKey(map[string]string{"GOVERSION": "go1.0", "GOFLAGS": "", "GOWORK": goWork}, goMods, goWork, "test", "tool")
+		k, err := EnvKey(map[string]string{"GOVERSION": "go1.0", "GOFLAGS": "", "GOWORK": goWork}, goMods, goWork, "test", "tool", false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -343,7 +358,7 @@ func TestEnvKeyCheckout(t *testing.T) {
 		{"go.sum", "", []string{filepath.Join(dir, "go.mod")}},
 		{"go.work", dir, nil},
 	} {
-		if k, err := EnvKey(nil, tt.goMods, tt.goWork, "test", "tool"); err == nil {
+		if k, err := EnvKey(nil, tt.goMods, tt.goWork, "test", "tool", false); err == nil {
 			t.Errorf("unreadable %s: got the key %s, want an error", tt.name, k)
 		}
 	}

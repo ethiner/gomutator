@@ -34,13 +34,14 @@ import (
 // stopped making every mutant of its package run all tests together, and Together became a list.
 // Version 11 is when EnvKey stopped hashing file paths and the value of GOWORK (also a path), so that
 // it is the same for every checkout with the same contents. Version 12 is when Entry.HitLimit was
-// added.
+// added. Version 13 is when Entry.KilledBySub was added, and when several tests started to be run in one
+// process, which changed what a pass means (EnvKey).
 //
 // Prune works on the results of all environments, so it also combines and removes those of other versions of
 // gomutator with the same FormatVersion. A new field of a segment or an entry, even an optional one, and a new
 // kind of file therefore need a new version: the version of gomutator that the results are of would not know it.
 // This does not apply to files that no result depends on, such as an activeFile.
-const FormatVersion = 12
+const FormatVersion = 13
 
 // EnvDir is the environment variable that sets the cache directory. The CLI reads it, and
 // the runner removes it from the environment of the tests.
@@ -56,7 +57,10 @@ type Entry struct {
 	Status      string   // "Killed", "Survived", "Timeout", "NoCoverage", or "CompileError"
 	Tests       []string `json:",omitempty"` // tests used for the verdict ("package path.test name" for tests of other packages)
 	AllTests    bool     `json:",omitempty"`
-	KilledBy    string   `json:",omitempty"` // test that failed; empty if unknown
+	KilledBy    string   `json:",omitempty"` // top-level test that failed; empty if unknown
+	// KilledBySub is the subtest of KilledBy that failed, or empty if there is none. It is only for display:
+	// whether the entry can be used depends on KilledBy.
+	KilledBySub string `json:",omitempty"`
 	// TestHashes holds the hash of each test in Tests at the time of evaluation.
 	TestHashes map[string]string `json:",omitempty"`
 	Reason     string            `json:",omitempty"` // reason of CompileError
@@ -196,8 +200,13 @@ func exeHash() (string, error) {
 // EnvKey returns a hash of everything that invalidates all results when it changes: the Go version
 // and build settings such as GOOS (goEnv, the values of go env run in the target directory), the
 // contents of goMods (go.mod) and their go.sum, the contents of goWork (go.work; empty if not
-// used), the version of gomutator, the value that identifies gomutator (tool; ToolID), and the
-// version of the format of the cache.
+// used), the version of gomutator, the value that identifies gomutator (tool; ToolID), the
+// version of the format of the cache, and whether every test runs in a process of its own (isolateTests;
+// --isolate-tests).
+//
+// The latter is part of the key because a pass means something else in each mode. Without it, a test can pass
+// because of what another one has done before in the same process, so a Survived of one mode does not have to
+// be one of the other.
 //
 // The key does not depend on where the module is checked out. The files are included by their
 // contents only, with CRLF read as LF (Git may convert line endings on checkout, and they mean
@@ -212,8 +221,8 @@ func exeHash() (string, error) {
 // go.work.sum is not included. In workspace mode, every go list appends the sums needed by the
 // loaded packages to go.work.sum, so its contents depend on the patterns. The selected versions are
 // included per package by the caller, and the sums only verify the contents of those versions.
-func EnvKey(goEnv map[string]string, goMods []string, goWork, toolVersion, tool string) (string, error) {
-	parts := []string{fmt.Sprint(FormatVersion), toolVersion, tool}
+func EnvKey(goEnv map[string]string, goMods []string, goWork, toolVersion, tool string, isolateTests bool) (string, error) {
+	parts := []string{fmt.Sprint(FormatVersion), toolVersion, tool, fmt.Sprintf("isolate-tests=%t", isolateTests)}
 	for _, k := range slices.Sorted(maps.Keys(goEnv)) {
 		if k != "GOWORK" {
 			parts = append(parts, k+"="+goEnv[k])

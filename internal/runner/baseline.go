@@ -197,8 +197,9 @@ func (e *runEnv) runBaseline(ctx context.Context, s *testSource) (time.Duration,
 	if errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr) && ctx.Err() == nil {
 		fw := &failWatcher{}
 		fmt.Fprintln(fw, err.Error())
+		failed, _ := fw.names()
 		s.baselineErr = &BaselineError{fmt.Errorf("%s: %w", s.path, err)}
-		s.baselineWarning = baselineFailureWarning(s.path, fw.name())
+		s.baselineWarning = baselineFailureWarning(s.path, failed)
 		return 0, s.baselineErr
 	}
 	if err != nil {

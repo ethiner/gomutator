@@ -134,7 +134,7 @@ func TestSegmentStore(t *testing.T) {
 	}
 
 	full := Entry{
-		Fingerprint: fpA, ScopeHash: "s", Status: "Timeout", Tests: []string{"T1"}, AllTests: true, KilledBy: "T1",
+		Fingerprint: fpA, ScopeHash: "s", Status: "Timeout", Tests: []string{"T1"}, AllTests: true, KilledBy: "T1", KilledBySub: "T1/x",
 		TestHashes: map[string]string{"T1": "h"}, Reason: "r", Limit: 1, DefaultLimit: 2, Took: 3, CPU: 4, HitLimit: true, Narrowed: true,
 		Uninfected: true, NoInfection: true, Together: []string{"p"}, Unchecked: []string{"T1"}, Retried: []string{"p.T1"},
 	}
@@ -151,7 +151,7 @@ func TestSegmentStore(t *testing.T) {
 		t.Errorf("files %q, want %q", got, want)
 	}
 	pkgDir := s.packageDir(dir, "p")
-	if rel, _ := filepath.Rel(dir, pkgDir); filepath.Dir(rel) != filepath.Join("v12", testEnv) || len(filepath.Base(rel)) != 16 {
+	if rel, _ := filepath.Rel(dir, pkgDir); filepath.Dir(rel) != filepath.Join("v13", testEnv) || len(filepath.Base(rel)) != 16 {
 		t.Errorf("directory of the package: %s", rel)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, ".gitignore")); err != nil || string(b) != "# gomutator cache.\n*\n" {

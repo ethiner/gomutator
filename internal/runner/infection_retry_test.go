@@ -175,6 +175,7 @@ func TestRunCoverRetryVerdict(t *testing.T) {
 		}
 	}
 	c := newFakeEnv(t, stateModule, world(true, false))
+	c.isolate = true
 	c.cacheDir = ""
 	rep, got := c.run()
 	if r := byName(got)["Pos >→>="]; r.Status != Survived || len(r.together) != 0 {

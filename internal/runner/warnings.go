@@ -203,6 +203,36 @@ func weakenedWarning(pkgPath, since string, weakened []MutantResult) string {
 		pkgPath, since, len(weakened), strings.Join(names, ", "))
 }
 
+// maxBatchOnly is the maximum number of mutants that batchOnlyWarning names.
+const maxBatchOnly = 5
+
+// batchOnlyWarning is the warning about the Survived among results, those of the package pkgPath, with which
+// tests failed or exceeded the time limit only in one process with others (MutantResult.batchOnly). It is empty
+// if there are none. Each of these failures has happened twice, so the warning does not depend on the load, and
+// it is kept in the cache. The lines in it are then those of the run that evaluated the mutants. They can be
+// off if only comments or blank lines have changed since, so it names the function and the mutation too.
+func batchOnlyWarning(pkgPath string, results []MutantResult) string {
+	var names []string
+	n := 0
+	for _, r := range results {
+		if r.Status != Survived || len(r.batchOnly) == 0 {
+			continue
+		}
+		if n++; n <= maxBatchOnly {
+			names = append(names, fmt.Sprintf("%s:%d:%d %s %s → %s in %s (%s)",
+				filepath.Base(r.Pos.Filename), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, r.Scope, strings.Join(r.batchOnly, "; ")))
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	if n > maxBatchOnly {
+		names = append(names, fmt.Sprintf("and %d more", n-maxBatchOnly))
+	}
+	return fmt.Sprintf("%s: mutants with which tests failed or exceeded the time limit only when several tests ran together in one process, and not when each test ran alone: %d: %s. They are reported as Survived, but go test, which runs all tests in one process, may detect them",
+		pkgPath, n, strings.Join(names, ", "))
+}
+
 // appendNew appends only the warnings that are not in ws yet.
 func appendNew(ws []string, add ...string) []string {
 	for _, w := range add {

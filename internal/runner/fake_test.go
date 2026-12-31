@@ -159,7 +159,8 @@ type fakeTest struct {
 	// test dirties the state, a cleans test restores it, and a failsIfDirty test fails while it is
 	// dirty (regardless of the mutation, both with no mutant active and with a mutant active).
 	// Arrange the tests so that they pass alone and when all of them run in declaration order.
-	dirties, cleans, failsIfDirty bool
+	// A hangsIfDirty test hangs instead, only with a mutant active.
+	dirties, cleans, failsIfDirty, hangsIfDirty bool
 	// dirtiesUnder lists the mutants ("function original→replacement") under which the test dirties
 	// the state, only while they are active. It models a mutation whose effect is canceled out by
 	// an uninfected cleans test.
@@ -195,6 +196,10 @@ type fakeTest struct {
 	// failName, if not empty, is the first "--- FAIL:" name in the output when this test fails (the
 	// case where the output of go test from a child process started by the test is mixed in).
 	failName string
+	// failSub, if not empty, is the first indented "--- FAIL:" name in the output when this test fails. silent
+	// means that there is no such line at all, indented or not, as when the test calls os.Exit.
+	failSub string
+	silent  bool
 	// weak makes the test detect none of the mutants in the functions it covers (it only has
 	// coverage).
 	weak    bool
@@ -867,7 +872,8 @@ func (f *fakeToolchain) runMutant(_ context.Context, launch mutantRun) (res laun
 		return launchResult{status: Timeout, took: timeout, cpu: timeout}, nil
 	}
 	// The tests run one at a time, in order. When a test hangs, nothing after it runs.
-	killedBy := ""
+	killedBy, sub := "", ""
+	failed := false
 	ran := map[string]bool{}
 	dirty := false
 	name := mutantName(m)
@@ -901,6 +907,9 @@ func (f *fakeToolchain) runMutant(_ context.Context, launch mutantRun) (res laun
 		if t.after != "" && ran[t.after] || t.failsIfDirty && dirty || (t.soloBroken || t.alone) && len(selected) == 1 || t.wrapBroken && f.wrapped[bin] {
 			v = fakeFail // fails regardless of the mutation: order dependency, dirty state, flaky when alone, or wrapping
 		}
+		if t.hangsIfDirty && dirty {
+			v = fakeHang
+		}
 		ran[t.name] = true
 		dirty = (dirty || t.dirties || slices.Contains(t.dirtiesUnder, name)) && !t.cleans
 		switch v {
@@ -911,16 +920,17 @@ func (f *fakeToolchain) runMutant(_ context.Context, launch mutantRun) (res laun
 			}
 			return launchResult{status: Timeout, took: timeout, cpu: timeout}, nil
 		case fakeFail:
-			if killedBy == "" {
-				killedBy = cmp.Or(t.failName, t.name)
+			if !t.silent {
+				killedBy, sub = cmp.Or(killedBy, t.failName, t.name), cmp.Or(sub, t.failSub)
 			}
+			failed = true
 			if failfast {
-				return launchResult{status: Killed, failed: killedBy, took: took}, nil
+				return launchResult{status: Killed, failed: killedBy, failedSub: sub, took: took}, nil
 			}
 		}
 	}
-	if killedBy != "" {
-		return launchResult{status: Killed, failed: killedBy, took: took}, nil
+	if failed {
+		return launchResult{status: Killed, failed: killedBy, failedSub: sub, took: took}, nil
 	}
 	return launchResult{status: Survived, took: took}, nil
 }

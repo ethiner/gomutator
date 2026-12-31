@@ -61,7 +61,7 @@ func reuseSome(mutants []instrument.Mutant, prev *cache.Package, excluded map[in
 		results[i] = MutantResult{
 			Mutant: m, Status: st, Tests: e.Tests, AllTests: e.AllTests, KilledBy: e.KilledBy,
 			Reason: e.Reason, Reused: true, testHashes: e.TestHashes, limit: e.Limit, defaultLimit: e.DefaultLimit, took: e.Took, cpu: e.CPU,
-			HitLimit: e.HitLimit,
+			HitLimit: e.HitLimit, KilledBySub: e.KilledBySub,
 			Narrowed: e.Narrowed, Uninfected: e.Uninfected, noInfection: e.NoInfection, together: e.Together,
 			retried: e.Retried,
 		}
@@ -320,6 +320,9 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			r.retried = retriedTests(r.units)
 		}
 	}
+	if w := batchOnlyWarning(p.PkgPath, results); w != "" {
+		pr.warnings = append(pr.warnings, w)
+	}
 	return results, pr.warnings, nil
 }
 
@@ -348,7 +351,7 @@ func (pr *pkgRun) reuse(results []MutantResult) (toRun []int) {
 			// only runs more than necessary).
 			if ent, ok := chooseEntry(entries, cachePlan(r, pr.testHashes, cfg.Timeout), cfg.NoInfection); ok {
 				if st, ok := statusFromString(ent.Status); ok {
-					r.Status, r.KilledBy, r.Reused = st, ent.KilledBy, true
+					r.Status, r.KilledBy, r.KilledBySub, r.Reused = st, ent.KilledBy, ent.KilledBySub, true
 					r.limit, r.defaultLimit, r.took, r.cpu, r.HitLimit = ent.Limit, ent.DefaultLimit, ent.Took, ent.CPU, ent.HitLimit
 					r.Narrowed, r.Uninfected, r.noInfection, r.together = ent.Narrowed, ent.Uninfected, ent.NoInfection, ent.Together
 					// Keep all of them, not only those that are among the tests this time: they

@@ -1,6 +1,7 @@
 package report
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"maps"
@@ -38,6 +39,9 @@ func writeText(w io.Writer, dir string, rep *runner.Report, survivorsOnly bool) 
 		}
 		tests := ""
 		note := verdictNote(&r)
+		if r.Status == runner.Killed && r.KilledBy != "" {
+			note = "killed by " + cmp.Or(r.KilledBySub, r.KilledBy)
+		}
 		if note != "" {
 			note = "; " + note
 		}

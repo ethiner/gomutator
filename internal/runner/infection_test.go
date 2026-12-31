@@ -95,6 +95,7 @@ func TestRunInfectionSelect(t *testing.T) {
 	world["example.com/inf"][1].uninfected = []string{"Pos >→>="}
 	world["example.com/inf"][1].survive = []string{"Pos >→!="}
 	c := newFakeEnv(t, infModule, world)
+	c.isolate = true
 	c.cacheDir = ""
 
 	rep, got := c.run()
@@ -203,6 +204,7 @@ func TestRunInfectionUnnarrowed(t *testing.T) {
 			b.uninfected = []string{"Pos >→>="}
 			tc.set(a, b)
 			c := newFakeEnv(t, infModule, world)
+			c.isolate = true
 			c.cacheDir = ""
 			rep, got := c.run()
 			r := byName(got)["Pos >→>="]
@@ -474,6 +476,7 @@ func TestRunInfectionUnknownPosition(t *testing.T) {
 		},
 	}
 	c := newFakeEnv(t, infVarModule, world)
+	c.isolate = true
 	c.cacheDir = ""
 	_, got := c.run()
 	res := byName(got)
@@ -709,6 +712,7 @@ func TestRunInfectionMarkFirst(t *testing.T) {
 	world["example.com/inf"][0].uninfected = []string{"Pos >→<", "Pos >→<="}
 	world["example.com/inf"][1].uninfected = []string{"Pos >→<"}
 	c := newFakeEnv(t, infModule, world)
+	c.isolate = true
 	_, got := c.run()
 	if r := byName(got)["Pos >→<"]; r.ID != 0 || !r.Uninfected {
 		t.Fatalf("first run: Pos >→<: ID %d, Uninfected %v; want 0, true", r.ID, r.Uninfected)
@@ -754,6 +758,7 @@ func TestRunInfectionLongPattern(t *testing.T) {
 		"a.go":      "package lp\n\nfunc Less(a, b int) bool { return a < b }\n",
 		"a_test.go": "package lp\n",
 	}, map[string][]*fakeTest{"example.com/lp": tests})
+	c.isolate = true
 	c.cacheDir = ""
 	_, got := c.run()
 	r := byName(got)["Less <→<="]

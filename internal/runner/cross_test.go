@@ -924,6 +924,8 @@ var orderModule = map[string]string{
 // the earlier design (running them together), TestUse failed in the batch of c regardless of the
 // mutation, so a warning was emitted and e2e was not used to evaluate c. Now TestUse is run alone,
 // and a mutant is Killed only if the mutation makes it fail (TestUse detects every mutation of c).
+// Without --isolate-tests, the two run in one process first. That TestUse fails then says nothing, and it is run
+// alone.
 func TestRunCrossPackageOrderAcrossBatches(t *testing.T) {
 	parallelRun(t)
 	world := map[string][]*fakeTest{
@@ -933,25 +935,26 @@ func TestRunCrossPackageOrderAcrossBatches(t *testing.T) {
 			{name: "TestOther"},
 		},
 	}
-	c := newFakeEnv(t, orderModule, world)
-	c.f.list = memoList(realToolchain{}.listDeps)
-	rep, _ := c.runConfig(c.crossConfig(true, "./..."))
-	for _, r := range rep.Results {
-		switch {
-		case r.PkgPath == "example.com/order/c" && (r.Status != Killed || r.KilledBy != "example.com/order/e2e.TestUse"):
-			t.Errorf("mutant %s of c: %s(%s), want Killed(example.com/order/e2e.TestUse) because the test is run alone and fails due to the mutation", crossKey(r), r.Status, r.KilledBy)
-		case r.PkgPath == "example.com/order/b" && r.Status != Survived:
-			t.Errorf("mutant %s of b: %s, want Survived (TestSetup passes alone and detects nothing)", crossKey(r), r.Status)
+	for _, isolate := range []bool{true, false} {
+		c := newFakeEnv(t, orderModule, world)
+		c.isolate = isolate
+		c.f.list = memoList(realToolchain{}.listDeps)
+		rep, _ := c.runConfig(c.crossConfig(true, "./..."))
+		for _, r := range rep.Results {
+			switch {
+			case r.PkgPath == "example.com/order/c" && (r.Status != Killed || r.KilledBy != "example.com/order/e2e.TestUse"):
+				t.Errorf("--isolate-tests %v: mutant %s of c: %s(%s), want Killed(example.com/order/e2e.TestUse) because the test is run alone and fails due to the mutation", isolate, crossKey(r), r.Status, r.KilledBy)
+			case r.PkgPath == "example.com/order/b" && r.Status != Survived:
+				t.Errorf("--isolate-tests %v: mutant %s of b: %s, want Survived (TestSetup passes alone and detects nothing)", isolate, crossKey(r), r.Status)
+			}
 		}
-	}
-	if len(rep.Warnings) != 0 {
-		t.Errorf("warnings = %q, want none (nothing is run together)", rep.Warnings)
-	}
-	c.f.mu.Lock()
-	defer c.f.mu.Unlock()
-	for _, run := range c.f.runs {
-		if strings.Contains(run.tests, ",") || run.tests == "*" {
-			t.Errorf("%s was run with tests %q together, want one test at a time", run.name, run.tests)
+		if len(rep.Warnings) != 0 {
+			t.Errorf("--isolate-tests %v: warnings = %q, want none (no mutant is the reason that TestUse fails)", isolate, rep.Warnings)
+		}
+		for _, run := range c.f.runs {
+			if isolate && strings.Contains(run.tests, ",") || run.tests == "*" {
+				t.Errorf("%s was run with tests %q together, want neither all tests nor, with --isolate-tests, several", run.name, run.tests)
+			}
 		}
 	}
 }

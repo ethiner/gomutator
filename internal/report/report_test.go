@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/token"
 	"io"
@@ -43,6 +44,10 @@ func TestText(t *testing.T) {
 	ce := mk(5, runner.CompileError, nil, false)
 	ce.Reason = "cannot use x"
 	rep.Results = append(rep.Results, ce)
+	named, all := mk(6, runner.Killed, []string{"TestA", "TestB"}, false), mk(7, runner.Killed, []string{"TestA", "TestB"}, true)
+	named.KilledBy, named.KilledBySub, named.Reused = "TestB", "TestB/x_<_1", true
+	all.KilledBy = "example.com/q.TestA"
+	rep.Results = append(rep.Results, named, all)
 	var buf bytes.Buffer
 	Text(&buf, "dir", rep)
 	out := buf.String()
@@ -52,12 +57,37 @@ func TestText(t *testing.T) {
 		"Killed       a.go:3:3 ROR < → <= (all tests)\n",
 		"NoCoverage   a.go:4:3 ROR < → <=\n",
 		"CompileError a.go:5:3 ROR < → <= (cannot use x)\n",
-		// CompileError is not in the denominator, so 2 / 4 = 50%.
-		"Mutants: 5 (Killed 2, Survived 1, Timeout 0, NoCoverage 1, CompileError 1). Score: 50.0% of 4 (excluding CompileError)",
+		"Killed       a.go:6:3 ROR < → <= (tests: 2; killed by TestB/x_<_1) [reused]\n",
+		"Killed       a.go:7:3 ROR < → <= (all tests; killed by example.com/q.TestA)\n",
+		// CompileError is not in the denominator, so 4 / 6 = 66.7%.
+		"Mutants: 7 (Killed 4, Survived 1, Timeout 0, NoCoverage 1, CompileError 1). Score: 66.7% of 6 (excluding CompileError)",
 		"runs with a mutant active: 3, mutants reused from previous results: 1",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output does not contain %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestKilledBySub checks that only text shows the subtest that failed. The test ids in json are those of
+// top-level tests, and github and agent do not list detected mutants.
+func TestKilledBySub(t *testing.T) {
+	dir := t.TempDir()
+	outputs := func(sub string) map[string]string {
+		results := wideResults(t, dir)
+		results[0].KilledBySub = sub
+		rep := &runner.Report{Results: results}
+		var text, js, github, agent bytes.Buffer
+		Text(&text, dir, rep)
+		if err := errors.Join(JSON(&js, dir, rep, "1"), GitHub(&github, dir, "", rep), Agent(&agent, dir, rep, "1", AgentOptions{})); err != nil {
+			t.Fatal(err)
+		}
+		return map[string]string{"text": text.String(), "json": js.String(), "github": github.String(), "agent": agent.String()}
+	}
+	without, with := outputs(""), outputs("TestB/case")
+	for format, out := range with {
+		if want := format != "text"; (out == without[format]) != want || strings.Contains(out, "TestB/case") == want {
+			t.Errorf("%s with a subtest:\n%s\nwithout one:\n%s", format, out, without[format])
 		}
 	}
 }
@@ -645,7 +675,7 @@ func TestUndetectable(t *testing.T) {
 	if err := GitHub(&gh, dir, "", rep); err != nil {
 		t.Fatal(err)
 	}
-	const hint = "The replacement gives the same result as the original for every value that the operands can have there, so no test can detect it."
+	const hint = "It is proven from the code that the mutation does not change what the program does, so no test can detect it."
 	for _, c := range []struct{ name, out, want string }{
 		{"text", text.String(), " ROR < → > (tests: 1; equivalent, not run)\n"},
 		{"text", text.String(), "\nSurvived: 1, of which 1 were not run. " + hint + "\n"},

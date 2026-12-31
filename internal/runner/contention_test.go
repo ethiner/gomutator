@@ -53,25 +53,28 @@ func verdicts(got map[string]MutantResult) []string {
 }
 
 // sameAtAnyParallelism runs world, whose launches overlap whenever they can, with a parallelism of
-// 1, 2, and 6, both with and without selecting tests by infection, and checks that the verdicts are
-// the same. It returns the verdicts ("function original→replacement" to "verdict(test)").
+// 1, 2, and 6, with and without running several tests in one process, and both with and without selecting
+// tests by infection. It checks that neither the parallelism nor the batches change a verdict, and returns the
+// verdicts ("function original→replacement" to "verdict(test)").
 func sameAtAnyParallelism(t *testing.T, world func() map[string][]*fakeTest) map[string]string {
 	t.Helper()
 	out := map[string]string{}
 	for _, noInf := range []bool{false, true} {
 		var want []string
-		for _, parallel := range []int{1, 2, 6} {
+		for i := range 6 {
+			isolate, parallel := i < 3, []int{1, 2, 6}[i%3]
 			c := newFakeEnv(t, contendedModule, world())
+			c.isolate = isolate
 			c.cacheDir = ""
 			c.f.crowd = parallel > 1
 			cfg := c.config()
 			cfg.Parallel, cfg.NoInfection, cfg.Progress = parallel, noInf, NewProgress()
 			_, got := c.runConfig(cfg)
 			if s := cfg.Progress.State(); s.Done != s.Batch || s.Batch == 0 {
-				t.Errorf("--parallel %d, --no-infection %v: %d / %d mutants done at the end", parallel, noInf, s.Done, s.Batch)
+				t.Errorf("--isolate-tests %v, --parallel %d, --no-infection %v: %d / %d mutants done at the end", isolate, parallel, noInf, s.Done, s.Batch)
 			}
 			v := verdicts(got)
-			if parallel == 1 {
+			if i == 0 {
 				want = v
 				if !noInf {
 					for name, r := range byName(got) {
@@ -82,7 +85,7 @@ func sameAtAnyParallelism(t *testing.T, world func() map[string][]*fakeTest) map
 			}
 			for i := range want {
 				if v[i] != want[i] {
-					t.Errorf("--parallel %d, --no-infection %v:\n got %s\nwant %s (as with --parallel 1)", parallel, noInf, v[i], want[i])
+					t.Errorf("--isolate-tests %v, --parallel %d, --no-infection %v:\n got %s\nwant %s (as with --isolate-tests --parallel 1)", isolate, parallel, noInf, v[i], want[i])
 				}
 			}
 		}
@@ -374,7 +377,8 @@ func TestRunLitterBaseline(t *testing.T) {
 // from launch to launch. A failure counts only if there is another one before TestA has passed 3
 // times in a row, and the same goes for a launch that waits without using the CPU. A failure right
 // after a launch that was stopped does not count. The parallelism makes no difference: if it is 1,
-// the first launch happens with nothing else running, and the rule is the same.
+// the first launch happens with nothing else running, and the rule is the same. (Here, each test runs in a
+// process of its own; TestRunBatchConfirm is about batches.)
 func TestRunConfirm(t *testing.T) {
 	const mutant = "Pos >→>="
 	for _, tc := range []struct {
@@ -417,7 +421,7 @@ func TestRunConfirm(t *testing.T) {
 					a,
 					{name: "TestB", covers: []string{"Pos"}, weak: true, took: time.Second},
 				}})
-				c.cacheDir = ""
+				c.cacheDir, c.isolate = "", true
 				cfg := c.config()
 				cfg.Parallel = parallel
 				rep, got := c.runConfig(cfg)
@@ -502,7 +506,7 @@ func TestRunRecheckLimit(t *testing.T) {
 	if l := strings.Join(c.f.allLaunches("Pos >→>="), " "); strings.Count(l, "TestA") != 4 {
 		t.Errorf("Pos >→>=: launches %s, want TestA 4 times (it has already passed with nothing else running)", l)
 	}
-	want := contendedPkg + ": tests that may have passed only because of other tests that were running at the same time: TestB. Running them again for the mutants that survived them would have taken too long, so mutants that they detect may be reported as Survived. These results are not reused, so run again with --parallel 1 to settle them"
+	want := contendedPkg + ": tests that may have passed only because of other tests that were running at the same time or before in the same process: TestB. Running them again for the mutants that survived them would have taken too long, so mutants that they detect may be reported as Survived. These results are not reused, so run again with --parallel 1 to settle them"
 	if len(rep.Warnings) != 2 || rep.Warnings[1] != want {
 		t.Errorf("warnings %q, want the second one to be %q", rep.Warnings, want)
 	}
@@ -596,7 +600,7 @@ func TestRunUncheckedReuse(t *testing.T) {
 					if !st.noTime {
 						continue
 					}
-					if missed == 0 || len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[len(rep.Warnings)-1], "at the same time: TestB. ") {
+					if missed == 0 || len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[len(rep.Warnings)-1], "before in the same process: TestB. ") {
 						t.Fatalf("run %d: missed %d mutants, warnings %q; want at least 1, and a warning about TestB", i+1, missed, rep.Warnings)
 					}
 				}
@@ -690,6 +694,7 @@ func TestRunQuietTests(t *testing.T) {
 		}}
 	}
 	c := newFakeEnv(t, contendedModule, world())
+	c.isolate = true
 	both := []string{"TestA", "TestC"}
 	want := map[string][]string{"Pos >→>=": {"TestB"}, "Neg <→>": both, "Neg <→>=": both, "Neg <→==": both, "Neg <→!=": both}
 	if got := c.quietTests(c.config()); !reflect.DeepEqual(got, want) {

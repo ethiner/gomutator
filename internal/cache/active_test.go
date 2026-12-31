@@ -161,7 +161,7 @@ func TestAnnounce(t *testing.T) {
 	}
 	done()
 	done() // does nothing
-	if got := paths(t, dir); !slices.Equal(got, []string{".", ".gitignore", "v12", "v12/notes.txt"}) {
+	if got := paths(t, dir); !slices.Equal(got, []string{".", ".gitignore", "v13", "v13/notes.txt"}) {
 		t.Errorf("left: %q", got)
 	}
 

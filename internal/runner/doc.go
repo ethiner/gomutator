@@ -8,11 +8,21 @@
 // that still have undetected mutants are built). With Config.CrossUncovered
 // (--cross-package=uncovered), only the mutants that no test of their own package covers are
 // evaluated with other test sources (fast mode). For each mutant, the covering tests that infect it
-// are launched alone, one at a time (-test.run=^(TestX)$), with the environment variable that
-// activates the mutant, from the shortest to the longest time measured in the coverage measurement,
-// stopping at the first failure (Killed means that one of the covering tests fails when run alone
-// with the mutant active). The covering tests are found by internal/coverage with a coverage binary
-// built from the original sources.
+// are run with the environment variable that activates the mutant, from the shortest to the longest time
+// measured in the coverage measurement, stopping at the first failure. Killed means that one of the
+// covering tests fails when run alone (-test.run=^(TestX)$) with the mutant active. The covering tests are
+// found by internal/coverage with a coverage binary built from the original sources.
+//
+// Batches (evaluator.nextBatch): most launches are of tests that pass, and starting a process often takes
+// longer than the test itself. So the tests of a mutant are first run together in one process
+// (-test.run=^(TestX|TestY)$ -test.failfast), the fast ones before the slow ones. If the launch passes,
+// all of them have passed, and if not, the test that failed is run alone to settle the verdict. If that is not
+// known, or the launch was stopped at a limit, the tests are run one at a time. So Killed and Timeout only come
+// from a test that was run alone. A pass in a batch, however, can be due to what another test has done before
+// in the same process. A mutant that a test detects alone can therefore be Survived, as it can be with go
+// test. The opposite, tests that do not pass because of the mutation, but only together, gives a warning
+// (MutantResult.batchOnly). Config.IsolateTests (--isolate-tests of the CLI) turns batches off. The results
+// of the two modes are kept apart in the cache (cache.EnvKey).
 //
 // Selecting tests by infection (infection.go): each covering test is run alone with the switch
 // binary in the record mode (instrument.EnvRecord), 2 or 4 times (twice with map ranges in the
@@ -21,15 +31,14 @@
 // collects, for each test, the mutants whose value differed from the original at the mutation site
 // (the mutants it infects). A mutant is evaluated with the covering tests that infect it and those
 // that are fast (fastTestLimit). Coverage and infection are also determined by running each test
-// alone, so "running a test" means the same while recording and while evaluating, and leaving out
-// tests that do not infect does not change the verdict as long as the tests are deterministic. If
+// alone, so "running a test" means the same while recording and while evaluating (except in a batch), and
+// leaving out tests that do not infect does not change the verdict as long as the tests are deterministic. If
 // no test infects it, it is marked Survived without running the slow tests, and
 // MutantResult.Uninfected is set. If the recordings of some test disagree about infection, nothing
 // is left out of that unit. A test whose recording failed, timed out, or could not be read is first
 // run alone once with no mutant active (checkAlone; a warning names it). Tests and the test hashes
 // are determined by the unit before any tests are left out. Config.NoInfection (--no-infection of
-// the CLI) turns off only the selection by infection, so that all covering tests are run alone, one
-// at a time.
+// the CLI) turns off only the selection by infection, so that all covering tests are run.
 //
 // Tests that fail alone: a test that failed both in the coverage measurement and in the retry after
 // it (coverage.Map.Failed), or that failed or timed out in checkAlone, may depend on what other
@@ -48,8 +57,8 @@
 // a launch that reaches its limit almost without using the CPU, counts only if it happens again
 // with nothing else running, and is discarded if the test passes confirmRuns times instead
 // (evaluator.decide). This is the same at any parallelism. The passes of such a test (behavior)
-// that happened while others were running are made again for the mutants that survived it, as far as
-// the time allows. Alone checks that fail, and recordings that fail while others are running, are
+// that happened while others were running, or in a batch, are made again for the mutants that survived it, as
+// far as the time allows. Alone checks that fail, and recordings that fail while others are running, are
 // made again too, because they decide which tests are run for a mutant and how, and so is a run of
 // all tests with no mutant active that fails (baseline; baseline.go). Launches that run all tests
 // together always have nothing else running. Warnings name the tests (contentionWarnings).
@@ -82,15 +91,17 @@
 // measurement and the time it took to pass when run alone with the switch binary and no mutant
 // active (recording or alone check; switchTook; for the mutant's own test source, capped at T, the
 // time of the baseline run of all tests), plus 5 seconds (testLimit). For a launch that runs all
-// tests together, it is 3 times T plus 5 seconds, with T of that test source (togetherLimit; both in
-// limits.go).
-// The recordings also say how often a test evaluates each mutation site. A launch of a single test
-// that does so more than 100 times as often, and more than 10000 times (hitLimit), is stopped once it
+// tests together, it is 3 times T plus 5 seconds, with T of that test source (togetherLimit), and for a
+// batch, 3 times the sum of the times of its tests plus 5 seconds (batchLimit; all in limits.go). The limit of
+// a batch only says when to go on with its tests one at a time, so it is never part of a result.
+// The recordings also say how often a test evaluates each mutation site. A launch of a single test, or of a
+// batch (with the sum of its tests), that does so more than 100 times as often, and more than 10000 times (hitLimit), is stopped once it
 // has also run for 3 times the time of the test and 1/16 of its time limit (hitTime). Both conditions
 // are needed, because a mutation can make a loop much longer that still ends in no time.
 // There is no such limit without the recordings of the test, which means with Config.NoInfection or if
 // one failed, nor for a launch that runs all tests together, nor if the time limit is reached first.
-// Config.Timeout (--timeout of the CLI) sets the same value for all launches. The number of
+// Config.Timeout (--timeout of the CLI) sets the same value for all launches (for a batch, it lowers the limit
+// to this value for each of its tests). The number of
 // launches at once is the number of CPUs, up to 6 (DefaultParallel). It can be changed with
 // Config.Parallel (--parallel of the CLI).
 //
@@ -185,7 +196,7 @@
 // with --since, limits and the recording of Timeout, tests that fail alone, tests that disturb each
 // other, failures with no mutant active, excluding mutation sites after a build failure, and
 // selecting by infection) with a fake implementation (fake_test.go) in logic_test.go,
-// infection_test.go, and contention_test.go. By default, every test
+// infection_test.go, contention_test.go, and batch_test.go. By default, every test
 // infects every mutant in the recordings of the fake (so the execution is the same as without
 // selection), and tests specify the pairs that do not infect. The fake returns results from a
 // "world of tests" defined by the test and starts no processes. Loading packages (instrument.Load)

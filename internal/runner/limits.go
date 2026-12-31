@@ -36,7 +36,7 @@ import (
 // is longer by the overhead of the record mode, but verdicts do not change; only the wait for
 // mutants that never stop gets longer.
 //
-// The times of the other tests of the same mutant are not included. One launch runs only t, so
+// The times of the other tests of the same mutant are not included. The launch runs only t, so
 // extending the limit by the times of other tests would only make the wait for mutants that never
 // stop longer (until 2026-12-12, a single value decided from the longer of the sum over all tests
 // of the mutant and the time of the baseline run was used for every launch).
@@ -51,6 +51,23 @@ func testTook(s *testSource, t string, own bool) time.Duration {
 		w = min(w, s.took)
 	}
 	return max(s.cov.LimitDuration(t), w)
+}
+
+// batchTook returns how long tests take one after the other with no mutant active (testTook).
+func batchTook(s *testSource, tests []string, own bool) time.Duration {
+	var sum time.Duration
+	for _, t := range tests {
+		sum += testTook(s, t, own)
+	}
+	return sum
+}
+
+// batchLimit returns the default limit of one launch that runs tests, several tests of the test source s, in a
+// batch: 3 × the sum of their times + 5 seconds. The 5 seconds are for the launch and not for each test, so
+// that a mutant that makes a test wait forever does not take much longer than with a single test. A batch that
+// exceeds its limit settles nothing, so the limit is not saved to the cache.
+func batchLimit(s *testSource, tests []string, own bool) time.Duration {
+	return 3*batchTook(s, tests, own) + 5*time.Second
 }
 
 // togetherLimit returns the default limit of one launch that runs all tests of the test source s
@@ -68,8 +85,8 @@ const (
 	minHitLimit    = 10_000
 )
 
-// hitLimit returns how many times a launch of a single test may evaluate the site of the active
-// mutant, if the test evaluated it recorded times with no mutant active (testSource.recordedHits). A
+// hitLimit returns how many times a launch may evaluate the site of the active mutant, if its tests
+// evaluated it recorded times with no mutant active (testSource.recordedHits, testSource.batchHits). A
 // launch that exceeds this and has also run for hitTime is taken to be in a loop that the mutation
 // keeps from ending, so there is no need to wait for the time limit. It is 0, which means no limit,
 // if recorded is 0: nothing is known then about how often the test evaluates the site.
@@ -86,9 +103,9 @@ func hitLimit(recorded int64) int64 {
 	return max(minHitLimit, recorded*hitLimitFactor)
 }
 
-// hitTime returns how long a launch of a single test must at least have run before its limit of hits
-// applies (hitLimit). took is the time of the test with no mutant active (testTook), and limit the time
-// limit of the launch.
+// hitTime returns how long a launch must at least have run before its limit of hits applies (hitLimit). took
+// is the time of its tests with no mutant active (testTook, batchTook), and limit the time limit of the
+// launch.
 //
 // The number of hits alone does not tell an endless loop from one that the mutation only makes longer,
 // such as a search that goes on to the end of a long slice, or a recursion that no longer stores its

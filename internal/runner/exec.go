@@ -93,6 +93,9 @@ type launchResult struct {
 	// failed is, for Killed, the name of the first top-level test that failed, taken from the "---
 	// FAIL: name" lines in the output. It is empty if there was no such line.
 	failed string
+	// failedSub is, for Killed, the name of the first subtest that failed ("TestX/case"), taken from the
+	// indented lines of the same form. It is empty if there was no such line.
+	failedSub string
 	// took is the wall-clock time, and cpu the CPU time of the test process (user and system; on
 	// Windows without its child processes).
 	took, cpu time.Duration
@@ -115,7 +118,7 @@ func execTest(ctx context.Context, bin, dir string, args, env []string, timeout 
 	cmd := exec.CommandContext(tctx, bin, args...)
 	cmd.Dir = dir
 	cmd.Env = env
-	// Do not store the output; only pick up the name of the failed test.
+	// Do not store the output; only pick up the names of the failed test and subtest.
 	fw := &failWatcher{}
 	cmd.Stdout = fw
 	cmd.Stderr = fw
@@ -132,7 +135,7 @@ func execTest(ctx context.Context, bin, dir string, args, env []string, timeout 
 		}
 	}
 	if res.status == Killed {
-		res.failed = fw.name()
+		res.failed, res.failedSub = fw.names()
 	}
 	return res, nil
 }
@@ -157,18 +160,21 @@ func outcome(ctx context.Context, err error) (Status, error) {
 	return 0, fmt.Errorf("could not run the test binary: %w", err)
 }
 
-// failWatcher looks for "--- FAIL: name (time)" at the start of a line in the test output and
-// remembers the first name. Indented lines are subtests and are skipped.
+// failWatcher looks for "--- FAIL: name (time)" in the test output and remembers two names: the first one at the
+// start of a line, which is a top-level test, and the first one in an indented line, which is a subtest
+// ("TestX/case"). A test binary prints these lines also without -test.v, and that of a test comes before those of
+// its subtests. A child process started by a test can print such lines too, so the two names need not belong
+// together (evaluation.settle).
 type failWatcher struct {
-	mu      sync.Mutex
-	partial []byte
-	first   string
+	mu         sync.Mutex
+	partial    []byte
+	first, sub string
 }
 
 func (w *failWatcher) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.first != "" {
+	if w.first != "" && w.sub != "" {
 		return len(p), nil
 	}
 	w.partial = append(w.partial, p...)
@@ -179,11 +185,17 @@ func (w *failWatcher) Write(p []byte) (int, error) {
 		}
 		line := strings.TrimRight(string(w.partial[:i]), "\r")
 		w.partial = w.partial[i+1:]
-		if rest, ok := strings.CutPrefix(line, "--- FAIL: "); ok {
-			name, _, _ := strings.Cut(rest, " ")
+		text := strings.TrimLeft(line, " ")
+		rest, ok := strings.CutPrefix(text, "--- FAIL: ")
+		if !ok {
+			continue
+		}
+		name, _, _ := strings.Cut(rest, " ")
+		switch indented := len(text) < len(line); {
+		case !indented && w.first == "":
 			w.first = name
-			w.partial = nil
-			break
+		case indented && w.sub == "" && strings.Contains(name, "/"):
+			w.sub = name
 		}
 	}
 	// Do not accumulate long output without newlines.
@@ -193,10 +205,11 @@ func (w *failWatcher) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (w *failWatcher) name() string {
+// names returns the names found so far, or empty strings.
+func (w *failWatcher) names() (first, sub string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.first
+	return w.first, w.sub
 }
 
 // ownVars are the environment variables that environ removes.

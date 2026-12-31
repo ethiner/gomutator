@@ -53,7 +53,7 @@ func loadCache(cfg Config, pkgs []*instrument.Package, sources *sourceSet, envJo
 	if err != nil {
 		return runCache{}, "", err
 	}
-	env, err := cache.EnvKey(goEnv, goMods, goWork, cfg.ToolVersion, tool)
+	env, err := cache.EnvKey(goEnv, goMods, goWork, cfg.ToolVersion, tool, cfg.IsolateTests)
 	if err != nil {
 		return runCache{}, "", err
 	}
@@ -347,6 +347,7 @@ func (r *MutantResult) entry(fp string) cache.Entry {
 		Tests:       r.Tests,
 		AllTests:    r.AllTests,
 		KilledBy:    r.KilledBy,
+		KilledBySub: r.KilledBySub,
 		TestHashes:  r.testHashes,
 		Reason:      r.Reason,
 		Narrowed:    r.Narrowed,

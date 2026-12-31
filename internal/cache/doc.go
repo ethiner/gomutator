@@ -55,7 +55,8 @@
 //
 // Warnings are repeated along with the verdicts that they are about: stage 1 prints all warnings of
 // the package again (Package.Warnings), and stage 2 only those about tests that had to be retried in
-// the coverage measurement, for each verdict obtained with such a test (Entry.Retried).
+// the coverage measurement, for each verdict obtained with such a test (Entry.Retried). A warning that
+// tests detected a mutant only in one process with others is therefore not repeated in stage 2.
 //
 // The contents of a test also include the other declarations in the test files (helpers, TestMain,
 // and so on), the contents of testdata, local packages imported only by tests (and their testdata),

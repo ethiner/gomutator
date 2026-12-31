@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -355,6 +356,19 @@ func (s *testSource) recordedHits(t string, m instrument.Mutant) int64 {
 	}
 	rec := s.rec[t]
 	return max(rec.runs[0].hits(m), rec.runs[1].hits(m))
+}
+
+// batchHits returns how many times tests together evaluated the mutation site of m with no mutant active
+// (recordedHits). It is 0 if this is not known for one of them, because the sum would be too low then.
+func (s *testSource) batchHits(tests []string, m instrument.Mutant) int64 {
+	var sum int64
+	for _, t := range tests {
+		if !s.recordedAlone(t) {
+			return 0
+		}
+		sum += min(s.recordedHits(t, m), math.MaxInt64-sum)
+	}
+	return sum
 }
 
 // checkAlone checks the tests, among the candidates of the units of batch (indexes into results)

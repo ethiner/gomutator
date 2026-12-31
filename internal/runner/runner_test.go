@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -428,13 +429,29 @@ func TestEnviron(t *testing.T) {
 
 func TestFailWatcher(t *testing.T) {
 	w := &failWatcher{}
-	// It works even if a write is split in the middle of a line. Lines of subtests (indented) are
-	// ignored.
-	for _, chunk := range []string{"=== RUN TestA\n    --- FAIL: TestA/sub (0.0", "0s)\n--- FA", "IL: TestA (0.00s)\r\n--- FAIL: TestB (0.00s)\n"} {
+	// It works even if a write is split in the middle of a line. Subtests are in indented lines. The first of
+	// each kind counts, whichever kind comes first.
+	for _, chunk := range []string{"=== RUN TestA\n    --- FAIL: TestA/sub (0.0", "0s)\n--- FA", "IL: TestA (0.00s)\r\n--- FAIL: TestB (0.00s)\n    --- FAIL: TestB/sub (0.00s)\n"} {
 		w.Write([]byte(chunk))
 	}
-	if got := w.name(); got != "TestA" {
-		t.Errorf("name = %q, want TestA", got)
+	if first, sub := w.names(); first != "TestA" || sub != "TestA/sub" {
+		t.Errorf("names = %q, %q; want TestA, TestA/sub", first, sub)
+	}
+	for _, tt := range []struct{ out, first, sub string }{
+		{"ok\n", "", ""},
+		{"--- FAIL: TestA (0.00s)\n    a_test.go:3: x\n", "TestA", ""},
+		{"--- FAIL: TestA (0.00s)\n    --- PASS: TestA/x (0.00s)\n    --- FAIL: TestA/y#01 (0.00s)\r\n        --- FAIL: TestA/y#01/z (0.00s)\n", "TestA", "TestA/y#01"},
+		{"--- FAIL: TestA (0.00s)\n    --- FAIL: TestA (0.00s)\n", "TestA", ""},                                              // logged by the test, not a subtest
+		{"--- FAIL: TestA (0.00s)\n" + strings.Repeat("x", 1<<20) + "\n    --- FAIL: TestA/x (0.00s)\n", "TestA", "TestA/x"}, // a long line in between
+		{"    --- FAIL: TestA/x (0.00s)", "", ""}, // no complete line
+	} {
+		w := &failWatcher{}
+		for chunk := range slices.Chunk([]byte(tt.out), 1000) {
+			w.Write(chunk)
+		}
+		if first, sub := w.names(); first != tt.first || sub != tt.sub {
+			t.Errorf("%.80q: names = %q, %q; want %q, %q", tt.out, first, sub, tt.first, tt.sub)
+		}
 	}
 }
 

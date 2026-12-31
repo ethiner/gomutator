@@ -52,6 +52,7 @@ func stateWorld() map[string][]*fakeTest {
 func TestRunInfectionStatefulPick(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, stateModule, stateWorld())
+	c.isolate = true
 	statuses := func(got map[string]MutantResult) map[string]Status {
 		out := map[string]Status{}
 		for _, r := range got {
@@ -119,6 +120,7 @@ func TestRunInfectionStatefulPickGenuine(t *testing.T) {
 	world["example.com/st"][2].weak = false
 	world["example.com/st"][2].survive = []string{"Pos >→<", "Pos >→<=", "Pos >→==", "Pos >→!="}
 	c := newFakeEnv(t, stateModule, world)
+	c.isolate = true
 	c.cacheDir = ""
 	_, got := c.run()
 	r := byName(got)["Pos >→>="]

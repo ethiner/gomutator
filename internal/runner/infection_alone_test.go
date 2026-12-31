@@ -62,6 +62,7 @@ func TestRunAloneCancelHole(t *testing.T) {
 	parallelRun(t)
 	for _, noInf := range []bool{false, true} {
 		c := newFakeEnv(t, stateModule, cancelWorld())
+		c.isolate = true
 		c.cacheDir = ""
 		cfg := c.config()
 		cfg.NoInfection = noInf
@@ -111,6 +112,7 @@ func TestRunAloneFastestFirst(t *testing.T) {
 		},
 	}
 	c := newFakeEnv(t, fastModule, world)
+	c.isolate = true
 	c.cacheDir = ""
 	_, got := c.run()
 	res := byName(got)
@@ -145,6 +147,7 @@ func TestRunAloneRecordFailChecked(t *testing.T) {
 	world := infWorld()
 	world["example.com/inf"][1].recordFail = true // TestB
 	c := newFakeEnv(t, infModule, world)
+	c.isolate = true
 	c.cacheDir = ""
 	rep, got := c.run()
 	if r := byName(got)["Pos >→<"]; r.Status != Killed || r.KilledBy != "TestB" {
@@ -288,6 +291,7 @@ func TestRunAloneIsolatedFailure(t *testing.T) {
 	world["example.com/inf"][1].survive = []string{"Pos >→>="} // TestB
 	world["example.com/inf"] = append(world["example.com/inf"], &fakeTest{name: "TestAlone", covers: []string{"Pos"}, alone: true})
 	c := newFakeEnv(t, infModule, world)
+	c.isolate = true
 	c.cacheDir = ""
 	rep, got := c.run()
 	res := byName(got)
@@ -463,6 +467,7 @@ func TestRunAloneNoInfection(t *testing.T) {
 	world := infWorld()
 	world["example.com/inf"][1].uninfected = []string{"Pos >→<"} // has no effect, since nothing is recorded
 	c := newFakeEnv(t, infModule, world)
+	c.isolate = true
 	c.cacheDir = ""
 	cfg := c.config()
 	cfg.NoInfection = true

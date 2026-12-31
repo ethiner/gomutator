@@ -99,6 +99,10 @@ type MutantResult struct {
 	// KilledBy is, for Killed, the top-level test that failed (in the same form as in Tests). It is
 	// empty if unknown.
 	KilledBy string
+	// KilledBySub is, for Killed, the first subtest of KilledBy that failed when it was run alone (in the same
+	// form as KilledBy, followed by a slash and the name that the testing package gives the subtest). It is
+	// empty if there is none. It is only for display.
+	KilledBySub string
 	// Reused means that the previous result was used without running anything.
 	Reused bool
 	// Narrowed means that the verdict was reached without running some of the covering tests
@@ -125,6 +129,11 @@ type MutantResult struct {
 	// alone with nothing else running. It is only complete for Survived. It keeps the doubts of other runs
 	// about these tests out of the saved entry (cache.Update.QuietTests).
 	quiet []string
+	// batchOnly holds the tests (in the form used in Tests, or as words for a batch of which it is not known
+	// which test it was; batchFailure) that failed or exceeded the time limit with the mutant only in one
+	// process with others, and not alone (evaluator.explain). It is only meaningful for Survived
+	// (batchOnlyWarning).
+	batchOnly []string
 	// together holds the paths of the test sources for which running all their tests together in one
 	// process is part of the evaluation (runUnit.together). It is empty if the mutant was Killed by a
 	// test that was run alone (saved to the cache, cache.Entry.Together).
@@ -208,6 +217,10 @@ type Config struct {
 	// comparison and troubleshooting). Previous results narrowed by recordings (Narrowed) are not
 	// used in stage 1 or stage 2.
 	NoInfection bool
+	// IsolateTests runs every test of a mutant in a process of its own. By default, several tests are run in one
+	// process first (evaluate.go). A pass means less then, so the results of the two modes are never mixed:
+	// this is part of the cache key.
+	IsolateTests bool
 	// DryRun stops after creating the mutants and selecting them (Since and Only), and returns the
 	// mutants to evaluate as Pending (--dry-run of the CLI). Apart from loading and type-checking
 	// (go/packages runs go list internally, and the C compiler may run for cgo packages), it runs
@@ -264,7 +277,7 @@ type Report struct {
 	// were searched for.
 	Builds      int
 	CoverBuilds int // number of times coverage test binaries were built
-	TestRuns    int // number of test binary launches with a mutant active, including those that confirm a failure (one per test run alone; launches for recording infection and for alone checks are not included)
+	TestRuns    int // number of test binary launches with a mutant active, including those that confirm a failure (launches for recording infection and those with no mutant active are not included)
 	RecordRuns  int // number of test binary launches for recording infection (2 or 4 per test; see recordPasses, and skipOrder for skipping the runs that vary the order; runs made again because they failed, and tests recorded again after the wrappers were removed, are counted again)
 	RecordSkips int // number of recording runs with varied map order that were skipped (2 for each test that did not reach a wrapped map range in its two natural-order runs)
 	AloneChecks int // number of test binary launches for checking tests alone with no mutant active (tests that could not be recorded and tests used with --no-infection; one per test, and one more if it failed)
@@ -668,7 +681,7 @@ func excludeSites(results []MutantResult, excluded map[int]string) (changed bool
 		if reason, ok := excluded[results[i].Site]; ok {
 			r := &results[i]
 			changed = changed || r.Status != CompileError || r.Reason != reason
-			r.Status, r.Reason, r.Tests, r.AllTests, r.Reused, r.KilledBy = CompileError, reason, nil, false, false, ""
+			r.Status, r.Reason, r.Tests, r.AllTests, r.Reused, r.KilledBy, r.KilledBySub = CompileError, reason, nil, false, false, "", ""
 			r.Narrowed, r.Uninfected, r.retried, r.PendingReason = false, false, nil, NotEvaluated
 		}
 	}

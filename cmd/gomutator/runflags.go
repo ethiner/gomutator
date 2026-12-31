@@ -26,6 +26,7 @@ type runOptions struct {
 	cross     bool // --cross-package
 	uncovered bool // --cross-package=uncovered (fast mode)
 	noInf     bool // --no-infection
+	isolate   bool // --isolate-tests
 	since     string
 	testDiff  bool          // --include-test-changes
 	only      []string      // --only keys (split at commas, in the order written)
@@ -245,10 +246,19 @@ uncovered  	use the tests of other packages only for mutants that their own pack
 	{
 		name: "no-infection", kind: boolFlag,
 		set:     setBool(func(o *runOptions) *bool { return &o.noInf }),
-		summary: "do not select tests by infection; run every covering test, each one alone",
-		details: `This is for comparison and troubleshooting. By default, each covering test is first run in record mode, and only the tests that change the value at the mutation site (infect it) and the fast tests are run, each one alone. A mutant that no test infects is Survived if the fast tests pass (reported as "value unchanged while recording"). Either way, Killed means that one of the covering tests fails when run alone (a mutant covered by a test that fails alone even without the mutation, and not detected by the other tests, is also evaluated by running all tests of the package together).
+		summary: "do not select tests by infection; run every covering test",
+		details: `This is for comparison and troubleshooting. By default, each covering test is first run in record mode, and only the tests that change the value at the mutation site (infect it) and the fast tests are run. A mutant that no test infects is Survived if the fast tests pass (reported as "value unchanged while recording"). Either way, Killed means that one of the covering tests fails when run alone (a mutant covered by a test that fails alone even without the mutation, and not detected by the other tests, is also evaluated by running all tests of the package together).
 Loops that seem endless are not stopped early (see --timeout), because this needs record mode: each of them runs until the time limit.
 Verdicts that were selected by infection or are marked "hit limit" are not reused in a run with this flag, and Survived from a run with this flag is redone without it. A run with this flag never reports "value unchanged while recording" or "hit limit"`,
+	},
+	{
+		name: "isolate-tests", kind: boolFlag,
+		set:     setBool(func(o *runOptions) *bool { return &o.isolate }),
+		summary: "run each test of a mutant in a process of its own, never several in one",
+		details: `By default, the tests of a mutant are first run several in one process: the fastest ones in the first, and the slow ones in the last. If one of these fails or exceeds the limit, the tests in question are run again alone, and only this counts, so Killed and Timeout mean the same with and without this flag. The flag makes a difference in two cases:
+A test can pass only because of what another one has done before in the same process. Without the flag, a mutant that it detects alone can then be Survived.
+A test can also fail only because of that. This never counts, but without the flag, a warning names the mutants with which it happens, because go test may detect them.
+With the flag, a run usually takes longer, above all if the package has many short tests or a slow TestMain. The results of runs with and without it are kept apart, so neither reuses those of the other`,
 	},
 	{
 		name: "time-budget", example: "5m", dash: true,
@@ -277,8 +287,8 @@ The packages with the fewest mutants are evaluated first, and in each package th
 		},
 		arg:     "<duration>",
 		summary: "limit for one launch of a test binary (30s, 2m, ...; default: decided per launch)",
-		details: `Exceeding it is Timeout (counted as detected). Tests are launched one at a time, so a single mutant can wait once per test it runs.
-By default, a launch that runs one test gets 3 times the longer of the time measured for that test during coverage measurement and the time it took to run alone in the instrumented binary with no mutant active (for the package's own tests, capped at the time T of all tests with no mutant active), plus 5 seconds. A launch that runs all tests of a package together gets 3 × T + 5 seconds.
+		details: `Exceeding it is Timeout (counted as detected). A single mutant can wait once per test it runs, and once or twice more for tests that run together.
+By default, a launch that runs one test gets 3 times the longer of the time measured for that test during coverage measurement and the time it took to run alone in the instrumented binary with no mutant active (for the package's own tests, capped at the time T of all tests with no mutant active), plus 5 seconds. A launch that runs all tests of a package together gets 3 × T + 5 seconds, and one that runs several tests (see --isolate-tests) 3 times the sum of their times plus 5 seconds, but with --timeout at most that time per test. Only the limits of launches with one test or all tests decide a verdict.
 A launch of one test can become Timeout before its limit, if the mutation seems to make a loop endless: it evaluated the mutation site more than 100 times as often as without the mutation, and more than 10000 times, and has run for at least 3 times the time of the test and 1/16 of the limit (about 0.3 seconds for a fast test). It is marked "hit limit" in the results. If the loop would end, use a --timeout of more than 16 times the time that it needs, or --no-infection, which gives it all of the limit.
 A mutant that timed out last time, also by the hit limit, is redone if this run's limit is longer`,
 	},

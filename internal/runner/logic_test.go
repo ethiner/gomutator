@@ -26,6 +26,7 @@ type fakeEnv struct {
 	dir      string
 	cacheDir string // no cache if empty
 	f        *fakeToolchain
+	isolate  bool // Config.IsolateTests
 	// reachedOther means that an earlier fitToggle made TestFit reach Other.
 	reachedOther bool
 }
@@ -40,7 +41,7 @@ func newFakeEnv(t *testing.T, module map[string]string, world map[string][]*fake
 // config returns the configuration to pass to Run in this environment (ROR only). It runs one
 // launch at a time so that the order of the launches does not depend on the machine.
 func (c *fakeEnv) config(patterns ...string) Config {
-	return Config{Mutators: rorOnly, Dir: c.dir, Patterns: patterns, CacheDir: c.cacheDir, ToolVersion: "test", Parallel: 1, tools: c.f}
+	return Config{Mutators: rorOnly, Dir: c.dir, Patterns: patterns, CacheDir: c.cacheDir, ToolVersion: "test", Parallel: 1, IsolateTests: c.isolate, tools: c.f}
 }
 
 func (c *fakeEnv) runConfig(cfg Config) (*Report, map[string]MutantResult) {

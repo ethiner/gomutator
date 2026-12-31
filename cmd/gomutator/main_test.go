@@ -773,7 +773,13 @@ func TestRunConfig(t *testing.T) {
 	if code := run([]string{"run", "--no-infection"}, &stdout, &stderr, fake); code != 0 || !got.NoInfection {
 		t.Errorf("--no-infection: exit code %d, Config = %+v", code, got)
 	}
-	if code := run([]string{"run"}, &stdout, &stderr, fake); code != 0 || got.Parallel != 0 || got.Timeout != 0 || got.NoReuse || got.CrossPackage || got.NoInfection || got.Only != nil {
+	if code := run([]string{"run", "--isolate-tests"}, &stdout, &stderr, fake); code != 0 || !got.IsolateTests {
+		t.Errorf("--isolate-tests: exit code %d, Config = %+v", code, got)
+	}
+	if code := run([]string{"run", "--isolate-tests", "--no-isolate-tests"}, &stdout, &stderr, fake); code != 0 || got.IsolateTests {
+		t.Errorf("--isolate-tests --no-isolate-tests: exit code %d, Config = %+v", code, got)
+	}
+	if code := run([]string{"run"}, &stdout, &stderr, fake); code != 0 || got.Parallel != 0 || got.Timeout != 0 || got.NoReuse || got.CrossPackage || got.NoInfection || got.IsolateTests || got.Only != nil {
 		t.Errorf("no flags: exit code %d, Config = %+v; want Parallel and Timeout 0 (decided by runner)", code, got)
 	}
 }

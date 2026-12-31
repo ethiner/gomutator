@@ -189,14 +189,14 @@ const uninfectedReason = "Covered by tests, but no test changed the value at the
 // undetectableHint says why a mutant was not run (runner.MutantResult.Undetectable), and
 // undetectableReason is the statusReason of such a mutant.
 const (
-	undetectableHint   = "The replacement gives the same result as the original for every value that the operands can have there, so no test can detect it."
+	undetectableHint   = "It is proven from the code that the mutation does not change what the program does, so no test can detect it."
 	undetectableReason = "Covered by tests, but not run. (" + undetectableHint + ")"
 )
 
 // narrowedReason is the statusReason of a Survived mutant for which some covering tests were not
 // run because they did not change the value while recording (Narrowed but not Uninfected). Some
 // tests were not run, so it does not say that all of them passed.
-const narrowedReason = "Of the covering tests, only the fast ones and those that changed the value at the mutation site in the recording runs were run, one at a time, and all of them passed. (The others did not change the value, so they were not run.)"
+const narrowedReason = "Of the covering tests, only the fast ones and those that changed the value at the mutation site in the recording runs were run, and all of them passed. (The others did not change the value, so they were not run.)"
 
 // hitLimitReason is the statusReason of a Timeout that was stopped before its time limit
 // (runner.MutantResult.HitLimit).
