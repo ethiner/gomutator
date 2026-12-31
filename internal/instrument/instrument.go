@@ -129,9 +129,10 @@ type Mutant struct {
 	Mutator            string
 	Original           string
 	Replacement        string
-	// Equivalent means that the mutant gives the same result as the original in every run of the
-	// program, whatever the tests do, so no test can detect it. It is set only for the replacements
-	// of comparison operators (ROR) for which this follows from the code (markEquivalent).
+	// Equivalent means that the mutant behaves like the original in every run of the program,
+	// whatever the tests do, so no test can detect it. It is set only for the replacements of
+	// comparison operators (ROR) and of conditions that are a comparison (COND) for which this
+	// follows from the code (markEquivalent).
 	Equivalent bool
 }
 
@@ -717,11 +718,16 @@ type planner struct {
 	opts   Options
 	sites  []*Site
 	funcs  []*ast.FuncType // signatures of the enclosing functions (including function literals), innermost last
+	// harmless holds the relations between the operands of a comparison that never occur, or for
+	// which its result makes no difference, because of the statement that it controls (clamp and
+	// countingLoop).
+	harmless map[*ast.BinaryExpr]int
+	shared   map[*types.Var]bool // sharedVars of the scope; nil until it is needed (private)
 }
 
 // planScope examines the places to embed within the scope sc.
 func planScope(p *Package, tf *token.File, src []byte, sc identity.Scope, nextID *int, opts Options) []*Site {
-	pl := &planner{p: p, tf: tf, src: src, sc: sc, paths: identity.Paths(sc.Node), nextID: nextID, opts: opts}
+	pl := &planner{p: p, tf: tf, src: src, sc: sc, paths: identity.Paths(sc.Node), nextID: nextID, opts: opts, harmless: map[*ast.BinaryExpr]int{}}
 	var stack []ast.Node
 	ast.Inspect(sc.Node, func(n ast.Node) bool {
 		if n == nil {
@@ -746,9 +752,11 @@ func planScope(p *Package, tf *token.File, src []byte, sc identity.Scope, nextID
 		case *ast.CommClause:
 			pl.stmts(n.Body)
 		case *ast.IfStmt:
+			pl.clamp(n)
 			pl.cond(n.Cond)
 		case *ast.ForStmt:
 			if n.Cond != nil {
+				pl.countingLoop(n)
 				pl.cond(n.Cond)
 			}
 		case *ast.AssignStmt:
@@ -812,9 +820,10 @@ func (pl *planner) binary(e *ast.BinaryExpr) {
 	opEnd := opOff + len(e.Op.String())
 	if pl.opts.use(mutators.RORName) {
 		if ms, kind := mutators.ROR(e, pl.p.Info); len(ms) > 0 {
-			pairs := make([][2]string, len(ms))
+			pairs, holds := make([][2]string, len(ms)), make([]int, len(ms))
 			for i, m := range ms {
 				pairs[i] = [2]string{m.Original.String(), m.Replacement.String()}
+				holds[i] = relationsOf(m.Replacement)
 			}
 			id := *pl.nextID
 			w := wrap{
@@ -837,7 +846,7 @@ func (pl *planner) binary(e *ast.BinaryExpr) {
 			}
 			s := pl.add(e, e.OpPos, opEndPos(e.OpPos, e.Op), e.X.Pos(), e.Y.End(), mutators.RORName, pairs, []wrap{w})
 			if kind == mutators.ROROrdered {
-				pl.markEquivalent(s, e, ms)
+				pl.markEquivalent(s, e, holds...)
 			}
 			return
 		}
@@ -949,10 +958,11 @@ func (pl *planner) cond(c ast.Expr) {
 		return
 	}
 	id := *pl.nextID
-	pl.add(c, c.Pos(), c.End(), c.Pos(), c.End(), mutators.CondName, [][2]string{{"condition", "true"}, {"condition", "false"}}, []wrap{{
+	s := pl.add(c, c.Pos(), c.End(), c.Pos(), c.End(), mutators.CondName, [][2]string{{"condition", "true"}, {"condition", "false"}}, []wrap{{
 		start: pl.off(c.Pos()), end: pl.off(c.End()), rank: rankOuter,
 		open: fmt.Sprintf("%s(%d, ", identCond, id), close: ")",
 	}})
+	pl.markCond(s, c)
 }
 
 // stmts examines the places where a statement listed in a block or case body can be deleted (STMT).

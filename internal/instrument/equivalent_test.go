@@ -1,6 +1,7 @@
 package instrument
 
 import (
+	_ "embed"
 	"fmt"
 	"go/constant"
 	"go/token"
@@ -139,13 +140,112 @@ func init() {
 }
 `
 
-// TestEquivalent checks which replacements of comparison operators are marked as equivalent, and
-// runs the program with each marked one active: its output has to be that of the original. The
-// replacements listed after "differ:" have to change the output, which shows that the conditions
-// for the mark are needed, and that the values that the program uses can tell the operators apart.
+// boundCases returns comparisons of integers with the least and the greatest value of their type, on
+// either side, as lines of the program of TestEquivalent. They are called with these values, their
+// neighbors, and 1. The smallest types get every operator, and the others only two, which is enough to
+// tell whether the bounds are the right ones.
+func boundCases() string {
+	var b strings.Builder
+	line := func(typ, least, greatest, bound, op string, side int, eq, differ string) {
+		expr := "x " + op + " " + bound
+		if side == 1 {
+			expr = bound + " " + op + " x"
+		}
+		if eq == "" {
+			eq = "none"
+		}
+		fmt.Fprintf(&b, "func init() { add(`%s: %s`, func() any { return each(func(x %s) any { return %s }, %s, %s+1, 1, %s-1, %s) }) } // equivalent: %s%s\n",
+			typ, expr, typ, expr, least, least, greatest, greatest, eq, differ)
+	}
+	ops := func(typ string) []string {
+		if typ == "int8" || typ == "uint8" {
+			return []string{"<", "<=", ">", ">=", "==", "!="}
+		}
+		return []string{">", "=="}
+	}
+	for _, v := range [][3]string{
+		{"int8", "-128", "127"}, {"int16", "math.MinInt16", "math.MaxInt16"}, {"int32", "math.MinInt32", "math.MaxInt32"}, {"int64", "math.MinInt64", "math.MaxInt64"},
+		{"uint8", "0", "255"}, {"uint16", "0", "math.MaxUint16"}, {"uint32", "0", "math.MaxUint32"}, {"uint64", "0", "math.MaxUint64"},
+		{"rune", "math.MinInt32", "math.MaxInt32"}, {"byte", "0", "0xff"}, {"small", "smallest", "127"}, {"code", "0", "anyCode"},
+	} {
+		for _, op := range ops(v[0]) {
+			for side := range 2 {
+				line(v[0], v[1], v[2], v[1], op, side, equivalentOps[op][side], "; differ: rest")
+				// What is known of the greatest value on the right is what is known of the least on the left.
+				line(v[0], v[1], v[2], v[2], op, side, equivalentOps[op][1-side], "; differ: rest")
+			}
+		}
+	}
+	// The sizes of these types depend on the platform, so only the least value of the unsigned ones counts.
+	for _, v := range [][3]string{{"uint", "0", "math.MaxUint"}, {"uintptr", "0", "^uintptr(0)"}, {"word", "0", "math.MaxUint"}, {"int", "math.MinInt", "math.MaxInt"}} {
+		for _, op := range ops(v[0]) {
+			for side := range 2 {
+				line(v[0], v[1], v[2], v[2], op, side, "", "")
+				if v[0] == "int" {
+					line(v[0], v[1], v[2], v[1], op, side, "", "")
+				} else {
+					line(v[0], v[1], v[2], v[1], op, side, equivalentOps[op][side], "; differ: rest")
+				}
+			}
+		}
+	}
+	return b.String()
+}
+
+// stmtCases returns if statements that clamp an integer, with every operator and on either side, and
+// loops that count, with either operator, as lines of the program of TestEquivalent. Some have parentheses
+// that gofmt would remove.
+func stmtCases() string {
+	var b strings.Builder
+	for _, op := range [][2]string{{"<", "<="}, {"<=", "<"}, {">", ">="}, {">=", ">"}, {"==", "false"}, {"!=", "true"}} {
+		for _, cond := range []string{"x " + op[0] + " c", "c " + op[0] + " x", "((x) " + op[0] + " (c))"} {
+			fmt.Fprintf(&b, `func init() { add("clamp %s", func() any { return pairs(func(x, c int) any {
+	if %s { // equivalent: %s; differ: rest
+		x = c
+	}
+	return x
+}) }) }
+`, cond, cond, op[1])
+		}
+	}
+	for _, cond := range []string{"i < n", "n > i", "((i) < (n))", "(n > i)"} {
+		fmt.Fprintf(&b, `func init() { add("count %s", func() any { return each(func(n uint8) any {
+	for i := (uint8(0)); %s; (i)++ { // equivalent: !=; differ: rest
+		tick()
+	}
+	return ticks
+}, 0, 1, 255) }) }
+`, cond, cond)
+	}
+	return b.String()
+}
+
+//go:embed testdata/equivalent/main.go
+var ruleSrc string
+
+// TestEquivalent checks which replacements of comparison operators and of conditions are marked as
+// equivalent, and runs the program with each marked one active: its output has to be that of the
+// original. The replacements listed after "differ:" have to change the output, which shows that the
+// conditions for the mark are needed, and that the values that the program uses can tell the operators
+// apart. Some conditions are only needed because of the race detector or of the platform. Those lines have
+// no "differ:".
 func TestEquivalent(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		mutators  []string
+	}{
+		{"least constant", equivalentSrc + "\n" + constantCases(), rorOnly},
+		{"rules", ruleSrc + "\n" + boundCases() + stmtCases(), []string{mutators.RORName, mutators.CondName}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testEquivalent(t, tc.src, tc.mutators)
+		})
+	}
+}
+
+func testEquivalent(t *testing.T, src string, use []string) {
 	dir := t.TempDir()
-	src := equivalentSrc + "\n" + constantCases()
 	for name, s := range map[string]string{"go.mod": "module example.com/eq\n\ngo 1.23\n", "main.go": src} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
 			t.Fatal(err)
@@ -155,7 +255,7 @@ func TestEquivalent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, err := New(pkgs, Options{Mutators: rorOnly})
+	in, err := New(pkgs, Options{Mutators: use})
 	if err != nil {
 		t.Fatal(err)
 	}

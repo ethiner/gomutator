@@ -33,9 +33,9 @@
 // forever is found long before a time limit, and one that only makes a short loop longer is not
 // mistaken for it.
 //
-// Some replacements of a comparison operator give the same result as the original in every run, such
-// as len(s) > 0 → len(s) != 0. They are found from the code and marked (Mutant.Equivalent), so that
-// the runner does not run them.
+// Some replacements of a comparison operator, or of a condition that is a comparison, behave like the
+// original in every run, such as len(s) > 0 → len(s) != 0. They are found from the code and marked
+// (Mutant.Equivalent), so that the runner does not run them.
 //
 // The sites are rewritten by replacing text, not by printing the AST again with go/printer. This
 // keeps lines and columns close to the original source and makes it easier to map the positions of

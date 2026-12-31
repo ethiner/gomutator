@@ -13,7 +13,7 @@ Fast, diff-driven mutation testing for Go. `gomutator` injects small code mutati
 - **Single build + infection filtering** — Embeds all mutants into one test binary (`go test -overlay`), measures per-test coverage, and runs only covering tests that change the value at the mutation site (weak mutation) plus fast tests (`< 0.5s`).
 - **Incremental caching** — Stores results using position-independent mutant IDs and per-function AST hashes, reusing untouched functions and unchanged packages instantly. Results are saved after each package, so an interrupted run resumes where it stopped.
 - **Shared by all worktrees** — The worktrees of a Git repository use the same cache without any setup, so a new worktree starts with the results of the others, also with several runs at the same time.
-- **Static equivalent-mutant pruning** — Detects provably equivalent comparisons (such as `len(s) > 0` → `len(s) != 0` or `s > ""` → `s != ""`) and skips running them.
+- **Static equivalent-mutant pruning** — Detects provably equivalent comparisons (such as `len(s) > 0` → `len(s) != 0`, or `i < len(s)` → `i != len(s)` in a loop that counts up from 0) and skips running them.
 - **Zero external runtime dependencies** — Single Go binary built on the standard `go` toolchain (requires `git` only for `--since` and relative paths in `--format github`).
 
 ![Automatic Git worktree cache sharing](docs/worktree-cache-demo.png)
@@ -386,7 +386,13 @@ Switching modes re-verifies affected cached entries. Downstream test packages th
   | `gomutator cache prune` | Apply the limits and combine files now, and print what was removed. With an invalid limit, it exits with code `1` and removes nothing |
   | `gomutator cache clean` | Remove all results. Only files that `gomutator` has saved in the current format are removed, so other files in the directory are safe |
 - **Resuming interrupted runs:** Results are saved each time a package is finished. If a run is interrupted (Ctrl-C, a CI timeout) or fails in a later package, run the same command again: finished packages are reused, and evaluation continues with the package that was in progress, which starts over. In CI, this needs the cache directory (`.gomutator/`) to be kept between runs. With `--no-cache`, results are saved only when the whole run succeeds.
-- **Equivalent mutants:** `gomutator` statically identifies comparisons that cannot change behavior—specifically `len`/`cap` compared with `0` (e.g. `len(s) > 0` ↔ `len(s) != 0`, `len(s) <= 0` ↔ `len(s) == 0`, and reversed operand order) and strings compared with `""`. They are **not run** (even with `--no-infection`), reported as `Survived` with `equivalent, not run`, and still counted in the score unless ignored with `//gomutator:ignore`. Methods such as `b.Len() > 0` are still executed.
+- **Equivalent mutants:** `gomutator` statically identifies mutants of comparisons (`ROR`, and `COND` if the whole condition is a comparison) that cannot change behavior. They are **not run** (even with `--no-infection`), reported as `Survived` with `equivalent, not run`, and still counted in the score unless ignored with `//gomutator:ignore`. Only what the types and the syntax prove counts, so other equivalent mutants are still executed:
+
+  | Code | Example | Not included |
+  |---|---|---|
+  | `len` or `cap` compared with `0`, a string with `""`, or an integer with the least or greatest value of its type | `len(s) > 0` → `len(s) != 0`; for a `byte`, `b < 255` → `b != 255` | Methods such as `b.Len() > 0`; the greatest value of `uint` and `uintptr`, and both limits of `int`, because their sizes depend on the platform |
+  | An `if` without `else` that only sets an integer variable to the value it is compared with | `if x < c { x = c }`: `<` → `<=` | Anything but local variables and constants (fields, elements, package variables, calls); variables whose address is taken or that a closure uses |
+  | A loop that counts up to a limit that does not change, and that it provably starts at or below | `for i := 0; i < len(s); i++`: `<` → `!=` | A signed variable as the limit, because it can be negative; the same variables as above; loops that also assign to the counter or to the limit |
 - **Build tags:** Pass build tags via `GOFLAGS` (there is no `-tags` flag):
   ```bash
   GOFLAGS=-tags=integration gomutator run ./...

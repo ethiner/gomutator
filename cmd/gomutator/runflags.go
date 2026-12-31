@@ -162,7 +162,7 @@ NOT   	deletion of !
 COND  	conditions of if and for
 STMT  	statement deletion
 ZERO  	zero return values
-Some ROR mutants give the same result as the original in every run, such as len(s) > 0 → len(s) != 0. They are not run and are reported as Survived (equivalent, not run)`,
+Some ROR and COND mutants behave like the original in every run, such as len(s) > 0 → len(s) != 0. They are not run and are reported as Survived (equivalent, not run)`,
 	},
 	{
 		name: "exclude-files", kind: listFlag, example: "'*_gen.go,internal/legacy/'",

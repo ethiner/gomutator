@@ -18,7 +18,7 @@ All mutations that reverse the direction of a comparison, such as `<` to `>`, sh
 | `age >= 18` in `IsAdult` | `>=` → `>` | Survived (gap in the tests) | Exactly 18 is not tested |
 | `total >= 10000` in `Discount` | `>=` → `>` | Killed | Exactly 10000 yen is tested |
 
-The two in `Clamp` are equivalent mutants, which no test can detect. They are kept as examples of equivalent mutants (gomutator finds only a few kinds of equivalent mutants from the code, and not these, so it runs them. It counts all equivalent mutants as Survived).
+The two in `Clamp` are equivalent mutants, which no test can detect. They are kept as examples of equivalent mutants (gomutator finds only a few kinds of equivalent mutants from the code, such as those of `if x < lo { x = lo }`, and not these with a `return`, so it runs them. It counts all equivalent mutants as Survived).
 
 ## Expected results for other mutations
 
