@@ -15,9 +15,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ethiner/gomutator/internal/identity"
@@ -931,8 +933,16 @@ func createFile(path string, data []byte, now time.Time, sync bool) error {
 // dirRemoved reports whether err can mean that another process removed a directory before there was anything in
 // it (Prune), or is about to, which is transient. os.MkdirAll returns fs.ErrExist if the directory was there at
 // first, but not any more when it looks at what is in the way.
-func dirRemoved(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist) || transient(err)
+func dirRemoved(err error) bool { return dirRemovedOn(runtime.GOOS, err) }
+
+// dirRemovedOn is dirRemoved for the operating system goos, except that transient is that of this one.
+//
+// On macOS, creating a file in a directory that is being removed was seen to fail with EINVAL instead of ENOENT.
+// EINVAL can also mean that something is wrong for good. So it does not count anywhere else, and on macOS, retry
+// returns it when the time is up.
+func dirRemovedOn(goos string, err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist) || transient(err) ||
+		goos == "darwin" && errors.Is(err, syscall.EINVAL)
 }
 
 // retryTransient is retry for errors that are transient.
