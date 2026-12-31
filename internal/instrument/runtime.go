@@ -63,8 +63,8 @@ import (
 // computer evaluates a site millions of times in a few milliseconds.
 //
 // The new imports get aliases that start with _gomutator_ (so that they do not collide with
-// identifiers of the target package). The code is written so that it also builds in modules whose
-// go.mod says go 1.18.
+// identifiers of the target package). The code is written so that it also builds with the language
+// version go1.18 (RuntimeLang).
 func RuntimeSource(pkgName string, first, n int) []byte {
 	var table strings.Builder
 	for _, op := range mutators.Comparisons {

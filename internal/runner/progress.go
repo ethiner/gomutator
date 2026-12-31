@@ -200,10 +200,10 @@ func (t progressToolchain) buildCover(ctx context.Context, dir, pkgPath string, 
 	return t.tc.buildCover(ctx, dir, pkgPath, coverPkgs, out)
 }
 
-func (t progressToolchain) buildSwitch(ctx context.Context, dir, pkgPath, overlay, out string) (string, error) {
+func (t progressToolchain) buildSwitch(ctx context.Context, dir, pkgPath, overlay string, oldPkgs []string, out string) (string, error) {
 	t.p.enter(phaseBuild)
 	defer t.p.leave(phaseBuild)
-	return t.tc.buildSwitch(ctx, dir, pkgPath, overlay, out)
+	return t.tc.buildSwitch(ctx, dir, pkgPath, overlay, oldPkgs, out)
 }
 
 func (t progressToolchain) measure(ctx context.Context, bin, pkgDir, workDir string, parallel int, quiet func()) (*coverage.Map, error) {

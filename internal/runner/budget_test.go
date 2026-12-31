@@ -54,9 +54,9 @@ func (c *clockedFake) buildCover(ctx context.Context, dir, pkgPath string, cover
 	return c.fakeToolchain.buildCover(ctx, dir, pkgPath, coverPkgs, out)
 }
 
-func (c *clockedFake) buildSwitch(ctx context.Context, dir, pkgPath, overlay, out string) (string, error) {
+func (c *clockedFake) buildSwitch(ctx context.Context, dir, pkgPath, overlay string, oldPkgs []string, out string) (string, error) {
 	defer c.pass("build "+pkgPath, 0)
-	return c.fakeToolchain.buildSwitch(ctx, dir, pkgPath, overlay, out)
+	return c.fakeToolchain.buildSwitch(ctx, dir, pkgPath, overlay, oldPkgs, out)
 }
 
 func (c *clockedFake) measure(ctx context.Context, bin, pkgDir, workDir string, parallel int, quiet func()) (*coverage.Map, error) {

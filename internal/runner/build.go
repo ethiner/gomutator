@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -47,6 +48,8 @@ type builder struct {
 	overlay string             // path of the current overlay.json
 	gen     int                // number of writes (each goes to a new directory)
 	builds  int
+	// linkedOld holds the results of oldPkgs, by the package whose test binary is built.
+	linkedOld map[string][]string
 	// mapWarnings holds the warnings about removing the wrappers of map ranges (the runner adds
 	// them to the report).
 	mapWarnings []string
@@ -95,12 +98,59 @@ func (b *builder) tryBuild(ctx context.Context, pkgPath, overlay, bin string) (o
 	if b.builds >= maxBuilds {
 		return false, "", fmt.Errorf("stopping because the limit on the number of builds (%d) was reached", maxBuilds)
 	}
+	oldPkgs, err := b.oldPkgs(ctx, pkgPath)
+	if err != nil {
+		return false, "", err
+	}
 	b.builds++
-	output, err = b.tc.buildSwitch(ctx, b.dir, pkgPath, overlay, bin)
+	output, err = b.tc.buildSwitch(ctx, b.dir, pkgPath, overlay, oldPkgs, bin)
 	if errors.Is(err, errBuildFailed) {
 		return false, output, nil
 	}
 	return err == nil, output, err
+}
+
+// oldPkgs returns the packages to compile with instrument.RuntimeLang in the test binary of pkgPath:
+// those of instrument.Instrumenter.OldPackages that it contains. The overlay has the mutants of all
+// loaded packages, so these can also be packages of other modules that only pkgPath or its tests import,
+// with or without --cross-package.
+//
+// The dependencies are looked up (once for each pkgPath) only if there are such packages at all. A
+// binary without any of them is built like those of a run that has none.
+func (b *builder) oldPkgs(ctx context.Context, pkgPath string) ([]string, error) {
+	if linked, ok := b.linkedOld[pkgPath]; ok {
+		return linked, nil
+	}
+	if b.linkedOld == nil {
+		b.linkedOld = map[string][]string{}
+	}
+	old := b.in.OldPackages()
+	if len(old) == 0 {
+		b.linkedOld[pkgPath] = nil
+		return nil, nil
+	}
+	out, err := b.tc.listDeps(ctx, b.dir, []string{pkgPath})
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	listed, err := parseListed(out)
+	if err != nil {
+		return nil, err
+	}
+	test, ok := listed[pkgPath+".test"]
+	if !ok {
+		return nil, fmt.Errorf("%s: go list does not list its test binary", pkgPath)
+	}
+	inBinary := map[string]bool{}
+	for _, d := range test.Deps {
+		inBinary[stripVariant(d)] = true
+	}
+	linked := slices.DeleteFunc(old, func(p string) bool { return !inBinary[p] })
+	b.linkedOld[pkgPath] = linked
+	return linked, nil
 }
 
 // build builds the switch test binary of package pkgPath into bin. If the build fails, it excludes
@@ -175,7 +225,7 @@ func (b *builder) build(ctx context.Context, pkgPath, bin string) (err error) {
 				continue
 			}
 			return fmt.Errorf("%s: the build fails even with no mutants embedded and only the runtime file (%s) added. "+
-				"Check that no identifier in the test files starts with %s and that go in go.mod is 1.18 or later\n%s",
+				"Check that no identifier in the test files starts with %s\n%s",
 				pkgPath, instrument.RuntimeFileName, "_gomutator_", output)
 		}
 		var cands []*instrument.Site

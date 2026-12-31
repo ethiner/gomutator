@@ -409,7 +409,7 @@ func (f *fakeToolchain) buildCover(ctx context.Context, _, pkgPath string, cover
 // argument is the ID of the site.
 var siteRE = regexp.MustCompile(`_gomutator_[a-z]+(?:\[[^\]]*\])?\((\d+)\b`)
 
-func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay, out string) (string, error) {
+func (f *fakeToolchain) buildSwitch(_ context.Context, _, pkgPath, overlay string, _ []string, out string) (string, error) {
 	if f.onBuild != nil {
 		f.onBuild()
 	}

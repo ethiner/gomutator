@@ -37,6 +37,11 @@
 // original in every run, such as len(s) > 0 → len(s) != 0. They are found from the code and marked
 // (Mutant.Equivalent), so that the runner does not run them.
 //
+// The runtime file and the calls to its helpers need go1.18 (RuntimeLang). The files do not say so
+// themselves (a //go:build line would move the lines below it, and an old // +build line would have to
+// match it), so whoever builds them passes the version to the compiler for the packages of older
+// modules (Instrumenter.OldPackages).
+//
 // The sites are rewritten by replacing text, not by printing the AST again with go/printer. This
 // keeps lines and columns close to the original source and makes it easier to map the positions of
 // errors and coverage back.

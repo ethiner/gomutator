@@ -172,7 +172,7 @@ type unwrapTC struct {
 	onBaseline func(bin string)
 }
 
-func (u *unwrapTC) buildSwitch(_ context.Context, _, _, overlay, out string) (string, error) {
+func (u *unwrapTC) buildSwitch(_ context.Context, _, _, overlay string, _ []string, out string) (string, error) {
 	if u.failBuild {
 		return "", fmt.Errorf("fake build failure")
 	}
@@ -257,7 +257,7 @@ func TestUnwrapMapRanges(t *testing.T) {
 		if !slices.Equal(tc.builds, []bool{false}) {
 			t.Errorf("wrapping of the builds = %v, want [false]", tc.builds)
 		}
-		if _, err := tc.buildSwitch(context.Background(), dir, s.path, b.overlay, "after"); err != nil || !tc.wrapped["after"] {
+		if _, err := tc.buildSwitch(context.Background(), dir, s.path, b.overlay, nil, "after"); err != nil || !tc.wrapped["after"] {
 			t.Errorf("the restored overlay does not wrap (err %v)", err)
 		}
 	}

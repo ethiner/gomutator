@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -298,15 +299,39 @@ func TestSiteAt(t *testing.T) {
 	}
 }
 
-func TestNewOldGoVersion(t *testing.T) {
-	p := checkPkg(t, t.TempDir(), "package p\n\nfunc F(a, b int) bool { return a < b }\n")
-	p.GoVersion = "1.17"
-	if _, err := New([]*Package{p}, Options{Mutators: rorOnly}); err == nil || !strings.Contains(err.Error(), "requires 1.18 or later") {
-		t.Errorf("err = %v, want an error for go 1.17", err)
-	}
-	p.GoVersion = "1.18"
-	if _, err := New([]*Package{p}, Options{Mutators: rorOnly}); err != nil {
-		t.Errorf("error with go 1.18: %v", err)
+// TestOldPackages checks which packages need a newer language version than that of their module: those
+// with mutation sites and a version older than go1.18, which is also what it means if a module has no
+// known version (without a go line, or in vendor).
+func TestOldPackages(t *testing.T) {
+	const site, noSite = "package p\n\nfunc F(a, b int) bool { return a < b }\n", "package p\n\nfunc F(a, b int) int { return a }\n"
+	for _, tt := range []struct {
+		name, src, goVersion, module, goMod string
+		old                                 bool
+	}{
+		{"1.9", site, "1.9", "example.com", "go.mod", true},
+		{"1.15", site, "1.15", "example.com", "go.mod", true},
+		{"1.17.13", site, "1.17.13", "example.com", "go.mod", true},
+		{"no go line", site, "", "example.com", "go.mod", true},
+		{"vendor", site, "", "example.com", "", true},
+		{"vendor 1.18", site, "1.18", "example.com", "", false},
+		{"1.15 without sites", noSite, "1.15", "example.com", "go.mod", false},
+		{"1.18", site, "1.18", "example.com", "go.mod", false},
+		{"1.18.0", site, "1.18.0", "example.com", "go.mod", false},
+		{"1.18rc1", site, "1.18rc1", "example.com", "go.mod", false},
+		{"1.27", site, "1.27", "example.com", "go.mod", false},
+		{"no module", site, "", "", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := checkPkg(t, t.TempDir(), tt.src)
+			p.GoVersion, p.Module, p.GoMod = tt.goVersion, tt.module, tt.goMod
+			in, err := New([]*Package{p}, Options{Mutators: rorOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := in.OldPackages(); slices.Contains(got, p.PkgPath) != tt.old {
+				t.Errorf("got %v, want the package in it: %t", got, tt.old)
+			}
+		})
 	}
 }
 

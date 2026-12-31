@@ -20,7 +20,7 @@ Fast, diff-driven mutation testing for Go. `gomutator` injects small code mutati
 
 ## Install
 
-Requires **Go 1.26** or later. `gomutator` type-checks your code with the Go release that built it, so build it with a release at least as new as the `go` line of the module you test: a binary built with Go 1.26 rejects a module that says `go 1.27`.
+Requires **Go 1.26** or later. `gomutator` type-checks your code with the Go release that built it, so build it with a release at least as new as the `go` line of the module you test: a binary built with Go 1.26 rejects a module that says `go 1.27`. There is no lower limit: modules with a `go` line below `1.18`, or without one, work too.
 
 ```bash
 go install github.com/ethiner/gomutator/cmd/gomutator@latest
@@ -441,6 +441,7 @@ Switching modes re-verifies affected cached entries. Downstream test packages th
   $env:GOFLAGS = '-tags=integration'; gomutator run ./...; Remove-Item Env:GOFLAGS
   ```
   `GOFLAGS` is part of the cache key, and the results for each value are kept side by side, so alternating tags reuses them. Packages whose test files are all excluded by build tags are reported as `NoCoverage` with a warning.
+- **Modules older than Go 1.18:** The code that `gomutator` embeds uses generics, so the packages of a module whose `go` line is below `1.18` (or missing) are compiled with `-gcflags=<package>=-lang=go1.18` in the test binaries with mutants. This does not change what the code does: loop variables, for example, keep their meaning from before Go 1.22. `go vet`, which `go test` runs too, is turned off for these binaries. If you also set `-gcflags` in `GOFLAGS` (such as `-gcflags=all=-l`), it has no effect on these packages, because the `go` command uses only the last `-gcflags` that match a package. Use Go 1.26.3 or later for such modules: up to 1.26.2, `go test -cover`, with which `gomutator` measures the coverage, gives loop variables the new meaning in modules below `go 1.22`, so tests that depend on the old one fail there.
 
 ### Cache Directory & Worktrees
 

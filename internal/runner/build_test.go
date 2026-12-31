@@ -241,13 +241,13 @@ type failingBuild struct {
 	before func() error
 }
 
-func (f *failingBuild) buildSwitch(ctx context.Context, dir, pkgPath, overlay, out string) (string, error) {
+func (f *failingBuild) buildSwitch(ctx context.Context, dir, pkgPath, overlay string, oldPkgs []string, out string) (string, error) {
 	if f.n--; f.n == 0 {
 		if err := f.before(); err != nil {
 			return "", err
 		}
 	}
-	return f.fakeToolchain.buildSwitch(ctx, dir, pkgPath, overlay, out)
+	return f.fakeToolchain.buildSwitch(ctx, dir, pkgPath, overlay, oldPkgs, out)
 }
 
 // TestBuildRollback checks that a build that fails after excluding mutation sites leaves nothing of that

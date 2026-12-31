@@ -21,10 +21,36 @@ import (
 // errBuildFailed means that go test -c failed, for example with a compile error.
 var errBuildFailed = errors.New("build failed")
 
-// Build builds the test binary of package pkgPath into out, using overlay. It returns the output of
-// the go command. The error for a failed build wraps errBuildFailed.
-func Build(ctx context.Context, dir, pkgPath, overlay, out string) (string, error) {
-	cmd := exec.CommandContext(ctx, "go", "test", "-c", "-o", out, "-overlay="+overlay, pkgPath)
+// buildArgs returns the arguments of the go command that builds the test binary of package pkgPath
+// into out, using overlay.
+//
+// The packages oldPkgs (instrument.Instrumenter.OldPackages) are compiled with
+// instrument.RuntimeLang instead of the older version of their modules. go vet, which go test -c runs
+// too, looks only at the version of the module and would reject the generic code, also in a package
+// that the tested one imports, so it is turned off then. Without oldPkgs, there are no additional
+// flags.
+//
+// A file whose //go:build line requires a version of Go is compiled with that version, but at least
+// go1.21, with and without these flags.
+//
+// If GOFLAGS has -gcflags too, the ones here replace them for oldPkgs, because the go command uses only
+// the last -gcflags that match a package.
+func buildArgs(pkgPath, overlay string, oldPkgs []string, out string) []string {
+	args := []string{"test", "-c", "-o", out, "-overlay=" + overlay}
+	if len(oldPkgs) > 0 {
+		args = append(args, "-vet=off")
+	}
+	for _, p := range oldPkgs {
+		args = append(args, "-gcflags="+p+"=-lang="+instrument.RuntimeLang)
+	}
+	return append(args, pkgPath)
+}
+
+// Build builds the test binary of package pkgPath into out, using overlay. oldPkgs are the packages in
+// it that need a newer language version (buildArgs). It returns the output of the go command. The error
+// for a failed build wraps errBuildFailed.
+func Build(ctx context.Context, dir, pkgPath, overlay string, oldPkgs []string, out string) (string, error) {
+	cmd := exec.CommandContext(ctx, "go", buildArgs(pkgPath, overlay, oldPkgs, out)...)
 	cmd.Dir = dir
 	// Without PWD, the go command resolves the symbolic links in dir, and the files that it builds
 	// are then not the ones in overlay.

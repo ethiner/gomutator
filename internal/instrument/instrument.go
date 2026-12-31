@@ -103,8 +103,12 @@ var runtimeIdents = []string{identActive, identOrdered, identCmp, identTable, id
 	identSeq, "_gomutator_mapOrder", "_gomutator_mapSlow", "_gomutator_seqSlow", "_gomutator_recMap", "_gomutator_recMapSeen",
 	"_gomutator_seqSorted", "_gomutator_keyCmp", "_gomutator_cmp3", "_gomutator_sort"}
 
-// minGoVersion is the language version required because the runtime file uses generics.
-const minGoVersion = "go1.18"
+// RuntimeLang is the language version (as for -lang of the compiler) with which a package that has
+// mutation sites must be compiled at least: the runtime file and the calls to its helpers use generics.
+//
+// It must not be raised for the packages of OldPackages. From go1.22 on, for example, each iteration of
+// a loop has its own variables, so their code would do something else.
+const RuntimeLang = "go1.18"
 
 // Mutant is one embedded mutant.
 type Mutant struct {
@@ -141,8 +145,9 @@ type Package struct {
 	PkgPath   string
 	Name      string
 	Dir       string
-	GoVersion string // value of go in go.mod (for example "1.22"); empty if unknown
-	GoMod     string // absolute path of go.mod; empty if unknown
+	GoVersion string // value of go in go.mod (for example "1.22"); empty if unknown (without a go line, it is "1.16" for a main module, and empty for others)
+	Module    string // path of the module; empty if the package is in none (as with GO111MODULE=off)
+	GoMod     string // absolute path of go.mod; empty if unknown, as for a module in vendor
 	Fset      *token.FileSet
 	Files     []*ast.File // non-test source files
 	Types     *types.Package
@@ -357,9 +362,6 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 			if len(sites) == 0 && len(ranges) == 0 {
 				continue
 			}
-			if len(sites) > 0 && p.GoVersion != "" && version.Compare("go"+p.GoVersion, minGoVersion) < 0 {
-				return nil, fmt.Errorf("go.mod of %s specifies go %s, but embedding mutants uses generics and requires 1.18 or later", p.PkgPath, p.GoVersion)
-			}
 			in.files = append(in.files, &srcFile{pkg: pi, index: fi, path: path, src: src, sites: sites, ranges: ranges})
 			in.Sites = append(in.Sites, sites...)
 			for _, s := range sites {
@@ -383,6 +385,32 @@ func New(pkgs []*Package, opts Options) (*Instrumenter, error) {
 	}
 	in.files = slices.DeleteFunc(in.files, func(f *srcFile) bool { return !withSites[f.pkg] })
 	return in, nil
+}
+
+// OldPackages returns the import paths of the packages that get the runtime file although their
+// modules have a language version older than RuntimeLang, in import path order.
+// The transformed files only compile if the compiler gets -lang=RuntimeLang for these packages. The
+// result does not depend on which sites are embedded.
+func (in *Instrumenter) OldPackages() []string {
+	var paths []string
+	for i, p := range in.pkgs {
+		if p.oldLang() && slices.ContainsFunc(in.files, func(f *srcFile) bool { return f.pkg == i && len(f.sites) > 0 }) {
+			paths = append(paths, p.PkgPath)
+		}
+	}
+	slices.Sort(paths)
+	return paths
+}
+
+// oldLang reports whether the go command compiles p with a language version older than RuntimeLang. A
+// go.mod without a go line means go 1.16, whether GoVersion says so or is empty. The same goes for a
+// module in vendor if vendor/modules.txt does not have its version. A package without a module is
+// compiled with the version of the toolchain.
+func (p *Package) oldLang() bool {
+	if p.GoVersion == "" {
+		return p.Module != "" || p.GoMod != ""
+	}
+	return version.Compare(version.Lang("go"+p.GoVersion), RuntimeLang) < 0
 }
 
 // mapRanges returns the edits that wrap the expressions of the map ranges in the file f in

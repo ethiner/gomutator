@@ -73,16 +73,9 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 	if err != nil {
 		return depSums{}, err
 	}
-	byPath := map[string]*listedPkg{}
-	dec := json.NewDecoder(bytes.NewReader(out))
-	for {
-		var p listedPkg
-		if err := dec.Decode(&p); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return depSums{}, fmt.Errorf("could not parse the go list output: %w", err)
-		}
-		byPath[p.ImportPath] = &p
+	byPath, err := parseListed(out)
+	if err != nil {
+		return depSums{}, err
 	}
 	// plain looks up packages by name without the square brackets. If testutil imports the target
 	// package, go list may output only "testutil [p.test]", which is recompiled for the test, and
@@ -157,6 +150,22 @@ func depHashes(ctx context.Context, tc toolchain, dir string, patterns []string)
 		tests[path] = identity.Hash(parts...)
 	}
 	return depSums{code, tests, local, testBins, testDepsOnly}, nil
+}
+
+// parseListed parses the output of toolchain.listDeps into a map keyed by ImportPath, which contains
+// test variants such as "example.com/p [example.com/p.test]" too.
+func parseListed(out []byte) (map[string]*listedPkg, error) {
+	byPath := map[string]*listedPkg{}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var p listedPkg
+		if err := dec.Decode(&p); errors.Is(err, io.EOF) {
+			return byPath, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("could not parse the go list output: %w", err)
+		}
+		byPath[p.ImportPath] = &p
+	}
 }
 
 type depSums struct {

@@ -72,7 +72,7 @@ func srcLoad(dir string, patterns []string) ([]*instrument.Package, error) {
 			continue
 		}
 		out = append(out, &instrument.Package{
-			PkgPath: p, Name: sp.types.Name(), Dir: sp.dir, GoVersion: goVersion, GoMod: filepath.Join(root, "go.mod"),
+			PkgPath: p, Name: sp.types.Name(), Dir: sp.dir, GoVersion: goVersion, Module: modPath, GoMod: filepath.Join(root, "go.mod"),
 			Fset: srcFset, Files: sp.files, Types: sp.types, Info: sp.info,
 		})
 	}
@@ -346,13 +346,13 @@ func checkedLoad(dir string, patterns []string) ([]*instrument.Package, error) {
 // embedded, and the package and test hashes) is the same for want and got.
 func diffLoads(want, got []*instrument.Package) error {
 	type pkgView struct {
-		PkgPath, Name, Dir, GoVersion, GoMod string
-		Files, Imports                       []string
+		PkgPath, Name, Dir, GoVersion, Module, GoMod string
+		Files, Imports                               []string
 	}
 	view := func(pkgs []*instrument.Package) []pkgView {
 		var out []pkgView
 		for _, p := range pkgs {
-			v := pkgView{PkgPath: p.PkgPath, Name: p.Name, Dir: p.Dir, GoVersion: p.GoVersion, GoMod: p.GoMod}
+			v := pkgView{PkgPath: p.PkgPath, Name: p.Name, Dir: p.Dir, GoVersion: p.GoVersion, Module: p.Module, GoMod: p.GoMod}
 			for _, f := range p.Files {
 				v.Files = append(v.Files, p.Fset.File(f.Pos()).Name())
 			}

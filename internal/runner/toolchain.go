@@ -23,15 +23,16 @@ type toolchain interface {
 	load(dir string, patterns []string) ([]*instrument.Package, error)
 	// goEnv returns the values of go env that the environment key of the cache is made from (goEnvVars).
 	goEnv(ctx context.Context, dir string) (map[string]string, error)
-	// listDeps returns the output of go list -deps -test -json (read by depHashes).
+	// listDeps returns the output of go list -deps -test -json (read by depHashes and builder.oldPkgs).
 	listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error)
 	// buildCover builds the coverage test binary of package pkgPath into out. It measures the
 	// packages in coverPkgs (-coverpkg).
 	buildCover(ctx context.Context, dir, pkgPath string, coverPkgs []string, out string) error
 	// buildSwitch builds the switch test binary of pkgPath into out with overlay and returns the
-	// output of the go command. The error for a failure such as a compile error wraps
+	// output of the go command. oldPkgs are the packages in it that are compiled with
+	// instrument.RuntimeLang (builder.oldPkgs). The error for a failure such as a compile error wraps
 	// errBuildFailed.
-	buildSwitch(ctx context.Context, dir, pkgPath, overlay, out string) (string, error)
+	buildSwitch(ctx context.Context, dir, pkgPath, overlay string, oldPkgs []string, out string) (string, error)
 	// measure runs the tests one at a time with the coverage binary bin and returns the per-test
 	// coverage. If a test fails, it calls quiet before it runs anything again (coverage.Measure).
 	measure(ctx context.Context, bin, pkgDir, workDir string, parallel int, quiet func()) (*coverage.Map, error)
@@ -122,8 +123,8 @@ func (realToolchain) buildCover(ctx context.Context, dir, pkgPath string, coverP
 	return coverage.Build(ctx, dir, pkgPath, coverPkgs, out, environ(-1))
 }
 
-func (realToolchain) buildSwitch(ctx context.Context, dir, pkgPath, overlay, out string) (string, error) {
-	return Build(ctx, dir, pkgPath, overlay, out)
+func (realToolchain) buildSwitch(ctx context.Context, dir, pkgPath, overlay string, oldPkgs []string, out string) (string, error) {
+	return Build(ctx, dir, pkgPath, overlay, oldPkgs, out)
 }
 
 func (realToolchain) measure(ctx context.Context, bin, pkgDir, workDir string, parallel int, quiet func()) (*coverage.Map, error) {
