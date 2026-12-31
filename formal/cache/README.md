@@ -6,7 +6,7 @@ that several processes share: `internal/cache.SegmentStore`, and `chooseEntry` a
 combines segments, the removal of old results and a second, read-only directory (the seed) can take their
 steps, and checks two properties in every state that can be reached.
 
-The model describes the code at commit `943eda7d95eea593717c1ad73f879184f8f21a31` (`sync` in `checks.json`).
+The model describes the code at commit `283eeabf2fe34d510670667c907bf39f99aedf66` (`sync` in `checks.json`).
 
 ## Run it
 
@@ -78,7 +78,7 @@ moment can miss each other.
 | `Stage1`, `LookUpStage1` | `chooseStage1`, `SegmentStore.Current` (`segment.go`), `reuseAll` (`internal/runner/pkgrun.go`), called from `Run` (`internal/runner/runner.go`) |
 | `Stage2`, `LookUpStage2` | `chooseStage2`, `SegmentStore.readStage2`, `SegmentStore.loadStage2`, `SegmentStore.Candidates` (`segment.go`), then `chooseEntry` and `markUnchecked(openDoubts(...))` (`pkgrun.go`, `internal/runner/contention.go`) |
 | `LookUpStage2Fails` | `SegmentStore.load` returns `complete = false`, so `loadStage2` returns nothing and forgets what the run has seen of the package (`forget`, `segment.go`) |
-| `Evaluated`: `"Sq"`, `"Sp"`, `"U"` | a pass with nothing else running (`Update.QuietTests`), a plain pass, and a pass that stays Unchecked (`evaluator.recheck`, `internal/runner/evaluate.go`; `internal/runner/snapshot.go`) |
+| `Evaluated`: `"Sq"`, `"Sp"`, `"U"` | a pass of the test alone with nothing else running (`Update.QuietTests`), any other pass, also one in a process with other tests (`evaluator.nextBatch`), and a pass that stays Unchecked (`evaluator.recheck`, `internal/runner/evaluate.go`; `internal/runner/snapshot.go`) |
 | `EvaluateWithoutCache` | a run with `Config.NoReuse` (`--no-cache`), which saves but looks nothing up |
 | `EvaluateOthers` | a run that evaluates other mutants of the package only (`--only`, `--since`, `--mutants-per-line`, `--include-test-changes`, or a `--time-budget` that is spent before the mutant): its segment has no entry of the mutant |
 | `CarryOver`, `ListToSave` | `SegmentStore.unseenDoubts`, `carriedOver`, and the time in `SegmentStore.save` (`segment.go`) |
@@ -100,6 +100,15 @@ Each action is one step that other processes cannot get into. The model is only 
   listing showed. Between the two lookups of a run, and between a lookup and the Save, anything can happen.
 - A Save is two steps: `ListToSave` reads the segments that the run has not seen and decides the time, and
   `WriteSegment` makes the segment appear. Another run can save in between.
+- An evaluation finds what the code says it does. A run tests a mutant with several tests in one process first (a
+  batch). If the batch passes, that is `"Sp"` for each of them, never `"Sq"`, even with `--parallel 1` and nothing
+  else running, because a test may pass there only thanks to what an earlier one left behind. So it settles no
+  doubt. A run that knows about one does not put the test into a batch, and checks its pass again if something
+  else was running (`evaluator.recheck`).
+  `"Sq"` and `"K"` come only from launches of the test alone (or of all tests together) with nothing else running,
+  and `"T"` never from a batch either: one that fails or is stopped only leads to such launches
+  (`evaluator.decide`; `TestRunBatchQuiet`, `TestRunBatch`). Runs with `--isolate-tests` have no batches. They
+  have another `EnvKey`, so the results of the two modes never meet.
 - Combining is one step that reads, one that creates the new segment, and one for each old segment that is
   deleted. Removing is one step that creates the cutFile, and one for each segment that is deleted.
 
