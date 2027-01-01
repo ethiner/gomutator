@@ -462,9 +462,30 @@ func TestBatchOnlyWarning(t *testing.T) {
 	}
 }
 
+// quickTimes runs the real go command and test binaries, but reports 1ms for each run with no mutant active that
+// is timed. Those times include the start of the process, which can take more than half of batchTime on a loaded
+// machine, and then two tests no longer go into the same batch.
+type quickTimes struct{ realToolchain }
+
+func (q quickTimes) measure(ctx context.Context, bin, pkgDir, workDir string, parallel int, quiet func()) (*coverage.Map, error) {
+	m, err := q.realToolchain.measure(ctx, bin, pkgDir, workDir, parallel, quiet)
+	if err == nil {
+		for test := range m.Durations {
+			m.Durations[test] = time.Millisecond
+		}
+	}
+	return m, err
+}
+
+func (q quickTimes) baseline(ctx context.Context, bin, pkgDir, order string, args []string) (time.Duration, error) {
+	_, err := q.realToolchain.baseline(ctx, bin, pkgDir, order, args)
+	return time.Millisecond, err
+}
+
 // TestRunBatchReal checks with real test binaries that both modes give the same verdicts and subtests, and that
 // the warning names the mutants that make a test fail only after another one: with >→>= and >→==, TestSet sets
-// Last to 0, which makes TestUse panic.
+// Last to 0, which makes TestUse panic. The warning needs TestSet and TestUse in one batch, so the times of the
+// tests do not depend on the machine (quickTimes).
 func TestRunBatchReal(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs go test -c; skipped with -short")
@@ -530,7 +551,7 @@ func TestUse(t *testing.T) {
 	})
 	results := map[bool]map[string]string{}
 	for _, isolate := range []bool{true, false} {
-		rep, err := Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir, IsolateTests: isolate, NoInfection: true})
+		rep, err := Run(context.Background(), Config{Parallel: testParallel, Mutators: rorOnly, Dir: dir, IsolateTests: isolate, NoInfection: true, tools: quickTimes{}})
 		if err != nil {
 			t.Fatal(err)
 		}
