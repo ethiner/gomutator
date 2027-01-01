@@ -205,13 +205,13 @@ func TestLocateCache(t *testing.T) {
 				t.Setenv(name, value)
 			}
 			t.Chdir(tt.dir)
-			l, err := locateCache(tt.dir, tt.flag, cache.CheckWritable)
+			l, err := locateCache(tt.dir, tt.flag, cacheSetting{}, cache.CheckWritable)
 			if err != nil || l.path != tt.want || !strings.Contains(l.source, tt.source) || l.seed != "" || l.notice() != "" {
 				t.Errorf("%+v, %v; want %s from %s", l, err, tt.want, tt.source)
 			}
 			// Only the default in a repository can be replaced by another directory.
 			full := errors.New("disk full")
-			l, err = locateCache(tt.dir, tt.flag, func(string) error { return full })
+			l, err = locateCache(tt.dir, tt.flag, cacheSetting{}, func(string) error { return full })
 			if tt.want != shared {
 				if err != nil || l.path != tt.want || l.notice() != "" {
 					t.Errorf("not writable: %+v, %v; want %s", l, err, tt.want)

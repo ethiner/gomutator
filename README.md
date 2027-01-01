@@ -62,6 +62,8 @@ gomutator run --time-budget 5m --mutants-per-line 2 ./...
 gomutator run --since origin/main --min-score 80 --format github ./...
 ```
 
+Flags that a project always needs can be in a [configuration file](#configuration-file-gomutatoryaml), `.gomutator.yaml`.
+
 Other subcommands: `gomutator init-skill` ([Coding Agents](#coding-agents---format-agent--init-skill)), `gomutator version`, and `gomutator help`. `help` is short; `gomutator help run` (or `gomutator run --help`) describes all flags, and `gomutator help cache` the cache. `version` prints the module version recorded by `go install` (such as `v0.1.1`), a value set with `-ldflags "-X main.version=..."` if there is one, or `0.0.0-dev` for a build without either. A `go build` in a Git checkout prints a version derived from the commit.
 
 ### Sample Output
@@ -122,10 +124,11 @@ Set up Go before the action. Without `min-score` or `fail-on-survived`, survivin
 
 | Input | Default | Description |
 |---|---|---|
-| `packages` | `./...` | Package patterns, separated by spaces or newlines |
+| `packages` | `./...` | Package patterns, separated by spaces or newlines. If omitted, `packages` of the configuration file comes before the default |
 | `since` | PR base | Ref for `--since`. If omitted, pull requests use their base commit (fetched if the checkout is shallow) and other events evaluate every mutant. `none` evaluates every mutant on pull requests too |
 | `include-test-changes` | `false` | `true` also evaluates the mutants covered by a [changed test](#changed-tests---include-test-changes). No effect in a run that evaluates every mutant anyway |
 | `working-directory` | `.` | Directory of the Go module, relative to the repository root |
+| `config` | *(found)* | Path of the [configuration file](#configuration-file-gomutatoryaml), relative to `working-directory`. If omitted, `gomutator` looks for `.gomutator.yaml` from `working-directory` up, as usual |
 | `format` | `github` | `github`, `text`, `json`, or `agent` |
 | `min-score` | *(none)* | Fail with exit code `2` if the score is below this value |
 | `fail-on-survived` | `false` | Fail with exit code `2` if a mutant survives or has no coverage |
@@ -139,6 +142,8 @@ Set up Go before the action. Without `min-score` or `fail-on-survived`, survivin
 | `args` | *(none)* | Extra [flags](#cli-options), appended last and split at spaces and newlines; quotes are not interpreted |
 | `version` | see description | Version for `go install`, or `local` to build from the source of the action. If omitted, the `v*` tag after `uses: ethiner/gomutator@`, or else `latest` (also when pinned to a commit SHA, so set it then) |
 | `cache` | `true` | Keep `.gomutator/` in `working-directory` between runs with `actions/cache`. It is saved also when a gate fails, but not when the run is canceled. The action sets `GOMUTATOR_CACHE_DIR` itself, so a value set in the workflow has no effect |
+
+The inputs are passed as flags, so those that are set override the configuration file. `format` always does, because it has a default. `fail-on-survived: false` and omitted inputs leave the setting to the file. Its `cache-dir` has no effect, because the action sets `GOMUTATOR_CACHE_DIR`.
 
 A shallow checkout is deepened with `git fetch`. In a private repository with `persist-credentials: false`, that fetch cannot authenticate, so check out with `fetch-depth: 0`.
 
@@ -160,7 +165,7 @@ The operands of an operator stay what they are: replacing the first `&&` of `a &
 
 ## CLI Options
 
-Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`). A mistyped flag is an error that suggests the closest one. A later `--no-<flag>` turns off `--include-test-changes`, `--fail-on-survived`, `--survivors-only`, `--isolate-tests`, `--dry-run`, or `--cross-package` again.
+Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`). A mistyped flag is an error that suggests the closest one. A later `--no-<flag>` turns off `--include-test-changes`, `--fail-on-survived`, `--survivors-only`, `--isolate-tests`, `--dry-run`, or `--cross-package` again. In the same way, `--cache`, `--infection`, and `--progress` turn off `--no-cache`, `--no-infection`, and `--no-progress`. This is also how to turn off what the [configuration file](#configuration-file-gomutatoryaml) turns on.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -182,12 +187,47 @@ Flags apply to `gomutator run [flags] [packages...]` (default packages: `./...`)
 | `--timeout <duration>` | auto | Per-launch test timeout (e.g. `30s`, `2m`). Default: `3 × max(coverage_time, switch_time) + 5s` per test, or `3 × T + 5s` for full-package runs. A process with several tests gets `3 × sum + 5s`, but at most `--timeout` per test. Loops that seem [endless](#how-it-works) are stopped earlier (`hit limit`); they get at least 1/16 of the timeout, and then at least 2s in a second launch |
 | `--time-budget <duration>` | `0` (no limit) | How long the whole run may take (e.g. `30s`, `5m`), builds included. Mutants not evaluated by then are `Pending`. See [Limiting the Time](#limiting-the-time---time-budget----mutants-per-line) |
 | `--mutants-per-line <n>` | `0` (no limit) | Evaluate at most `<n>` mutants for each line, the most productive ones first. The others are `Pending`. No effect with `--only` |
-| `--cache-dir <dir>` | shared by the worktrees | Directory of the cached results, relative to the current directory. Overrides the environment variable `GOMUTATOR_CACHE_DIR`. The default is `.git/gomutator` of the main worktree, or `.gomutator` in CI and outside of Git. See [Cache Directory](#cache-directory--worktrees) |
+| `--cache-dir <dir>` | shared by the worktrees | Directory of the cached results, relative to the current directory. Overrides the environment variable `GOMUTATOR_CACHE_DIR`, which overrides `cache-dir` in the configuration file. The default is `.git/gomutator` of the main worktree, or `.gomutator` in CI and outside of Git. See [Cache Directory](#cache-directory--worktrees) |
 | `--no-cache` | `false` | Ignore cached results and re-evaluate everything (still saves new results, but only at the end of the run) |
 | `--no-infection` | `false` | Disable infection filtering and run every covering test. Also never stops a loop before the time limit |
 | `--isolate-tests` | `false` | Run each test of a mutant in a process of its own. By default, several tests run in one process first, which is faster. See [Parallelism, Isolation & Caveats](#parallelism-isolation--caveats) |
 | `--dry-run` | `false` | List target mutants (`Pending`) and counts without building, testing, or touching the cache. Those that `--mutants-per-line` leaves out are marked (not with `--format github`) |
 | `--no-progress` | `false` | Suppress progress output on stderr |
+| `--config <path>` | *(found)* | Read this [configuration file](#configuration-file-gomutatoryaml), relative to the current directory, instead of looking for one. An error if it cannot be read |
+| `--no-config` | `false` | Do not look for a configuration file. An error with `--config` |
+
+## Configuration File (`.gomutator.yaml`)
+
+`.gomutator.yaml` (or `.gomutator.yml`) has the settings that a project always needs, so that everyone and CI use the same ones. Put it in the root of the module or of the workspace:
+
+```yaml
+# Package patterns for when the command line has none
+packages:
+  - ./cmd/...
+  - ./internal/...
+
+exclude-files:
+  - "*_gen.go" # a value that starts with * needs quotes
+  - internal/legacy/
+skip-calls: [default, example.com/metrics.Inc]
+cross-package: uncovered
+timeout: 30s
+min-score: 80
+fail-on-survived: true
+```
+
+- **Keys** are the names of the [flags](#cli-options) without the dashes, and `packages`. `version: 1` is optional; no other version exists.
+- **Keys that are not allowed:** `since`, `include-test-changes`, `only`, `output`, and `dry-run` are for a single run, and `--config` and `--no-config` choose the file. They are errors in the file.
+- **Values:** The type has to be the one of the flag. Flags that take a comma-separated list take a YAML list of strings, numbers are numbers, durations such as `30s` are strings, and flags without a value are `true` or `false` (not `yes` or `on`). `cross-package` is `all` or `uncovered`.
+- **Mistakes are errors** (exit code `1`) that name the line, also for keys that the command line overrides: unknown keys (with a suggestion), duplicate keys, empty values and lists, and values of another type. Anchors, aliases, and several documents in a file are not supported. An empty file is valid.
+- **Which file:** The closest one is used, from the current directory up to the directory of `go.work`, or, if no workspace is active, up to the root of the module. Files further up, such as one in the home directory, are never read, nor is any outside of a module or workspace. Only this one is read; several files are never combined. A line on `stderr` names the file: `config: /path/to/.gomutator.yaml`. If a directory has both `.gomutator.yaml` and `.gomutator.yml`, that is an error.
+- **Paths:** Patterns with a `/` in `exclude-files`, patterns in `packages` that start with `./` or `../`, and a relative `cache-dir` are relative to the directory of the file, wherever `gomutator` runs. This is so with `--config` too. Because `exclude-files` does not allow `..`, a file in a subdirectory such as `ci/` cannot exclude paths outside of it, only file names.
+- **Order:** The command line comes first, then environment variables (`GOMUTATOR_CACHE_DIR`), then the file, then the defaults.
+  - A flag replaces the key with its name. Lists are not combined: with `skip-calls: [log]` in the file, `--skip-calls none` skips nothing. To extend a list, repeat its items.
+  - `--cache`, `--infection`, and `--progress` turn off `no-cache: true`, `no-infection: true`, and `no-progress: true`. `--no-cross-package`, `--no-fail-on-survived`, and so on turn off the other ones.
+  - `--no-config` ignores the file altogether.
+- **Settings for one format:** `gap-kind`, `max-gaps`, and `survivors-only` only have an effect in runs with the `--format` that they are for, and not with `--dry-run`. So `max-gaps: 20` applies whenever you use `--format agent`, and is no error otherwise. With `format: github`, `--dry-run` uses `text`.
+- **Cache:** The results do not depend on where a setting comes from, and the file is not part of the cache key. Editing it does not invalidate anything. `gomutator cache` reads the file too, for its `cache-dir`.
 
 ## Exit Codes
 
@@ -417,7 +457,7 @@ Switching modes re-verifies affected cached entries. Downstream test packages th
   | `GOMUTATOR_CACHE_TTL` | `30d` | `7d`, `12h`. Uses are recorded only every 3 days, so a shorter limit can also remove results that are in use |
   | `GOMUTATOR_CACHE_MAX` | `1GiB` | `500MB` (powers of 1000), `2GiB` or `2G` (powers of 1024), `1073741824` |
 
-- **Managing the cache:** These commands use the same [directory](#cache-directory--worktrees) as `gomutator run`, so they take `--cache-dir` and `GOMUTATOR_CACHE_DIR` too. By default, they are about the results of all worktrees. None of them creates the directory.
+- **Managing the cache:** These commands use the same [directory](#cache-directory--worktrees) as `gomutator run`, so they take `--cache-dir`, `GOMUTATOR_CACHE_DIR`, and the [configuration file](#configuration-file-gomutatoryaml) (also `--config` and `--no-config`) too. By default, they are about the results of all worktrees. None of them creates the directory.
 
   | Command | Description |
   |---|---|
@@ -451,14 +491,15 @@ The results are kept in the first of these that applies:
 |---|---|---|
 | 1 | `--cache-dir <dir>` | The flag is given |
 | 2 | `GOMUTATOR_CACHE_DIR` | The environment variable is set |
-| 3 | `.gomutator/` in the current directory | In a CI job: `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE`, or `TF_BUILD` is set. `CI` alone does not count, because tools and sandboxes on a developer's machine often set it |
-| 4 | `<git-common-dir>/gomutator/` | In a Git repository. This is usually `.git/gomutator/` of the main worktree (see `git rev-parse --git-common-dir`). `gomutator` finds it without running `git` |
-| 5 | `.gomutator/` in the current directory | Otherwise |
+| 3 | `cache-dir` of the [configuration file](#configuration-file-gomutatoryaml) | The file has this key |
+| 4 | `.gomutator/` in the current directory | In a CI job: `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE`, or `TF_BUILD` is set. `CI` alone does not count, because tools and sandboxes on a developer's machine often set it |
+| 5 | `<git-common-dir>/gomutator/` | In a Git repository. This is usually `.git/gomutator/` of the main worktree (see `git rev-parse --git-common-dir`). `gomutator` finds it without running `git` |
+| 6 | `.gomutator/` in the current directory | Otherwise |
 
-- **Sharing between worktrees:** With the default (4), a run in one worktree uses the results of all others. A package with the same code, tests, and dependencies as in any of them is reused as a whole, without building or testing. After a change, the results of the functions and tests that are still the same are reused, whichever branch they are from. The results are saved side by side, so switching between branches or worktrees loses nothing, and different modules in a repository can share the directory too.
+- **Sharing between worktrees:** With the default (5), a run in one worktree uses the results of all others. A package with the same code, tests, and dependencies as in any of them is reused as a whole, without building or testing. After a change, the results of the functions and tests that are still the same are reused, whichever branch they are from. The results are saved side by side, so switching between branches or worktrees loses nothing, and different modules in a repository can share the directory too.
 - **Runs at the same time:** Any number of runs can use the same directory. They do not wait for each other or overwrite each other's results. A run prints a warning when it starts if another one is using the directory, because the load of both can slow the tests down and make more of them run again.
 - **Read-only repositories:** Some sandboxes and containers only allow changes to the worktree and not to `.git` of the main one. If a run cannot write to `<git-common-dir>/gomutator/`, it prints one line about it, saves its results to `.gomutator/` in the current directory, and still reads those in the shared directory (the seed). `gomutator cache prune` and `clean` then change only `.gomutator/`. To find out whether they can write, the commands create an empty file and remove it at once.
-- **Choosing a directory (1 and 2):** It is created if needed. If it cannot be written to, the run stops with exit code `1` before any test. Use a directory that holds nothing else, because `gomutator` puts a `.gitignore` in it that ignores everything.
+- **Choosing a directory (1 to 3):** It is created if needed. If it cannot be written to, the run stops with exit code `1` before any test. Use a directory that holds nothing else, because `gomutator` puts a `.gitignore` in it that ignores everything.
 - **Upgrading:** Earlier versions used `.gomutator/` in the current directory also in a Git repository. It is not used any more there and can be deleted.
 
 ### Parallelism, Isolation & Caveats
@@ -530,7 +571,7 @@ Commit changes before benchmarking (both revisions are built from Git commits). 
 | Path | Responsibility |
 |---|---|
 | `action.yml` | GitHub Action |
-| `cmd/gomutator` | CLI argument parsing, progress display, exit handling, and `init-skill` |
+| `cmd/gomutator` | CLI argument parsing, configuration file, progress display, exit handling, and `init-skill` |
 | `internal/mutators` | Pure AST/type-checked mutation generators (`ROR`, `AOR`, `LOR`, `NOT`, `COND`, `STMT`, `ZERO`) and `--skip-calls` matching |
 | `internal/instrument` | Mutant-switching source rewriting, `-overlay` generation, inline directives, and static equivalence detection |
 | `internal/identity` | Position-independent `MutantKey` and per-function AST `ScopeHash` |

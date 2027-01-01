@@ -83,6 +83,53 @@ func TestFileExcluder(t *testing.T) {
 	}
 }
 
+// TestExcludeBelow checks patterns with a base directory of their own.
+func TestExcludeBelow(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "sub")
+	file := func(name string) string { return filepath.Join(root, filepath.FromSlash(name)) }
+	for _, c := range []struct {
+		pattern string
+		want    []string
+	}{
+		{"gen/", []string{"gen/a.go"}},
+		{"sub/gen/*.go", []string{"sub/gen/a.go"}},
+		{"./a.go", []string{"a.go"}},
+		{"**/a.go", []string{"a.go", "gen/a.go", "sub/gen/a.go"}},
+		{"a.go", []string{"../a.go", "a.go", "gen/a.go", "sub/gen/a.go"}}, // just a file name
+	} {
+		// The patterns before and after it are relative to dir, and match nothing.
+		ex, err := newFileExcluder(dir, []string{"x/y.go", ExcludeBelow(root, c.pattern), "sub/"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, name := range []string{"../a.go", "a.go", "gen/a.go", "sub/gen/a.go", "sub/b.go"} {
+			if ex.match(file(name)) {
+				got = append(got, name)
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: matching files = %v, want %v", c.pattern, got, c.want)
+		}
+		if u := ex.unused(); len(u) != 2 || !strings.Contains(u[0], "x/y.go matches no file") || !strings.Contains(u[1], "relative to the current directory") {
+			t.Errorf("%s: notices = %q", c.pattern, u)
+		}
+	}
+	ex, err := newFileExcluder(dir, []string{ExcludeBelow(root, "nope/")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ex.unused(); len(got) != 1 || !strings.HasPrefix(got[0], "--exclude-files pattern nope/ matches no file") || !strings.Contains(got[0], "relative to "+root+",") {
+		t.Errorf("notices = %q", got)
+	}
+	for _, bad := range []string{ExcludeBelow(root, "../x.go"), ExcludeBelow(root, ""), ExcludeBelow(root, "a\x00b"), ExcludeBelow("rel", "a/b.go")} {
+		if _, err := newFileExcluder(dir, []string{bad}); err == nil {
+			t.Errorf("got no error for %q", bad)
+		}
+	}
+}
+
 // excludeModule is a module for testing file exclusion (two files in ex, one in sub).
 var excludeModule = map[string]string{
 	"go.mod":        "module example.com/ex\n\ngo 1.22\n",

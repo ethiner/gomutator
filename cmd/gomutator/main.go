@@ -64,7 +64,7 @@ func run(args []string, stdout, stderr io.Writer, runMutation mutationRunner) in
 
 // runCmd is the run subcommand. Packages are resolved relative to the current directory.
 func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner) int {
-	opts, err := parseRunArgs(args)
+	opts, given, err := parseRunFlags(args)
 	if errors.Is(err, errHelp) {
 		runUsage(stdout)
 		return exitOK
@@ -85,6 +85,17 @@ func runCmd(args []string, stdout, stderr io.Writer, runMutation mutationRunner)
 	ctx, stop := signal.NotifyContext(context.Background(), sigs...)
 	defer stop()
 	dir, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	config, err := loadConfig(ctx, dir, opts.config, stderr)
+	if err == nil && config != nil {
+		err = config.merge(&opts, given)
+	}
+	if err == nil {
+		err = opts.finish()
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitError
@@ -188,7 +199,7 @@ func resolveCacheDir(dir string, opts runOptions) (cacheLocation, error) {
 	if opts.dryRun {
 		writable = nil
 	}
-	l, err := locateCache(dir, opts.cacheDir, writable)
+	l, err := locateCache(dir, opts.cacheDir, opts.cacheConf, writable)
 	if err != nil || l.chosen == "" || writable == nil {
 		return l, err
 	}

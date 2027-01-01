@@ -55,6 +55,7 @@ Runs mutation testing on the packages (default: ./...).
 `)
 	writeText(w, 0, "Values can be written as --flag value or --flag=value. "+negationHelp(runFlags))
 	writeFlags(w, runFlags, false)
+	writeConfigHelp(w)
 	fmt.Fprint(w, `
 Source directives that ignore mutants (ignored mutants are not evaluated; they are reported as Ignored with the reason
 and do not count toward the score):

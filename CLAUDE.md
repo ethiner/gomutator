@@ -16,7 +16,7 @@ A diff-driven mutation testing tool for Go. Before you start working, read "How 
 ## Rules
 
 - Write comments, documents, CLI messages, commit messages, and PRs in English.
-- Depend only on the standard library and golang.org/x/tools. If you add anything else, give the reason in the commit message and the PR.
+- Depend only on the standard library, golang.org/x/tools, and go.yaml.in/yaml/v3 (for the configuration file). If you add anything else, give the reason in the commit message and the PR.
 - Never modify the source files of the target project. Pass changes through an overlay.
 - The development machine runs Windows. Do not assume Unix for paths, `.exe`, or terminating processes.
 - Check the license before reusing code from another tool (mutest has no license file).

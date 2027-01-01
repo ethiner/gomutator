@@ -8,8 +8,10 @@ description: Diff-driven mutation testing for Go, with cached results and annota
 
 inputs:
   packages:
-    description: Go package patterns, separated by spaces or newlines.
-    default: ./...
+    description: >-
+      Go package patterns, separated by spaces or newlines. If empty, those of the configuration
+      file, or else ./...
+    default: ''
   since:
     description: >-
       Git ref for --since. If empty, pull request events use the base commit of the pull request,
@@ -23,17 +25,26 @@ inputs:
   working-directory:
     description: Directory of the Go module, relative to the repository root.
     default: .
+  config:
+    description: >-
+      Path of the configuration file, relative to the working directory. If empty, the closest
+      .gomutator.yaml from the working directory up to the root of the module or workspace, if there
+      is one. The other inputs override it where they are not empty. Needs a version of gomutator
+      with --config.
+    default: ''
   format:
-    description: Output format (github, text, json, or agent).
+    description: Output format (github, text, json, or agent). It overrides the configuration file.
     default: github
   min-score:
     description: Fail with exit code 2 if the mutation score (0 to 100) is below this value.
     default: ''
   fail-on-survived:
-    description: '"true" fails with exit code 2 if a mutant survives or has no coverage.'
+    description: >-
+      "true" fails with exit code 2 if a mutant survives or has no coverage. "false" leaves it to the
+      configuration file.
     default: 'false'
   cross-package:
-    description: 'Also use the tests of other packages: "uncovered" or "all". Empty is off.'
+    description: 'Also use the tests of other packages: "uncovered" or "all". Empty is off, or what the configuration file says.'
     default: ''
   mutators:
     description: Comma-separated mutators (ROR,AOR,LOR,NOT,COND,STMT,ZERO). Empty is all.
@@ -143,14 +154,16 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         WORKDIR: ${{ inputs.working-directory }}
-        PACKAGES: ${{ inputs.packages }}
+        # Runs with other packages keep their results apart.
+        PACKAGES: ${{ inputs.packages || './...' }}
+        CONFIG: ${{ inputs.config }}
         BRANCH: ${{ github.head_ref || github.ref_name }}
         BASE_BRANCH: ${{ github.base_ref || github.event.repository.default_branch }}
         SHA: ${{ github.sha }}
       run: |
         # Cache keys cannot contain commas.
         clean() { printf '%s' "$1" | tr -c 'A-Za-z0-9._/-' '_'; }
-        scope=$(printf '%s\n%s' "$WORKDIR" "$PACKAGES" | git hash-object --stdin)
+        scope=$(printf '%s\n%s' "$WORKDIR" "$PACKAGES${CONFIG:+ $CONFIG}" | git hash-object --stdin)
         prefix="gomutator-$RUNNER_OS-$RUNNER_ARCH-$(go env GOVERSION | tr ' ,' '__')-${scope:0:12}"
         branch="$prefix-$(clean "$BRANCH")"
         {
@@ -183,6 +196,7 @@ runs:
         SINCE: ${{ steps.since.outputs.ref }}
         INCLUDE_TEST_CHANGES: ${{ inputs.include-test-changes }}
         PACKAGES: ${{ inputs.packages }}
+        CONFIG: ${{ inputs.config }}
         FORMAT: ${{ inputs.format }}
         MIN_SCORE: ${{ inputs.min-score }}
         FAIL_ON_SURVIVED: ${{ inputs.fail-on-survived }}
@@ -199,6 +213,8 @@ runs:
         GOMUTATOR_CACHE_DIR: .gomutator
       run: |
         cmd=("$BIN" run "--format=$FORMAT")
+        # Without it, gomutator looks for the file itself.
+        if [ -n "$CONFIG" ]; then cmd+=("--config=$CONFIG"); fi
         if [ -n "$SINCE" ]; then cmd+=("--since=$SINCE"); fi
         case $INCLUDE_TEST_CHANGES in
           true) if [ -n "$SINCE" ]; then cmd+=(--include-test-changes); fi ;;

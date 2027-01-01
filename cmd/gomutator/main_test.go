@@ -32,6 +32,15 @@ func noRun(t *testing.T) mutationRunner {
 	}
 }
 
+// parseRunArgs does what runCmd does with the arguments if there is no configuration file.
+func parseRunArgs(args []string) (runOptions, error) {
+	o, _, err := parseRunFlags(args)
+	if err == nil {
+		err = o.finish()
+	}
+	return o, err
+}
+
 // The tests must not use the cache of the user, and what they find must not depend on where they run: in a CI
 // job, in a Git hook, or with a temporary directory that is in a repository.
 func TestMain(m *testing.M) {

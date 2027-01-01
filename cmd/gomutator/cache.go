@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -32,8 +33,6 @@ None of them creates the cache directory. To find out whether a run could write 
 repository, they create an empty file in it and remove it at once (if it does not exist, an empty directory in
 .git). If a run could not, they are about .gomutator in the current directory, like the run. The shared directory is
 then only read: info prints it as the seed directory, and prune and clean do not change it.
-
-Flags:
 `)
 	writeFlags(w, cacheFlags, false)
 	fmt.Fprint(w, "\nEnvironment variables (gomutator run uses the default instead of an invalid value; prune stops):\n")
@@ -50,19 +49,24 @@ const cacheDirExample = "../gomutator-cache"
 type cacheOptions struct {
 	name     string // of the subcommand of cache
 	cacheDir string // --cache-dir as written; empty if omitted
+	config   configFlags
 }
 
 // cacheFlags are the flags of the cache subcommand.
-var cacheFlags = []flagDef[cacheOptions]{{
-	name: "cache-dir", example: cacheDirExample,
-	set: func(o *cacheOptions, value string) error {
-		o.cacheDir = value
-		return nil
+var cacheFlags = []flagDef[cacheOptions]{
+	{
+		name: "cache-dir", example: cacheDirExample,
+		set: func(o *cacheOptions, value string) error {
+			o.cacheDir = value
+			return nil
+		},
+		section: "Flags", arg: "<dir>",
+		summary: "the cache directory",
+		details: `The default is that of gomutator run: the environment variable ` + cache.EnvDir + ` if it is set, or else the first that applies of those in gomutator help run, such as cache-dir in the configuration file`,
 	},
-	arg:     "<dir>",
-	summary: "the cache directory",
-	details: `The default is that of gomutator run: the environment variable ` + cache.EnvDir + ` if it is set, or else the first that applies of those in gomutator help run`,
-}}
+	configPathFlag(func(o *cacheOptions) *configFlags { return &o.config }),
+	noConfigFlag(func(o *cacheOptions) *configFlags { return &o.config }),
+}
 
 // parseCacheArgs parses the arguments of cache. The flag can be before or after the name of the subcommand. The
 // error is errHelp if they ask for the help.
@@ -112,12 +116,9 @@ func cacheCmd(args []string, stdout, stderr io.Writer) int {
 		cacheUsage(stderr)
 		return exitError
 	}
-	wd, err := os.Getwd()
+	loc, err := opts.locate(stderr)
 	if err == nil {
-		var loc cacheLocation
-		if loc, err = locateCache(wd, opts.cacheDir, cache.CheckWritable); err == nil {
-			err = do(stdout, loc)
-		}
+		err = do(stdout, loc)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "gomutator: %v\n", err)
@@ -126,11 +127,36 @@ func cacheCmd(args []string, stdout, stderr io.Writer) int {
 	return exitOK
 }
 
+// locate returns the directory that a run in the current directory uses.
+func (o cacheOptions) locate(stderr io.Writer) (cacheLocation, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return cacheLocation{}, err
+	}
+	c, err := loadConfig(context.Background(), wd, o.config, stderr)
+	if err != nil {
+		return cacheLocation{}, err
+	}
+	var run runOptions
+	if c != nil {
+		if err := c.merge(&run, nil); err != nil {
+			return cacheLocation{}, err
+		}
+	}
+	return locateCache(wd, o.cacheDir, run.cacheConf, cache.CheckWritable)
+}
+
+// cacheSetting is the cache directory in the configuration file. It is empty if there is none.
+type cacheSetting struct {
+	path   string // absolute
+	source string // the key and the file
+}
+
 // cacheLocation is the directory for the previous results.
 type cacheLocation struct {
 	path string // absolute
-	// source says why it is this one. chosen is the value of the flag or the environment variable source with
-	// which the user chose it, and empty for a default.
+	// source says why it is this one. chosen is the value of the flag, the environment variable, or the key of the
+	// configuration file source with which the user chose it, and empty for a default.
 	source, chosen string
 	// shared is the directory for all worktrees, but only if path is another one because it cannot be written to.
 	// unwritable says why not.
@@ -175,17 +201,21 @@ var ciVars = []string{"GITHUB_ACTIONS", "GITLAB_CI", "CIRCLECI", "BUILDKITE", "T
 //
 //  1. flag, the value of --cache-dir
 //  2. the environment variable cache.EnvDir
-//  3. in a CI job (ciVars), .gomutator in dir: there is only one worktree, and caches are kept by path
-//  4. in a Git repository, gomutator in the directory that all worktrees share (gitCommonDir)
-//  5. .gomutator in dir
+//  3. conf, that of the configuration file
+//  4. in a CI job (ciVars), .gomutator in dir: there is only one worktree, and caches are kept by path
+//  5. in a Git repository, gomutator in the directory that all worktrees share (gitCommonDir)
+//  6. .gomutator in dir
 //
 // It calls writable for the shared directory, which returns an error if files cannot be created in it. Then the
-// fifth is used instead, and the shared one is only read. This can happen in a sandbox or a container that only
+// sixth is used instead, and the shared one is only read. This can happen in a sandbox or a container that only
 // allows changes to the worktree. If writable is nil, it is not checked. It does not look at any other directory.
-func locateCache(dir, flag string, writable func(dir string) error) (cacheLocation, error) {
+func locateCache(dir, flag string, conf cacheSetting, writable func(dir string) error) (cacheLocation, error) {
 	l := cacheLocation{source: "--cache-dir", chosen: flag}
 	if l.chosen == "" {
 		l.source, l.chosen = cache.EnvDir, os.Getenv(cache.EnvDir)
+	}
+	if l.chosen == "" {
+		l.source, l.chosen = conf.source, conf.path
 	}
 	if l.chosen == "" {
 		return defaultCache(dir, writable), nil

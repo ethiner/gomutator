@@ -25,8 +25,18 @@ const (
 	flagOff = "false"
 )
 
+// numberKind says whether the value of a valueFlag is a number.
+type numberKind int
+
+const (
+	noNumber numberKind = iota
+	integer
+	decimal // with or without decimal places
+)
+
 // flagDef describes a flag of a subcommand whose options are a T. A table of them is the only place that knows
-// the flags: the parser (parseFlags), the suggestions for unknown flags, and the help (writeFlags) use it.
+// the flags: the parser (parseFlags), the suggestions for unknown flags, the help (writeFlags), and the
+// configuration file (parseConfig) use it.
 type flagDef[T any] struct {
 	name string // without dashes
 	kind flagKind
@@ -38,6 +48,13 @@ type flagDef[T any] struct {
 	example string   // valueFlag and listFlag: a value for the error message if there is none
 	dash    bool     // valueFlag and listFlag: set gets values that start with - too, and says what is allowed
 	modes   []string // modeFlag: the accepted values
+	oneWay  bool     // boolFlag: there is no negation
+
+	number numberKind // valueFlag: which type the value has in the configuration file (noNumber: a string)
+	perRun bool       // what the flag selects is for one run, so it cannot be in the configuration file
+	// fromConfig stores the value from the configuration file c instead of set, if it means something else there. A
+	// listFlag can have several items.
+	fromConfig func(o *T, c *configFile, items []string) error
 
 	section string // heading in the help; empty means that of the flag before it
 	arg     string // value in the help, such as <dir>
@@ -52,11 +69,14 @@ var errHelp = errors.New("help requested")
 // takesValue reports whether f needs a value.
 func (f *flagDef[T]) takesValue() bool { return f.kind == valueFlag || f.kind == listFlag }
 
-// negation returns the name of the flag that turns f off again, or an empty string if there is none: flags
-// with a value do not have one, and neither do those that turn something off themselves, such as --no-cache.
+// negation returns the name of the flag that turns f off again, such as no-dry-run for dry-run and cache for
+// no-cache. It is an empty string if there is none, as for flags with a value.
 func (f *flagDef[T]) negation() string {
-	if f.takesValue() || strings.HasPrefix(f.name, "no-") {
+	if f.takesValue() || f.oneWay {
 		return ""
+	}
+	if name, ok := strings.CutPrefix(f.name, "no-"); ok {
+		return name
 	}
 	return "no-" + f.name
 }
@@ -141,9 +161,7 @@ func findFlag[T any](flags []flagDef[T], name string) (f *flagDef[T], negated bo
 	return nil, false
 }
 
-// unknownFlag returns the error for the argument a, whose name is not in flags. It suggests the name with the
-// smallest edit distance, if that is at most 2 and less than the length of name (or else any flag would match a
-// very short one).
+// unknownFlag returns the error for the argument a, whose name is not in flags. It suggests the closest name.
 func unknownFlag[T any](flags []flagDef[T], a, name string) error {
 	names := []string{"help"}
 	for i := range flags {
@@ -152,16 +170,23 @@ func unknownFlag[T any](flags []flagDef[T], a, name string) error {
 			names = append(names, n)
 		}
 	}
+	best := closest(name, names)
+	if best == "" {
+		return fmt.Errorf("unknown flag: %s", a)
+	}
+	return fmt.Errorf("unknown flag: %s (did you mean --%s?)", a, best)
+}
+
+// closest returns the one of names with the smallest edit distance to name, if that is at most 2 and less than the
+// length of name (or else any name would match a very short one). It returns an empty string if there is none.
+func closest(name string, names []string) string {
 	best, limit := "", min(2, utf8.RuneCountInString(name)-1)
 	for _, n := range names {
 		if d := editDistance(name, n); d <= limit {
 			best, limit = n, d-1
 		}
 	}
-	if best == "" {
-		return fmt.Errorf("unknown flag: %s", a)
-	}
-	return fmt.Errorf("unknown flag: %s (did you mean --%s?)", a, best)
+	return best
 }
 
 // editDistance returns the Levenshtein distance of a and b: how many characters have to be inserted, deleted, or

@@ -42,8 +42,26 @@ A run over a whole module can take many minutes. Prefer `--since` or a few packa
 | `--mutants-per-line <n>` | Evaluate at most `<n>` mutants for each line, for a quick look at a lot of code |
 | `--mutators <list>` | Only some of `ROR` (comparisons), `AOR` (arithmetic), `LOR` (`&&` and `\|\|`), `NOT` (deleted `!`), `COND` (conditions), `STMT` (deleted statements), `ZERO` (zero return values) |
 | `--exclude-files <globs>` | Leave files out, for example `'*_gen.go,internal/legacy/'` |
+| `--config <path>`, `--no-config` | Use this configuration file, or none at all (see below) |
 
 `gomutator help run` describes all flags.
+
+## Configuration file
+
+If the run prints `config: <path>` on stderr, the project has defaults for the flags in `.gomutator.yaml` (or `.gomutator.yml`). It is looked for from the current directory up to the root of the module, or up to the directory of `go.work`.
+
+```yaml
+packages: [./cmd/..., ./internal/...] # if the command names none
+exclude-files: ["*_gen.go", internal/legacy/]
+skip-calls: [default, example.com/metrics.Inc]
+timeout: 30s
+min-score: 80
+```
+
+- The keys are the names of the flags without the dashes, and `packages`. Lists are YAML lists, durations are strings, and switches are `true` or `false`. Values that start with `*` need quotes. An unknown key or a wrong type is an error that names the line.
+- A flag on the command line replaces the key with its name, also if it is a list. To turn off what the file turns on, use `--cache`, `--infection`, or `--progress` for the `no-` keys, and the name with `no-` in front for the others, such as `--no-cross-package` or `--no-fail-on-survived`.
+- Paths in the file are relative to its directory and cannot contain `..` in `exclude-files`, so keep the file in the root of the module.
+- `since`, `include-test-changes`, `only`, `output`, and `dry-run` are for one run, so they cannot be in the file.
 
 ## Read the results
 
@@ -97,7 +115,7 @@ metrics.Inc("clamp")
 - **Cache:** results are kept and reused while the code and the tests stay the same. After an interruption, run the same command again to continue. `--no-cache` starts over.
 - **`warning: the time budget of ... was reached`:** the verdicts so far are saved. Run the same command again to evaluate the other mutants. If the warning says that the run did not get as far as running a mutant, use a longer budget.
 - **`warning: ... the tests changed since ... may have become weaker`:** with `--include-test-changes`, a changed test detected these mutants in an earlier run, but no test does now. Check whether the change dropped an assertion or an input that matters.
-- **Cache directory:** all worktrees of a repository share `<git-common-dir>/gomutator/` (usually `.git/gomutator/` of the main one) without any setup, so a new worktree starts with the results of the others. Outside of Git, and in CI jobs (`GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE`, or `TF_BUILD` is set; `CI` alone does not count), it is `.gomutator/` in the current directory. `--cache-dir <dir>`, or else the environment variable `GOMUTATOR_CACHE_DIR`, chooses another one.
+- **Cache directory:** all worktrees of a repository share `<git-common-dir>/gomutator/` (usually `.git/gomutator/` of the main one) without any setup, so a new worktree starts with the results of the others. Outside of Git, and in CI jobs (`GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE`, or `TF_BUILD` is set; `CI` alone does not count), it is `.gomutator/` in the current directory. `--cache-dir <dir>`, or else the environment variable `GOMUTATOR_CACHE_DIR`, or else `cache-dir` in the configuration file, chooses another one.
 - **`notice: cannot write to the shared cache`:** nothing to fix. In a sandbox where `.git` is read-only, results are saved to `.gomutator/` in the current directory, and the shared ones are still read.
 - **`warning: another gomutator run is using the same cache directory`:** the results are safe, but both runs are slower and more tests have to run again. Wait for the other run if you can.
 - **Managing the cache:** `gomutator cache info` shows what it holds (`cache dir` only its path), `gomutator cache prune` removes old results now, and `gomutator cache clean` removes all of them, also those of the other worktrees. Old results are also removed automatically: those not used for `GOMUTATOR_CACHE_TTL` (default `30d`), and beyond a total size of `GOMUTATOR_CACHE_MAX` (default `1GiB`).

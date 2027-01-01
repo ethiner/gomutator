@@ -21,7 +21,9 @@ var formats = []string{"text", "json", "github", "agent"}
 // runOptions holds the arguments of the run subcommand.
 type runOptions struct {
 	patterns  []string
-	cacheDir  string // --cache-dir as written; empty if omitted
+	config    configFlags
+	cacheDir  string       // --cache-dir as written; empty if omitted
+	cacheConf cacheSetting // cache-dir of the configuration file
 	noCache   bool
 	cross     bool // --cross-package
 	uncovered bool // --cross-package=uncovered (fast mode)
@@ -51,29 +53,46 @@ type runOptions struct {
 	skipCallArgs, skipCalls []string
 }
 
-// parseRunArgs parses the arguments of run. The error is errHelp if they ask for the help.
-func parseRunArgs(args []string) (runOptions, error) {
-	o := runOptions{format: "text"}
-	err := parseFlags(runFlags, args, &o, func(pattern string) error {
+// defaultRunOptions returns the options of a run without flags and configuration file.
+func defaultRunOptions() runOptions { return runOptions{format: "text"} }
+
+// parseRunFlags parses the arguments of run. given has the names of the flags in them, which the configuration file
+// does not change (configFile.merge). Afterwards, finish has to be called. The error is errHelp if they ask for the
+// help.
+func parseRunFlags(args []string) (o runOptions, given map[string]bool, err error) {
+	o, given = defaultRunOptions(), map[string]bool{}
+	flags := slices.Clone(runFlags)
+	for i := range flags {
+		name, set := flags[i].name, flags[i].set
+		flags[i].set = func(o *runOptions, value string) error {
+			given[name] = true
+			return set(o, value)
+		}
+	}
+	err = parseFlags(flags, args, &o, func(pattern string) error {
 		o.patterns = append(o.patterns, pattern)
 		return nil
 	})
-	if err == nil {
-		err = o.finish()
-	}
-	return o, err
+	return o, given, err
 }
 
-// finish does what is only possible when all flags are known: it expands skipCallArgs, and checks the flags
-// that depend on each other.
-func (o *runOptions) finish() error {
+// expandSkipCalls sets skipCalls.
+func (o *runOptions) expandSkipCalls() (err error) {
 	calls := o.skipCallArgs
 	if calls == nil {
 		calls = []string{mutators.SkipCallsDefault}
 	}
-	var err error
 	if o.skipCalls, err = mutators.ExpandSkipCalls(calls); err != nil {
 		return fmt.Errorf("--skip-calls: %w", err)
+	}
+	return nil
+}
+
+// finish does what is only possible when all flags and the configuration file are known: it expands skipCallArgs,
+// and checks the flags that depend on each other.
+func (o *runOptions) finish() error {
+	if err := o.expandSkipCalls(); err != nil {
+		return err
 	}
 	switch {
 	case o.testDiff && o.since == "":
@@ -123,7 +142,7 @@ func setBool[T any](field func(o *T) *bool) func(o *T, value string) error {
 // runFlags are the flags of the run subcommand, by section of the help.
 var runFlags = []flagDef[runOptions]{
 	{
-		name: "since", example: "main",
+		name: "since", example: "main", perRun: true,
 		set: func(o *runOptions, value string) error {
 			o.since = value
 			return nil
@@ -133,7 +152,7 @@ var runFlags = []flagDef[runOptions]{
 		details: `The changes are those up to the working tree, including uncommitted changes and untracked files`,
 	},
 	{
-		name: "include-test-changes", kind: boolFlag,
+		name: "include-test-changes", kind: boolFlag, perRun: true,
 		set:     setBool(func(o *runOptions) *bool { return &o.testDiff }),
 		summary: "with --since, also evaluate the mutants that are covered by a test that has changed",
 		details: `This is so even if the code that they are in has not changed. It shows whether a change to the tests makes them weaker.
@@ -142,7 +161,7 @@ Mutants that a changed test does not reach any more, or whose tests are gone, ar
 It takes the coverage of the packages with changed tests in every run, so it cannot be used with --dry-run. Error without --since`,
 	},
 	{
-		name: "only", kind: listFlag, example: "0123456789abcdef0123456789abcdef",
+		name: "only", kind: listFlag, example: "0123456789abcdef0123456789abcdef", perRun: true,
 		set: func(o *runOptions, value string) error {
 			for _, k := range splitList(value) {
 				if k == "" {
@@ -185,6 +204,15 @@ Some ROR and COND mutants behave like the original in every run, such as len(s) 
 			o.excludeFiles = append(o.excludeFiles, splitList(value)...)
 			return nil
 		},
+		fromConfig: func(o *runOptions, c *configFile, items []string) error {
+			for _, item := range items {
+				if err := runner.CheckExclude(runner.ExcludeBelow(c.dir, item)); err != nil {
+					return err
+				}
+				o.excludeFiles = append(o.excludeFiles, c.filePattern(item))
+			}
+			return nil
+		},
 		arg:     "<pattern,…>",
 		summary: "create no mutants in matching files",
 		details: `They do not appear in the results; text and github print the number of excluded files in one line at the end. Repeatable. A pattern without / is matched against the file name (*_gen.go), and one with / against the path relative to the current directory (internal/legacy/, cmd/**/main.go). ** matches zero or more directories, and a trailing / matches everything below. A pattern that matches no file produces a warning`,
@@ -202,7 +230,7 @@ default is the default list, and none skips nothing. To also skip output to stdo
 ` + wrapList(mutators.DefaultSkipCalls, 0, 49),
 	},
 	{
-		name: "mutants-per-line", example: "2", dash: true,
+		name: "mutants-per-line", example: "2", dash: true, number: integer,
 		set: func(o *runOptions, value string) error {
 			n, err := strconv.Atoi(value)
 			if err != nil || n < 0 {
@@ -216,7 +244,7 @@ default is the default list, and none skips nothing. To also skip output to stdo
 		details: `The same ones are chosen in every run: first by mutator, in the order ROR, COND, AOR, LOR, NOT, ZERO, STMT, then by key. Those that no test can detect (equivalent) come last. The others are Pending: they are not evaluated and do not count toward the score, and their previous results are kept. Mutants ignored by a directive or --skip-calls do not count toward n. It has no effect with --only`,
 	},
 	{
-		name: "dry-run", kind: boolFlag,
+		name: "dry-run", kind: boolFlag, perRun: true,
 		set: setBool(func(o *runOptions) *bool { return &o.dryRun }),
 		key: true,
 		// Short, because it is also in the short help.
@@ -293,7 +321,7 @@ A launch of one test can become Timeout before its limit, if the mutation seems 
 A mutant that timed out last time, also by the hit limit, is redone if this run's limit is longer`,
 	},
 	{
-		name: "parallel", example: "4",
+		name: "parallel", example: "4", number: integer,
 		set: func(o *runOptions, value string) error {
 			n, err := strconv.Atoi(value)
 			if err != nil || n < 1 {
@@ -325,7 +353,7 @@ github  	GitHub Actions annotations (a warning for each undetected mutant)
 agent   	compact JSON for coding agents: the counts, and for each undetected mutant its kind of gap, a hint, the covering tests, and the function that it is in. The source of each function is there once, in functions. See also --gap-kind and --max-gaps`,
 	},
 	{
-		name: "output", example: "report.json",
+		name: "output", example: "report.json", perRun: true,
 		set: func(o *runOptions, value string) error {
 			o.output = value
 			return nil
@@ -362,7 +390,7 @@ equivalent    	no test can detect the mutant. The summary has the number of thes
 The counts of the mutants, the score, and the quality gates are the same as without the flag. Not with --dry-run`,
 	},
 	{
-		name: "max-gaps", example: "20", dash: true,
+		name: "max-gaps", example: "20", dash: true, number: integer,
 		set: func(o *runOptions, value string) error {
 			n, err := strconv.Atoi(value)
 			if err != nil || n < 1 {
@@ -383,7 +411,7 @@ The counts of the mutants, the score, and the quality gates are the same as with
 		details: `By default, if stderr is a terminal, one line is rewritten every second; otherwise (CI logs and so on, or when the CI environment variable is set or TERM=dumb), nothing is printed for the first 30 seconds, and after that one line starting with "gomutator progress: " is printed when work on a package starts and every 30 seconds`,
 	},
 	{
-		name: "min-score", example: "80",
+		name: "min-score", example: "80", number: decimal,
 		set: func(o *runOptions, value string) error {
 			v, err := strconv.ParseFloat(value, 64)
 			// ParseFloat also accepts NaN and Inf, so the range comparison rejects them.
@@ -410,11 +438,16 @@ The counts of the mutants, the score, and the quality gates are the same as with
 			o.cacheDir = value
 			return nil
 		},
+		fromConfig: func(o *runOptions, c *configFile, items []string) (err error) {
+			o.cacheConf, err = c.cacheSetting(items[0])
+			return err
+		},
 		section: "Results of earlier runs", arg: "<dir>",
 		summary: "directory where the results are kept for later runs",
 		details: `A relative path is relative to the current directory. The directory is created if needed, with a .gitignore that ignores everything in it, so use one that holds nothing else. If it cannot be written to, the run stops with exit code 1. Any number of checkouts, modules, and runs at the same time can share a directory. A run prints a warning if another one is using it, because both slow each other down.
 The default is the first of these that applies:
 - 	the environment variable ` + cache.EnvDir + `, in the same way as the flag
+- 	cache-dir in the configuration file, where a relative path is relative to the directory of that file
 - 	in a CI job, .gomutator in the current directory. That is if one of these is set, but not if only CI is, because tools on a developer's machine set it too: ` + strings.Join(ciVars, ", ") + `
 - 	in a Git repository, gomutator in the directory that its worktrees share, usually .git/gomutator of the main one. So a new worktree starts with the results of the others. If it cannot be written to, as in some sandboxes, a run prints a notice, saves to .gomutator in the current directory, and only reads the results in the shared directory
 - 	.gomutator in the current directory
@@ -426,4 +459,6 @@ See also gomutator help cache`,
 		summary: "ignore the previous results and redo everything",
 		details: `This run's results are still saved, but only at the end. Without this flag, they are saved after each package, so that running the same command again after an interruption continues where it stopped`,
 	},
+	configPathFlag(func(o *runOptions) *configFlags { return &o.config }),
+	noConfigFlag(func(o *runOptions) *configFlags { return &o.config }),
 }

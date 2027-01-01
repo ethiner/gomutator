@@ -40,7 +40,7 @@ func TestUnknownFlag(t *testing.T) {
 		{"run --mutat", "unknown flag: --mutat"}, // distance 3
 		{"run -x", "unknown flag: -x"},
 		{"run --", "unknown flag: --"},
-		{"run --no-no-cache", "unknown flag: --no-no-cache"}, // there is no negation of --no-cache
+		{"run --no-no-cache", "unknown flag: --no-no-cache"}, // the negation of --no-cache is --cache
 		{"run --no-since", "unknown flag: --no-since"},
 		{"cache info --cachedir x", "unknown flag: --cachedir (did you mean --cache-dir?)"},
 		{"init-skill --forec", "unknown flag: --forec (did you mean --force?)"},
@@ -64,6 +64,10 @@ func TestNegatedFlags(t *testing.T) {
 		{"--fail-on-survived --no-fail-on-survived", func(o runOptions) bool { return o.failSurv }, false},
 		{"--survivors-only --no-survivors-only --format json", func(o runOptions) bool { return o.survivors }, false},
 		{"--include-test-changes --no-include-test-changes", func(o runOptions) bool { return o.testDiff }, false},
+		{"--no-cache --cache", func(o runOptions) bool { return o.noCache }, false},
+		{"--cache --no-cache", func(o runOptions) bool { return o.noCache }, true},
+		{"--no-infection --infection", func(o runOptions) bool { return o.noInf }, false},
+		{"--no-progress --progress", func(o runOptions) bool { return o.noProg }, false},
 		{"--cross-package=uncovered --no-cross-package", func(o runOptions) bool { return o.cross || o.uncovered }, false},
 		{"--cross-package=uncovered --no-cross-package --cross-package", func(o runOptions) bool { return o.cross && !o.uncovered }, true},
 	} {
@@ -71,7 +75,7 @@ func TestNegatedFlags(t *testing.T) {
 			t.Errorf("%s: %+v, %v; want %v", tt.args, o, err, tt.want)
 		}
 	}
-	for _, a := range []string{"--no-dry-run=true", "--no-cross-package=all"} {
+	for _, a := range []string{"--no-dry-run=true", "--no-cross-package=all", "--cache=1", "--no-config=1"} {
 		if _, err := parseRunArgs([]string{a}); err == nil || !strings.HasSuffix(err.Error(), " takes no value: "+a) {
 			t.Errorf("%s: err = %v", a, err)
 		}
