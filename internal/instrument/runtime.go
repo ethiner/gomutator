@@ -285,9 +285,9 @@ func %[23]s[T %[12]s](id, op int, p *T, v T) {
 // mapOrderSource is the part of the runtime file that wraps map ranges (RuntimeSource).
 //
 //   - _gomutator_seq(m): wraps the map m in a range expression (range _gomutator_seq(m)). Without
-//     the environment variable EnvMapOrder, it just ranges over m (launches for evaluation, and
-//     recording in the natural order). With asc or desc, it iterates in ascending or descending key
-//     order (the two runs of the record mode that vary the order).
+//     the environment variable EnvMapOrder, it just ranges over m (recording in the natural order, and
+//     most launches with no mutant active). With asc or desc, it iterates in ascending or descending key
+//     order (the two runs of the record mode that vary the order, and launches for evaluation).
 //   - In the record mode (EnvRecord), reaching a wrapped range appends a map line to the record
 //     file, once per process (_gomutator_recMap). If both natural-order recording runs of a test
 //     pass and neither has a map line, the runner skips the two runs that vary the order (if no
@@ -297,7 +297,8 @@ func %[23]s[T %[12]s](id, op int, p *T, v T) {
 //     iterating, it looks up each key in m again. Keys deleted during the iteration are skipped,
 //     and changed values are used as changed (this follows the rules for ranging over a map; added
 //     keys are not visited). A key that is not equal to itself, such as NaN, cannot be looked up,
-//     so the copied value is used.
+//     so the copied value is used. The order of such keys, and of pointers and channels, which are
+//     compared by their address, is not the same in every process.
 //   - _gomutator_keyCmp: compares keys with reflect. It panics for kinds that cannot be compared
 //     (this normally does not happen, because types containing functions cannot be keys), and
 //     _gomutator_seqSorted recovers and iterates in the order in which the keys were copied.

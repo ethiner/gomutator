@@ -24,6 +24,16 @@
 // (MutantResult.batchOnly). Config.IsolateTests (--isolate-tests of the CLI) turns batches off. The results
 // of the two modes are kept apart in the cache (cache.EnvKey).
 //
+// Map order (testSource.orders): a launch with a mutant active iterates over maps in ascending key order
+// (instrument.EnvMapOrder), and not in the natural order, which differs each time and would make the verdict of a
+// mutant that depends on it a matter of chance. A test that reaches a wrapped map range is then run in descending
+// order too, and has to pass in both. What happens in an order is confirmed in the same one. An order in which the
+// test does not pass with no mutant active is not used. A mutant that is detected only in descending order is
+// Killed or Timeout like any other, and a warning names it (MutantResult.descOnly), because go test may detect it
+// only sometimes. Only the ranges that the instrumentation wraps have a fixed order: not those in test files, in
+// packages without mutants in this run, and in files with a language version below go1.23. Pointers and channels as keys are sorted by
+// address, which can differ between two launches.
+//
 // Selecting tests by infection (infection.go): each covering test is run alone with the switch
 // binary in the record mode (instrument.EnvRecord), 2 or 4 times (twice with map ranges in the
 // natural order, and once each in ascending and descending key order; the latter two are skipped
@@ -36,7 +46,8 @@
 // no test infects it, it is marked Survived without running the slow tests, and
 // MutantResult.Uninfected is set. If the recordings of some test disagree about infection, nothing
 // is left out of that unit. A test whose recording failed, timed out, or could not be read is first
-// run alone once with no mutant active (checkAlone; a warning names it). Tests and the test hashes
+// run alone once with no mutant active, and if map ranges are wrapped, in the two fixed map orders as well
+// (checkAlone; a warning names it if it fails). Tests and the test hashes
 // are determined by the unit before any tests are left out. Config.NoInfection (--no-infection of
 // the CLI) turns off only the selection by infection, so that all covering tests are run.
 //
@@ -77,8 +88,8 @@
 //   - A launch reached its limit (if it hardly used the CPU, twice, the second time with nothing else
 //     running): Timeout (the whole process tree is killed)
 //   - A launch evaluated the mutation site far more often than the test does with no mutant active,
-//     and ran for much longer than the test takes: Timeout (the test binary exits by itself, and no
-//     other launch has to confirm it; MutantResult.HitLimit)
+//     and ran for much longer than the test takes, and did so again with nothing else running and at least
+//     hitFloor of time: Timeout (the test binary exits by itself; MutantResult.HitLimit)
 //   - The build fails with the mutant embedded: CompileError (not run, and not part of the score)
 //
 // If the switch build fails, the offending mutation site (Site; a comparison, arithmetic, a
@@ -93,11 +104,13 @@
 // time of the baseline run of all tests), plus 5 seconds (testLimit). For a launch that runs all
 // tests together, it is 3 times T plus 5 seconds, with T of that test source (togetherLimit), and for a
 // batch, 3 times the sum of the times of its tests plus 5 seconds (batchLimit; all in limits.go). The limit of
-// a batch only says when to go on with its tests one at a time, so it is never part of a result.
+// a batch only says when to go on with its tests one at a time, so it is never part of a result. All of these
+// times include what sorting the keys of maps adds (sortTook).
 // The recordings also say how often a test evaluates each mutation site. A launch of a single test, or of a
 // batch (with the sum of its tests), that does so more than 100 times as often, and more than 10000 times (hitLimit), is stopped once it
 // has also run for 3 times the time of the test and 1/16 of its time limit (hitTime). Both conditions
-// are needed, because a mutation can make a loop much longer that still ends in no time.
+// are needed, because a mutation can make a loop much longer that still ends in no time. Such a launch of a single
+// test is made again with nothing else running and at least 2 seconds (hitFloor), and only that one counts.
 // There is no such limit without the recordings of the test, which means with Config.NoInfection or if
 // one failed, nor for a launch that runs all tests together, nor if the time limit is reached first.
 // Config.Timeout (--timeout of the CLI) sets the same value for all launches (for a batch, it lowers the limit
@@ -196,7 +209,7 @@
 // with --since, limits and the recording of Timeout, tests that fail alone, tests that disturb each
 // other, failures with no mutant active, excluding mutation sites after a build failure, and
 // selecting by infection) with a fake implementation (fake_test.go) in logic_test.go,
-// infection_test.go, contention_test.go, and batch_test.go. By default, every test
+// infection_test.go, contention_test.go, batch_test.go, and eval_order_test.go. By default, every test
 // infects every mutant in the recordings of the fake (so the execution is the same as without
 // selection), and tests specify the pairs that do not infect. The fake returns results from a
 // "world of tests" defined by the test and starts no processes. Loading packages (instrument.Load)
@@ -242,6 +255,10 @@
 //   - TestRunMapOrderFirstBig: the recording runs that vary the map order see an infection that
 //     depends on the order of a map with 2 elements, and these runs are skipped for tests that do
 //     not reach a wrapped map range
+//   - TestRunMapOrderReal: mutants that a test detects only in one map order get the same verdicts and
+//     warnings in each of 20 runs
+//   - TestRunLoadErrorReal: what go env and go list say in the directory of a go.work file and about a package
+//     of which only the tests are broken
 //   - TestRunMapRangeFallback: a test that looks at the name of the calling function fails with no
 //     mutant active when map ranges are wrapped, so the wrappers are removed, the binary is built
 //     again, and evaluation goes on without stopping

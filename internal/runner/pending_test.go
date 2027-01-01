@@ -52,7 +52,7 @@ type pendingTools struct {
 	verdicts  map[string]map[string]Status
 }
 
-func (pendingTools) baseline(context.Context, string, string, []string) (time.Duration, error) {
+func (pendingTools) baseline(context.Context, string, string, string, []string) (time.Duration, error) {
 	return time.Millisecond, nil
 }
 

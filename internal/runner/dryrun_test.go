@@ -16,7 +16,7 @@ func TestRunDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &fakeEnv{t: t, dir: dir, cacheDir: filepath.Join(t.TempDir(), ".gomutator"), f: newFake(sampleWorld())}
-	c.f.env = func(context.Context, string) (map[string]string, error) {
+	c.f.env = func(context.Context, string, ...string) (map[string]string, error) {
 		t.Error("dry-run called go env")
 		return nil, nil
 	}

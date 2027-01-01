@@ -134,6 +134,10 @@ type MutantResult struct {
 	// process with others, and not alone (evaluator.explain). It is only meaningful for Survived
 	// (batchOnlyWarning).
 	batchOnly []string
+	// descOnly is, for Killed and Timeout, the test (in the form used in Tests, or as words for all tests
+	// together) that detected the mutant in descending map order, if it had passed in ascending order before. It
+	// is empty otherwise (descOnlyWarning).
+	descOnly string
 	// together holds the paths of the test sources for which running all their tests together in one
 	// process is part of the evaluation (runUnit.together). It is empty if the mutant was Killed by a
 	// test that was run alone (saved to the cache, cache.Entry.Together).
@@ -280,7 +284,7 @@ type Report struct {
 	TestRuns    int // number of test binary launches with a mutant active, including those that confirm a failure (launches for recording infection and those with no mutant active are not included)
 	RecordRuns  int // number of test binary launches for recording infection (2 or 4 per test; see recordPasses, and skipOrder for skipping the runs that vary the order; runs made again because they failed, and tests recorded again after the wrappers were removed, are counted again)
 	RecordSkips int // number of recording runs with varied map order that were skipped (2 for each test that did not reach a wrapped map range in its two natural-order runs)
-	AloneChecks int // number of test binary launches for checking tests alone with no mutant active (tests that could not be recorded and tests used with --no-infection; one per test, and one more if it failed)
+	AloneChecks int // number of test binary launches for checking tests alone with no mutant active (tests that could not be recorded and tests used with --no-infection; one per test, two more if map ranges are wrapped, in ascending and descending order, and one more for each that failed)
 	Reused      int // number of mutants whose previous result was used
 	// Total is the number of mutants before narrowing with --since and --only. Since and Only are the
 	// values of these flags.
@@ -302,7 +306,8 @@ type Report struct {
 	ExcludedFiles   int
 	ExcludedMutants int
 	// Warnings holds things that did not stop the run but that the user should know (without the
-	// "warning: " prefix).
+	// "warning: " prefix). One that lists several tests or mutants has a line for each, after the first
+	// one and indented (itemized).
 	Warnings []string
 }
 
@@ -406,7 +411,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	// A dry run uses neither the cache nor test sources, so it runs neither go env nor go list for
 	// dependency hashes (it does call tc.load to load the packages).
 	if cfg.CacheDir != "" && !cfg.DryRun {
-		envJob = start(ctx, func(ctx context.Context) (map[string]string, error) { return tc.goEnv(ctx, dir) })
+		envJob = start(ctx, func(ctx context.Context) (map[string]string, error) { return tc.goEnv(ctx, dir, goEnvVars...) })
 		defer envJob.stop()
 	}
 	// Run go list even when the cache is not used, to determine the test sources without counting
@@ -418,7 +423,7 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	pkgs, err := tc.load(dir, patterns)
 	if err != nil {
-		return nil, err
+		return nil, loadError(ctx, tc, dir, patterns, depJob, err)
 	}
 
 	var use []string // nil means all

@@ -9,6 +9,9 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
+// ErrNoPackages means that there are no packages to mutate among those that match the patterns (Load).
+var ErrNoPackages = errors.New("no target packages found")
+
 // Load loads and type-checks the packages that match patterns, relative to dir. Test files are not
 // loaded (only non-test sources are mutated).
 func Load(dir string, patterns []string) ([]*Package, error) {
@@ -64,7 +67,7 @@ func Load(dir string, patterns []string) ([]*Package, error) {
 		})
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("no target packages found: %s", strings.Join(patterns, " "))
+		return nil, fmt.Errorf("%w: %s", ErrNoPackages, strings.Join(patterns, " "))
 	}
 	return out, nil
 }

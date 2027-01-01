@@ -1407,10 +1407,10 @@ func (tc *vToolchain) record(ctx context.Context, bin, dir, test, file, order st
 	return tc.realToolchain.record(ctx, bin, dir, test, file, order, timeout)
 }
 
-func (tc *vToolchain) baseline(ctx context.Context, bin, pkgDir string, args []string) (time.Duration, error) {
+func (tc *vToolchain) baseline(ctx context.Context, bin, pkgDir, order string, args []string) (time.Duration, error) {
 	l := &vLaunch{dir: pkgDir, id: -1, test: selectedTest(args)}
 	leave := tc.enter(l)
-	took, err := tc.realToolchain.baseline(ctx, bin, pkgDir, args)
+	took, err := tc.realToolchain.baseline(ctx, bin, pkgDir, order, args)
 	leave()
 	l.killed = err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && l.end.Sub(l.start) >= vAloneTimeout-slack(vAloneTimeout)
 	return took, err

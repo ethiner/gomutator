@@ -221,7 +221,8 @@ func undetected(rep *runner.Report) string {
 		survived+noCoverage, survived, noCoverage)
 }
 
-// printWarnings prints one warning per line.
+// printWarnings prints the warnings, each from the start of a line. One that lists tests or mutants has more lines,
+// which are indented (Report.Warnings).
 func printWarnings(w io.Writer, rep *runner.Report) {
 	for _, m := range rep.Warnings {
 		fmt.Fprintf(w, "warning: %s\n", m)

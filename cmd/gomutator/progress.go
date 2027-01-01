@@ -178,14 +178,24 @@ func fitLine(s runner.ProgressState) string {
 	return head + pkg + tail
 }
 
-// phaseText returns the text of the phase (with the number of finished mutants and the size of the
-// batch while evaluating). It returns none if there is no phase.
+// phaseText returns the text of the phase. It returns none if there is no phase. While evaluating, it has the
+// number of finished mutants and the size of the batch, and if there are any, how many mutants wait for a
+// confirmation (ProgressState.Confirming) and the share of the finished ones that were detected. Such a wait can
+// be long, because these launches come one at a time, and the number of finished mutants hardly changes during it.
+// The share is that of the batch so far, rounded down, so it can still change and is not the score of the report.
 func phaseText(s runner.ProgressState, none string) string {
 	switch {
 	case s.Phase == "":
 		return none
 	case s.Phase == "evaluating" && s.Batch > 0:
-		return fmt.Sprintf("evaluating %d/%d", s.Done, s.Batch)
+		text := fmt.Sprintf("evaluating %d/%d", s.Done, s.Batch)
+		if s.Confirming > 0 {
+			text += fmt.Sprintf(" (%d to confirm)", s.Confirming)
+		}
+		if n := s.Killed + s.Survived; n > 0 {
+			text += fmt.Sprintf(" %d%%", s.Killed*100/n)
+		}
+		return text
 	}
 	return s.Phase
 }

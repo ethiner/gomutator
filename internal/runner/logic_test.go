@@ -705,7 +705,7 @@ func TestRunCacheWorkspace(t *testing.T) {
 	c.f.list = realToolchain{}.listDeps
 	c.f.loader = instrument.Load
 	work := filepath.Join(c.dir, "go.work")
-	c.f.env = func(context.Context, string) (map[string]string, error) {
+	c.f.env = func(context.Context, string, ...string) (map[string]string, error) {
 		return map[string]string{"GOVERSION": "go1.fake", "GOWORK": work}, nil
 	}
 
@@ -1130,7 +1130,7 @@ func TestNeedsSet(t *testing.T) {
 	}})
 	c.cacheDir = ""
 	rep, _ := c.run()
-	want := "example.com/dep: tests that fail when run alone: TestNeedsSet. They may depend on other tests, so a mutant they cover that survives the other tests is also evaluated by running all tests of this package together once in one process (Killed can then mean that a test fails only when all of them run)"
+	want := "example.com/dep: tests that fail when run alone. They may depend on other tests, so a mutant they cover that survives the other tests is also evaluated by running all tests of this package together once in one process (Killed can then mean that a test fails only when all of them run):\n  TestNeedsSet"
 	if len(rep.Warnings) != 1 || rep.Warnings[0] != want {
 		t.Errorf("warnings = %q, want [%q]", rep.Warnings, want)
 	}

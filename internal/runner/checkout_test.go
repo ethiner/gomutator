@@ -29,7 +29,7 @@ func checkout(t *testing.T, module map[string]string, pkg string) *fakeEnv {
 	if _, ok := module["go.work"]; ok {
 		env["GOWORK"] = filepath.Join(c.dir, "go.work")
 	}
-	c.f.env = func(context.Context, string) (map[string]string, error) { return env, nil }
+	c.f.env = func(context.Context, string, ...string) (map[string]string, error) { return env, nil }
 	return c
 }
 
@@ -281,7 +281,7 @@ func TestRunCacheFileFlags(t *testing.T) {
 		"a_test.go": "package ff\n\nimport \"testing\"\n\nfunc TestLess(t *testing.T) {\n\tif !Less(1, 2) {\n\t\tt.Fatal()\n\t}\n}\n",
 	}, map[string][]*fakeTest{"example.com/ff": {{name: "TestLess", covers: []string{"Less"}}}})
 	goflags := ""
-	c.f.env = func(context.Context, string) (map[string]string, error) {
+	c.f.env = func(context.Context, string, ...string) (map[string]string, error) {
 		return map[string]string{"GOVERSION": "go1.fake", "GOFLAGS": goflags}, nil
 	}
 	c.run()

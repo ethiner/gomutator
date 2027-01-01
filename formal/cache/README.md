@@ -109,6 +109,9 @@ Each action is one step that other processes cannot get into. The model is only 
   and `"T"` never from a batch either: one that fails or is stopped only leads to such launches
   (`evaluator.decide`; `TestRunBatchQuiet`, `TestRunBatch`). Runs with `--isolate-tests` have no batches. They
   have another `EnvKey`, so the results of the two modes never meet.
+- What a launch does is taken as a fact about the mutant and the test, also if it depends on the iteration order
+  of a map: each launch fixes that order, and a pass stands for all orders that the test is run in
+  (`testSource.orders`).
 - Combining is one step that reads, one that creates the new segment, and one for each old segment that is
   deleted. Removing is one step that creates the cutFile, and one for each segment that is deleted.
 

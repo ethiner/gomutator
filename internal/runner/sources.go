@@ -41,7 +41,14 @@ type testSource struct {
 	// that passed (switchTook).
 	alone     map[string]bool
 	aloneTook map[string]time.Duration
-	bin       string // switch binary; empty if not built
+	// aloneOrders holds, for the tests in alone that passed, the time of the runs that passed with the map
+	// ranges in ascending and descending order, by test and order (only if wraps is set, and for the orders in which
+	// no recording passed; orderTook).
+	aloneOrders map[string]map[string]time.Duration
+	// wraps means that map ranges are wrapped in some package of this run (Instrumenter.HasMapRanges), so the map
+	// order can make a difference.
+	wraps bool
+	bin   string // switch binary; empty if not built
 	// mapDrops is the value of builder.mapDrops when bin was built (if it is smaller than the
 	// current value, bin still contains map range wrappers that were removed later;
 	// unwrapMapRanges).
@@ -54,8 +61,14 @@ type testSource struct {
 	baselineErr     error
 	baselineWarning string
 
-	// batches says for some batches of tests, by their -test.run pattern, whether they pass with no mutant active
-	// (evaluator.passUnmutated).
+	// together holds the map orders in which all tests together have to pass with a mutant active, and togetherTook
+	// the longest time that they took in one of them with no mutant active (evaluator.allOrders; not set until
+	// needed).
+	together     []string
+	togetherTook time.Duration
+
+	// batches says for some batches of tests, by the map order and their -test.run pattern, whether they pass with
+	// no mutant active (evaluator.passUnmutated).
 	batches   map[string]bool
 	behaviors map[string]*behavior // tests that did not do the same in every launch (behavior)
 }

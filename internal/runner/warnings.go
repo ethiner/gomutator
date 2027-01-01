@@ -19,11 +19,34 @@ const togetherNote = "may depend on other tests, so a mutant they cover that sur
 // oftenFailsNote says in warnings what a test that has failed once can do to verdicts.
 const oftenFailsNote = "a failure with a mutant active only counts if it happens twice, but if the test often fails even when run alone, mutants may become Killed regardless of the mutation"
 
+// itemized returns a warning of several lines: heading, and then each of items, such as a test or a mutant, in an
+// indented line of its own. It is a single string, also in the cache, and whoever prints it keeps the lines together.
+func itemized(heading string, items []string) string {
+	return heading + ":\n  " + strings.Join(items, "\n  ")
+}
+
+// maxListed is the maximum number of mutants that a warning names.
+const maxListed = 5
+
+// listed returns the texts of the first maxListed of the mutants rs, and if there are others, a last one that says
+// how many.
+func listed(rs []MutantResult, text func(r MutantResult) string) []string {
+	var out []string
+	for _, r := range rs[:min(len(rs), maxListed)] {
+		out = append(out, fmt.Sprintf("%s:%d:%d %s %s → %s %s",
+			filepath.Base(r.Pos.Filename), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, text(r)))
+	}
+	if n := len(rs) - len(out); n > 0 {
+		out = append(out, fmt.Sprintf("and %d more", n))
+	}
+	return out
+}
+
 // isolatedFailureWarning is the warning for when the test source pkgPath has tests that failed when
 // run alone in the coverage measurement and failed again in the retry after it
 // (coverage.Map.Failed).
 func isolatedFailureWarning(pkgPath string, tests []string) string {
-	return fmt.Sprintf("%s: tests that fail when run alone: %s. They %s", pkgPath, strings.Join(tests, ", "), togetherNote)
+	return itemized(fmt.Sprintf("%s: tests that fail when run alone. They %s", pkgPath, togetherNote), tests)
 }
 
 // coverRetryWarning is the notice for when the test test of the test source pkgPath failed when run
@@ -182,29 +205,15 @@ func aloneWarnings(s *testSource, results []MutantResult, batch []int, noInf boo
 	return out
 }
 
-// maxWeakened is the maximum number of mutants that weakenedWarning names.
-const maxWeakened = 5
-
 // weakenedWarning is the warning for when the mutants weakened of the package pkgPath are not detected any
 // more, although tests that changed since the ref since detected them in an earlier run (selection.weakened). It
 // says what is known and not that the change to the tests is the reason, because code that the function of
 // the mutant calls may have changed too. It is not kept in the cache, because it is about the difference
 // between two runs.
 func weakenedWarning(pkgPath, since string, weakened []MutantResult) string {
-	var names []string
-	for _, r := range weakened[:min(len(weakened), maxWeakened)] {
-		names = append(names, fmt.Sprintf("%s:%d:%d %s %s → %s (now %s)",
-			filepath.Base(r.Pos.Filename), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, r.Status))
-	}
-	if n := len(weakened) - len(names); n > 0 {
-		names = append(names, fmt.Sprintf("and %d more", n))
-	}
-	return fmt.Sprintf("%s: the tests changed since %s may have become weaker. Mutants that they detected in an earlier run, with the same code in the mutated functions, but not any more: %d: %s",
-		pkgPath, since, len(weakened), strings.Join(names, ", "))
+	return itemized(fmt.Sprintf("%s: the tests changed since %s may have become weaker. Mutants that they detected in an earlier run, with the same code in the mutated functions, but not any more: %d",
+		pkgPath, since, len(weakened)), listed(weakened, func(r MutantResult) string { return fmt.Sprintf("(now %s)", r.Status) }))
 }
-
-// maxBatchOnly is the maximum number of mutants that batchOnlyWarning names.
-const maxBatchOnly = 5
 
 // batchOnlyWarning is the warning about the Survived among results, those of the package pkgPath, with which
 // tests failed or exceeded the time limit only in one process with others (MutantResult.batchOnly). It is empty
@@ -212,25 +221,39 @@ const maxBatchOnly = 5
 // it is kept in the cache. The lines in it are then those of the run that evaluated the mutants. They can be
 // off if only comments or blank lines have changed since, so it names the function and the mutation too.
 func batchOnlyWarning(pkgPath string, results []MutantResult) string {
-	var names []string
-	n := 0
+	var only []MutantResult
 	for _, r := range results {
-		if r.Status != Survived || len(r.batchOnly) == 0 {
-			continue
-		}
-		if n++; n <= maxBatchOnly {
-			names = append(names, fmt.Sprintf("%s:%d:%d %s %s → %s in %s (%s)",
-				filepath.Base(r.Pos.Filename), r.Pos.Line, r.Pos.Column, r.Mutator, r.Original, r.Replacement, r.Scope, strings.Join(r.batchOnly, "; ")))
+		if r.Status == Survived && len(r.batchOnly) > 0 {
+			only = append(only, r)
 		}
 	}
-	if n == 0 {
+	if len(only) == 0 {
 		return ""
 	}
-	if n > maxBatchOnly {
-		names = append(names, fmt.Sprintf("and %d more", n-maxBatchOnly))
+	return itemized(fmt.Sprintf("%s: mutants with which tests failed or exceeded the time limit only when several tests ran together in one process, and not when each test ran alone."+
+		" They are reported as Survived, but go test, which runs all tests in one process, may detect them: %d", pkgPath, len(only)),
+		listed(only, func(r MutantResult) string {
+			return fmt.Sprintf("in %s (%s)", r.Scope, strings.Join(r.batchOnly, "; "))
+		}))
+}
+
+// descOnlyWarning is the warning about those of results, of the package pkgPath, that a test detected in
+// descending map order, after it had passed in ascending order (MutantResult.descOnly). It is empty if there are
+// none. It says nothing that differs from run to run, and like batchOnlyWarning, it is kept in the cache and names
+// the functions.
+func descOnlyWarning(pkgPath string, results []MutantResult) string {
+	var only []MutantResult
+	for _, r := range results {
+		if r.Status.detected() && r.descOnly != "" {
+			only = append(only, r)
+		}
 	}
-	return fmt.Sprintf("%s: mutants with which tests failed or exceeded the time limit only when several tests ran together in one process, and not when each test ran alone: %d: %s. They are reported as Survived, but go test, which runs all tests in one process, may detect them",
-		pkgPath, n, strings.Join(names, ", "))
+	if len(only) == 0 {
+		return ""
+	}
+	return itemized(fmt.Sprintf("%s: mutants that were detected only with one iteration order of a map: the test passes if the keys come in ascending order, and not if they come in descending order."+
+		" go test, where the order is random, may detect them only sometimes: %d", pkgPath, len(only)),
+		listed(only, func(r MutantResult) string { return fmt.Sprintf("in %s (%s by %s)", r.Scope, r.Status, r.descOnly) }))
 }
 
 // appendNew appends only the warnings that are not in ws yet.

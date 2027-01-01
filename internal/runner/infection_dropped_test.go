@@ -60,7 +60,8 @@ func TestRunCrossPackageWrapBroken(t *testing.T) {
 	parallelRun(t)
 	c := newFakeEnv(t, wrapCrossModule, map[string][]*fakeTest{
 		"example.com/wrapx/a": {
-			{name: "TestSign", covers: []string{"Sign", "example.com/wrapx/b.Pos"}, wrapBroken: true, survive: []string{"example.com/wrapx/b.Pos >→>="}},
+			{name: "TestSign", covers: []string{"Sign", "example.com/wrapx/b.Pos"}, wrapBroken: true, survive: []string{"example.com/wrapx/b.Pos >→>="},
+				noMap: true}, // no range is wrapped any more when the test passes
 		},
 	})
 	c.f.list = memoList(realToolchain{}.listDeps)

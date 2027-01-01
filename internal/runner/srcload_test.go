@@ -80,7 +80,7 @@ func srcLoad(dir string, patterns []string) ([]*instrument.Package, error) {
 		return nil, errors.New("the packages contain errors:\n" + strings.Join(msgs, "\n"))
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("no target packages found: %s", strings.Join(patterns, " "))
+		return nil, fmt.Errorf("%w: %s", instrument.ErrNoPackages, strings.Join(patterns, " "))
 	}
 	return out, nil
 }

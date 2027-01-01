@@ -102,6 +102,9 @@ func TestMapRanges(t *testing.T) {
 	if n := in.MapRanges(); n != 0 {
 		t.Errorf("got %d wrapped ranges with go 1.22, want 0", n)
 	}
+	if in.HasMapRanges() {
+		t.Error("HasMapRanges = true with go 1.22, want false")
+	}
 	if src := write(in); strings.Contains(src, identSeq) {
 		t.Errorf("ranges are wrapped with go 1.22:\n%s", src)
 	}
@@ -150,6 +153,9 @@ func TestMapRanges(t *testing.T) {
 	restore := in.DropMapRanges("example.com/p")
 	if restore == nil || in.MapRanges() != 0 || in.DropMapRanges("") != nil {
 		t.Fatalf("the ranges were not unwrapped (%d left)", in.MapRanges())
+	}
+	if !in.HasMapRanges() {
+		t.Error("HasMapRanges = false after unwrapping, want true (a binary built before may still have them)")
 	}
 	if src := write(in); strings.Contains(src, identSeq+"(") {
 		t.Errorf("ranges are still wrapped after unwrapping:\n%s", src)
@@ -297,7 +303,8 @@ func main() {
 // variable EnvMapOrder, in ascending key order with asc, and in descending key order with desc. The
 // cases are integer keys, a named map type, struct keys, interface keys (including nil) and
 // floating-point keys including NaN. Keys deleted during the iteration are skipped, and values
-// overwritten during it are seen with their new value.
+// overwritten during it are seen with their new value. It is the same with a mutant active, as in a launch that
+// evaluates one.
 func TestMapOrderRuntime(t *testing.T) {
 	if testing.Short() {
 		t.Skip("uses go build")
@@ -319,7 +326,7 @@ func TestMapOrderRuntime(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
-	run := func(order string) map[string]string {
+	run := func(order, active string) map[string]string {
 		t.Helper()
 		cmd := exec.Command(bin)
 		// Do not inherit the variables of an outer gomutator (in a recording pass of gomutator run
@@ -334,9 +341,12 @@ func TestMapOrderRuntime(t *testing.T) {
 		if order != "" {
 			cmd.Env = append(cmd.Env, EnvMapOrder+"="+order)
 		}
+		if active != "" {
+			cmd.Env = append(cmd.Env, EnvActive+"="+active)
+		}
 		out, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("run (order %s): %v", order, err)
+			t.Fatalf("run (order %s, mutant %s): %v", order, active, err)
 		}
 		got := map[string]string{}
 		for _, l := range strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n") {
@@ -364,16 +374,18 @@ func TestMapOrderRuntime(t *testing.T) {
 		},
 	}
 	for _, order := range []string{"asc", "desc"} {
-		got := run(order)
-		got["float"] = strings.NewReplacer("NaN 2", "NaN", "NaN 4", "NaN").Replace(got["float"])
-		for name, w := range want[order] {
-			if got[name] != w {
-				t.Errorf("%s: %s = %q, want %q", order, name, got[name], w)
+		for _, active := range []string{"", "0"} {
+			got := run(order, active)
+			got["float"] = strings.NewReplacer("NaN 2", "NaN", "NaN 4", "NaN").Replace(got["float"])
+			for name, w := range want[order] {
+				if got[name] != w {
+					t.Errorf("%s, mutant %q: %s = %q, want %q", order, active, name, got[name], w)
+				}
 			}
 		}
 	}
 	// The natural order is not sorted, but it visits the same keys.
-	got := run("")
+	got := run("", "")
 	fields := strings.Fields(got["ints"])
 	if len(fields) != 13 || got["named"] == "" {
 		t.Errorf("natural order: %v", got)

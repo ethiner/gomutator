@@ -21,8 +21,11 @@ type toolchain interface {
 	// load loads and type-checks the packages that match patterns, relative to dir
 	// (instrument.Load).
 	load(dir string, patterns []string) ([]*instrument.Package, error)
-	// goEnv returns the values of go env that the environment key of the cache is made from (goEnvVars).
-	goEnv(ctx context.Context, dir string) (map[string]string, error)
+	// goEnv returns the values of the go env variables vars.
+	goEnv(ctx context.Context, dir string, vars ...string) (map[string]string, error)
+	// listModules returns the output of go list -m -json for the main modules: in a workspace, all modules of
+	// go.work.
+	listModules(ctx context.Context, dir string) ([]byte, error)
 	// listDeps returns the output of go list -deps -test -json (read by depHashes and builder.oldPkgs).
 	listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error)
 	// buildCover builds the coverage test binary of package pkgPath into out. It measures the
@@ -37,9 +40,10 @@ type toolchain interface {
 	// coverage. If a test fails, it calls quiet before it runs anything again (coverage.Measure).
 	measure(ctx context.Context, bin, pkgDir, workDir string, parallel int, quiet func()) (*coverage.Map, error)
 	// baseline runs the tests once with no mutant active and returns the time taken. If args is
-	// empty, it runs all tests; otherwise args (-test.run) is passed to the test binary. The error
-	// for a test failure wraps errBaselineFailed.
-	baseline(ctx context.Context, bin, pkgDir string, args []string) (time.Duration, error)
+	// empty, it runs all tests; otherwise args (-test.run) is passed to the test binary. order is the
+	// order of map ranges (empty for the natural order). The error for a test failure wraps
+	// errBaselineFailed.
+	baseline(ctx context.Context, bin, pkgDir, order string, args []string) (time.Duration, error)
 	// runMutant runs a test binary once with a mutant active, as described by run. If it exceeds one
 	// of the limits, it is stopped, and the status is Timeout.
 	runMutant(ctx context.Context, run mutantRun) (launchResult, error)
@@ -66,6 +70,7 @@ type mutantRun struct {
 	// for hitTime (instrument.EnvHitLimit and EnvHitTime). 0 means that there is only the time limit.
 	hitLimit int64
 	hitTime  time.Duration
+	order    string // order of map ranges (empty for the natural order)
 }
 
 // infections holds the mutants whose value differed from the original (the mutants that were
@@ -91,18 +96,28 @@ func (realToolchain) load(dir string, patterns []string) ([]*instrument.Package,
 // go.work: only the contents of the file go into the key, not the path (cache.EnvKey).
 var goEnvVars = []string{"GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED", "GOEXPERIMENT", "GOWORK"}
 
-func (realToolchain) goEnv(ctx context.Context, dir string) (map[string]string, error) {
-	cmd := exec.CommandContext(ctx, "go", append([]string{"env", "-json"}, goEnvVars...)...)
+func (realToolchain) goEnv(ctx context.Context, dir string, vars ...string) (map[string]string, error) {
+	cmd := exec.CommandContext(ctx, "go", append([]string{"env", "-json"}, vars...)...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("could not run go env: %w", err)
 	}
-	var vars map[string]string
-	if err := json.Unmarshal(out, &vars); err != nil {
+	var values map[string]string
+	if err := json.Unmarshal(out, &values); err != nil {
 		return nil, fmt.Errorf("could not parse the go env output: %w", err)
 	}
-	return vars, nil
+	return values, nil
+}
+
+func (realToolchain) listModules(ctx context.Context, dir string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "go", "list", "-m", "-json")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("could not list the modules with go list: %w", err)
+	}
+	return out, nil
 }
 
 func (realToolchain) listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error) {
@@ -131,8 +146,8 @@ func (realToolchain) measure(ctx context.Context, bin, pkgDir, workDir string, p
 	return coverage.Measure(ctx, bin, pkgDir, workDir, environ(-1), parallel, quiet)
 }
 
-func (realToolchain) baseline(ctx context.Context, bin, pkgDir string, args []string) (time.Duration, error) {
-	return Baseline(ctx, bin, pkgDir, args...)
+func (realToolchain) baseline(ctx context.Context, bin, pkgDir, order string, args []string) (time.Duration, error) {
+	return Baseline(ctx, bin, pkgDir, order, args...)
 }
 
 func (realToolchain) record(ctx context.Context, bin, pkgDir, test, file, order string, timeout time.Duration) (infections, time.Duration, error) {
@@ -140,7 +155,7 @@ func (realToolchain) record(ctx context.Context, bin, pkgDir, test, file, order 
 }
 
 func (realToolchain) runMutant(ctx context.Context, run mutantRun) (launchResult, error) {
-	env := environ(run.mutant.ID)
+	env := append(environ(run.mutant.ID), orderEnv(run.order)...)
 	if run.hitLimit > 0 {
 		env = append(env,
 			instrument.EnvHitLimit+"="+strconv.FormatInt(run.hitLimit, 10),

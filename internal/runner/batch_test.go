@@ -26,7 +26,7 @@ func onlyWith() []string { return []string{"Pos >→<", "Pos >→<=", "Pos >→=
 
 // batchNote is a part of the warning of batchOnlyWarning about batchMutant.
 func batchNote(tests string) string {
-	return "only when several tests ran together in one process, and not when each test ran alone: 1: con.go:3:33 ROR > → >= in func Pos (" + tests + "). They are reported as Survived"
+	return "only when several tests ran together in one process, and not when each test ran alone. They are reported as Survived, but go test, which runs all tests in one process, may detect them: 1:\n  con.go:3:33 ROR > → >= in func Pos (" + tests + ")"
 }
 
 // TestRunBatch checks the launches and the verdict of one mutant, whatever the first launch of several tests does.
@@ -116,6 +116,7 @@ func TestRunBatch(t *testing.T) {
 // what happened before counts as such a disturbance, and not as something that the mutation does.
 func TestRunBatchConfirm(t *testing.T) {
 	const both = "TestA,TestB"
+	const warned = "(iteration order of a map, time, random numbers):\n  "
 	const unclear = "several tests in one process (1 time)"
 	for _, tt := range []struct {
 		script   string // what TestA does, launch by launch (fakeTest.script); after that it passes
@@ -125,18 +126,18 @@ func TestRunBatchConfirm(t *testing.T) {
 	}{
 		{"FF", both + " TestA", "Killed(TestA)", ""},
 		{"FPPF", both + " TestA TestA TestA", "Killed(TestA)", ""},
-		{"F", both + " TestA TestA TestA " + both + " TestB", "Survived()", "with nothing else running: TestA (1 time)"},
+		{"F", both + " TestA TestA TestA " + both + " TestB", "Survived()", warned + "TestA (1 time)"},
 		{"FPPPF", both + " TestA TestA TestA " + both + " TestB", "Survived()", batchNote("TestA")},
 		{"FPF", both + " TestA TestA", "Killed(TestA)", ""},
-		{"FS", both + " TestA TestA TestA TestA TestB", "Survived()", "with nothing else running: TestA (1 time)"},
-		{"FSF", both + " TestA TestA TestA TestA TestA TestB", "Survived()", "with nothing else running: TestA (1 time)"},
+		{"FS", both + " TestA TestA TestA TestA TestB", "Survived()", warned + "TestA (1 time)"},
+		{"FSF", both + " TestA TestA TestA TestA TestA TestB", "Survived()", warned + "TestA (1 time)"},
 		{"FSS", both + " TestA TestA", "Timeout()", ""},
-		{"S", both + " TestA TestB " + both, "Survived()", "with nothing else running: " + unclear},
+		{"S", both + " TestA TestB " + both, "Survived()", warned + unclear},
 		{"SPS", both + " TestA TestB " + both, "Survived()", batchNote("one of 2 tests: TestA, TestB")},
-		{"SS", both + " TestA TestA TestA TestA TestB " + both, "Survived()", "with nothing else running: TestA (1 time), " + unclear},
+		{"SS", both + " TestA TestA TestA TestA TestB " + both, "Survived()", warned + "TestA (1 time)\n  " + unclear},
 		{"SSS", both + " TestA TestA", "Timeout()", ""},
 		// The launch before the one that failed was stopped, so the failure may be due to what that left behind.
-		{"SFF", both + " TestA TestA TestA TestA TestA TestB " + both, "Survived()", "with nothing else running: TestA (1 time), " + unclear},
+		{"SFF", both + " TestA TestA TestA TestA TestA TestB " + both, "Survived()", warned + "TestA (1 time)\n  " + unclear},
 		{"SFFF", both + " TestA TestA TestA", "Killed(TestA)", ""},
 	} {
 		for _, parallel := range []int{1, 2} {
@@ -339,8 +340,8 @@ func TestRunBatchHitLimit(t *testing.T) {
 		recordFail bool
 		launches   string // with the limits of hits
 	}{
-		{false, "TestA,TestB=60000 TestA=10000 TestB=50000"},
-		{true, "TestA,TestB=0 TestA=0 TestB=50000"},
+		{false, "TestA,TestB=60000 TestA=10000 TestB=50000 TestB=50000"},
+		{true, "TestA,TestB=0 TestA=0 TestB=50000 TestB=50000"},
 	} {
 		world := hitWorld(500, 400)
 		tests := world["example.com/inf"]
@@ -414,11 +415,11 @@ func TestNextBatch(t *testing.T) {
 			took[n] = tt.took
 		}
 		v := &evaluator{s: &testSource{cov: &coverage.Map{Durations: took}}}
-		e := &evaluation{r: &MutantResult{Status: Pending}, u: &runUnit{pick: tests}, passes: make([]testPass, len(tests))}
+		e := newEvaluation(v.s, &MutantResult{Status: Pending}, &runUnit{pick: tests}, false)
 		var sizes []int
 		var all []string
 		for !e.done() {
-			batch := v.nextBatch(e)
+			batch, _ := v.nextBatch(e)
 			if n := len(coverage.RunPattern(batch)); n > maxRunPattern {
 				t.Fatalf("%v: a pattern of %d bytes, want at most %d", tt.took, n, maxRunPattern)
 			}
@@ -434,8 +435,8 @@ func TestNextBatch(t *testing.T) {
 	// A single name can be longer than that.
 	long := []string{"Test" + strings.Repeat("x", maxRunPattern), "TestB"}
 	v := &evaluator{s: &testSource{cov: &coverage.Map{}}}
-	e := &evaluation{r: &MutantResult{Status: Pending}, u: &runUnit{pick: long}, passes: make([]testPass, 2)}
-	if b := v.nextBatch(e); len(b) != 1 {
+	e := newEvaluation(v.s, &MutantResult{Status: Pending}, &runUnit{pick: long}, false)
+	if b, _ := v.nextBatch(e); len(b) != 1 {
 		t.Errorf("a name of %d bytes: a batch of %d tests, want 1", len(long[0]), len(b))
 	}
 }
@@ -452,11 +453,11 @@ func TestBatchOnlyWarning(t *testing.T) {
 		t.Errorf("no Survived: %q, want no warning", w)
 	}
 	var rs []MutantResult
-	for i := range maxBatchOnly + 2 {
+	for i := range maxListed + 2 {
 		rs = append(rs, result(i+1, Survived, "TestA"))
 	}
 	w := batchOnlyWarning("p", rs)
-	if !strings.Contains(w, "alone: 7: a.go:1:2 ROR > → >= in func F (TestA), ") || !strings.Contains(w, "a.go:5:2") || strings.Contains(w, "a.go:6:2") || !strings.Contains(w, ", and 2 more. ") {
+	if !strings.Contains(w, "may detect them: 7:\n  a.go:1:2 ROR > → >= in func F (TestA)\n  a.go:2:2 ") || !strings.Contains(w, "a.go:5:2") || strings.Contains(w, "a.go:6:2") || !strings.HasSuffix(w, "\n  and 2 more") {
 		t.Errorf("got %q", w)
 	}
 }
@@ -533,7 +534,7 @@ func TestUse(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if isolate && len(rep.Warnings) != 0 || !isolate && (len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], "alone: 2: bat.go:20:7 ROR > → >= in func Set (TestUse), bat.go:20:7 ROR > → == in func Set (TestUse). ")) {
+		if isolate && len(rep.Warnings) != 0 || !isolate && (len(rep.Warnings) != 1 || !strings.HasSuffix(rep.Warnings[0], ": 2:\n  bat.go:20:7 ROR > → >= in func Set (TestUse)\n  bat.go:20:7 ROR > → == in func Set (TestUse)")) {
 			t.Errorf("--isolate-tests %v: warnings %q", isolate, rep.Warnings)
 		}
 		results[isolate] = map[string]string{}

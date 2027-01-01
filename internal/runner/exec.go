@@ -79,12 +79,13 @@ func Build(ctx context.Context, dir, pkgPath, overlay string, oldPkgs []string, 
 var errBaselineFailed = errors.New("the tests fail with no mutant active; fix the tests first (if they pass with go test, note that gomutator gives each launch an empty temporary directory of its own, with a longer path)")
 
 // Baseline runs the tests with no mutant active, checks that they pass, and returns the time taken.
-// args holds the arguments passed to the test binary (all tests if empty).
-func Baseline(ctx context.Context, bin, pkgDir string, args ...string) (time.Duration, error) {
+// order is the order of map ranges (orderEnv), and args holds the arguments passed to the test binary (all
+// tests if empty).
+func Baseline(ctx context.Context, bin, pkgDir, order string, args ...string) (time.Duration, error) {
 	start := time.Now()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = pkgDir
-	cmd.Env = environ(-1)
+	cmd.Env = append(environ(-1), orderEnv(order)...)
 	out, err := proctree.CombinedOutput(cmd)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w\n%s", errBaselineFailed, err, out)
@@ -236,6 +237,15 @@ func (w *failWatcher) names() (first, sub string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.first, w.sub
+}
+
+// orderEnv returns the environment variable that makes wrapped map ranges iterate in the order order (orderAsc or
+// orderDesc), or nothing for the natural order.
+func orderEnv(order string) []string {
+	if order == orderNatural {
+		return nil
+	}
+	return []string{instrument.EnvMapOrder + "=" + order}
 }
 
 // ownVars are the environment variables that environ removes.

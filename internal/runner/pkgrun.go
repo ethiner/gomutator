@@ -320,8 +320,10 @@ func (pr *pkgRun) run(ctx context.Context) ([]MutantResult, []string, error) {
 			r.retried = retriedTests(r.units)
 		}
 	}
-	if w := batchOnlyWarning(p.PkgPath, results); w != "" {
-		pr.warnings = append(pr.warnings, w)
+	for _, w := range []string{batchOnlyWarning(p.PkgPath, results), descOnlyWarning(p.PkgPath, results)} {
+		if w != "" {
+			pr.warnings = append(pr.warnings, w)
+		}
 	}
 	return results, pr.warnings, nil
 }
@@ -389,6 +391,7 @@ func (e *runEnv) excluded(r *MutantResult) bool {
 // (runMutants).
 func (pr *pkgRun) runSource(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
 	e, own := pr.env, s.path == pr.p.PkgPath
+	s.wraps = e.b.in != nil && e.b.in.HasMapRanges()
 	batch = slices.DeleteFunc(batch, func(i int) bool { return e.excluded(&results[i]) })
 	// Baseline run. The package's own test source runs all its tests, and a failure stops the
 	// run. For another test source, see below.

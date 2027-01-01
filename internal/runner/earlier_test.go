@@ -50,7 +50,7 @@ func expectWeakened(t *testing.T, step string, rep *Report, pkg string, n int) {
 	}
 	switch {
 	case n == 0 && len(got) == 0:
-	case n == 0 || len(got) != 1 || !strings.HasPrefix(got[0], pkg+": ") || !strings.Contains(got[0], fmt.Sprintf("but not any more: %d: ", n)):
+	case n == 0 || len(got) != 1 || !strings.HasPrefix(got[0], pkg+": ") || !strings.Contains(got[0], fmt.Sprintf("but not any more: %d:\n  ", n)):
 		t.Errorf("%s: warnings %q, want one about %d mutants of %s", step, rep.Warnings, n, pkg)
 	case rep.Count(NoCoverage) == 0 && strings.Contains(got[0], "(now NoCoverage)"):
 		t.Errorf("%s: nothing is NoCoverage, but the warning is %q", step, got[0])

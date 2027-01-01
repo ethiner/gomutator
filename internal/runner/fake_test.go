@@ -47,7 +47,9 @@ type fakeToolchain struct {
 	// to by replace pass instrument.Load.
 	loader func(dir string, patterns []string) ([]*instrument.Package, error)
 	// env, if not nil, is called instead of go env. Tests that use go.work pass the real one.
-	env func(ctx context.Context, dir string) (map[string]string, error)
+	env func(ctx context.Context, dir string, vars ...string) (map[string]string, error)
+	// modules, if not nil, is called instead of go list -m. If nil, the output is empty.
+	modules func(ctx context.Context, dir string) ([]byte, error)
 
 	// badSites maps the mutation sites (Site.ID) that break the build when embedded to their error
 	// messages.
@@ -135,8 +137,9 @@ func (f *fakeToolchain) overlaps() bool {
 
 // fakeBaseline is the log entry of one run with no mutant active.
 type fakeBaseline struct {
-	pkg  string // package of the test binary
-	args string // arguments passed to the test binary (empty for all tests)
+	pkg   string // package of the test binary
+	args  string // arguments passed to the test binary (empty for all tests)
+	order string // map order
 }
 
 type fakePkg struct {
@@ -205,6 +208,18 @@ type fakeTest struct {
 	weak    bool
 	survive []string // mutants this test does not kill ("function original→replacement")
 	hang    []string // mutants that make this test hang
+	// failsIn gives, for a map order ("asc" or "desc"), the mutants that the test detects only in that order,
+	// whatever survive says ("natural" stands for the natural order). brokenIn lists the orders in which the test
+	// fails whatever the mutation: while recording, with no mutant active, and with a mutant active. Both only
+	// make sense in a module with map ranges that are wrapped (wrappedModule).
+	failsIn  map[string][]string
+	brokenIn []string
+	// sortTime is the time that the test takes in addition in ascending and descending order.
+	sortTime time.Duration
+	// endsAfter gives, for a mutant of hang, the time after which the test ends after all, unless the launch is
+	// stopped before that, and it then fails, or passes if survive has the mutant too. The times of the tests of a
+	// launch add up.
+	endsAfter map[string]time.Duration
 	// The fields below configure record mode (infection). With none of them set, every mutant
 	// infects the test, so all covering tests are run, as in the previous scheme. They are
 	// independent of the results with a mutant active (survive, hang, weak), so a test that fails
@@ -268,7 +283,8 @@ type fakeRun struct {
 	src     string // package of the test binary that was run
 	tests   string // tests that were run, or "*" for all tests
 	limit   time.Duration
-	hits    int64 // limit of hits, which applies after hitTime
+	order   string // map order
+	hits    int64  // limit of hits, which applies after hitTime
 	hitTime time.Duration
 	// failed means that a test failed. confirms means that the same launch was made right before and
 	// failed, so that this one confirms the failure.
@@ -369,11 +385,18 @@ func (f *fakeToolchain) load(dir string, patterns []string) ([]*instrument.Packa
 	return pkgs, err
 }
 
-func (f *fakeToolchain) goEnv(ctx context.Context, dir string) (map[string]string, error) {
+func (f *fakeToolchain) goEnv(ctx context.Context, dir string, vars ...string) (map[string]string, error) {
 	if f.env != nil {
-		return f.env(ctx, dir)
+		return f.env(ctx, dir, vars...)
 	}
 	return map[string]string{"GOVERSION": "go1.fake", "GOOS": "windows", "GOARCH": "amd64"}, nil
+}
+
+func (f *fakeToolchain) listModules(ctx context.Context, dir string) ([]byte, error) {
+	if f.modules != nil {
+		return f.modules(ctx, dir)
+	}
+	return nil, nil
 }
 
 func (f *fakeToolchain) listDeps(ctx context.Context, dir string, patterns []string) ([]byte, error) {
@@ -599,7 +622,7 @@ type fakeExit struct{}
 func (fakeExit) Error() string { return "" }
 func (fakeExit) Unwrap() error { return &exec.ExitError{} }
 
-func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []string) (time.Duration, error) {
+func (f *fakeToolchain) baseline(ctx context.Context, bin, _, order string, args []string) (time.Duration, error) {
 	if f.onBaseline != nil {
 		f.onBaseline(f.binPkg(bin))
 	}
@@ -617,7 +640,7 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 			run = regexp.MustCompile(pat)
 		}
 	}
-	f.baselines = append(f.baselines, fakeBaseline{pkg: f.bins[bin], args: strings.Join(args, " ")})
+	f.baselines = append(f.baselines, fakeBaseline{pkg: f.bins[bin], args: strings.Join(args, " "), order: order})
 	if p := f.pkgs[f.bins[bin]]; p != nil && run != nil {
 		var only *fakeTest
 		n := 0
@@ -657,9 +680,14 @@ func (f *fakeToolchain) baseline(ctx context.Context, bin, _ string, args []stri
 			}
 			took = max(took, sum)
 		}
+		if order != "" {
+			for _, t := range selected {
+				took += t.sortTime
+			}
+		}
 		for _, t := range selected {
 			if f.takeLitter(t) || t.broken || t.baselineBroken || (t.soloBroken || t.alone) && len(selected) == 1 || t.after != "" && ran[t.after] || t.failsIfDirty && dirty ||
-				t.wrapBroken && f.wrapped[bin] || t.crowdFails && crowded {
+				t.wrapBroken && f.wrapped[bin] || t.crowdFails && crowded || slices.Contains(t.brokenIn, order) {
 				return 0, fmt.Errorf("%w: exit status 1\n--- FAIL: %s (0.00s)%w", errBaselineFailed, t.name, fakeExit{})
 			}
 			ran[t.name] = true
@@ -765,10 +793,14 @@ func (f *fakeToolchain) record(ctx context.Context, bin, _, test, file, order st
 			continue
 		}
 		if f.takeLitter(t) || t.recordFail || t.broken || t.alone || t.soloBroken || t.baselineBroken || t.aloneHang || t.recordFailPass == pass || t.wrapBroken && f.wrapped[bin] ||
-			t.crowdFails && crowded {
+			t.crowdFails && crowded || slices.Contains(t.brokenIn, order) {
 			return nil, t.recordTime(), nil
 		}
-		return fakeInfections{t: t, src: src, pass: pass}, t.recordTime(), nil
+		took := t.recordTime()
+		if order != "" {
+			took += t.sortTime
+		}
+		return fakeInfections{t: t, src: src, pass: pass}, took, nil
 	}
 	return nil, 0, fmt.Errorf("no such fake test: %s", key)
 }
@@ -852,12 +884,12 @@ func (f *fakeToolchain) runMutant(_ context.Context, launch mutantRun) (res laun
 			names = append(names, t.name)
 		}
 	}
-	rec := fakeRun{key: m.Key, name: fmt.Sprintf("%s %d:%s→%s", m.Scope[strings.LastIndex(m.Scope, " ")+1:], m.Pos.Line, m.Original, m.Replacement), src: src, tests: "*", limit: timeout, hits: launch.hitLimit, hitTime: launch.hitTime}
+	rec := fakeRun{key: m.Key, name: fmt.Sprintf("%s %d:%s→%s", m.Scope[strings.LastIndex(m.Scope, " ")+1:], m.Pos.Line, m.Original, m.Replacement), src: src, tests: "*", order: launch.order, limit: timeout, hits: launch.hitLimit, hitTime: launch.hitTime}
 	if run != nil {
 		rec.tests = strings.Join(names, ",")
 	}
 	for _, r := range slices.Backward(f.runs) {
-		if r.key == rec.key && r.src == rec.src && r.tests == rec.tests {
+		if r.key == rec.key && r.src == rec.src && r.tests == rec.tests && r.order == rec.order {
 			rec.confirms = r.failed && !r.confirms
 			break
 		}
@@ -867,6 +899,9 @@ func (f *fakeToolchain) runMutant(_ context.Context, launch mutantRun) (res laun
 	took := fakeRunTime
 	for _, t := range selected {
 		took += t.runTime()
+		if launch.order != "" {
+			took += t.sortTime
+		}
 	}
 	if timeout <= took {
 		return launchResult{status: Timeout, took: timeout, cpu: timeout}, nil
@@ -876,12 +911,16 @@ func (f *fakeToolchain) runMutant(_ context.Context, launch mutantRun) (res laun
 	failed := false
 	ran := map[string]bool{}
 	dirty := false
+	var looped time.Duration // the time of endsAfter of the tests that have run
 	name := mutantName(m)
 	if m.PkgPath != src {
 		name = m.PkgPath + "." + name
 	}
 	for _, t := range selected {
 		v := t.verdict(src, m)
+		if slices.Contains(t.failsIn[cmp.Or(launch.order, "natural")], name) || slices.Contains(t.brokenIn, launch.order) {
+			v = fakeFail
+		}
 		if f.mutantCalls == nil {
 			f.mutantCalls = map[string]int{}
 		}
@@ -910,13 +949,19 @@ func (f *fakeToolchain) runMutant(_ context.Context, launch mutantRun) (res laun
 		if t.hangsIfDirty && dirty {
 			v = fakeHang
 		}
+		if ends, ok := t.endsAfter[name]; ok && v == fakeHang && (launch.hitLimit == 0 || looped+ends < launch.hitTime) && took+ends < timeout {
+			looped, took = looped+ends, took+ends
+			if v = fakeFail; slices.Contains(t.survive, name) {
+				v = fakePass
+			}
+		}
 		ran[t.name] = true
 		dirty = (dirty || t.dirties || slices.Contains(t.dirtiesUnder, name)) && !t.cleans
 		switch v {
 		case fakeHang:
 			f.stopped(t)
 			if launch.hitLimit > 0 {
-				return launchResult{status: Timeout, hitLimit: true, took: fakeRunTime}, nil
+				return launchResult{status: Timeout, hitLimit: true, took: launch.hitTime}, nil
 			}
 			return launchResult{status: Timeout, took: timeout, cpu: timeout}, nil
 		case fakeFail:

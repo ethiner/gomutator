@@ -92,7 +92,7 @@ func TestRunIncludeTestChanges(t *testing.T) {
 		}
 	}
 	want := []string{weakenedWarning(cmPkg, "HEAD", []MutantResult{got[lost]})}
-	if !slices.Equal(rep.Warnings, want) || !strings.Contains(want[0], "but not any more: 1: a.go:10:11 ROR >= → <= (now Survived)") {
+	if !slices.Equal(rep.Warnings, want) || !strings.Contains(want[0], "but not any more: 1:\n  a.go:10:11 ROR >= → <= (now Survived)") {
 		t.Errorf("warnings %q, want %q", rep.Warnings, want)
 	}
 	now := c.saved()
@@ -278,8 +278,9 @@ func TestRunIncludeTestChangesNoCoverage(t *testing.T) {
 
 // TestWeakenedWarning checks that a long list is cut off.
 func TestWeakenedWarning(t *testing.T) {
-	w := weakenedWarning("example.com/p", "main", make([]MutantResult, maxWeakened+2))
-	if strings.Count(w, "(now ") != maxWeakened || !strings.HasSuffix(w, ", and 2 more") || !strings.Contains(w, "any more: 7: ") {
+	w := weakenedWarning("example.com/p", "main", make([]MutantResult, maxListed+2))
+	if lines := strings.Split(w, "\n"); len(lines) != 1+maxListed+1 || strings.Count(w, "\n  ") != maxListed+1 || strings.Count(w, "(now ") != maxListed ||
+		!strings.HasSuffix(lines[0], "any more: 7:") || lines[maxListed+1] != "  and 2 more" {
 		t.Errorf("warning %q", w)
 	}
 }

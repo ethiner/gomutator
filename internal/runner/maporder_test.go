@@ -17,8 +17,8 @@ import (
 // firstBigModule is a module with a site whose infection depends on the map order. A two-element
 // map filled with y first and x second is almost always iterated from y in natural order, and the
 // function returns at y, so the value of x does not reach the site. v > 10 → v != 10 changes the
-// value only for x (5), so recordings in natural order mostly see no infection, while an evaluation
-// launch fails now and then (when the iteration starts from x).
+// value only for x (5), so recordings in natural order mostly see no infection, while the test fails
+// whenever the iteration starts from x.
 var firstBigModule = map[string]string{
 	"go.mod": "module example.com/firstbig\n\ngo 1.23\n",
 	"f.go": `package firstbig
@@ -81,8 +81,8 @@ func TestRunMapOrderFirstBig(t *testing.T) {
 				continue
 			}
 			found = true
-			if r.Uninfected || r.Status != Killed && r.Status != Survived {
-				t.Errorf("run %d: v > 10 → v != 10 is %s, Uninfected %v; want Survived or Killed from actual runs", i+1, r.Status, r.Uninfected)
+			if r.Uninfected || r.Status != Killed {
+				t.Errorf("run %d: v > 10 → v != 10 is %s, Uninfected %v; want Killed in ascending order, where x comes first", i+1, r.Status, r.Uninfected)
 			}
 		}
 		if !found {
@@ -197,7 +197,7 @@ func (u *unwrapTC) buildSwitch(_ context.Context, _, _, overlay string, _ []stri
 	return "", nil
 }
 
-func (u *unwrapTC) baseline(_ context.Context, bin, _ string, _ []string) (time.Duration, error) {
+func (u *unwrapTC) baseline(_ context.Context, bin, _, _ string, _ []string) (time.Duration, error) {
 	if u.onBaseline != nil {
 		u.onBaseline(bin)
 	}

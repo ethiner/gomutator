@@ -57,10 +57,7 @@ func recordTest(ctx context.Context, bin, dir, test, file, order string, timeout
 	defer cancel()
 	cmd := exec.CommandContext(tctx, bin, "-test.run="+coverage.RunPattern([]string{test}))
 	cmd.Dir = dir
-	cmd.Env = append(environ(-1), instrument.EnvRecord+"="+file)
-	if order != "" {
-		cmd.Env = append(cmd.Env, instrument.EnvMapOrder+"="+order)
-	}
+	cmd.Env = append(append(environ(-1), instrument.EnvRecord+"="+file), orderEnv(order)...)
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	start := time.Now()
 	st, err := outcome(ctx, proctree.Run(cmd))
@@ -143,10 +140,78 @@ func readRecord(file string) infections {
 // disagree, nothing is narrowed). For a small map, only the starting point in the cycle of
 // insertion order is random, so the two natural-order runs see almost the same order. The runs in
 // ascending and descending order make sure that any infection that depends on the order of 2
-// elements is seen. Launches for evaluation keep the natural order.
+// elements is seen. They also show that the test passes in these orders with no mutant active, which are
+// the ones that launches for evaluation use (testSource.orders).
 const recordPasses = 4
 
-var passOrders = [recordPasses]string{"", "", "asc", "desc"}
+var passOrders = [recordPasses]string{orderNatural, orderNatural, orderAsc, orderDesc}
+
+// The orders of the wrapped map ranges (instrument.EnvMapOrder).
+const (
+	orderNatural = "" // random, as without the wrappers
+	orderAsc     = "asc"
+	orderDesc    = "desc"
+)
+
+// orders returns the map orders in which the test t has to pass with a mutant active, one launch for each.
+//
+//   - orderAsc for every test. It changes nothing for a test that reaches no wrapped map range, but if a mutant
+//     makes it reach one, the result is the same each time.
+//   - Then orderDesc, for a test that reaches one with no mutant active, or of which that is not known
+//     (testRecord.orderSkipped). Together, they show every dependence on the order of 2 elements, but not
+//     everything that can go wrong with more.
+//   - An order in which the test does not pass with no mutant active is left out, because every mutant would be
+//     Killed in it. If that leaves none, the test runs in the natural order.
+func (s *testSource) orders(t string) []string {
+	if rec := s.rec[t]; !s.wraps || rec != nil && rec.orderSkipped {
+		return []string{orderAsc}
+	}
+	var orders []string
+	for _, o := range []string{orderAsc, orderDesc} {
+		if _, ok := s.orderTook(t, o); ok {
+			orders = append(orders, o)
+		}
+	}
+	if orders == nil {
+		return []string{orderNatural}
+	}
+	return orders
+}
+
+// orderTook returns how long the test t took when it passed alone in the map order order (orderAsc or orderDesc)
+// with no mutant active, and whether it has: in a recording, or else in the alone check.
+func (s *testSource) orderTook(t, order string) (time.Duration, bool) {
+	if rec := s.rec[t]; rec != nil {
+		if i := slices.Index(passOrders[:], order); rec.runs[i] != nil {
+			return rec.took[i], true
+		}
+	}
+	took, ok := s.aloneOrders[t][order]
+	return took, ok
+}
+
+// sortTook returns how much longer the test t takes, with no mutant active, in the slowest of its map orders
+// (orders) than in the natural order. Sorting the keys makes a range over a map of 10,000 elements about 100 times
+// slower, so without this, a test that does that in a loop would reach its time limit whatever the mutant does.
+func (s *testSource) sortTook(t string) time.Duration {
+	rec := s.rec[t]
+	if !s.wraps || rec != nil && rec.orderSkipped {
+		return 0
+	}
+	natural := s.aloneTook[t]
+	if s.recordedAlone(t) {
+		natural = min(rec.took[0], rec.took[1])
+	}
+	if natural == 0 {
+		return 0
+	}
+	slowest := natural
+	for _, o := range s.orders(t) {
+		took, _ := s.orderTook(t, o) // 0 for the natural order
+		slowest = max(slowest, took)
+	}
+	return slowest - natural
+}
 
 // testRecord is the recording of one test of a test source (the results of running it recordPasses
 // times in the record mode). If an element of runs is nil, that run failed or timed out, or its
@@ -339,23 +404,27 @@ func (e *runEnv) record(ctx context.Context, s *testSource, results []MutantResu
 
 // recordedAlone reports whether both natural-order recording runs of the test t of the test source
 // s passed (a recording runs only t with the switch binary and no mutant active, so it is evidence
-// that t passes alone; the runs that vary the order are not used, because they do not execute the
-// same way as launches for evaluation).
+// that t passes alone; whether it also does in the runs that vary the order is up to orders).
 func (s *testSource) recordedAlone(t string) bool {
 	rec := s.rec[t]
 	return rec != nil && rec.runs[0] != nil && rec.runs[1] != nil
 }
 
 // recordedHits returns how many times the test t of the test source s evaluated the mutation site of
-// m with no mutant active: the higher count of the two natural-order recording runs. (The runs that
-// vary the order are not used, as in recordedAlone.) It is 0 if this is not known, because t was not
-// recorded or one of these runs failed, or if neither of them reached the site.
+// m with no mutant active: the highest count of the recording runs that passed. (It can depend on the map
+// order, as in a search that ends at the first match.) It is 0 if this is not known, because t was not
+// recorded or one of the two natural-order runs failed, or if none of them reached the site.
 func (s *testSource) recordedHits(t string, m instrument.Mutant) int64 {
 	if !s.recordedAlone(t) {
 		return 0
 	}
-	rec := s.rec[t]
-	return max(rec.runs[0].hits(m), rec.runs[1].hits(m))
+	var hits int64
+	for _, r := range s.rec[t].passes() {
+		if r != nil {
+			hits = max(hits, r.hits(m))
+		}
+	}
+	return hits
 }
 
 // batchHits returns how many times tests together evaluated the mutation site of m with no mutant active
@@ -380,6 +449,10 @@ func (s *testSource) batchHits(tests []string, m instrument.Mutant) int64 {
 // nothing else running, and only that result counts: a test that fails alone is evaluated in a
 // different way, so a wrong result here can change verdicts. Cancellation and failure to launch are
 // errors, and so is errOutOfTime, as in record.
+//
+// If map ranges are wrapped (testSource.wraps), the tests that passed are checked in the same way in ascending and
+// descending map order too, unless a recording has passed in that order (testSource.aloneOrders). A failure then
+// only means that the test is not run in that order.
 func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []MutantResult, batch []int) error {
 	tests := s.candidates(results, batch, func(t string) bool {
 		_, done := s.alone[t]
@@ -388,54 +461,92 @@ func (e *runEnv) checkAlone(ctx context.Context, s *testSource, results []Mutant
 	if len(tests) == 0 {
 		return nil
 	}
-	ok := make([]bool, len(tests))
-	took := make([]time.Duration, len(tests))
-	one := func(j int) error {
-		if e.budget.spent() {
-			return errOutOfTime
+	type check struct{ test, order string }
+	// run makes the checks and returns the times of those that passed.
+	run := func(checks []check) (map[check]time.Duration, error) {
+		ok := make([]bool, len(checks))
+		took := make([]time.Duration, len(checks))
+		one := func(j int) error {
+			if e.budget.spent() {
+				return errOutOfTime
+			}
+			t := checks[j].test
+			tctx, cancel := context.WithTimeout(ctx, cmp.Or(e.cfg.aloneTimeout, recordTimeout(s.cov.Durations[t])))
+			defer cancel()
+			var err error
+			took[j], err = e.tc.baseline(tctx, s.bin, s.dir, checks[j].order, []string{"-test.run=" + coverage.RunPattern([]string{t})})
+			var exitErr *exec.ExitError
+			switch {
+			case ctx.Err() != nil:
+				return ctx.Err()
+			case err == nil:
+				ok[j] = true
+			case tctx.Err() != nil, errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr):
+				// Timed out or failed.
+			default:
+				return fmt.Errorf("%s: alone check of test %s: %w", s.path, t, err)
+			}
+			return nil
 		}
-		t := tests[j]
-		tctx, cancel := context.WithTimeout(ctx, cmp.Or(e.cfg.aloneTimeout, recordTimeout(s.cov.Durations[t])))
-		defer cancel()
-		var err error
-		took[j], err = e.tc.baseline(tctx, s.bin, s.dir, []string{"-test.run=" + coverage.RunPattern([]string{t})})
-		var exitErr *exec.ExitError
-		switch {
-		case ctx.Err() != nil:
-			return ctx.Err()
-		case err == nil:
-			ok[j] = true
-		case tctx.Err() != nil, errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr):
-			// Timed out or failed.
-		default:
-			return fmt.Errorf("%s: alone check of test %s: %w", s.path, t, err)
+		if err := forEach(e.cfg.Parallel, len(checks), one); err != nil {
+			return nil, err
 		}
-		return nil
+		e.rep.AloneChecks += len(checks)
+		passed := map[check]time.Duration{}
+		for j, c := range checks {
+			if !ok[j] {
+				if err := one(j); err != nil {
+					return nil, err
+				}
+				e.rep.AloneChecks++
+				if ok[j] {
+					s.behavior(c.test).discarded++
+				}
+			}
+			if ok[j] {
+				passed[c] = took[j]
+			}
+		}
+		return passed, nil
 	}
-	if err := forEach(e.cfg.Parallel, len(tests), one); err != nil {
+	checks := make([]check, len(tests))
+	for j, t := range tests {
+		checks[j] = check{t, orderNatural}
+	}
+	natural, err := run(checks)
+	if err != nil {
 		return err
 	}
-	e.rep.AloneChecks += len(tests)
-	for j, t := range tests {
-		if ok[j] {
+	var ordered []check
+	for _, c := range checks {
+		if _, ok := natural[c]; !ok || !s.wraps {
 			continue
 		}
-		if err := one(j); err != nil {
-			return err
+		for _, o := range []string{orderAsc, orderDesc} {
+			if _, ok := s.orderTook(c.test, o); !ok {
+				ordered = append(ordered, check{c.test, o})
+			}
 		}
-		e.rep.AloneChecks++
-		if ok[j] {
-			s.behavior(t).discarded++
-		}
+	}
+	inOrder, err := run(ordered)
+	if err != nil {
+		return err
 	}
 	if s.alone == nil {
-		s.alone, s.aloneTook = map[string]bool{}, map[string]time.Duration{}
+		s.alone, s.aloneTook, s.aloneOrders = map[string]bool{}, map[string]time.Duration{}, map[string]map[string]time.Duration{}
 	}
-	for j, t := range tests {
-		s.alone[t] = ok[j]
-		if ok[j] {
-			s.aloneTook[t] = took[j]
+	for _, c := range checks {
+		took, ok := natural[c]
+		s.alone[c.test] = ok
+		if ok {
+			s.aloneTook[c.test] = took
 		}
+	}
+	for c, took := range inOrder {
+		if s.aloneOrders[c.test] == nil {
+			s.aloneOrders[c.test] = map[string]time.Duration{}
+		}
+		s.aloneOrders[c.test][c.order] = took
 	}
 	return nil
 }

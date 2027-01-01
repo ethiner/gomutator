@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 )
 
 // behavior is what a run has found out about a test of a test source, or about all its tests run
@@ -89,12 +88,14 @@ func (s *testSource) contentionWarnings() []string {
 		}
 	}
 	if len(discarded) > 0 {
-		out = append(out, fmt.Sprintf("%s: tests that failed or waited until the time limit, but passed when run again with nothing else running: %s. These failures and timeouts were not counted. Such a test may use a fixed port or file, which another test may be using or may have left behind, or be sensitive to load",
-			s.path, strings.Join(discarded, ", ")))
+		out = append(out, itemized(s.path+": tests that failed or waited until the time limit, but passed when run again with nothing else running. These failures and timeouts were not counted."+
+			" The cause may be other tests, which were running at the same time (a fixed port or file, load) or left something behind,"+
+			" or the test itself may not do the same each time (iteration order of a map, time, random numbers)", discarded))
 	}
 	if len(unchecked) > 0 {
-		out = append(out, fmt.Sprintf("%s: tests that may have passed only because of other tests that were running at the same time or before in the same process: %s. Running them again for the mutants that survived them would have taken too long, so mutants that they detect may be reported as Survived. These results are not reused, so run again with --parallel 1 to settle them",
-			s.path, strings.Join(unchecked, ", ")))
+		out = append(out, itemized(s.path+": tests that may have passed only because of other tests that were running at the same time or before in the same process."+
+			" Running them again for the mutants that survived them would have taken too long, so mutants that they detect may be reported as Survived."+
+			" These results are not reused, so run again with --parallel 1 to settle them", unchecked))
 	}
 	return out
 }

@@ -100,16 +100,67 @@ func TestProgressPhases(t *testing.T) {
 		t.Errorf("phase after everything finished = %q, want it to stay at the last one, building", s.Phase)
 	}
 	pg.batchStart(2)
-	pg.mutantDone()
-	if s := pg.State(); s.Phase != "evaluating" || s.Batch != 2 || s.Done != 1 {
+	pg.mutantWaits(true)
+	pg.mutantDone(false)
+	if s := pg.State(); s.Phase != "evaluating" || s.Batch != 2 || s.Done != 1 || s.Confirming != 1 || s.Killed != 0 || s.Survived != 1 {
 		t.Errorf("batch = %+v", s)
 	}
+	pg.mutantWaits(false)
+	pg.mutantRevised()
+	if s := pg.State(); s.Done != 1 || s.Confirming != 0 || s.Killed != 1 || s.Survived != 0 {
+		t.Errorf("batch after a Survived was detected = %+v", s)
+	}
 	pg.startPackage("q", 5)
-	if s := pg.State(); s.Phase != "" || s.Batch != 0 || s.Done != 0 || s.Index != 2 || s.Seq != 2 {
+	if s := pg.State(); s.Phase != "" || s.Batch != 0 || s.Done != 0 || s.Killed != 0 || s.Index != 2 || s.Seq != 2 {
 		t.Errorf("start of the next package = %+v", s)
 	}
 	time.Sleep(time.Millisecond)
 	if pg.State().Elapsed <= 0 {
 		t.Error("elapsed time is 0")
+	}
+}
+
+// TestRunProgressConfirming checks the numbers of mutants that are detected, undetected, and still to be confirmed.
+func TestRunProgressConfirming(t *testing.T) {
+	parallelRun(t)
+	for _, tt := range []struct {
+		name     string
+		tests    []*fakeTest
+		parallel int
+		waits    bool // whether mutants have to wait for a confirmation
+		revised  bool // whether a mutant that had survived is detected after all
+	}{
+		{"nothing to confirm", []*fakeTest{{name: "TestA", covers: []string{"Pos"}, weak: true}}, 2, false, false},
+		{"failures", []*fakeTest{{name: "TestA", covers: []string{"Pos"}, survive: []string{batchMutant}}}, 1, true, false},
+		{"failures in parallel", []*fakeTest{{name: "TestA", covers: []string{"Pos"}, survive: []string{batchMutant}}}, 4, true, false},
+		{"all tests together", []*fakeTest{{name: "TestA", covers: []string{"Pos"}, alone: true, survive: []string{batchMutant}}, {name: "TestB"}}, 2, true, false},
+		// TestA fails in the coverage measurement, and passes in a launch at the same time as another one.
+		{"passes that do not count", []*fakeTest{{name: "TestA", covers: []string{"Pos"}, coverFlaky: true, crowdPasses: true}}, 2, true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newFakeEnv(t, contendedModule, map[string][]*fakeTest{contendedPkg: tt.tests})
+			c.cacheDir, c.f.crowd = "", tt.revised
+			pg := NewProgress()
+			var states []ProgressState
+			pg.onChange = func(s ProgressState) { states = append(states, s) }
+			cfg := c.config()
+			cfg.Parallel, cfg.Progress = tt.parallel, pg
+			rep, _ := c.runConfig(cfg)
+			waited, revised := false, false
+			for i, s := range states {
+				if s.Killed+s.Survived != s.Done || s.Done > s.Batch || s.Confirming < 0 || s.Confirming > s.Batch {
+					t.Fatalf("numbers that do not add up: %+v", s)
+				}
+				waited = waited || s.Confirming > 0
+				revised = revised || i > 0 && s.Batch == states[i-1].Batch && s.Survived < states[i-1].Survived
+			}
+			if waited != tt.waits || revised != tt.revised {
+				t.Errorf("mutants waited: %v, a Survived was detected: %v; want %v, %v", waited, revised, tt.waits, tt.revised)
+			}
+			last := pg.State()
+			if last.Confirming != 0 || last.Done != last.Batch || last.Killed != rep.Count(Killed) || last.Survived != rep.Count(Survived) {
+				t.Errorf("last state %+v, want %d Killed and %d Survived", last, rep.Count(Killed), rep.Count(Survived))
+			}
+		})
 	}
 }

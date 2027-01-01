@@ -86,6 +86,43 @@ func TestPrintWarnings(t *testing.T) {
 	}
 }
 
+// TestRunWarningLines checks that a warning of several lines goes to stderr as it is, with each format, and that
+// stdout has nothing of it. GitHub reads commands that start with :: from both, so no line of it may do that.
+func TestRunWarningLines(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	file := filepath.Join(dir, "p.go")
+	if err := os.WriteFile(file, []byte("package p\n\nfunc Pos(x int) bool { return x > 0 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const warning = "example.com/p: tests that did something:\n  TestA (1 time)\n  TestB (2 times)"
+	fake := func(context.Context, runner.Config) (*runner.Report, error) {
+		rep := reportOf(map[runner.Status]int{runner.Killed: 1, runner.Survived: 1})
+		for i := range rep.Results {
+			rep.Results[i].Pos = token.Position{Filename: file, Line: 3, Column: 33}
+		}
+		rep.Warnings = []string{warning, "second"}
+		return rep, nil
+	}
+	for _, format := range []string{"text", "github", "json", "agent"} {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"run", "--no-progress", "--format", format}, &stdout, &stderr, fake); code != 0 {
+			t.Fatalf("%s: exit code %d\nstderr:\n%s", format, code, stderr.String())
+		}
+		if want := "warning: " + warning + "\nwarning: second\n"; stderr.String() != want {
+			t.Errorf("%s: stderr = %q, want %q", format, stderr.String(), want)
+		}
+		for line := range strings.Lines(stderr.String()) {
+			if strings.HasPrefix(strings.TrimSpace(line), "::") {
+				t.Errorf("%s: stderr has the line %q", format, line)
+			}
+		}
+		if out := stdout.String(); strings.Contains(out, "TestA") || strings.Contains(out, "warning: ") || (format == "json" || format == "agent") && !json.Valid(stdout.Bytes()) {
+			t.Errorf("%s: stdout = %q, want no warnings in it", format, out)
+		}
+	}
+}
+
 func TestParseRunArgs(t *testing.T) {
 	for _, args := range [][]string{{"--no-cache", "./..."}, {"./...", "-no-cache"}} {
 		o, err := parseRunArgs(args)

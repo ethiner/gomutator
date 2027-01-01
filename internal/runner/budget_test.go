@@ -64,9 +64,9 @@ func (c *clockedFake) measure(ctx context.Context, bin, pkgDir, workDir string, 
 	return c.fakeToolchain.measure(ctx, bin, pkgDir, workDir, parallel, quiet)
 }
 
-func (c *clockedFake) baseline(ctx context.Context, bin, pkgDir string, args []string) (time.Duration, error) {
+func (c *clockedFake) baseline(ctx context.Context, bin, pkgDir, order string, args []string) (time.Duration, error) {
 	defer c.pass("baseline "+c.binPkg(bin), 0)
-	return c.fakeToolchain.baseline(ctx, bin, pkgDir, args)
+	return c.fakeToolchain.baseline(ctx, bin, pkgDir, order, args)
 }
 
 func (c *clockedFake) record(ctx context.Context, bin, pkgDir, test, file, order string, timeout time.Duration) (infections, time.Duration, error) {

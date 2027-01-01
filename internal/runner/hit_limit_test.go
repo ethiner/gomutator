@@ -70,8 +70,9 @@ func (f *fakeToolchain) hitLimits() string {
 }
 
 // TestRunHitLimit checks which launches get a limit of hits: only those of a test of which both
-// natural-order recording passes passed (or of several such tests; TestRunBatchStages), and only if the time limit leaves enough time before it. A
-// launch that exceeds it is a Timeout at once, without another launch to confirm it.
+// natural-order recording passes passed (or of several such tests; TestRunBatchStages), and only if the time limit leaves enough time before it. The
+// limit comes from the highest count of any pass. A launch that exceeds it is made once more with more time
+// (hitFloor), and is a Timeout if it exceeds it again.
 func TestRunHitLimit(t *testing.T) {
 	parallelRun(t)
 	for _, tt := range []struct {
@@ -80,11 +81,11 @@ func TestRunHitLimit(t *testing.T) {
 		setUp func(a *fakeTest, cfg *Config)
 		want  string
 	}{
-		{"few hits", []int64{4, 2}, nil, "TestA=10000"},
-		{"many hits", []int64{2048, 4096}, nil, "TestA=409600"},
-		{"other passes", []int64{256, 128, 1024, 2048}, nil, "TestA=25600"},
-		{"only in one pass", []int64{0, 512}, nil, "TestA=51200"},
-		{"--timeout", []int64{256, 256}, func(_ *fakeTest, cfg *Config) { cfg.Timeout = time.Hour }, "TestA=25600"},
+		{"few hits", []int64{4, 2}, nil, "TestA=10000 TestA=10000"},
+		{"many hits", []int64{2048, 4096}, nil, "TestA=409600 TestA=409600"},
+		{"other passes", []int64{256, 128, 1024, 2048}, nil, "TestA=204800 TestA=204800"},
+		{"only in one pass", []int64{0, 512}, nil, "TestA=51200 TestA=51200"},
+		{"--timeout", []int64{256, 256}, func(_ *fakeTest, cfg *Config) { cfg.Timeout = time.Hour }, "TestA=25600 TestA=25600"},
 		{"--timeout below 3 times the time of the test", []int64{256, 256}, func(a *fakeTest, cfg *Config) { a.took, cfg.Timeout = time.Second, 2*time.Second }, "TestA=0"},
 		{"site not reached", nil, nil, "TestA=0"},
 		{"--no-infection", []int64{256, 256}, func(_ *fakeTest, cfg *Config) { cfg.NoInfection = true }, "TestA=0"},
@@ -104,15 +105,144 @@ func TestRunHitLimit(t *testing.T) {
 				t.Errorf("launches and limits of hits %s, want %s", l, tt.want)
 			}
 			limited := !strings.HasSuffix(tt.want, "=0")
+			seen := map[string]bool{}
 			for _, r := range c.f.runs {
-				if r.hits > 0 && (r.hitTime < r.limit/16 || r.hitTime >= r.limit) {
-					t.Errorf("%s: %d hits after %v, with a time limit of %v", r.name, r.hits, r.hitTime, r.limit)
+				floor := r.limit / 16
+				if seen[r.key] {
+					floor = max(floor, hitFloor)
+				}
+				if seen[r.key] = true; r.hits > 0 && (r.hitTime < floor || r.hitTime >= r.limit) {
+					t.Errorf("%s: %d hits after %v, with a time limit of %v; want at least %v", r.name, r.hits, r.hitTime, r.limit, floor)
 				}
 			}
 			if r := byName(got)["Pos >→<"]; r.Status != Timeout || r.HitLimit != limited {
 				t.Errorf("Pos >→<: %s, HitLimit %v; want Timeout, %v", r.Status, r.HitLimit, limited)
 			}
 		})
+	}
+}
+
+// TestRunHitLimitRecheck checks what becomes of a launch that exceeded the limit of hits, depending on what the
+// test does when it gets more time with nothing else running.
+func TestRunHitLimitRecheck(t *testing.T) {
+	const mutant = "Pos >→<"
+	for _, tt := range []struct {
+		name     string
+		ends     time.Duration // how long the loop takes; 0 if it never ends
+		survives bool          // what the test does after the loop
+		timeout  time.Duration // --timeout
+		launches int
+		want     string        // verdict(KilledBy, HitLimit)
+		took     time.Duration // the time of the Timeout
+	}{
+		{"never ends", 0, false, 0, 2, "Timeout(, true)", hitFloor},
+		{"ends and passes", time.Second, true, 0, 2, "Survived(, false)", 0},
+		// The launch that was stopped may be the reason for the first failure, so that does not count.
+		{"ends and fails", time.Second, false, 0, 4, "Killed(TestA, false)", 0},
+		{"ends before the limit", 100 * time.Millisecond, true, 0, 1, "Survived(, false)", 0},
+		{"ends too late", hitFloor + time.Second, true, 0, 2, "Timeout(, true)", hitFloor},
+		// 1/16 of the time limit is more than hitFloor, so the second launch has the same limits.
+		{"longer --timeout", 0, false, time.Minute, 2, "Timeout(, true)", time.Minute / 16},
+		// The time limit comes before hitFloor.
+		{"shorter --timeout", 0, false, time.Second, 2, "Timeout(, false)", time.Second},
+		{"shorter --timeout, ends and passes", 500 * time.Millisecond, true, time.Second, 2, "Survived(, false)", 0},
+	} {
+		for _, parallel := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s, parallel %d", tt.name, parallel), func(t *testing.T) {
+				parallelRun(t)
+				c := newFakeEnv(t, infModule, hitWorld(4, 4))
+				c.cacheDir = ""
+				a := c.f.test("example.com/inf", "TestA")
+				if tt.ends > 0 {
+					a.endsAfter = map[string]time.Duration{mutant: tt.ends}
+				}
+				if tt.survives {
+					a.survive = append(a.survive, mutant)
+				}
+				cfg := c.config()
+				cfg.Parallel, cfg.Timeout = parallel, tt.timeout
+				rep, got := c.runConfig(cfg)
+				r := byName(got)[mutant]
+				if v := fmt.Sprintf("%s(%s, %v)", r.Status, r.KilledBy, r.HitLimit); v != tt.want || r.Status == Timeout && r.took != tt.took {
+					t.Errorf("got %s after %v, want %s after %v", v, r.took, tt.want, tt.took)
+				}
+				if l := c.f.allLaunches(mutant); len(l) != tt.launches {
+					t.Errorf("launches %q, want %d", l, tt.launches)
+				}
+				// A loop that just takes longer says nothing about the test.
+				if len(rep.Warnings) != 0 {
+					t.Errorf("warnings %q, want none", rep.Warnings)
+				}
+				// So the test is not run again for the mutants that it passed with.
+				for _, m := range []string{"Pos >→>=", "Pos >→!="} {
+					if l := c.f.allLaunches(m); tt.survives && len(l) != 1 {
+						t.Errorf("%s: launches %q, want 1", m, l)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestRunHitLimitBatch checks a batch that exceeded the limit of hits. Each of its tests then runs alone. If none
+// detects the mutant, the batch is run again with more time, and if it passes then, there is nothing to warn about.
+func TestRunHitLimitBatch(t *testing.T) {
+	const mutant, both = "Pos >→<", "TestA,TestB"
+	for _, tt := range []struct {
+		name     string
+		ends     [2]time.Duration // of TestA and TestB
+		launches string
+		want     Status
+	}{
+		{"each test ends before the limit", [2]time.Duration{200 * time.Millisecond, 200 * time.Millisecond}, both + " TestA TestB " + both, Survived},
+		{"a test takes longer", [2]time.Duration{time.Second, 100 * time.Millisecond}, both + " TestA TestA TestB " + both, Survived},
+		// Alone, each of them has hitFloor, so together they have twice as long.
+		{"both tests take longer", [2]time.Duration{1500 * time.Millisecond, 1500 * time.Millisecond}, both + " TestA TestA TestB TestB " + both, Survived},
+		{"a test never ends", [2]time.Duration{200 * time.Millisecond, time.Hour}, both + " TestA TestB TestB", Timeout},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			parallelRun(t)
+			world := hitWorld(4, 4)
+			a := world["example.com/inf"][0]
+			a.survive = append(a.survive, mutant)
+			b := *a
+			b.name = "TestB"
+			a.endsAfter, b.endsAfter = map[string]time.Duration{mutant: tt.ends[0]}, map[string]time.Duration{mutant: tt.ends[1]}
+			world["example.com/inf"][1] = &b
+			c := newFakeEnv(t, infModule, world)
+			c.cacheDir = ""
+			rep, got := c.run()
+			if r := byName(got)[mutant]; r.Status != tt.want || r.HitLimit != (tt.want == Timeout) {
+				t.Errorf("%s, HitLimit %v; want %s", r.Status, r.HitLimit, tt.want)
+			}
+			if l := strings.Join(c.f.allLaunches(mutant), " "); l != tt.launches {
+				t.Errorf("launches %s, want %s", l, tt.launches)
+			}
+			if len(rep.Warnings) != 0 {
+				t.Errorf("warnings %q, want none", rep.Warnings)
+			}
+		})
+	}
+}
+
+// TestLaunchLoops checks which launches show by themselves that a mutant loops.
+func TestLaunchLoops(t *testing.T) {
+	for _, tt := range []struct {
+		l        launchResult
+		confirms bool
+		want     bool
+	}{
+		{launchResult{status: Killed, cpu: time.Second}, true, false},
+		{launchResult{status: Timeout, cpu: time.Second}, false, true},
+		{launchResult{status: Timeout, cpu: time.Millisecond}, true, false}, // it waited for something
+		{launchResult{status: Timeout, hitLimit: true}, true, true},
+		{launchResult{status: Timeout, hitLimit: true}, false, false},
+		{launchResult{status: Timeout, hitLimit: true, cpu: time.Second}, false, false}, // many goroutines
+	} {
+		l := launch{launchResult: tt.l, confirms: tt.confirms, limit: time.Second}
+		if got := l.loops(); got != tt.want {
+			t.Errorf("%+v, confirms %v: %v, want %v", tt.l, tt.confirms, got, tt.want)
+		}
 	}
 }
 

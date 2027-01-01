@@ -36,6 +36,9 @@ import (
 // is longer by the overhead of the record mode, but verdicts do not change; only the wait for
 // mutants that never stop gets longer.
 //
+// Both are times in the natural map order. Launches run in a fixed one, which takes longer if the test ranges over
+// large maps, because the keys are sorted, so d and w are extended by that difference (sortTook).
+//
 // The times of the other tests of the same mutant are not included. The launch runs only t, so
 // extending the limit by the times of other tests would only make the wait for mutants that never
 // stop longer (until 2026-12-12, a single value decided from the longer of the sum over all tests
@@ -44,13 +47,13 @@ func testLimit(s *testSource, t string, own bool) time.Duration {
 	return 3*testTook(s, t, own) + 5*time.Second
 }
 
-// testTook returns how long the test t takes with no mutant active: max(d, w) of testLimit.
+// testTook returns how long the test t takes with no mutant active: max(d, w) of testLimit, and sortTook.
 func testTook(s *testSource, t string, own bool) time.Duration {
 	w := s.switchTook(t)
 	if own && s.baselined {
 		w = min(w, s.took)
 	}
-	return max(s.cov.LimitDuration(t), w)
+	return max(s.cov.LimitDuration(t), w) + s.sortTook(t)
 }
 
 // batchTook returns how long tests take one after the other with no mutant active (testTook).
@@ -74,9 +77,10 @@ func batchLimit(s *testSource, tests []string, own bool) time.Duration {
 // together in one process: 3 × T + 5 seconds. T (s.took) is the time of running all tests once with
 // the same binary, no mutant active, and nothing else running. Nothing else runs during such a
 // launch either (runMutants), so T needs no allowance for load. The baseline run that measures it has
-// always passed before such a launch (pkgRun.run).
+// always passed before such a launch (pkgRun.run). If the tests took longer in one of the map orders of these
+// launches (evaluator.allOrders), T is that time.
 func togetherLimit(s *testSource) time.Duration {
-	return 3*s.took + 5*time.Second
+	return 3*max(s.took, s.togetherTook) + 5*time.Second
 }
 
 // hitLimitFactor and minHitLimit decide the limit of hits of a launch (hitLimit).
@@ -113,6 +117,9 @@ func hitLimit(recorded int64) int64 {
 // milliseconds, and then the tests decide. So a launch gets 3 times the time of the test, and at least
 // 1/16 of the time limit (about 0.3 seconds of the default limit of a fast test). Because of the latter,
 // such a loop also gets more time if --timeout is more than 48 times the time of the test.
+//
+// That is not always enough for a loop that ends, so the launch is made again with more time (hitFloor) before it
+// counts.
 //
 // If this is not less than limit, the time limit comes first, and the launch needs no limit of hits.
 func hitTime(took, limit time.Duration) time.Duration {

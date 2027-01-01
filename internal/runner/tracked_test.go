@@ -52,7 +52,7 @@ func TestRunCacheWorkFile(t *testing.T) {
 		"a_test.go": "package wf\n\nimport \"testing\"\n\nfunc TestFit(t *testing.T) { _ = Fit(1) }\n",
 	}, map[string][]*fakeTest{"example.com/wf": {{name: "TestFit", covers: []string{"Fit"}}}})
 	work := filepath.Join(c.dir, "go.work")
-	c.f.env = func(context.Context, string) (map[string]string, error) {
+	c.f.env = func(context.Context, string, ...string) (map[string]string, error) {
 		return map[string]string{"GOVERSION": "go1.fake", "GOWORK": work}, nil
 	}
 
@@ -90,7 +90,7 @@ func TestRunCacheWorkspacePatterns(t *testing.T) {
 		"example.com/n": {{name: "TestSmall", covers: []string{"Small"}}},
 	})
 	work := filepath.Join(c.dir, "go.work")
-	c.f.env = func(context.Context, string) (map[string]string, error) {
+	c.f.env = func(context.Context, string, ...string) (map[string]string, error) {
 		return map[string]string{"GOVERSION": "go1.fake", "GOWORK": work}, nil
 	}
 	c.f.loader = func(dir string, patterns []string) ([]*instrument.Package, error) {

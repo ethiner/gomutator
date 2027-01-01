@@ -120,6 +120,37 @@ func TestPlainEnv(t *testing.T) {
 	}
 }
 
+// TestProgressConfirming checks what is shown about the mutants of the batch, on a terminal and otherwise.
+func TestProgressConfirming(t *testing.T) {
+	for _, tt := range []struct {
+		done, killed, survived, confirming int
+		want                               string
+	}{
+		{0, 0, 0, 0, "evaluating 0/400"},
+		{0, 0, 0, 3, "evaluating 0/400 (3 to confirm)"},
+		{120, 98, 22, 7, "evaluating 120/400 (7 to confirm) 81%"},
+		{120, 98, 22, 0, "evaluating 120/400 81%"},
+		{2, 0, 2, 0, "evaluating 2/400 0%"},
+		{400, 399, 1, 0, "evaluating 400/400 99%"}, // rounded down, so 100% means all
+		{400, 400, 0, 0, "evaluating 400/400 100%"},
+	} {
+		s := runner.ProgressState{Packages: 12, Index: 3, Seq: 3, Package: "pkg", Mutants: 400, Phase: "evaluating", Batch: 400,
+			Done: tt.done, Killed: tt.killed, Survived: tt.survived, Confirming: tt.confirming, Runs: 500, Elapsed: 130 * time.Second}
+		tty := &progressPrinter{tty: true}
+		if got, want := tty.render(s), "\r[3/12] pkg "+tt.want+" 2m10s"; got != want {
+			t.Errorf("terminal: %q, want %q", got, want)
+		}
+		plain := &progressPrinter{beat: 30 * time.Second, shownSeq: 3}
+		if got, want := plain.render(s), "gomutator progress: [3/12] pkg: "+tt.want+", launches: 500 (elapsed 2m10s)\n"; got != want {
+			t.Errorf("no terminal: %q, want %q", got, want)
+		}
+	}
+	// Another phase, such as a check with no mutant active, hides the numbers.
+	if got := phaseText(runner.ProgressState{Phase: "alone check", Batch: 4, Confirming: 1, Killed: 1}, ""); got != "alone check" {
+		t.Errorf("other phase: %q", got)
+	}
+}
+
 func TestDisplayWidth(t *testing.T) {
 	for s, want := range map[string]int{"abc": 3, "判定": 4, "[1/2] a 判定 1/2 1s": 19, "カバレッジ": 10, "、": 2} {
 		if got := displayWidth(s); got != want {

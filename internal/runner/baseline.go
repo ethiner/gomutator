@@ -175,7 +175,7 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 		}
 		// The recordings and alone checks made with the wrapped binary may have failed because of
 		// the wrappers, so discard them (they are made again when needed).
-		s.bin, s.baselineErr, s.baselineWarning, s.rec, s.alone, s.aloneTook = bin, nil, "", nil, nil, nil
+		s.bin, s.baselineErr, s.baselineWarning, s.rec, s.alone, s.aloneTook, s.aloneOrders = bin, nil, "", nil, nil, nil, nil
 		if restore != nil {
 			e.b.mapDrops++
 		}
@@ -192,7 +192,7 @@ func (e *runEnv) unwrapMapRanges(ctx context.Context, s *testSource, failed erro
 // runBaseline performs one baseline run. If a test fails, it remembers this in s.baselineErr and
 // s.baselineWarning (cancellation and failure to launch are not remembered; see baseline).
 func (e *runEnv) runBaseline(ctx context.Context, s *testSource) (time.Duration, error) {
-	took, err := e.tc.baseline(ctx, s.bin, s.dir, nil)
+	took, err := e.tc.baseline(ctx, s.bin, s.dir, orderNatural, nil)
 	var exitErr *exec.ExitError
 	if errors.Is(err, errBaselineFailed) && errors.As(err, &exitErr) && ctx.Err() == nil {
 		fw := &failWatcher{}

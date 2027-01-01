@@ -167,7 +167,7 @@ func TestRunContendedOnlyWithoutMutant(t *testing.T) {
 				t.Errorf("--no-infection %v: %s: %s(%s), want Killed(TestB)", noInf, name, r.Status, r.KilledBy)
 			}
 		}
-		if len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[len(rep.Warnings)-1], "with nothing else running: TestB (") {
+		if len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[len(rep.Warnings)-1], ":\n  TestB (") {
 			t.Errorf("--no-infection %v: warnings %q, want one about TestB", noInf, rep.Warnings)
 		}
 	}
@@ -439,7 +439,8 @@ func TestRunConfirm(t *testing.T) {
 				// A warning names TestA if something was discarded.
 				var want []string
 				if r.Status == Survived && tc.script != "" {
-					want = []string{contendedPkg + ": tests that failed or waited until the time limit, but passed when run again with nothing else running: TestA (1 time). These failures and timeouts were not counted. Such a test may use a fixed port or file, which another test may be using or may have left behind, or be sensitive to load"}
+					want = []string{contendedPkg + ": tests that failed or waited until the time limit, but passed when run again with nothing else running. These failures and timeouts were not counted." +
+						" The cause may be other tests, which were running at the same time (a fixed port or file, load) or left something behind, or the test itself may not do the same each time (iteration order of a map, time, random numbers):\n  TestA (1 time)"}
 				}
 				if !slices.Equal(rep.Warnings, want) {
 					t.Errorf("warnings %q, want %q", rep.Warnings, want)
@@ -478,7 +479,7 @@ func TestRunConfirmTogether(t *testing.T) {
 				t.Errorf("launches %s, want %s", l, tc.launches)
 			}
 			if discarded := slices.ContainsFunc(rep.Warnings, func(w string) bool {
-				return strings.Contains(w, "passed when run again with nothing else running: all tests together (1 time)")
+				return strings.Contains(w, "passed when run again with nothing else running. ") && strings.HasSuffix(w, ":\n  all tests together (1 time)")
 			}); discarded != (tc.script != "" && tc.want == "Survived()") {
 				t.Errorf("warnings %q: discarded launch named = %v", rep.Warnings, discarded)
 			}
@@ -506,7 +507,7 @@ func TestRunRecheckLimit(t *testing.T) {
 	if l := strings.Join(c.f.allLaunches("Pos >→>="), " "); strings.Count(l, "TestA") != 4 {
 		t.Errorf("Pos >→>=: launches %s, want TestA 4 times (it has already passed with nothing else running)", l)
 	}
-	want := contendedPkg + ": tests that may have passed only because of other tests that were running at the same time or before in the same process: TestB. Running them again for the mutants that survived them would have taken too long, so mutants that they detect may be reported as Survived. These results are not reused, so run again with --parallel 1 to settle them"
+	want := contendedPkg + ": tests that may have passed only because of other tests that were running at the same time or before in the same process. Running them again for the mutants that survived them would have taken too long, so mutants that they detect may be reported as Survived. These results are not reused, so run again with --parallel 1 to settle them:\n  TestB"
 	if len(rep.Warnings) != 2 || rep.Warnings[1] != want {
 		t.Errorf("warnings %q, want the second one to be %q", rep.Warnings, want)
 	}
@@ -600,7 +601,7 @@ func TestRunUncheckedReuse(t *testing.T) {
 					if !st.noTime {
 						continue
 					}
-					if missed == 0 || len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[len(rep.Warnings)-1], "before in the same process: TestB. ") {
+					if missed == 0 || len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[len(rep.Warnings)-1], "before in the same process. ") || !strings.HasSuffix(rep.Warnings[len(rep.Warnings)-1], "\n  TestB") {
 						t.Fatalf("run %d: missed %d mutants, warnings %q; want at least 1, and a warning about TestB", i+1, missed, rep.Warnings)
 					}
 				}

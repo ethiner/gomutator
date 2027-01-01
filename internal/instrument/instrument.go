@@ -26,8 +26,8 @@ const EnvActive = "GOMUTATOR_ACTIVE"
 // file to which the IDs of infected mutants are written (RuntimeSource).
 const EnvRecord = "GOMUTATOR_RECORD"
 
-// EnvMapOrder is the name of the environment variable that changes the order of map ranges in the
-// record mode (asc or desc) (_gomutator_seq in RuntimeSource).
+// EnvMapOrder is the name of the environment variable that fixes the order of map ranges (asc or
+// desc), in the record mode and with a mutant active (_gomutator_seq in RuntimeSource).
 const EnvMapOrder = "GOMUTATOR_MAPORDER"
 
 // EnvHitLimit is the name of the environment variable that passes how many times the site of the
@@ -268,6 +268,12 @@ func (in *Instrumenter) MapRanges() int {
 	return n
 }
 
+// HasMapRanges reports whether there are map ranges that can be wrapped, also if DropMapRanges has made Write
+// leave them unwrapped since.
+func (in *Instrumenter) HasMapRanges() bool {
+	return slices.ContainsFunc(in.files, func(f *srcFile) bool { return len(f.ranges) > 0 })
+}
+
 // DropMapRanges makes later calls to Write leave the map ranges of package pkgPath (all packages if
 // empty) unwrapped. The runner uses it to remove the wrappers and build again when the build with
 // them fails or when the baseline run fails only because of them. It returns nil if there was
@@ -414,8 +420,8 @@ func (p *Package) oldLang() bool {
 }
 
 // mapRanges returns the edits that wrap the expressions of the map ranges in the file f in
-// _gomutator_seq. In the record mode, this makes it possible to run with the map ranges in
-// ascending and descending key order. The following are not wrapped.
+// _gomutator_seq. This makes it possible to run with the map ranges in ascending and descending key
+// order, while recording and with a mutant active. The following are not wrapped.
 //
 //   - Files whose language version is older than go1.23 (range over func is not available).
 //   - Ranges whose expression is not of a map type (including type parameters).
