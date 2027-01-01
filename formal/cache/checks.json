@@ -1,6 +1,6 @@
 {
   "spec": "CacheReuse.tla",
-  "sync": "283eeabf2fe34d510670667c907bf39f99aedf66",
+  "sync": "6ebb8fd367dc6a8f7166ff9002fc835cd3a277d5",
   "covers": [
     "internal/cache/cache.go",
     "internal/cache/compact.go",
