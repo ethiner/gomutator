@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -184,8 +185,9 @@ func TestRunHitLimitRecheck(t *testing.T) {
 	}
 }
 
-// TestRunHitLimitBatch checks a batch that exceeded the limit of hits. Each of its tests then runs alone. If none
-// detects the mutant, the batch is run again with more time, and if it passes then, there is nothing to warn about.
+// TestRunHitLimitBatch checks a batch that exceeded the limit of hits. Each of its tests then runs alone, until one
+// needs more time and ends. If none detects the mutant, the batch is run again with more time, and if it passes then,
+// there is nothing to warn about.
 func TestRunHitLimitBatch(t *testing.T) {
 	const mutant, both = "Pos >→<", "TestA,TestB"
 	for _, tt := range []struct {
@@ -196,8 +198,9 @@ func TestRunHitLimitBatch(t *testing.T) {
 	}{
 		{"each test ends before the limit", [2]time.Duration{200 * time.Millisecond, 200 * time.Millisecond}, both + " TestA TestB " + both, Survived},
 		{"a test takes longer", [2]time.Duration{time.Second, 100 * time.Millisecond}, both + " TestA TestA TestB " + both, Survived},
-		// Alone, each of them has hitFloor, so together they have twice as long.
-		{"both tests take longer", [2]time.Duration{1500 * time.Millisecond, 1500 * time.Millisecond}, both + " TestA TestA TestB TestB " + both, Survived},
+		// After TestA, TestB has more time from the start. Alone, each of them has hitFloor, so together they have
+		// twice as long.
+		{"both tests take longer", [2]time.Duration{1500 * time.Millisecond, 1500 * time.Millisecond}, both + " TestA TestA TestB " + both, Survived},
 		{"a test never ends", [2]time.Duration{200 * time.Millisecond, time.Hour}, both + " TestA TestB TestB", Timeout},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -222,6 +225,118 @@ func TestRunHitLimitBatch(t *testing.T) {
 				t.Errorf("warnings %q, want none", rep.Warnings)
 			}
 		})
+	}
+}
+
+// TestRunHitLimitSlow checks how the tests go on after one of them has shown that the mutation makes a loop longer, but
+// not endless (evaluation.slow): together again and with more time, so that they do not have to be confirmed one by
+// one. Nothing but a limit of hits lets them go back into batches, and that only once.
+func TestRunHitLimitSlow(t *testing.T) {
+	const all = "TestA,TestB,TestC,TestD"
+	// slow returns a test that passes, with a loop that takes ends with batchMutant.
+	slow := func(name string, ends time.Duration, set ...func(*fakeTest)) *fakeTest {
+		f := &fakeTest{name: name, covers: []string{"Pos"}, survive: append(onlyWith(), batchMutant), hang: []string{batchMutant},
+			endsAfter: map[string]time.Duration{batchMutant: ends}, hits: map[string][]int64{batchMutant: {4, 4}}}
+		for _, s := range set {
+			s(f)
+		}
+		return f
+	}
+	endless := func(f *fakeTest) { f.endsAfter = nil }
+	dirties := func(f *fakeTest) { f.dirtiesUnder = []string{batchMutant} }
+	dirtyFails := func(f *fakeTest) { f.failsIfDirty = true }
+	silent := func(f *fakeTest) { f.silent = true }
+	const ms = time.Millisecond
+	for _, tt := range []struct {
+		name    string
+		tests   []*fakeTest
+		setUp   func(cfg *Config)
+		want    string // the launches; + after one that has at least hitFloor for each test, and m after one with a memory limit
+		status  Status
+		quiet   []string // the tests that passed alone with nothing else running, with --parallel 2
+		warning string   // a part of the only warning; empty if there is none
+	}{
+		{"all take longer than the first limit", []*fakeTest{slow("TestA", 500*ms), slow("TestB", 500*ms), slow("TestC", 500*ms), slow("TestD", 500*ms)}, nil,
+			all + " TestA TestA+m TestB,TestC,TestD+ " + all + "+", Survived, []string{"TestA"}, ""},
+		// The tests that are run alone before that pass as usual.
+		{"only a later one shows it", []*fakeTest{slow("TestA", 200*ms), slow("TestB", 500*ms), slow("TestC", 500*ms), slow("TestD", 500*ms)}, nil,
+			all + " TestA TestB TestB+m TestC,TestD+ " + all + "+", Survived, []string{"TestB"}, ""},
+		{"none shows it", []*fakeTest{slow("TestA", 200*ms), slow("TestB", 200*ms), slow("TestC", 200*ms), slow("TestD", 200*ms)}, nil,
+			all + " TestA TestB TestC TestD " + all + "+", Survived, nil, ""},
+		// More time does not make a loop count that does not end: TestC still needs a launch with nothing else running.
+		{"another one is endless", []*fakeTest{slow("TestA", 500*ms), slow("TestB", 500*ms), slow("TestC", 0, endless)}, nil,
+			"TestA,TestB,TestC TestA TestA+m TestB,TestC+ TestB+ TestC+ TestC+m", Timeout, nil, ""},
+		// The second batch is stopped at its time limit, 5 seconds. There is no third one.
+		{"too slow for a batch", []*fakeTest{slow("TestA", 1900*ms), slow("TestB", 1900*ms), slow("TestC", 1900*ms), slow("TestD", 1900*ms)}, nil,
+			all + " TestA TestA+m TestB,TestC,TestD+ TestB+ TestC+ TestD+ " + all + "+ TestB,TestC,TestD+", Survived, []string{"TestA", "TestB", "TestC", "TestD"}, "one of 4 tests: TestA, TestB, TestC, …; one of 3 tests: TestB, TestC, TestD"},
+		{"--isolate-tests", []*fakeTest{slow("TestA", 500*ms), slow("TestB", 500*ms), slow("TestC", 500*ms)}, func(cfg *Config) { cfg.IsolateTests = true },
+			"TestA TestA+m TestB+ TestC+", Survived, []string{"TestA", "TestB", "TestC"}, ""},
+		// The output of the batch does not name TestC, so the tests run alone until the end, also after TestA.
+		{"a batch failed without a name", []*fakeTest{slow("TestA", 100*ms, dirties), slow("TestB", 100*ms, dirtyFails, silent), slow("TestC", 500*ms), slow("TestD", 100*ms)}, nil,
+			all + " TestA TestB TestC TestC+m TestD+ " + all + "+", Survived, []string{"TestC", "TestD"}, "one of 4 tests: TestA, TestB, TestC, …"},
+		// TestB and TestC each make a batch fail. After that, TestD shows that the loop ends, but TestE still runs alone.
+		{"2 batches failed", []*fakeTest{slow("TestA", ms, dirties), slow("TestB", ms, dirtyFails), slow("TestC", ms, dirtyFails), slow("TestD", 500*ms), slow("TestE", ms)}, nil,
+			"TestA,TestB,TestC,TestD,TestE TestB+ TestB+ TestB+ TestA,TestB,TestC,TestD,TestE+" +
+				" TestA,TestC,TestD,TestE TestC+ TestC+ TestC+ TestA,TestC,TestD,TestE+ TestA TestD TestD+m TestE+",
+			Survived, []string{"TestA", "TestB", "TestC", "TestD", "TestE"}, "TestB; TestC"},
+		// With the time limit before hitFloor, there is no limit of hits. TestB needs a second launch although it used
+		// the CPU until the time limit, because a loop that only takes longer could do that too under load.
+		{"short --timeout", []*fakeTest{slow("TestA", 500*ms), slow("TestB", 0, endless)}, func(cfg *Config) { cfg.Timeout = time.Second },
+			"TestA,TestB TestA TestA+m TestB+ TestB+", Timeout, nil, ""},
+	} {
+		for _, parallel := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s, parallel %d", tt.name, parallel), func(t *testing.T) {
+				parallelRun(t)
+				var tests []*fakeTest
+				for _, f := range tt.tests {
+					c := *f
+					tests = append(tests, &c)
+				}
+				c := newFakeEnv(t, contendedModule, map[string][]*fakeTest{contendedPkg: tests})
+				cfg := c.config()
+				cfg.Parallel = parallel
+				if tt.setUp != nil {
+					tt.setUp(&cfg)
+				}
+				s := spy(&cfg)
+				rep, got := c.runConfig(cfg)
+				r := byName(got)[batchMutant]
+				if r.Status != tt.status {
+					t.Errorf("%s, want %s", r.Status, tt.status)
+				}
+				var launches []string
+				for _, f := range c.f.runs {
+					if f.key != r.Key {
+						continue
+					}
+					l := f.tests
+					if f.hits == 0 || f.hitTime >= time.Duration(strings.Count(l, ",")+1)*hitFloor {
+						l += "+"
+					}
+					if f.memory {
+						l += "m"
+					}
+					launches = append(launches, l)
+				}
+				if l := strings.Join(launches, " "); l != tt.want {
+					t.Errorf("launches:\n got %s\nwant %s", l, tt.want)
+				}
+				// A pass in a batch is never one of these. The passes alone are if the mutant is the only one left in
+				// the round, which it is in all rounds but the first.
+				if parallel > 1 {
+					for _, us := range s.saves {
+						for _, u := range us {
+							if q := u.QuietTests[r.Key]; !slices.Equal(q, tt.quiet) {
+								t.Errorf("tests that passed with nothing else running: %q, want %q", q, tt.quiet)
+							}
+						}
+					}
+				}
+				if tt.warning == "" && len(rep.Warnings) != 0 || tt.warning != "" && (len(rep.Warnings) != 1 || !strings.Contains(rep.Warnings[0], tt.warning)) {
+					t.Errorf("warnings %q, want only one with %q (none if empty)", rep.Warnings, tt.warning)
+				}
+			})
+		}
 	}
 }
 

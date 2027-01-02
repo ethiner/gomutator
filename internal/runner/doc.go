@@ -17,7 +17,8 @@
 // longer than the test itself. So the tests of a mutant are first run together in one process
 // (-test.run=^(TestX|TestY)$ -test.failfast), the fast ones before the slow ones. If the launch passes,
 // all of them have passed, and if not, the test that failed is run alone to settle the verdict. If that is not
-// known, or the launch was stopped at a limit, the tests are run one at a time. So Killed and Timeout only come
+// known, or the launch was stopped at a limit, the tests are run one at a time (after the limit of hits only until
+// one of them shows that the mutation just makes a loop longer; evaluation.slow). So Killed and Timeout only come
 // from a test that was run alone. A pass in a batch, however, can be due to what another test has done before
 // in the same process. A mutant that a test detects alone can therefore be Survived, as it can be with go
 // test. The opposite, tests that do not pass because of the mutation, but only together, gives a warning
@@ -110,7 +111,10 @@
 // batch (with the sum of its tests), that does so more than 100 times as often, and more than 10000 times (hitLimit), is stopped once it
 // has also run for 3 times the time of the test and 1/16 of its time limit (hitTime). Both conditions
 // are needed, because a mutation can make a loop much longer that still ends in no time. Such a launch of a single
-// test is made again with nothing else running and at least 2 seconds (hitFloor), and only that one counts.
+// test is made again with nothing else running and at least 2 seconds (hitFloor), and only that one counts. It has a
+// soft memory limit (GOMEMLIMIT, unless the user has set it), because an endless loop may allocate memory all that
+// time. If the test passes then, the loop ends, and the other tests are run with that mutant with at least 2 seconds
+// for each from the start, several in one process again (evaluation.slow).
 // There is no such limit without the recordings of the test, which means with Config.NoInfection or if
 // one failed, nor for a launch that runs all tests together, nor if the time limit is reached first.
 // Config.Timeout (--timeout of the CLI) sets the same value for all launches (for a batch, it lowers the limit

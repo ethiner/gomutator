@@ -119,7 +119,8 @@ func hitLimit(recorded int64) int64 {
 // such a loop also gets more time if --timeout is more than 48 times the time of the test.
 //
 // That is not always enough for a loop that ends, so the launch is made again with more time (hitFloor) before it
-// counts.
+// counts. If the loop ends then, the launches of the other tests with that mutant get more time from the start
+// (evaluation.slow).
 //
 // If this is not less than limit, the time limit comes first, and the launch needs no limit of hits.
 func hitTime(took, limit time.Duration) time.Duration {

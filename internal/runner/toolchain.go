@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"time"
@@ -71,7 +72,18 @@ type mutantRun struct {
 	hitLimit int64
 	hitTime  time.Duration
 	order    string // order of map ranges (empty for the natural order)
+	// limitMemory sets confirmMemLimit for the process, unless the user has set a limit.
+	limitMemory bool
 }
+
+// envMemLimit is the environment variable of the Go runtime for its soft memory limit, and confirmMemLimit its value
+// for mutantRun.limitMemory. An endless loop that allocates memory can otherwise use 1.5 GB or more in the time that
+// it gets (hitFloor), because the garbage collector lets the heap grow to twice of what is still in use. The limit
+// only makes it run more often. It does not make a test fail that needs more.
+const (
+	envMemLimit     = "GOMEMLIMIT"
+	confirmMemLimit = "512MiB"
+)
 
 // infections holds the mutants whose value differed from the original (the mutants that were
 // infected) when one test was run once in the record mode.
@@ -155,11 +167,19 @@ func (realToolchain) record(ctx context.Context, bin, pkgDir, test, file, order 
 }
 
 func (realToolchain) runMutant(ctx context.Context, run mutantRun) (launchResult, error) {
+	return execTest(ctx, run.bin, run.pkgDir, run.args, mutantEnv(run), run.timeout, run.hitLimit > 0)
+}
+
+// mutantEnv returns the environment variables of the process of run.
+func mutantEnv(run mutantRun) []string {
 	env := append(environ(run.mutant.ID), orderEnv(run.order)...)
 	if run.hitLimit > 0 {
 		env = append(env,
 			instrument.EnvHitLimit+"="+strconv.FormatInt(run.hitLimit, 10),
 			instrument.EnvHitTime+"="+strconv.FormatInt(run.hitTime.Milliseconds(), 10))
 	}
-	return execTest(ctx, run.bin, run.pkgDir, run.args, env, run.timeout, run.hitLimit > 0)
+	if _, set := os.LookupEnv(envMemLimit); run.limitMemory && !set {
+		env = append(env, envMemLimit+"="+confirmMemLimit)
+	}
+	return env
 }

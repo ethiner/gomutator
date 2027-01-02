@@ -22,7 +22,8 @@ package runner
 //     fails alone) settle a verdict. So Killed, Timeout, and the limits in the cache mean the same with and
 //     without batches.
 //   - If it does not tell which test failed, or was stopped at one of its limits, the tests that are left are
-//     run one at a time.
+//     run one at a time. If it was the limit of hits, and a test alone then shows that the loop ends, the tests
+//     after that go into batches again, with more time (evaluation.slow).
 //
 // If none of the tests detects the mutant alone, explain finds out why the batch did not pass.
 //
@@ -66,9 +67,10 @@ const (
 	recheckShare = 10
 )
 
-// hitFloor is how long a launch that confirms another one (evaluator.launch) must at least have run for each of its
-// tests before its limit of hits applies. A loop that the mutation only makes longer can take more than hitTime: the longest one
-// seen took 0.9 seconds. With nothing else running, twice as long is enough to tell it from an endless one.
+// hitFloor is how long a launch that confirms another one, or that is for a slow mutant (evaluation.slow), must at
+// least have run for each of its tests before its limit of hits applies (evaluator.launch). A loop that the mutation
+// only makes longer can take more than hitTime: the longest one seen took 0.9 seconds. With nothing else running,
+// twice as long is enough to tell it from an endless one.
 const hitFloor = 2 * time.Second
 
 // evaluator evaluates a batch of mutants with the tests of the test source s (runMutants).
@@ -87,13 +89,19 @@ type evaluation struct {
 	passes []testPass
 	// odd is the last launch, if it did not pass and that does not settle the verdict by itself (confirm).
 	odd *oddLaunch
-	// alone means that the tests are run one at a time, because batches have not worked out. alarms counts the
-	// batches that failed because of a test that then passed alone (maxBatchAlarms).
+	// alone means that the tests are run one at a time until the end, because of Config.IsolateTests or because
+	// batches have not worked out. alarms counts the batches that failed because of a test that then passed alone
+	// (maxBatchAlarms).
 	alone  bool
 	alarms int
-	// unclear is the batch that was stopped at a limit, or that failed without telling which test it was. The
-	// tests are then run one at a time, so there is at most one such batch.
-	unclear *oddLaunch
+	// unclear holds the batches that were stopped at a limit, or that failed without telling which test it was. The
+	// tests are then run one at a time. Only after a batch that was stopped at its limit of hits can there be
+	// another one, once the mutant is known to be slow. So there are at most two.
+	unclear []*oddLaunch
+	// slow means that a test exceeded the limit of hits, and then passed with more time and nothing else running: the
+	// mutation makes a loop longer, but it ends. The launches after that get this time from the start (hitFloor), so
+	// that the tests that are left do not all have to be confirmed like this one.
+	slow bool
 	// started is false while the mutant waits for its turn. If the time is up by then, it is never
 	// evaluated (Config.TimeBudget).
 	started bool
@@ -140,6 +148,12 @@ func (e *evaluation) done() bool {
 	return e.r.Status.detected() || !slices.ContainsFunc(e.passes, func(p testPass) bool { return !p.passed() })
 }
 
+// batches reports whether the tests that are left may run several at a time. After a batch that was stopped at its
+// limit of hits, they may not until the mutant is known to be slow.
+func (e *evaluation) batches() bool {
+	return !e.alone && (len(e.unclear) == 0 || e.slow)
+}
+
 // pass notes that test has passed in the next one of the map orders in which it has to.
 func (e *evaluation) pass(test string, took time.Duration, quiet bool) {
 	p := &e.passes[slices.Index(e.u.pick, test)]
@@ -151,12 +165,27 @@ func (e *evaluation) owesTogether() bool {
 	return e.done() && !e.r.Status.detected() && e.u.together && !e.u.ranAll
 }
 
+// launchKind says what a launch is made for (evaluator.launch).
+type launchKind int
+
+const (
+	// runsTests is for the next tests of the mutant. Other launches may be running.
+	runsTests launchKind = iota
+	// confirms is made with nothing else running, to find out more about what an earlier launch did (decide,
+	// explain).
+	confirms
+	// confirmsHits is like confirms, after a launch of the same test that exceeded its limit of hits. An endless loop
+	// that allocates memory has much more time for that now, so the launch gets a memory limit
+	// (mutantRun.limitMemory).
+	confirmsHits
+)
+
 // launch is one launch of the test binary with a mutant active.
 type launch struct {
 	launchResult
 	test       string // the test that was run alone, or empty if several or all tests were run together
 	order      string // the map order
-	confirms   bool   // evaluator.launch
+	confirms   bool   // it was made with nothing else running (launchKind)
 	limit, def time.Duration
 }
 
@@ -166,8 +195,8 @@ type launch struct {
 // wait forever does that, but so does anything that holds up the process from outside, such as a server
 // that another test has started on the same port, or a machine that stands still for a moment.
 //
-// The limit of hits only counts in a launch that had at least hitFloor. Before that, the loop may just be long,
-// whatever CPU time it used: a test with many goroutines soon uses more than half of the limit.
+// The limit of hits only counts in a launch that had at least hitFloor with nothing else running. Otherwise, the loop
+// may just be long, whatever CPU time it used: a test with many goroutines soon uses more than half of the limit.
 func (l *launch) loops() bool {
 	switch {
 	case l.status != Timeout:
@@ -192,8 +221,9 @@ func (l *launch) loops() bool {
 //
 //  1. Up to Config.Parallel mutants run at once, each until its tests have passed or one has not.
 //  2. Each test that did not pass is then run again alone with nothing else running (confirm), unless it was
-//     alone and looped until its time limit, which counts by itself (launch.loops). If it does not detect the
-//     mutant after all, the rest of the tests of the mutant go into the next round.
+//     alone and looped until its time limit, which counts by itself (launch.loops) if the mutant is not known to
+//     be slow (evaluation.slow). If it does not detect the mutant after all, the rest of the tests of the mutant go
+//     into the next round.
 //
 // The mutants that no test detected in these rounds are then run again, with nothing else running
 // (decide):
@@ -313,8 +343,8 @@ func (env *runEnv) runMutants(ctx context.Context, s *testSource, results []Muta
 			continue
 		}
 		if !e.r.Status.detected() {
-			if e.unclear != nil {
-				if err := v.explain(ctx, e, e.unclear); err != nil {
+			for _, odd := range e.unclear {
+				if err := v.explain(ctx, e, odd); err != nil {
 					return 0, err
 				}
 			}
@@ -354,7 +384,7 @@ func (v *evaluator) show(e *evaluation) {
 func (v *evaluator) advance(ctx context.Context, e *evaluation, quiet bool) error {
 	for !e.done() {
 		tests, order := v.nextBatch(e)
-		l, err := v.launch(ctx, e, order, false, tests...)
+		l, err := v.launch(ctx, e, order, runsTests, tests...)
 		switch batched := len(tests) > 1; {
 		case err != nil:
 			return err
@@ -371,8 +401,11 @@ func (v *evaluator) advance(ctx context.Context, e *evaluation, quiet bool) erro
 			e.odd = &oddLaunch{status: Killed, order: order, test: l.failed, batch: tests, took: testTook(v.s, l.failed, v.own)}
 			return nil
 		case batched:
-			e.alone, e.unclear = true, &oddLaunch{status: l.status, hitLimit: l.hitLimit, order: order, batch: tests}
-		case l.loops():
+			e.unclear = append(e.unclear, &oddLaunch{status: l.status, hitLimit: l.hitLimit, order: order, batch: tests})
+			if !l.hitLimit || e.slow {
+				e.alone = true
+			}
+		case l.loops() && !e.slow: // a slow mutant may reach a short time limit only because of the load, so confirm it
 			e.settle(v.s, l)
 		default:
 			e.odd = &oddLaunch{status: l.status, hitLimit: l.hitLimit, order: order, test: tests[0], took: l.took}
@@ -418,7 +451,7 @@ func (v *evaluator) nextBatch(e *evaluation) (tests []string, order string) {
 	from := slices.IndexFunc(e.passes, func(p testPass) bool { return !p.passed() })
 	order = e.passes[from].left[0]
 	alone := func(t string) bool { return v.s.isLoner(t) || v.s.isContended(t) }
-	if e.alone || alone(pick[from]) {
+	if !e.batches() || alone(pick[from]) {
 		return pick[from : from+1 : from+1], order
 	}
 	// The tests that have passed count too, so what has passed does not change which tests belong together.
@@ -474,6 +507,7 @@ func (v *evaluator) confirm(ctx context.Context, e *evaluation) error {
 	}
 	e.pass(odd.test, 0, true)
 	if odd.batch == nil {
+		e.slow = e.slow || odd.hitLimit
 		return nil
 	}
 	if e.alarms++; e.alarms >= maxBatchAlarms {
@@ -504,7 +538,7 @@ func (v *evaluator) confirm(ctx context.Context, e *evaluation) error {
 //     of the test source, whatever the mutation. From now on, they are run alone (behavior.loner).
 func (v *evaluator) explain(ctx context.Context, e *evaluation, odd *oddLaunch) error {
 	batch, test := odd.batch, odd.test
-	l, err := v.launch(ctx, e, odd.order, true, batch...)
+	l, err := v.launch(ctx, e, odd.order, confirms, batch...)
 	if err != nil {
 		return err
 	}
@@ -641,10 +675,12 @@ func batchFailure(s *testSource, pkg string, batch []string, test string) string
 //     last launch that did not pass, or once if there was none. If there was one, the test is
 //     remembered as contended, unless it was only a batch with the test (explain).
 //   - If odd was stopped at its limit of hits, it was not in a loop if a launch with more time (hitFloor) ends
-//     by itself. Nothing speaks against the test then, so this is as if there had been no such launch.
+//     by itself. Nothing speaks against the test then, so this is as if there had been no such launch, except
+//     that the launches made here have a memory limit (confirmsHits).
 func (v *evaluator) decide(ctx context.Context, e *evaluation, test, order string, odd *oddLaunch) (again bool, err error) {
+	kind := confirms
 	if odd != nil && odd.hitLimit {
-		odd = nil
+		odd, kind = nil, confirmsHits
 	}
 	b := v.s.behavior(test)
 	var tests []string // all of them if empty
@@ -657,7 +693,7 @@ func (v *evaluator) decide(ctx context.Context, e *evaluation, test, order strin
 	}
 	for passes := 0; passes == 0 || (odd != nil || again) && passes < confirmRuns; {
 		stops := v.env.stops.Load()
-		l, err := v.launch(ctx, e, order, true, tests...)
+		l, err := v.launch(ctx, e, order, kind, tests...)
 		if err != nil {
 			return again, err
 		}
@@ -751,19 +787,19 @@ func (v *evaluator) recheck(ctx context.Context, all []*evaluation, budget time.
 }
 
 // launch runs the test binary once with the mutant of e active in the map order order: with one test alone, with
-// several in a batch, or with all tests together if there are none in tests. confirms means that it is made with
-// nothing else running, to find out more about what an earlier one did (decide, explain). Its limit of hits then
-// does not apply before hitFloor for each test, so there is none if the time limit is not longer than that.
-func (v *evaluator) launch(ctx context.Context, e *evaluation, order string, confirms bool, tests ...string) (launch, error) {
+// several in a batch, or with all tests together if there are none in tests. If it confirms another one (kind), or if
+// the mutant is slow (evaluation.slow), its limit of hits does not apply before hitFloor for each test, so there is
+// none if the time limit is not longer than that.
+func (v *evaluator) launch(ctx context.Context, e *evaluation, order string, kind launchKind, tests ...string) (launch, error) {
 	v.launches.Add(1)
-	run := mutantRun{bin: v.s.bin, pkgDir: v.s.dir, mutant: e.r.Mutant, order: order}
+	run := mutantRun{bin: v.s.bin, pkgDir: v.s.dir, mutant: e.r.Mutant, order: order, limitMemory: kind == confirmsHits}
 	if len(tests) > 0 {
 		run.args = append(run.args, "-test.run="+coverage.RunPattern(tests))
 	}
 	if len(tests) != 1 {
 		run.args = append(run.args, "-test.failfast")
 	}
-	l := launch{order: order, confirms: confirms}
+	l := launch{order: order, confirms: kind != runsTests}
 	switch len(tests) {
 	case 0:
 		l.def = togetherLimit(v.s)
@@ -783,7 +819,7 @@ func (v *evaluator) launch(ctx context.Context, e *evaluation, order string, con
 	// known, and such a launch only has a time limit.
 	if len(tests) > 0 {
 		t := hitTime(batchTook(v.s, tests, v.own), run.timeout)
-		if confirms {
+		if l.confirms || e.slow {
 			t = max(t, time.Duration(len(tests))*hitFloor)
 		}
 		if t < run.timeout {

@@ -286,6 +286,7 @@ type fakeRun struct {
 	order   string // map order
 	hits    int64  // limit of hits, which applies after hitTime
 	hitTime time.Duration
+	memory  bool // mutantRun.limitMemory
 	// failed means that a test failed. confirms means that the same launch was made right before and
 	// failed, so that this one confirms the failure.
 	failed, confirms bool
@@ -884,7 +885,7 @@ func (f *fakeToolchain) runMutant(_ context.Context, launch mutantRun) (res laun
 			names = append(names, t.name)
 		}
 	}
-	rec := fakeRun{key: m.Key, name: fmt.Sprintf("%s %d:%s→%s", m.Scope[strings.LastIndex(m.Scope, " ")+1:], m.Pos.Line, m.Original, m.Replacement), src: src, tests: "*", order: launch.order, limit: timeout, hits: launch.hitLimit, hitTime: launch.hitTime}
+	rec := fakeRun{key: m.Key, name: fmt.Sprintf("%s %d:%s→%s", m.Scope[strings.LastIndex(m.Scope, " ")+1:], m.Pos.Line, m.Original, m.Replacement), src: src, tests: "*", order: launch.order, limit: timeout, hits: launch.hitLimit, hitTime: launch.hitTime, memory: launch.limitMemory}
 	if run != nil {
 		rec.tests = strings.Join(names, ",")
 	}
